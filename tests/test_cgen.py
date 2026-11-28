@@ -3283,14 +3283,17 @@ end:
 def test_guarded_store_and_the_loads_it_dominates_are_plain(prefix, tmp_path):
     """A store into a table ending the program past an index guard, and loads of the same
     index and of the index plus one after it, address the region with no run test (the loads
-    checked by the memory map), and an index past the table traps."""
+    checked by the memory map; the table no store reaches the object at its base), and an
+    index past the table traps."""
     # The fourth call's load of the index plus one would read past the program.
     c, info, labels = trapped(prefix, tmp_path, GUARDLD, entry_calls([0], 5), 3, ("entry", 17))
     body = body_of(c, "entry")
     [t] = [k for k, key in info["traps"].items() if info["trap_info"][k]["kind"] == "index"]
     assert info["traps"][t] == ("deopt", labels["entry"] + 7) and f"trap({t})" in body
     assert "oob_wr(" not in body and re.search(r"\bR0\[5 \+ (v\d+)\] = \1;", body)
-    assert re.search(r"io_write\(0xC000, R0\[1 \+ v\d+\]\)", body)
+    [v] = re.findall(r"\bR0\[5 \+ (v\d+)\] = ", body)
+    assert f"io_write(0xC000, table0[{v}]);" in body
+    assert f"#define table0_ORG 0x{labels['tlo']:04X}\n" in info["headers"][None]
     assert "oob_rd(" not in body and "R0_LEN" not in body
 
 

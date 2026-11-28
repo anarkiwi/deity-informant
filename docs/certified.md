@@ -24,7 +24,9 @@ and its facts are what the run is seen to do: every instruction it runs is playe
 behaviour, whether or not its state ever repeats.
 
 `Facts` holds the union: `accesses`, `executed`, `edges`, how each entry is proven
-(`proven`: `"certificate"`) and the certificates with their verdicts.
+(`proven`: `"certificate"`) and the certificates with their verdicts. `states` holds each
+given state's own accesses, in order: each song's, from which its header's layout comes
+([cgen](cgen.md#song-data-objects)).
 `info["certified"]` reports the counts, the verdicts and the assumptions;
 `info["code_states"]` the code states run and the instructions and edges they add beyond the
 songs'.

@@ -96,7 +96,7 @@ def test_store_and_read_outside_their_objects(prefix, tmp_path):
     with pytest.raises(AssertionError):
         replay(tmp_path / "plain", c, h, img, labels, calls)
     assert re.search(r"\bR(\d+)_obj\d+_wr\(R\d+\[0\], a\);", body)
-    assert re.search(r"\bio_write\(0xC010, R\d+_obj\d+\(1 \+ a\)\);", body)
+    assert re.search(r"\bio_write\(0xC010, table\d+_obj\d+\(a\)\);", body)
     assert "CGEN_OBJ" not in body and "?" not in body
     assert {t["kind"] for t in info["trap_info"].values()} == {"index"}
     got = sites(info)
@@ -204,14 +204,12 @@ def test_skipped_access_prints_as_the_trap_modes_access(prefix, tmp_path):
     trap = T.body_of(T.translate(prefix, img, labels, loaded)[0], "entry")
     c, h, info = zero(prefix, img, labels, loaded)
     body = T.body_of(c, "entry")
-    ((k, sub),) = set(re.findall(r"\bR(\d+)\[(\w+ \+ a)\]", trap))
-    (j,) = set(re.findall(rf"\bR{k}_obj(\d+)\({re.escape(sub)}\)", body))
-    helper = re.search(rf"static uint8_t R{k}_obj{j}\(uint16_t i\) \{{(.*?)\n\}}", c, re.S)
-    assert (
-        helper and f"return R{k}[i];" in helper.group(1) and f"CGEN_OBJ{j}_ORG" in helper.group(1)
-    )
+    ((k, sub),) = set(re.findall(r"\b((?:R|table)\d+)\[(\w+(?: \+ a)?)\]", trap))
+    (j,) = set(re.findall(rf"\b{k}_obj(\d+)\({re.escape(sub)}\)", body))
+    helper = re.search(rf"static uint8_t {k}_obj{j}\(uint16_t i\) \{{(.*?)\n\}}", c, re.S)
+    assert helper and f"return {k}[i];" in helper.group(1) and f"CGEN_OBJ{j}_ORG" in helper.group(1)
     assert "io_write(0xC011, a);" in trap and "io_write(0xC011, a);" in body
-    assert body.count(f"R{k}_obj{j}(") == trap.count(f"R{k}[{sub}]") == 1
+    assert body.count(f"{k}_obj{j}(") == trap.count(f"{k}[{sub}]") == 1
     calls = [("entry", a) for a in ARGS]
     assert replay(tmp_path, c, h, img, labels, calls, info["overruns"]) == len(calls)
 
@@ -258,7 +256,7 @@ def test_volatile_skipped_access_branches_on_its_object(prefix):
 def test_block_reader_and_element_writer_helpers(prefix, tmp_path, aim):
     """A song pointer's read through the data block's reader is that reader's helper, taking
     the base and index the trap mode's checked reader takes, and its store back the block
-    array's element writer taking the subscript; aimed into play's code, the reads past the
+    array's element writer taking the address; aimed into play's code, the reads past the
     pattern read 0 and the stores there do nothing, as the rule's reference does."""
     src = T.SONGBLOCK.replace("note:   STA add+1", "note:   STA ($FB),Y\n        STA add+1")
     img, labels, loaded = T.assemble(src)
@@ -273,8 +271,10 @@ def test_block_reader_and_element_writer_helpers(prefix, tmp_path, aim):
     assert re.search(
         rf"uint8_t B{b}r_obj{k}\(uint16_t p, uint8_t y\) \{{.*?return B{b}r\(p, y\);", c, re.S
     )
-    assert re.search(rf"\bB{b}_obj{k}_wr\(\(uint16_t\)\(.+ - B{b}_ORG\),\s+v\d+\);", body)
-    assert re.search(rf"void B{b}_obj{k}_wr\(uint16_t i, uint8_t v\) \{{.*?B{b}\[i\] = v;", c, re.S)
+    assert re.search(rf"\bB{b}_obj{k}_wr\(.+,\s+v\d+\);", body)
+    assert re.search(
+        rf"void B{b}_obj{k}_wr\(uint16_t a, uint8_t v\) \{{.*?B{b}\[B{b}_IX\(a\)\] = v;", c, re.S
+    )
     assert "trap(" not in body
     calls = [("init", 0)] + [("play", 0)] * 200
     assert replay(tmp_path, c, h, img, labels, calls, info["overruns"]) == len(calls)

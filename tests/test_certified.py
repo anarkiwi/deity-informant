@@ -1,6 +1,8 @@
 """Proven run facts (``docs/certified.md``): play certified and verified from each state init
 leaves and each code state, and anything unproven refused."""
 
+import re
+
 import numpy as np
 import pytest
 
@@ -216,3 +218,64 @@ def test_proof_adds_no_division(prefix):
     assert "/ 7]" in strided_c(prefix, T.STRIDED_CALLED, True)
     assert "/ 7]" not in strided_c(prefix, STRIDED_NEAR, False)
     assert "/ 7]" not in strided_c(prefix, STRIDED_NEAR, True)
+
+
+#: Bytes no song reads, between the songs' patterns.
+FILLER = "\n".join("        .byte " + ",".join(["$EA"] * 20) for _ in range(15))
+#: :data:`test_cgen.SONGBLOCK` with two songs: init points play's pattern base at the song's own
+#: patterns, far apart; play reads each song's through a pointer from the data.
+SONGS = (
+    T.SONGBLOCK.replace(
+        "init:   LDX #2",
+        """init:   ASL A
+        TAY
+        LDA bases,Y
+        STA base
+        LDA bases+1,Y
+        STA base+1
+        LDX #2""",
+    )
+    .replace(
+        "pats:   .byte 1,2,3,$FF",
+        """bases:  .byte lo(pats),hi(pats),lo(pats2),hi(pats2)
+pats:   .byte 1,2,3,$FF""",
+    )
+    .replace(
+        "end:",
+        FILLER + """
+pats2:  .byte 11,12,$FF
+        .byte 13,14,15,$FF
+        .byte 16,17,18,19,$FF
+end:""",
+    )
+)
+
+
+def test_songs_hold_only_the_block_bytes_they_read(prefix, tmp_path):
+    """Each song's header packs only the bytes of the data block its run reads, never the
+    other song's patterns or the filler between, and places its reads there by the part
+    search; the ``.c`` is one text, and every song plays from its own header."""
+    img, labels, loaded = T.assemble(SONGS)
+    ents = [(labels["init"], "init"), (labels["play"], "play")]
+    c, _, info = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        (),
+        loaded=loaded,
+        init=0,
+        songs=[0, 1],
+        prefix=prefix,
+        certified=True,
+        header="t.h",
+    )
+    [whole] = [b["len"] for b in info["blocks"].values()]
+    hs = info["headers"]
+    lens = {a: int(re.search(r"#define B0_LEN (\d+)", h)[1]) for a, h in hs.items()}
+    assert all(n < 300 < whole for n in lens.values())
+    assert "B0_IX(" in c and "cgen_ix0" in c
+    los = {a: re.search(r"#define CGEN_B0_LO (.*)", h)[1] for a, h in hs.items()}
+    assert f"0x{labels['pats2']:04X}" in los[1] and f"0x{labels['pats2']:04X}" not in los[0]
+    for a in (0, 1):
+        calls = [("init", a)] + [("play", 0)] * 60
+        T.play(tmp_path / str(a), c, hs, img, labels, calls)
