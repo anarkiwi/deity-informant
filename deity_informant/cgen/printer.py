@@ -19,7 +19,7 @@ import networkx as nx
 import numpy as np
 from jennings.opcodes import MODE_LEN, OPCODES as OPS
 from pycparser import c_ast
-from wayward_eagle.c import prototypes, reduce_function
+from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpers
 from wayward_eagle.c import stmt as cs
 
 from .. import masks, strided
@@ -3676,7 +3676,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         locals_ = [cn.decl(v, self.types[v]) for v in sorted(self.types, key=cs.order)]
         self.head_decl = head
         got = reduce_function(cn.define(head, [*locals_, *body]), NORETURN, cn.type_decl("uint8_t"))
-        self.prov["pieces"] = [x.decl.name for x in got if x.decl.name != self.name]
+        self.prov["pieces"] = [
+            x.decl.name for x in got if x.decl.name != self.name and not is_helper(x)
+        ]
         self.prov["gotos"] = _goto_edges(got)
         left = Counter(map(tuple, self.prov["gotos"]))
         for e in structured:
@@ -5191,7 +5193,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         kept, names = fold([(c.name, defs[id(c)]) for c in post])
         cn.rename(heads, names)
         heads = [h for i, h in enumerate(heads) if cn.key(h) not in map(cn.key, heads[:i])]
-        nodes = [x for xs in kept for x in xs]
+        nodes = unique_helpers([x for xs in kept for x in xs])
         self.made["functions"], self.made["folded"] = len(kept), len(post) - len(kept)
         self.made["gotos"] = sum(isinstance(n, c_ast.Goto) for x in nodes for n in cn.walk(x))
         self.pieces = {x for c in post for x in c.prov.get("pieces", ())}

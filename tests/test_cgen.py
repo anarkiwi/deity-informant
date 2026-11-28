@@ -2409,6 +2409,39 @@ def test_cursor_bounded_across_calls(prefix, tmp_path):
     assert "0xC011" not in body_of(c, "play") and not info["traps"]
 
 
+SIGNED = """
+{e}:  LDA ${io:04X}
+        BMI {e}n
+        LSR A
+        LSR A
+        LSR A
+        STA ${out:04X}
+        RTS
+{e}n: LSR A
+        LSR A
+        LSR A
+        EOR #$E0
+        STA ${out:04X}
+        RTS
+"""
+
+
+def test_functions_share_one_arithmetic_shift_helper(prefix, tmp_path):
+    """Two functions each shifting a byte right by its sign (``(v >> 3) ^ 0xE0`` when it is
+    negative, ``v >> 3`` otherwise) call the one ``asr8`` the ``.c`` defines, which no
+    function's provenance counts as a piece of it; the ``.c`` compiles and plays."""
+    src = SIGNED.format(e="ent0", io=0xC010, out=0xC000) + SIGNED.format(
+        e="ent1", io=0xC011, out=0xC001
+    )
+    img, labels, loaded = assemble(src + "end:\n")
+    img[0xC010], img[0xC011] = 0x90, 0x10
+    c, h, info = translate(prefix, img, labels, loaded, entries=("ent0", "ent1"))
+    assert len(re.findall(r"^inline static uint8_t asr8\(", c, re.M)) == 1
+    assert "asr8(" in body_of(c, "ent0") and "asr8(" in body_of(c, "ent1")
+    assert "asr8" not in json.dumps(info["provenance"])
+    play(tmp_path, c, h, img, labels, [("ent0", 0), ("ent1", 0)] * 2)
+
+
 COUNTWRAP = COUNTDOWN.replace(
     """wait
         LDA #3""",
