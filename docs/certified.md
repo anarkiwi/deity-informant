@@ -1,59 +1,70 @@
-# Certified facts
+# Run facts
 
-`cgen.translate(..., certified=True)` (and `cgen.lift(..., certified=True)`) proves what
-every run of the translation does, and the C generator reads those facts in place of the
-static analysis where they answer the same question. `deity_informant.certified` holds them.
+`cgen.translate(..., proof=facts)` (and `cgen.lift`) takes from the caller what every run of
+the translation does, and the C generator reads those facts in place of the static analysis
+where they answer the same question. The lifter proves and runs nothing itself: the facts are
+the caller's claim, which it checks against the code before using them.
 
-## What is proven
+## What is given
 
-For each entry but init, called again and again with `A = 0` from each state init leaves for
-the declared songs (or, with no init, from the image):
+`deity_informant.cgen.facts.Facts` holds:
 
-- `jennings.coverage.certificate.certify` gives a certificate: the feed locations, their
-  preperiod and period, and every data access `(pc, load or store) -> addresses` and edge
-  `(pc, next)` of the calls up to the feed's repeat;
-- `jennings.coverage.certificate.verify` replays it from the certificate alone and checks
-  that the feed repeats byte for byte, that every call is tainted, and that nothing outside
-  the feed set taints an address, a control transfer or the feed set. Every later call then
-  repeats one of the calls covered, so those accesses and edges are every one play takes.
+- `accesses`: `(pc, store) -> addresses`, each instruction's data accesses;
+- `executed`: the instructions that run, and `edges`: `(pc, next)` of consecutive instructions
+  within a call;
+- `states`: each start state's own accesses, in order (each song's, from which its header's
+  layout comes, [cgen](cgen.md#song-data-objects));
+- `proven`, `certificates` and `assumed`: how the caller proved them, as it reports them.
 
-A code state (`code_states`) is a made-up input that makes player code run: it is never
-lifted and has no `.h`, so it needs no certificate. `certified.observe` runs play from it on
-the native core a given number of calls (`(image, calls)`, default `certified.CODE_CALLS`)
-and its facts are what the run is seen to do: every instruction it runs is player
-behaviour, whether or not its state ever repeats.
+`|` joins two (the states elementwise). A code state (`code_states`) comes with its own facts,
+`(image, facts)`: what play does from it, joined with the start states'. `info["certified"]`
+reports the counts and the caller's records; `info["code_states"]` the code states and the
+instructions and edges they add.
 
-`Facts` holds the union: `accesses`, `executed`, `edges`, how each entry is proven
-(`proven`: `"certificate"`) and the certificates with their verdicts. `states` holds each
-given state's own accesses, in order: each song's, from which its header's layout comes
-([cgen](cgen.md#song-data-objects)).
-`info["certified"]` reports the counts, the verdicts and the assumptions;
-`info["code_states"]` the code states run and the instructions and edges they add beyond the
-songs'.
+## What is checked
 
-## What is refused
+`facts.check` decodes each instruction the facts name in the start states and raises
+`ValueError`, naming it, where:
 
-`certified.Unproven` is raised, with no fallback to an unverified run, when:
+- an access's instruction never runs;
+- its instruction does not load (or store): a load is any memory mode (its dummy reads
+  included), a pull or a return; a store a store, a read-modify-write or a push;
+- an address lies where its mode cannot reach: a fixed operand only there, an `abs,X`/`abs,Y`
+  within a byte past it, a zero-page index on page 0, the stack instructions on page 1;
+- an edge leaves an instruction that its bytes fix (not a return, `BRK` or `JMP (ind)`) other
+  than to its successors;
+- two executed instructions overlap and an edge of the facts reaches only one (a run starting
+  inside another instruction; a skip over its bytes, which edges reach both, is code).
 
-- `certify` finds no cover point within `certified.LIMIT` calls (an `Open`), or a call does not
-  return;
-- the verdict is not ok, or it leans on an excluded location (`Verdict.assumed`);
-- play loads a volatile address (an input the certificate's model does not have);
-- a code state's play does not return or loads a volatile address (the error names the
-  state).
+An instruction whose bytes an access of the facts stores, or that differ between the states, is
+self-modified code: it is taken as given, and may overlap another. The lift also refuses facts
+of another number of states than it starts from, states whose accesses together are not the
+accesses given, and a code state without facts. Whether the facts cover every run is not
+checked: that is the caller's proof. `proof` needs `overrun="trap"`: the facts are the
+machine's runs, which the zero rule's reads leave.
 
-`certified=True` needs `overrun="trap"`: the facts are the machine's runs, which the zero rule's
-reads leave.
+## Producing them
 
-## Assumptions
+`tools/startfacts.py` (not part of the package; jennings' coverage is a test dependency)
+produces the facts the tests and the tools use:
 
-`certified.ASSUMED` lists what the facts rest on beside the checks:
+- `starts` runs init (`postinit.run`) once per song for the start states;
+- `certify` proves an entry called again and again with `A = 0` from each:
+  `jennings.coverage.certificate.certify` gives a certificate (the feed locations, their
+  preperiod and period, and every access and edge of the calls up to the feed's repeat), and
+  `verify` replays it from the certificate alone and checks that the feed repeats byte for
+  byte, that every call is tainted, and that nothing outside the feed set taints an address, a
+  control transfer or the feed set;
+- `observe` runs an entry from a code state a given number of calls (`CODE_CALLS`) and gives
+  what it is seen to do;
+- `proven` does all three for a translation.
 
-- the native 6502 core is the machine, and its flow tables name every input of each output;
-- play has no input: it loads no volatile address, the stack page and the volatile ranges carry
-  no state between calls, and the host calls it with `A = 0` only;
-- each song's state is the one init leaves on the machine (`postinit.run`); init is never
-  translated, so nothing of its code is proven.
+`startfacts.Unproven` is raised, with no fallback to an unverified run, when `certify` finds no
+cover point within `LIMIT` calls, a call does not return, the verdict is not ok or leans on an
+excluded location, or play loads a volatile address; a code state's failure names it.
+`startfacts.ASSUMED` lists what the certified facts rest on beside the checks: the native core
+is the machine, play has no input and is called with `A = 0`, and each song's state is the one
+init leaves.
 
 ## Consumers
 

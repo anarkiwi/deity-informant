@@ -3989,7 +3989,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.order, self.edges, self.ids, self.entries = [], {}, new_ids(), []
         self.sites, self.made, self.lifted, self.prov = {}, Counter(), {}, {}
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
-        #: The proven facts of every run (:class:`deity_informant.certified.Facts`), or None.
+        #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
         #: The instructions whose object checks those facts prove (:meth:`traced_inside`).
         self.traced_proved = set()

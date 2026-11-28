@@ -18,10 +18,11 @@ from jennings.opcodes import MODE_LEN, OPCODES
 from pycparser import c_ast
 from wayward_eagle.c import format_c
 
-from .. import c64devices, certified as proofs, masks, postinit, wholeprog
+from .. import c64devices, masks, postinit, wholeprog
 from ..trace import Facts
 
-from . import cnodes as cn, cost, emit, mlir, packing, printer, traps as trapinfo, units
+from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
+from . import traps as trapinfo, units
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
 
@@ -614,10 +615,9 @@ class Program:  # pylint: disable=too-many-instance-attributes
     #: Per instruction start of the memory map's accesses, ascending: ``{"pc", "ok", "addr"}``,
     #: the inclusive runs of their objects and the hull of their addresses (*Memory*).
     overruns: list = ()
-    #: The proven facts of every run of the translation (:mod:`deity_informant.certified`),
-    #: where :func:`translate` was asked to certify them.
-    proof: proofs.Facts | None = None
-    #: What the code states added to :attr:`proof` (:func:`_proof`), when certified.
+    #: The run facts the caller gave (:class:`.facts.Facts`), with its code states'.
+    proof: run_facts.Facts | None = None
+    #: What the code states added to :attr:`proof` (:func:`_given`), when given.
     observed: dict | None = None
     #: With ``overrun="last"``, per object its runs' last entries ``(last byte, first byte of
     #: the last entry, entry size)`` (*Memory*).
@@ -783,7 +783,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     machine=None,
     devices=c64devices.MODEL,
     overrun="trap",
-    certified=False,
+    proof=None,
     code_states=(),
 ):
     """The static lift of ``entries`` as a :class:`Program` and its ``stats``; ``facts``
@@ -793,12 +793,12 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     none) is run on ``machine`` (:func:`deity_informant.postinit.run`) once per song of
     ``songs`` (default ``[0]``) and never lifted: the other entries are lifted from what it
     leaves, every byte it stores a variable but those it leaves constant (:func:`_fixed`),
-    and from each of ``code_states`` (64 KiB images, or ``(image, calls)`` pairs) besides
-    (*Init*); ``overrun`` is ``"trap"`` or ``"zero"`` (*Memory*); ``certified``:
-    ``Program.proof`` holds the proven facts of every song's run and what play is seen to
-    do from each code state (:func:`_proof`)."""
-    if certified and overrun != "trap":
-        raise ValueError("certified facts are of the machine's runs: overrun must be 'trap'")
+    and from each of ``code_states`` (64 KiB images, or ``(image, facts)`` pairs) besides
+    (*Init*); ``overrun`` is ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of
+    every start state (:class:`.facts.Facts`), with each code state's, is checked against the
+    code and held as ``Program.proof`` (:func:`_given`)."""
+    if proof is not None and overrun != "trap":
+        raise ValueError("run facts are of the machine's runs: overrun must be 'trap'")
     image, entries = bytes(image), list(entries)
     code_states = _code_states(code_states)
     played, state, other, fixed = entries, None, None, frozenset()
@@ -858,8 +858,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.exact, p.ptr_cells = list(prog.exact), list(prog.ptr_cells)
     p.pdefs = [_pdefs(prog)]
     p.pvalues = dict(prog.pdefs_values)
-    if certified:
-        p.proof, p.observed = _proof(image, played, volatile, state, code_states)
+    if proof is not None:
+        p.proof, p.observed = _given(proof, image, state, code_states)
     p.stores = {"play": trapinfo.stores(prog)}
     if state is not None:
         p.init, p.fixed = (entries[init], state), np.array(sorted(fixed), dtype=np.int64)
@@ -869,37 +869,40 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
 
 
 def _code_states(code_states):
-    """``[(image, calls)]`` of ``code_states``: 64 KiB images, or ``(image, calls)`` pairs."""
+    """``[(image, facts)]`` of ``code_states``: 64 KiB images, or ``(image, facts)`` pairs
+    (``facts`` None for an image alone)."""
     out = []
     for s in code_states:
-        image, calls = s if isinstance(s, tuple) else (s, proofs.CODE_CALLS)
-        out.append((bytes(image)[:0x10000], int(calls)))
+        image, facts = s if isinstance(s, tuple) else (s, None)
+        out.append((bytes(image)[:0x10000], facts))
     return out
 
 
-def _proof(image, played, volatile, state, code_states=()):
-    """``(facts, observed)``: the proven facts (:mod:`deity_informant.certified`) of the
-    entries ``played`` called from each state init leaves (``state``: every song's), else from
-    ``image``, with what their runs from each of ``code_states`` (``[(image, calls)]``) are
-    seen to do; ``observed`` the code states' count and the instructions and edges they add.
-    A code state whose run does not return or loads a volatile address is named."""
+def _given(proof, image, state, code_states):
+    """``(facts, observed)``: ``proof``, the facts of the runs from each start state (each
+    state init leaves, ``state``, else ``image``), checked against them and joined with each
+    code state's (``[(image, facts)]``); ``observed`` what the code states add."""
     starts = [image] if state is None else [s.tobytes() for s in state.states]
-    out = proofs.Facts()
-    for pc, _ in played:
-        out |= proofs.play(starts, pc, volatile)
-    seen = proofs.Facts()
-    for i, (s, calls) in enumerate(code_states):
-        for pc, _ in played:
-            try:
-                seen |= proofs.observe(s, pc, volatile, calls)
-            except proofs.Unproven as e:
-                raise proofs.Unproven(f"code state {i}: {e}") from e
+    if proof.states and len(proof.states) != len(starts):
+        raise ValueError(f"facts of {len(proof.states)} states for {len(starts)} start states")
+    joined = {}
+    for own in proof.states:
+        joined = run_facts.union(joined, own)
+    if proof.states and joined != proof.accesses:
+        raise ValueError("facts: the states' accesses are not the accesses given")
+    seen = run_facts.Facts()
+    for i, (s, facts) in enumerate(code_states):
+        if facts is None:
+            raise ValueError(f"code state {i} has no facts")
+        run_facts.check(facts, [s])
+        seen |= facts
+    run_facts.check(proof, starts)
     observed = {
         "states": len(code_states),
-        "executed": len(seen.executed - out.executed),
-        "edges": len(seen.edges - out.edges),
+        "executed": len(seen.executed - proof.executed),
+        "edges": len(seen.edges - proof.edges),
     }
-    return out | seen, observed
+    return proof | seen, observed
 
 
 def _pdefs(prog):
@@ -1198,7 +1201,7 @@ def translate(  # pylint: disable=too-many-arguments
     lines=False,
     split=False,
     overrun="trap",
-    certified=False,
+    proof=None,
     code_states=(),
     song=None,
 ):
@@ -1209,14 +1212,14 @@ def translate(  # pylint: disable=too-many-arguments
     ``entries[init]`` (``None``: entries are called in any order) is run on ``machine``
     (:func:`deity_informant.postinit.run`) per song of ``songs`` (default ``[0]``) and never
     translated: the other entries are lifted from every state it leaves and every one of
-    ``code_states`` (64 KiB images, or ``(image, calls)``, shaping the code alone), one ``.c``
+    ``code_states`` (64 KiB images, or ``(image, facts)``, shaping the code alone), one ``.c``
     for all, the ``.h``
     each song's (``song``'s alone, else ``info["headers"]``, ``h_text`` the first's);
     ``lines`` marks the ``.c`` with ``#line`` directives (*Translation cost*); ``split`` gives
     it as translation units ``{file: text}`` (:mod:`.units`); ``overrun="zero"`` makes an
     access the memory map bounds read 0 or store nothing outside its object instead of
-    trapping (*Memory*); ``certified`` proves what every run of the translation does and
-    prints no check those facts prove never fails (*Certified facts*)."""
+    trapping (*Memory*); ``proof`` gives what every run of the translation does and prints no
+    check those facts show never fails (*Certified facts*)."""
     t0 = time.perf_counter()
     jf = jump_facts(facts, image) if facts is not None else None
     if devices is not None:
@@ -1233,7 +1236,7 @@ def translate(  # pylint: disable=too-many-arguments
         machine,
         devices,
         overrun,
-        certified,
+        proof,
         code_states,
     )
     p.sensitive, p.loaded = tuple(sensitive_reads), loaded
