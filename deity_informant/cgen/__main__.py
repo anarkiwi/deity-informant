@@ -1,8 +1,9 @@
 """``python -m deity_informant.cgen IMAGE --org ORG --entry PC:NAME ... -o OUT.c --header OUT.h``.
 
 Translates a raw program image loaded at ``ORG`` (the rest of memory zero) to C; ``--facts``
-(``trace.Facts`` JSON) supplies computed-jump targets only; ``--init NAME`` names the entry the
-host calls once, before any other.
+(``trace.Facts`` JSON) supplies computed-jump targets only; each ``--state FILE`` (JSON
+``{label, memory, io, stored}``) is a start state with its own ``.h``, ``--prologue NAME`` the
+function replaying its volatile accesses.
 """
 
 import argparse
@@ -11,6 +12,7 @@ import sys
 from pathlib import Path
 
 from . import translate
+from .starts import State
 
 
 def _int(text):
@@ -21,6 +23,15 @@ def addr_range(text):
     """``LO-HI`` as ``(lo, hi)``."""
     lo, hi = (int(x, 0) for x in text.split("-"))
     return lo, hi
+
+
+def state(path):
+    """The :class:`State` of the JSON file ``path``."""
+    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    io = tuple(tuple(r) for r in doc.get("io", ()))
+    stored = doc.get("stored")
+    stored = None if stored is None else tuple(stored)
+    return State(doc["label"], bytes.fromhex(doc["memory"]), io, stored)
 
 
 def main(argv=None):
@@ -34,7 +45,8 @@ def main(argv=None):
     )
     ap.add_argument("--sensitive", action="append", type=_int, default=[], help="kept I/O read")
     ap.add_argument("--facts", help="trace.Facts JSON for computed-jump targets")
-    ap.add_argument("--init", help="NAME of the entry called once, before any other")
+    ap.add_argument("--state", action="append", type=state, default=[], help="start state JSON")
+    ap.add_argument("--prologue", help="NAME of the function replaying a state's I/O")
     ap.add_argument("-o", "--out", required=True, help="the .c")
     ap.add_argument("--header", help="the .h (default: the .c's name with .h)")
     ap.add_argument("--lines", action="store_true", help="#line markers (translation cost)")
@@ -60,7 +72,8 @@ def main(argv=None):
         facts,
         loaded=(args.org, args.org + len(data)),
         header=header.name,
-        init=[n for _, n in entries].index(args.init) if args.init else None,
+        states=args.state,
+        prologue=args.prologue,
         lines=args.lines,
         overrun=args.overrun,
     )

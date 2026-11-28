@@ -3,6 +3,7 @@ gives the start states, and an entry called again and again is proven from each 
 certificate or, from a code state, observed (docs/certified.md)."""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -13,7 +14,8 @@ from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
-from deity_informant import masks, postinit
+import startruns
+from deity_informant import masks
 from deity_informant.cgen.facts import Facts
 
 #: The calls a certificate may cover at most.
@@ -33,7 +35,8 @@ ASSUMED = (
 )
 USAGE = """
   startfacts.py IMAGE --org 0x1000 --entry 0x1003 --init 0x1000 --states 0,1 \\
-      --volatile 0xD400-0xD41D
+      --volatile 0xD400-0xD41D                       # the facts' summary
+  startfacts.py IMAGE --org 0x1000 --init 0x1000 --states 0,1 --write-states out/states
 """
 
 
@@ -106,24 +109,26 @@ def observe(state, pc, volatile, calls=CODE_CALLS):
 
 
 def starts(image, init, volatile, songs=None, machine=None):
-    """The start states: what ``init`` (a pc) leaves on ``image`` for each of ``songs``
-    (default ``[0]``), else ``image`` itself."""
-    if init is None:
-        return [bytes(image)]
+    """The start states (:class:`~deity_informant.cgen.starts.State`) ``init`` (a pc) leaves
+    on ``image`` for each of ``songs`` (default ``[0]``) on ``machine``."""
     vals = sorted(set(range(1) if songs is None else songs))
     if not vals:
         raise ValueError("songs must name at least one song")
-    return [s.tobytes() for s in postinit.run(image, init, vals, volatile, machine).states]
+    return startruns.states(startruns.run(image, init, vals, volatile, machine))
 
 
-def proven(image, played, volatile, init=None, songs=None, machine=None, code_states=()):
+def proven(image, played, volatile, init=None, **kw):
     """``(facts, code_states)``: the certified :class:`Facts` of the entry pcs ``played`` from
-    each start state (:func:`starts`), and each of ``code_states`` (64 KiB images, or
-    ``(image, calls)``) paired with what ``played`` are seen to do from it, a failing one
-    named."""
+    each of ``kw["states"]`` (else what ``init`` leaves per ``songs`` on ``machine``, else
+    ``image``), and each ``code_states`` image (or ``(image, calls)``) with what they do."""
+    states, code_states = kw.get("states"), kw.get("code_states", ())
+    if states is None and init is not None:
+        states = starts(image, init, volatile, kw.get("songs"), kw.get("machine"))
+    states = states or []
+    memories = [s.memory for s in states] or [bytes(image)]
     out = Facts()
     for pc in played:
-        out |= certify(starts(image, init, volatile, songs, machine), pc, volatile)
+        out |= certify(memories, pc, volatile)
     seen = []
     for i, s in enumerate(code_states):
         state, calls = s if isinstance(s, tuple) else (s, CODE_CALLS)
@@ -137,29 +142,53 @@ def proven(image, played, volatile, init=None, songs=None, machine=None, code_st
     return out, seen
 
 
+def write_states(states, out):
+    """Each of ``states`` as ``out/<label>.json`` (``{label, memory, io, stored}``), what
+    ``python -m deity_informant.cgen --state`` reads."""
+    out.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for s in states:
+        doc = {
+            "label": s.label,
+            "memory": bytes(s.memory).hex(),
+            "io": [list(r) for r in s.io],
+            "stored": None if s.stored is None else list(s.stored),
+        }
+        paths.append(out / f"{s.label}.json")
+        paths[-1].write_text(json.dumps(doc), encoding="utf-8")
+    return paths
+
+
 def _int(s):
     return int(s, 0)
 
 
 def main(argv=None):
-    """Print the facts' summary of an image's entries from its start states."""
+    """Print the facts' summary of an image's entries from its start states; with
+    ``--write-states DIR`` write the states init leaves there."""
     ap = argparse.ArgumentParser(
         description=__doc__, epilog=USAGE, formatter_class=argparse.RawTextHelpFormatter
     )
     ap.add_argument("image")
     ap.add_argument("--org", type=_int, default=0x1000)
-    ap.add_argument("--entry", type=_int, action="append", required=True)
+    ap.add_argument("--entry", type=_int, action="append", default=[])
     ap.add_argument("--init", type=_int)
     ap.add_argument("--states", default="0", help="values of A init is run with")
     ap.add_argument("--volatile", action="append", default=[], help="LO-HI, HI exclusive")
+    ap.add_argument("--write-states", type=Path, help="directory for the states' JSON")
     args = ap.parse_args(argv)
     raw = Path(args.image).read_bytes()
     image = bytearray(0x10000)
     image[args.org : args.org + len(raw)] = raw[: 0x10000 - args.org]
     vol = [tuple(_int(x) for x in v.split("-")) for v in args.volatile]
     songs = [_int(x) for x in args.states.split(",")]
-    facts, _ = proven(image, args.entry, vol, args.init, songs)
-    print(facts.summary())
+    states = [] if args.init is None else starts(image, args.init, vol, songs)
+    if args.write_states:
+        for path in write_states(states, args.write_states):
+            print(path)
+    if args.entry:
+        facts, _ = proven(image, args.entry, vol, states)
+        print(facts.summary())
     return 0
 
 

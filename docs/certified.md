@@ -48,7 +48,7 @@ machine's runs, which the zero rule's reads leave.
 `tools/startfacts.py` (not part of the package; jennings' coverage is a test dependency)
 produces the facts the tests and the tools use:
 
-- `starts` runs init (`postinit.run`) once per song for the start states;
+- `starts` runs init (`tools/startruns.py`) once per song for the start states;
 - `certify` proves an entry called again and again with `A = 0` from each:
   `jennings.coverage.certificate.certify` gives a certificate (the feed locations, their
   preperiod and period, and every access and edge of the calls up to the feed's repeat), and

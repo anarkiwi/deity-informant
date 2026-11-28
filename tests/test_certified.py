@@ -56,23 +56,26 @@ end:
 """
 
 
+def started(img, labels, entries, songs=None):
+    """``(entries, states, prologue)`` of ``entries``: init's run for each of ``songs``."""
+    init = list(entries).index("init") if "init" in entries else None
+    return T.starts(img, labels, entries, init, songs)
+
+
 def proof(img, labels, entries, code_states=(), **init):
     """``(facts, code_states)`` the producer certifies for the entries but init."""
-    played = [labels[n] for n in entries if n != "init"]
-    at = labels["init"] if "init" in entries else None
-    songs = init.get("songs")
-    return startfacts.proven(img, played, [T.W.IO], at, songs, code_states=code_states)
+    ents, states, _ = started(img, labels, entries, init.get("songs"))
+    played = [pc for pc, _ in ents]
+    return startfacts.proven(img, played, [T.W.IO], code_states=code_states, states=states)
 
 
 def lifted(src, entries=("init", "play"), code_states=(), **kw):
     """``(Program, labels)`` of ``src`` lifted with its run facts certified."""
     img, labels, loaded = T.assemble(src)
-    ents = [(labels[n], n) for n in entries]
-    init = {"init": 0, "songs": [0]} if "init" in entries else {}
-    facts, seen = proof(img, labels, entries, code_states, **init)
-    p, _ = cgen.lift(
-        img, ents, [T.W.IO], loaded=loaded, proof=facts, code_states=seen, **init, **kw
-    )
+    ents, states, name = started(img, labels, entries, [0])
+    facts, seen = proof(img, labels, entries, code_states, songs=[0])
+    kw.update(states=states, prologue=name, proof=facts, code_states=seen)
+    p, _ = cgen.lift(img, ents, [T.W.IO], loaded=loaded, **kw)
     return p, labels
 
 
@@ -125,11 +128,10 @@ def test_certified_facts_need_the_trap_rule():
 def test_translate_reports_its_facts(prefix):
     """``info["certified"]`` names how each entry is proven and what is assumed."""
     img, labels, loaded = T.assemble(WRAP)
-    ents = [(labels["init"], "init"), (labels["play"], "play")]
+    ents, states, name = started(img, labels, ("init", "play"), [0])
     facts, _ = proof(img, labels, ("init", "play"), songs=[0])
-    _, _, info = cgen.translate(
-        img, ents, [T.W.IO], (), loaded=loaded, init=0, songs=[0], prefix=prefix, proof=facts
-    )
+    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
+    _, _, info = cgen.translate(img, ents, [T.W.IO], (), proof=facts, **kw)
     assert info["certified"]["entries"] == {f"{labels['play']:04x}": "certificate"}
     assert info["certified"]["assumed"] == list(startfacts.ASSUMED)
 
@@ -184,10 +186,10 @@ def test_code_states_add_what_play_is_seen_to_do():
         and labels["count"] in added
     )
     img, labels, loaded = T.assemble(GATED)
-    ents = [(labels["init"], "init"), (labels["play"], "play")]
+    ents, states, name = started(img, labels, ("init", "play"))
     facts, seen = proof(img, labels, ("init", "play"), [on])
-    kw = {"loaded": loaded, "init": 0, "proof": facts, "code_states": seen}
-    _, _, info = cgen.translate(img, ents, [T.W.IO], **kw)
+    kw = {"loaded": loaded, "states": states, "prologue": name, "proof": facts}
+    _, _, info = cgen.translate(img, ents, [T.W.IO], code_states=seen, **kw)
     assert info["code_states"]["states"] == 1 and info["code_states"]["executed"] >= 1
 
 
@@ -272,7 +274,7 @@ def test_songs_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     other song's patterns or the filler between, and places its reads there by the part
     search; the ``.c`` is one text, and every song plays from its own header."""
     img, labels, loaded = T.assemble(SONGS)
-    ents = [(labels["init"], "init"), (labels["play"], "play")]
+    ents, states, name = started(img, labels, ("init", "play"), [0, 1])
     facts, _ = proof(img, labels, ("init", "play"), songs=[0, 1])
     c, _, info = cgen.translate(
         img,
@@ -280,8 +282,8 @@ def test_songs_hold_only_the_block_bytes_they_read(prefix, tmp_path):
         [T.W.IO],
         (),
         loaded=loaded,
-        init=0,
-        songs=[0, 1],
+        states=states,
+        prologue=name,
         prefix=prefix,
         proof=facts,
         header="t.h",

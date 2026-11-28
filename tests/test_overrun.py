@@ -56,7 +56,8 @@ def pushread():
 
 def rule(prefix, img, labels, loaded, mode, entries=("entry",), **kw):
     """``(c, h, info)`` of the program translated with ``overrun=mode``."""
-    ents = [(labels[n], n) for n in entries]
+    ents, states, name = T.starts(img, labels, entries, kw.pop("init", None), kw.pop("songs", None))
+    kw.update(states=states, prologue=name)
     return cgen.translate(
         img, ents, [T.W.IO], (), loaded=loaded, header="t.h", prefix=prefix, overrun=mode, **kw
     )

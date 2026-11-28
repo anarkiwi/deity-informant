@@ -8,16 +8,21 @@ another origin, give a byte-identical `.c`. Every path the static lift reaches i
 
 ```python
 from deity_informant import cgen
+from deity_informant.cgen.starts import State
 
-c, h, info = cgen.translate(image, [(0x1000, "init"), (0x1003, "play")],
+states = [State(k, memory, io, stored) for k, (memory, io, stored) in enumerate(runs)]
+c, h, info = cgen.translate(image, [(0x1003, "play")],
                             volatile=[(0xD400, 0xD41D)], sensitive_reads=(),
-                            facts=None, loaded=(0x1000, 0x1B5F), header="tune.h", init=0,
-                            songs=range(3))
+                            facts=None, loaded=(0x1000, 0x1B5F), header="tune.h",
+                            states=states, prologue="init")
 ```
 
 ```bash
-python -m deity_informant.cgen tune.bin --org 0x1000 --entry 0x1000:init --entry 0x1003:play \
-    --init init --volatile 0xD400-0xD41D -o tune.c --header tune.h
+python tools/startfacts.py tune.bin --org 0x1000 --init 0x1000 --states 0,1,2 \
+    --volatile 0xD400-0xD41D --write-states out/states          # init's runs as state files
+python -m deity_informant.cgen tune.bin --org 0x1000 --entry 0x1003:play \
+    --state out/states/0.json --state out/states/1.json --state out/states/2.json \
+    --prologue init --volatile 0xD400-0xD41D -o tune.c --header tune.h
 python tools/cgenplay.py tune.sid --psid --volatile 0xD400-0xD41D -o out/   # translate + check
 ```
 
@@ -30,11 +35,9 @@ python tools/cgenplay.py tune.sid --psid --volatile 0xD400-0xD41D -o out/   # tr
 | `facts` | `trace.Facts`, used only for targets of computed jumps the code does not resolve (below) |
 | `loaded` | the `[lo, hi)` bytes the program was loaded to (default: its code span) |
 | `header` | the name the `.c` includes |
-| `init` | the index of the entry the host calls once, first, on `image` (`None`, the default: entries in any order); run per song on `machine`, never translated (*Init*) |
-| `songs` | the values of `A` the `init` entry is run with, one `.h` each (default `[0]`) |
+| `states` | `cgen.starts.State`s (a label, the 64 KiB memory, the volatile accesses `(addr, value, write)` to replay first, the addresses written to leave it): the entries are lifted from every one, one `.h` each by its label (*Init*; none: from `image`) |
 | `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the songs' states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what play does from them ([certified](certified.md)) (*Init*) |
-| `song` | the one song whose `.h` is made (default every song's, `info["headers"]`) |
-| `machine` | runs init (`postinit.run`; default the reference interpreter over `volatile`, whose device bytes hold what was written): `machine(mem, pc, a)` gives the volatile accesses `(addr, value, write)` in order (pairs `(addr, value)`: writes only) and the addresses stored to |
+| `prologue` | the name of the `void` function replaying a state's volatile accesses (none: no such function) |
 | `devices` | what the volatile addresses answer (*Devices*; default the C64's, `c64devices.MODEL`; `None`: any byte) |
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
 | `proof` | the run facts of every start state (`cgen.facts.Facts`; default none), checked against the code ([certified](certified.md)) |
@@ -188,13 +191,16 @@ every operation, so a small line parser replaces a native dependency.
 
 ## Init
 
-With `init`, `translate` runs that entry on `machine` (`postinit.run`) once per song of `songs`
-and never translates it: the `.c` holds no code of init's. Each song's run leaves a state, and
-the other entries are lifted once from all of them and from `code_states` (64 KiB images that
-shape the code alone, run but never certified), so the `.c` is the same for
-every song and only the `.h` differs: `info["headers"]` holds each song's (`song=k`: that one
-alone), `h_text` the first's. A byte init stores is a variable whose value is the state's,
-the `.h`'s initial data; a state that is no song's has no `.h`.
+`translate` runs nothing: the caller gives the start states (`states`, `cgen.starts.State`),
+each what a run of init (or any prologue) left, with the volatile accesses to replay and the
+addresses that run stored to, and the `.c` holds no code of the prologue's but a function
+(`prologue`) replaying a state's accesses. The entries are lifted once from all of them and
+from `code_states` (64 KiB images that shape the code alone), so the `.c` is the same for
+every state and only the `.h` differs: `info["headers"]` holds each by its label, `h_text`
+the first's. A byte a run stored (where a state gives no addresses, one differing from the
+image) is a variable whose value is the state's, the `.h`'s initial data; a code state has no
+`.h`. `tools/startruns.py` produces states by running init once per song
+(`startfacts.starts`), which the tests and tools use.
 
 The bytes init leaves **constant** are the exception (`_fixed`): a byte init stores holding
 one value in every state given (every song's and every code state) that no store of the other

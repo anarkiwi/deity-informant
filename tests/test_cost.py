@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 import wholeprog_progs as W
-from test_cgen import FXSHARE, assemble, cgenplay
+from test_cgen import FXSHARE, assemble, cgenplay, starts
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import NATIVE, cgen, wholeprog
 from deity_informant.cgen import cost, marks
@@ -55,14 +55,17 @@ end:
 def lift(prefix, src, entries=("entry",), lines=False, **kw):
     """``(c, h, info, labels)`` of ``src`` translated with ``entries``."""
     img, labels, loaded = assemble(src)
+    ents, states, name = starts(img, labels, entries, kw.pop("init", None), kw.pop("songs", None))
     out = cgen.translate(
         img,
-        [(labels[n], n) for n in entries],
+        ents,
         [W.IO],
         loaded=loaded,
         header="t.h",
         prefix=prefix,
         lines=lines,
+        states=states,
+        prologue=name,
         **kw,
     )
     return (*out, labels)

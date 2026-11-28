@@ -18,11 +18,11 @@ from jennings.opcodes import MODE_LEN, OPCODES
 from pycparser import c_ast
 from wayward_eagle.c import format_c
 
-from .. import c64devices, masks, postinit, wholeprog
+from .. import c64devices, masks, wholeprog
 from ..trace import Facts
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
-from . import traps as trapinfo, units
+from . import starts as start_states, traps as trapinfo, units
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
 
@@ -746,7 +746,7 @@ def _facts(src):
 
 def _fixed(prog, state):
     """The bytes init leaves constant for the entries lifted as ``prog`` (*Init*): of the
-    bytes it stores (``state``, a :class:`postinit.Init`: every song's run and every extra
+    bytes it stores (``state``, a :class:`.starts.Starts`: every song's run and every extra
     state), those holding one value in every state that no store of ``prog`` may write (its
     address set, else its address interval). A pair of bytes an instruction reads as one
     address is constant as a whole or not at all: one of its bytes a variable keeps the other
@@ -778,9 +778,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     facts=None,
     loaded=None,
     sensitive=(),
-    init=None,
-    songs=None,
-    machine=None,
+    states=(),
+    prologue=None,
     devices=c64devices.MODEL,
     overrun="trap",
     proof=None,
@@ -789,30 +788,25 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     """The static lift of ``entries`` as a :class:`Program` and its ``stats``; ``facts``
     give computed-jump targets only, ``loaded`` the ``(lo, hi)`` the program was loaded to,
     ``sensitive`` the volatile addresses whose throw-away reads are kept and ``devices`` what
-    they answer (:mod:`deity_informant.devices`, None: any byte). ``entries[init]`` (``None``:
-    none) is run on ``machine`` (:func:`deity_informant.postinit.run`) once per song of
-    ``songs`` (default ``[0]``) and never lifted: the other entries are lifted from what it
-    leaves, every byte it stores a variable but those it leaves constant (:func:`_fixed`),
-    and from each of ``code_states`` (64 KiB images, or ``(image, facts)`` pairs) besides
-    (*Init*); ``overrun`` is ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of
-    every start state (:class:`.facts.Facts`), with each code state's, is checked against the
-    code and held as ``Program.proof`` (:func:`_given`)."""
+    they answer (:mod:`deity_informant.devices`, None: any byte). With ``states``
+    (:class:`.starts.State`; none: from ``image``) the entries are lifted from every one,
+    every byte their runs stored a variable but those left constant (:func:`_fixed`), and
+    from each of ``code_states`` (64 KiB images, or ``(image, facts)``) besides (*Init*);
+    ``prologue`` names the function replaying a state's volatile accesses. ``overrun`` is
+    ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of every start state
+    (:class:`.facts.Facts`), with each code state's, is checked and held (:func:`_given`)."""
     if proof is not None and overrun != "trap":
         raise ValueError("run facts are of the machine's runs: overrun must be 'trap'")
     image, entries = bytes(image), list(entries)
     code_states = _code_states(code_states)
     played, state, other, fixed = entries, None, None, frozenset()
     kw = {"entry_sp": emit.ENTRY_REGS[3], "loaded": loaded, "fold": True, "devices": devices}
-    if init is not None:
-        vals = sorted(set(range(1) if songs is None else songs))
-        if not vals:
-            raise ValueError("songs must name at least one song")
-        state = postinit.run(image, entries[init][0], vals, volatile, machine)
+    if states:
+        state = start_states.gather(image, list(states), volatile)
         other = state.with_states([s for s, _ in code_states])
         image = state.states[0].tobytes()
-        played = [e for i, e in enumerate(entries) if i != init]
     elif code_states:
-        raise ValueError("code states are states init leaves: they need init")
+        raise ValueError("code states are start states' kin: they need start states")
     free = None if other is None else other.values()
     # The bytes init leaves, past what the entries' stores write: data the host holds.
     holds = [] if other is None else [(a, a + n) for a, n in masks.runs(other.mask)]
@@ -862,10 +856,15 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         p.proof, p.observed = _given(proof, image, state, code_states)
     p.stores = {"play": trapinfo.stores(prog)}
     if state is not None:
-        p.init, p.fixed = (entries[init], state), np.array(sorted(fixed), dtype=np.int64)
+        p.init, p.fixed = (prologue, state), np.array(sorted(fixed), dtype=np.int64)
         p.init_stored = other.mask
         p.written += holds
     return p, prog.stats
+
+
+def _prologue(p):
+    """The name of ``p``'s function replaying a start state's volatile accesses, or None."""
+    return None if p.init is None else p.init[0]
 
 
 def _code_states(code_states):
@@ -911,7 +910,7 @@ def _pdefs(prog):
 
 
 def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-positional-arguments
-    p, header="cgen.h", prefix=None, lines=False, split=False, song=None
+    p, header="cgen.h", prefix=None, lines=False, split=False
 ):
     """``(c, h_text, info)`` of :class:`Program` ``p``: MLIR, structured and printed;
     ``lines``: with ``#line`` markers (*Translation cost*); ``split``: ``c`` the translation
@@ -1033,8 +1032,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         for j in sorted(mod.checked)
     ]
     c += [units.part(_tagged(x, access)) for x in mod.zero_c()]
-    if p.init is not None:
-        (_, name), _ = p.init
+    if _prologue(p) is not None:
+        name, _ = p.init
         init_c = "\n".join(_init_c(name))
         c.append(
             units.Part((mod.marks.add(("tag", "runtime")), init_c), units.CODE, frozenset({name}))
@@ -1065,7 +1064,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     )
     emission, line = cost.emission(p, mod, order, trap_info)
     line = line if lines else None
-    entries = [name for _, name in p.entries] + ([] if p.init is None else [p.init[0][1]])
+    entries = [name for _, name in p.entries] + ([] if _prologue(p) is None else [p.init[0]])
     stem = header.rsplit(".", 1)[0]
 
     def unit_of(e):
@@ -1095,16 +1094,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         headers = {None: header_of(data, None)}
     else:
         st = p.init[1]
-        want = st.songs if song is None else [song]
-        if not set(want) <= set(st.songs):
-            raise ValueError(f"song {song} is not one of the songs {st.songs}")
         headers = {
-            a: header_of(
-                st.states[st.songs.index(a)],
-                _io_rows(st, st.songs.index(a), p.sensitive),
-                st.songs.index(a),
-            )
-            for a in want
+            a: header_of(st.states[k], _io_rows(st, k, p.sensitive), k)
+            for k, a in enumerate(st.labels)
         }
     h_text = next(iter(headers.values()))
     info = {
@@ -1194,27 +1186,24 @@ def translate(  # pylint: disable=too-many-arguments
     loaded=None,
     header="cgen.h",
     prefix=None,
-    init=None,
-    songs=None,
-    machine=None,
+    states=(),
+    prologue=None,
     devices=c64devices.MODEL,
     lines=False,
     split=False,
     overrun="trap",
     proof=None,
     code_states=(),
-    song=None,
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
     ranges whose reads at ``sensitive_reads`` (and the reads ``devices`` says change the
     device) are kept and ``devices`` what they answer; ``facts`` supply computed-jump targets only;
-    ``entries[init]`` (``None``: entries are called in any order) is run on ``machine``
-    (:func:`deity_informant.postinit.run`) per song of ``songs`` (default ``[0]``) and never
-    translated: the other entries are lifted from every state it leaves and every one of
-    ``code_states`` (64 KiB images, or ``(image, facts)``, shaping the code alone), one ``.c``
-    for all, the ``.h``
-    each song's (``song``'s alone, else ``info["headers"]``, ``h_text`` the first's);
+    the entries are lifted from every one of ``states`` (:class:`.starts.State`; none: from
+    ``image``) and of ``code_states`` (64 KiB images, or ``(image, facts)``, shaping the code
+    alone), one ``.c`` for all, the ``.h`` each state's by its label (``info["headers"]``,
+    ``h_text`` the first's), ``prologue`` the name of the function replaying its volatile
+    accesses;
     ``lines`` marks the ``.c`` with ``#line`` directives (*Translation cost*); ``split`` gives
     it as translation units ``{file: text}`` (:mod:`.units`); ``overrun="zero"`` makes an
     access the memory map bounds read 0 or store nothing outside its object instead of
@@ -1231,9 +1220,8 @@ def translate(  # pylint: disable=too-many-arguments
         jf,
         loaded,
         sensitive_reads,
-        init,
-        songs,
-        machine,
+        states,
+        prologue,
         devices,
         overrun,
         proof,
@@ -1241,10 +1229,10 @@ def translate(  # pylint: disable=too-many-arguments
     )
     p.sensitive, p.loaded = tuple(sensitive_reads), loaded
     lift_time = time.perf_counter() - t0
-    c, h, info = render(p, header, prefix, lines, split, song)
+    c, h, info = render(p, header, prefix, lines, split)
     info["times"] = {"lift": lift_time, **info["times"]}
     info["facts_edges"] = list(jf.edges) if jf is not None else []
     info["stats"] = stats
     info["starts"] = sorted(p.starts)
-    info["init"] = None if p.init is None else "replayed"
+    info["init"] = None if _prologue(p) is None else "replayed"
     return c, h, info

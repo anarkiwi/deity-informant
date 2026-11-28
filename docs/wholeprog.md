@@ -391,7 +391,7 @@ each is a variable:
   relocated with that run's bounds-checked reader, and a store through it writes that run
   (*Bounded stores*).
 
-`alias` (`[(lo, g, delta)]`, from `deity_informant.postinit`'s provenance of init's run) makes
+`alias` (`[(lo, g, delta)]`, from the provenance of init's run, `tools/startruns.py`) makes
 an operand pair `lo` read as pair `g` plus `delta`, where all four bytes are free cells no lifted
 store may write: the operands init set from one word at constant offsets are one variable.
 

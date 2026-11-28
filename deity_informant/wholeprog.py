@@ -83,7 +83,7 @@ def lift(
     of unknown value, ``values`` theirs on each of its runs, in order (``docs/cgen.md``,
     *Init*); ``alias``
     ``[(lo, g, delta)]`` the operand pairs of them holding pair ``g`` plus ``delta``
-    (:func:`deity_informant.postinit.groups`); ``once=True`` runs each entry once from ``image``
+    (from init's run's provenance); ``once=True`` runs each entry once from ``image``
     (a host's init): a store into code makes cells only of the instructions that may run after
     it in the same call, and needs no code check (``docs/wholeprog.md``, *Init*); ``held`` the
     bytes such an init stored that hold one value on every run, the image's; ``devices`` a

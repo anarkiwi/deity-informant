@@ -155,8 +155,9 @@ def test_facts_must_match_the_start_states():
     with pytest.raises(ValueError, match="not the accesses"):
         cgen.lift(img, ents, [T.W.IO], loaded=loaded, proof=short)
     img2, labels2, loaded2 = T.assemble(T.CURSOR)
-    ents2 = [(labels2[n], n) for n in ("init", "play")]
+    ents2, states, name = T.starts(img2, labels2, ("init", "play"), 0)
     proof, _ = startfacts.proven(img2, [labels2["play"]], [T.W.IO], labels2["init"])
-    kw = {"loaded": loaded2, "init": 0, "proof": proof, "code_states": [bytes(img2)]}
+    kw = {"loaded": loaded2, "states": states, "prologue": name, "proof": proof}
+    kw["code_states"] = [bytes(img2)]
     with pytest.raises(ValueError, match="code state 0 has no facts"):
         cgen.lift(img2, ents2, [T.W.IO], **kw)

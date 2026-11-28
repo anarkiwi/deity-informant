@@ -1,10 +1,11 @@
-"""deity_informant.postinit: the state init leaves per song, the copies putting it in place,
+"""startruns (tools/startruns.py): the state init leaves per song, the copies putting it in place,
 and init's run with each byte's provenance and the pointer variables it leaves."""
 
 import pytest
 
 import wholeprog_progs as W
-from deity_informant import NATIVE, postinit, wholeprog
+import startruns
+from deity_informant import NATIVE, wholeprog
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 
@@ -78,7 +79,7 @@ o_io:   .byte 0
 
 def _run(src, a=0):
     img, labels = W.assemble(src)
-    return img, labels, postinit.Run(img, [W.IO]).call(labels["init"], a)
+    return img, labels, startruns.Run(img, [W.IO]).call(labels["init"], a)
 
 
 def test_tags_follow_the_values():
@@ -101,19 +102,19 @@ def test_init_that_never_returns_leaves_nothing():
     """An init that does not return within its budget has no tagged run and no state."""
     img, lab = W.assemble("init:   JMP init\n")
     with pytest.raises(RuntimeError, match="did not return"):
-        postinit.Run(img, [W.IO]).call(lab["init"], max_steps=1000)
+        startruns.Run(img, [W.IO]).call(lab["init"], max_steps=1000)
     with pytest.raises(RuntimeError, match="init at"):
-        postinit.run(img, lab["init"], [0], [W.IO])
+        startruns.run(img, lab["init"], [0], [W.IO])
 
 
 def test_runs_skip_the_values_init_never_returns_with():
     """With ``skip``, the runs are those of the values of ``A`` init returns with: below 2
     here, the byte it stores the same on each."""
     img, lab = W.assemble("init:   CMP #$02\nhang:   BCS hang\n        STA $FB\n        RTS\n")
-    st = postinit.run(img, lab["init"], range(4), [W.IO], skip=True)
+    st = startruns.run(img, lab["init"], range(4), [W.IO], skip=True)
     assert st.songs == [0, 1] and st.free.tolist() == [0xFB] and not st.same().size
     with pytest.raises(RuntimeError, match="init at"):
-        postinit.run(img, lab["init"], range(4), [W.IO])
+        startruns.run(img, lab["init"], range(4), [W.IO])
 
 
 SONGS = """
@@ -149,7 +150,7 @@ def test_runs_leave_each_songs_state():
     number, a pointer) over the bytes init stores outside the stack page and I/O, and the
     volatile writes are each song's, in order."""
     img, lab = W.assemble(SONGS)
-    st = postinit.run(img, lab["init"], range(3), [W.IO])
+    st = startruns.run(img, lab["init"], range(3), [W.IO])
     free = set(st.free.tolist())
     assert free == {0xFB, 0xFC, lab["song"], *range(lab["buf"], lab["buf"] + 8)}
     assert st.writes[0] == [(0xC018, 0x0F)] and st.writes[1] == [(0xC018, 0x0F), (0xC017, 0x0F)]
@@ -165,13 +166,13 @@ def test_runs_give_the_reads_with_the_writes():
     src = "init:   LDA $C001\n        STA $C000\n        RTS\n"
     img, lab = W.assemble(src)
     img[0xC001] = 7
-    st = postinit.run(img, lab["init"], [0], [W.IO])
+    st = startruns.run(img, lab["init"], [0], [W.IO])
     assert st.io == [[(0xC001, 7, False), (0xC000, 7, True)]] and st.writes == [[(0xC000, 7)]]
 
     def pairs(mem, pc, a):
-        return [(0xC000, 7)], postinit.reference([W.IO])(mem, pc, a)[1]
+        return [(0xC000, 7)], startruns.reference([W.IO])(mem, pc, a)[1]
 
-    st = postinit.run(img, lab["init"], [0], [W.IO], machine=pairs)
+    st = startruns.run(img, lab["init"], [0], [W.IO], machine=pairs)
     assert st.io == [[(0xC000, 7, True)]] and st.writes == [[(0xC000, 7)]]
 
 
