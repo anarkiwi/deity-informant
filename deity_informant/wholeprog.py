@@ -130,7 +130,7 @@ def lift(
             if driven is None
             else sorted((int(a), sorted(int(x) for x in v)) for a, v in driven.items())
         ),
-        player=started,
+        started=started,
         overrun=overrun,
         played=sorted((int(a), [int(x) for x in v]) for a, v in (played or {}).items()),
     )

@@ -432,12 +432,12 @@ pub fn objects(
             .collect();
         cx.walked(q, &loads[&q], seeds.get(&q), &kill, &mut out, &mut proven);
     }
-    if let Some(player) = machine {
+    if let Some(started) = machine {
         let run = Iv {
             lo: lo0,
             hi: end - 1,
         };
-        self::machine(g, &cx, run, player, unread, zero, &mut out, &mut proven);
+        self::machine(g, &cx, run, started, unread, zero, &mut out, &mut proven);
         for o in &mut out.objects {
             o.2.sort_unstable();
             o.2.dedup();
@@ -1006,7 +1006,7 @@ fn cell_at(g: &Graph, s: u16, i: u16) -> Option<Val> {
 
 /// The sources of the values the program's registers and bytes hold, from its code alone:
 /// along the definitions reaching each use, through copies (and, for an index, arithmetic),
-/// to code constants, the program's bytes and the rest. Song data never decides a source.
+/// to code constants, the program's bytes and the rest. State data never decides a source.
 struct Sources<'a, H: Fn(Iv) -> bool> {
     cx: &'a Walked<'a, H>,
     run: Iv,
@@ -1017,8 +1017,8 @@ struct Sources<'a, H: Fn(Iv) -> bool> {
     /// byte the code does not form).
     addr: FxHashMap<StoreKey, Option<AddrSrc>>,
     /// Per value and whether a code constant may define it, whether it comes from the
-    /// program's data ([`Sources::song`]; true while in progress).
-    song: FxHashMap<(Val, bool), bool>,
+    /// program's data ([`Sources::of_data`]; true while in progress).
+    of_data: FxHashMap<(Val, bool), bool>,
     /// While a classification runs, the values it classified and whether one was found not
     /// to come from the data.
     trial: Option<(Vec<(Val, bool)>, bool)>,
@@ -1102,8 +1102,8 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
 
     /// Whether the address access `ai` of variant `v` at `pc` is formed from is a pointer
     /// from the program's data: its high byte's value comes from the data block, its low
-    /// byte's from it or from code constants ([`Sources::song`]).
-    fn song_access(&mut self, pc: u16, v: &Var, ai: usize) -> bool {
+    /// byte's from it or from code constants ([`Sources::of_data`]).
+    fn data_access(&mut self, pc: u16, v: &Var, ai: usize) -> bool {
         let g = self.cx.g;
         let byte = |i: u16| {
             let a = pc.wrapping_add(i);
@@ -1122,7 +1122,7 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
             None => return false,
         };
         pairs.into_iter().all(|(h, l)| {
-            h.is_some_and(|h| self.song(h, false)) && l.is_none_or(|l| self.song(l, true))
+            h.is_some_and(|h| self.of_data(h, false)) && l.is_none_or(|l| self.of_data(l, true))
         })
     }
 
@@ -1134,8 +1134,8 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
     ///
     /// The greatest such classification: a value in progress is taken to come from the data;
     /// a value found not to is final, and the others are found again until none is.
-    fn song(&mut self, val: Val, imm: bool) -> bool {
-        if let Some(&r) = self.song.get(&(val, imm)) {
+    fn of_data(&mut self, val: Val, imm: bool) -> bool {
+        if let Some(&r) = self.of_data.get(&(val, imm)) {
             return r;
         }
         if self.trial.is_some() {
@@ -1149,20 +1149,20 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
                 return r;
             }
             for k in added {
-                if self.song.get(&k) == Some(&true) {
-                    self.song.remove(&k);
+                if self.of_data.get(&k) == Some(&true) {
+                    self.of_data.remove(&k);
                 }
             }
         }
     }
 
     fn visit(&mut self, val: Val, imm: bool) -> bool {
-        if let Some(&r) = self.song.get(&(val, imm)) {
+        if let Some(&r) = self.of_data.get(&(val, imm)) {
             return r;
         }
-        self.song.insert((val, imm), true);
-        let r = self.song_defs(val, imm);
-        self.song.insert((val, imm), r);
+        self.of_data.insert((val, imm), true);
+        let r = self.of_data_defs(val, imm);
+        self.of_data.insert((val, imm), r);
         let t = self.trial.as_mut().unwrap();
         t.0.push((val, imm));
         t.1 |= !r;
@@ -1182,7 +1182,7 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
         ds
     }
 
-    fn song_defs(&mut self, val: Val, imm: bool) -> bool {
+    fn of_data_defs(&mut self, val: Val, imm: bool) -> bool {
         let g = self.cx.g;
         let (Val::Reg(_, pc) | Val::Mem(_, pc)) = val;
         for d in self.val_defs(val) {
@@ -1205,16 +1205,16 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
                 let cell = |i: u16| cell_at(g, s, i);
                 let ok = match val {
                     Val::Reg(r, _) if writes(v.op, r) => match reg_src(v.op) {
-                        RegSrc::Imm => cell(1).map_or(imm, |c| self.song(c, imm)),
-                        RegSrc::Copy(q) => self.song(Val::Reg(q, s), imm),
-                        RegSrc::Same => self.song(Val::Reg(r, s), imm),
-                        RegSrc::Load => self.song_read(s, v, imm),
+                        RegSrc::Imm => cell(1).map_or(imm, |c| self.of_data(c, imm)),
+                        RegSrc::Copy(q) => self.of_data(Val::Reg(q, s), imm),
+                        RegSrc::Same => self.of_data(Val::Reg(r, s), imm),
+                        RegSrc::Load => self.of_data_read(s, v, imm),
                         RegSrc::Alu => {
-                            self.song(Val::Reg(r, s), imm)
-                                || self.song_read(s, v, imm)
+                            self.of_data(Val::Reg(r, s), imm)
+                                || self.of_data_read(s, v, imm)
                                 || cell(1)
                                     .filter(|_| (v.op >> 2) & 7 == 2)
-                                    .is_some_and(|c| self.song(c, imm))
+                                    .is_some_and(|c| self.of_data(c, imm))
                         }
                         RegSrc::Other => false,
                     },
@@ -1225,8 +1225,8 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
                         };
                         !v.acc.iter().any(w)
                             || match mem_src(v.op) {
-                                Some(Some(r)) => self.song(Val::Reg(r, s), imm),
-                                Some(None) => self.song(Val::Mem(x, s), imm),
+                                Some(Some(r)) => self.of_data(Val::Reg(r, s), imm),
+                                Some(None) => self.of_data(Val::Mem(x, s), imm),
                                 None => false,
                             }
                     }
@@ -1239,8 +1239,8 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
         true
     }
 
-    /// Whether what variant `v` at `pc` reads comes from the program's data ([`Sources::song`]).
-    fn song_read(&mut self, pc: u16, v: &Var, imm: bool) -> bool {
+    /// Whether what variant `v` at `pc` reads comes from the program's data ([`Sources::of_data`]).
+    fn of_data_read(&mut self, pc: u16, v: &Var, imm: bool) -> bool {
         let mut any = false;
         for (ai, a) in v.acc.iter().enumerate() {
             if a.store || a.dummy {
@@ -1248,12 +1248,12 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
             }
             any = true;
             let ok = match a.addr.value() {
-                Some(x) => self.song(Val::Mem(x, pc), imm),
+                Some(x) => self.of_data(Val::Mem(x, pc), imm),
                 None => {
                     let mut out = FxHashSet::default();
                     self.read(pc, v, &mut Vec::new(), &mut out);
                     let table = |s: &Src| matches!(*s, Src::Prog(Some(t)) if self.datum(t as u32));
-                    out.iter().all(table) || self.song_access(pc, v, ai)
+                    out.iter().all(table) || self.data_access(pc, v, ai)
                 }
             };
             if !ok {
@@ -1310,7 +1310,7 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
                 continue;
             }
             // At an entry a byte holds what any store left, or else init's value, the program's
-            // (song data), or the machine's state outside both, a constant of the entry.
+            // (state data), or the machine's state outside both, a constant of the entry.
             for d in self.val_defs(val) {
                 let Some(s) = d else {
                     match val {
@@ -1512,14 +1512,14 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
 /// where constants of the code form them, making bases in `run`, `run` (a store the lift
 /// bounds to a run of data bytes, that run). Such an access is checked before it against the
 /// block (`Objs::machine`) and proven there, with no check only where the code's constants
-/// form its base and its index (or any index its guard passes) keeps it in the block. Song
+/// form its base and its index (or any index its guard passes) keeps it in the block. State
 /// data decides neither. Other accesses are left as they were.
 ///
-/// In a player's entries (`player`), a pointer from the song's data ([`Sources::song_access`])
-/// stays in the song's data block: the data bytes of `run`, none an instruction of the
-/// entries', a cell or a variable among their code (init's code, which they never run, is
-/// bytes they may read). Reaching that code, the player would take its own instructions for
-/// its song, which would not play: leaving the block is invalid input. Such an access, and a
+/// With entries lifted from start states (`started`), a pointer from a state's data
+/// ([`Sources::data_access`]) stays in its data block: the data bytes of `run`, none an
+/// instruction of the entries', a cell or a variable among their code (the prologue's code,
+/// which they never run, is bytes they may read). Reaching that code, the entries would take
+/// their own instructions for their data: leaving the block is invalid input. Such an access, and a
 /// load the code keeps to one run of data bytes, is checked against its runs of the block (an
 /// object of several runs, `Objs::parts`) and is a plain access into them (`Objs::data`).
 ///
@@ -1531,7 +1531,7 @@ fn machine<H: Fn(Iv) -> bool>(
     g: &Graph,
     cx: &Walked<'_, H>,
     run: Iv,
-    player: bool,
+    started: bool,
     unread: Unread,
     zero: bool,
     out: &mut Objs,
@@ -1540,7 +1540,7 @@ fn machine<H: Fn(Iv) -> bool>(
     let mut fresh = FxHashMap::default();
     loop {
         let (mut o, mut p) = (out.clone(), proven.clone());
-        let asked = machine_pass(g, cx, run, player, zero, &fresh, &mut o, &mut p);
+        let asked = machine_pass(g, cx, run, started, zero, &fresh, &mut o, &mut p);
         if asked.is_empty() {
             (*out, *proven) = (o, p);
             return;
@@ -1560,7 +1560,7 @@ fn machine_pass<H: Fn(Iv) -> bool>(
     g: &Graph,
     cx: &Walked<'_, H>,
     run: Iv,
-    player: bool,
+    started: bool,
     zero: bool,
     fresh: &FxHashMap<u16, FixedBitSet>,
     out: &mut Objs,
@@ -1569,9 +1569,9 @@ fn machine_pass<H: Fn(Iv) -> bool>(
     let done: FxHashSet<StoreKey> = (proven.iter().map(|p| p.0))
         .chain(g.proven.iter().filter(|e| (cx.held)(e.1 .0)).map(|e| *e.0))
         .collect();
-    // A player's song data block: the data bytes of the held run, none an instruction's, a
-    // cell, or a variable among the code (a byte a store writes between its first
-    // instruction and its last). A program that is no player has none.
+    // The data block of entries lifted from start states: the data bytes of the held run,
+    // none an instruction's, a cell, or a variable among the code (a byte a store writes
+    // between its first instruction and its last). Entries not so lifted have none.
     let mut code = g.cells.clone();
     code.grow(0x10000);
     for (&pc, vs) in &g.vars {
@@ -1590,8 +1590,8 @@ fn machine_pass<H: Fn(Iv) -> bool>(
             state.insert(x as usize);
         }
     }
-    let song_block: Vec<(u32, u32)> = crate::runs(
-        (g.runs.iter().filter(|_| player))
+    let data_block: Vec<(u32, u32)> = crate::runs(
+        (g.runs.iter().filter(|_| started))
             .flat_map(|&(a, b)| a.max(run.lo)..b.min(run.hi + 1))
             .filter(|&x| {
                 let inside = span.is_some_and(|(lo, hi)| lo <= x as usize && x as usize <= hi);
@@ -1603,9 +1603,9 @@ fn machine_pass<H: Fn(Iv) -> bool>(
         run,
         defs: FxHashMap::default(),
         addr: FxHashMap::default(),
-        song: FxHashMap::default(),
+        of_data: FxHashMap::default(),
         trial: None,
-        block: &song_block,
+        block: &data_block,
         fresh,
         asked: FxHashSet::default(),
     };
@@ -1638,13 +1638,13 @@ fn machine_pass<H: Fn(Iv) -> bool>(
             proven.push((key, (crate::vsa::meet(a.addr, run).unwrap_or(run), base)));
             continue;
         }
-        // An access proven already is a plain access into the song's data block where its
-        // pointer is the song's and its proven hull lies in the held bytes.
+        // An access proven already is a plain access into the state's data block where its
+        // pointer is the state's and its proven hull lies in the held bytes.
         if done.contains(&key) {
             let hull = (proven.iter().find(|p| p.0 == key).map(|p| p.1 .0))
                 .or_else(|| g.proven.get(&key).map(|e| e.0));
             let rs: Vec<(u32, u32)> = match hull {
-                Some(h) if !song_block.is_empty() && src.song_access(pc, v, ai) => (song_block
+                Some(h) if !data_block.is_empty() && src.data_access(pc, v, ai) => (data_block
                     .iter())
                 .map(|&(x, y)| (x.max(h.lo), y.min(h.hi + 1)))
                 .filter(|&(x, y)| x < y)
@@ -1702,11 +1702,11 @@ fn machine_pass<H: Fn(Iv) -> bool>(
         // would take its own code for its data, and would not play as it does. A load the code
         // keeps to one run of data bytes stays in that run's part of the block.
         let rs: Vec<(u32, u32)> = match old {
-            Some((false, r)) if r != run && !song_block.is_empty() => (song_block.iter())
+            Some((false, r)) if r != run && !data_block.is_empty() => (data_block.iter())
                 .map(|&(x, y)| (x.max(r.lo), y.min(r.hi + 1)))
                 .filter(|&(x, y)| x < y)
                 .collect(),
-            _ if !song_block.is_empty() && src.song_access(pc, v, ai) => song_block.clone(),
+            _ if !data_block.is_empty() && src.data_access(pc, v, ai) => data_block.clone(),
             _ => Vec::new(),
         };
         if !rs.is_empty() {
@@ -2222,10 +2222,11 @@ pub(crate) fn writes(op: u8, r: usize) -> bool {
         .any(|o| o.out.space() == Space::Reg && o.out.off() as usize == r)
 }
 
-/// A player's song data block: the data bytes of the held run `run`, none an instruction's,
+/// The data block of entries lifted from start states: the data bytes of the held run `run`,
+/// none an instruction's,
 /// a cell, or a variable (a byte one of the entries' stores writes at an address it names or
 /// one of its address set's), as `[lo, hi)` runs.
-pub(crate) fn song_block(g: &Graph, run: Iv) -> Vec<(u32, u32)> {
+pub(crate) fn data_block(g: &Graph, run: Iv) -> Vec<(u32, u32)> {
     let mut code = g.cells.clone();
     code.grow(0x10000);
     for (&pc, vs) in &g.vars {

@@ -101,9 +101,9 @@ pub struct Opts {
     /// these bytes whatever the data (`Program::exit` of its lift): each entry starts from the
     /// driver head ([`vsa`]).
     pub driven: Option<Vec<(u16, Vec<u8>)>>,
-    /// The entries are a player's, lifted apart from the init that selects the song: its
-    /// pointers from the song's data stay in the song's data block ([`objects`]).
-    pub player: bool,
+    /// The entries are lifted from start states, apart from the prologue that left them: their
+    /// pointers from a state's data stay in its data block ([`objects`]).
+    pub started: bool,
     /// An access the memory map bounds ([`objects::Objs::machine`]) whose address lies outside
     /// its object reads 0 (a load) or does nothing (a store) instead of deopting: each keeps
     /// its own check, and no check at a pointer's definition stands for it (*Machine model*).
@@ -112,8 +112,7 @@ pub struct Opts {
     /// run below it instead of 0 (the same field of its last record, for a table of records), and
     /// each table an indexed load reads is its own object ([`tables`]).
     pub overrun_last: bool,
-    /// Per byte of `free`, its values on the runs of the songs the host calls init with, in
-    /// run order: what a pointer cell holds at an entry ([`pcells`]; empty: `free`'s).
+    /// Per byte of `free`, its values in the start states, in state order: what a pointer cell holds at an entry ([`pcells`]; empty: `free`'s).
     pub played: Vec<(u16, Vec<u8>)>,
 }
 
@@ -135,7 +134,7 @@ impl Default for Opts {
             checked: false,
             known: Vec::new(),
             driven: None,
-            player: false,
+            started: false,
             overrun_zero: false,
             overrun_last: false,
             played: Vec::new(),
@@ -843,13 +842,14 @@ pub fn lift_banked(
         let hr = objects::held(opts.loaded, &g.written, &opts.holds, volatile);
         if let Some(h) = hr.filter(|_| opts.overrun_last) {
             g.owned = tables::tables(&g, &roots, h);
-            // A player's pointers read their regions of its song data ([`pcells`]).
-            if opts.player && opts.entry_sp.is_some() && !opts.once {
+            // Pointers of entries from start states read their regions of the states' data
+            // ([`pcells`]).
+            if opts.started && opts.entry_sp.is_some() && !opts.once {
                 let run = Iv {
                     lo: h.0,
                     hi: h.1 - 1,
                 };
-                let blocks = objects::song_block(&g, run);
+                let blocks = objects::data_block(&g, run);
                 let played: FxHashMap<u16, Vec<u8>> = match opts.played.is_empty() {
                     true => free.clone(),
                     false => opts.played.iter().cloned().collect(),
@@ -866,7 +866,7 @@ pub fn lift_banked(
             &seeds,
             &free,
             &held,
-            (opts.entry_sp.is_some() && !opts.once && bank.is_none()).then_some(opts.player),
+            (opts.entry_sp.is_some() && !opts.once && bank.is_none()).then_some(opts.started),
             &unread,
             opts.overrun_zero,
         );

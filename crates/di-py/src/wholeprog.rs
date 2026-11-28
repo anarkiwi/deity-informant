@@ -1631,17 +1631,16 @@ pub fn reference_calls(
 /// values before each call (no entry guard); ``known`` ``[(addr, values)]`` the values each
 /// of ``free`` may hold that the host's init's lift bounds it to; ``driven``
 /// ``[(addr, values)]``, where the host calls the entries in a loop after its init, what init
-/// leaves whatever the data (``Program.exit`` of its lift); ``player=True`` that the entries are
-/// a player's; ``overrun="zero"`` that an access the memory map bounds reads 0 or stores nothing
+/// leaves whatever the data (``Program.exit`` of its lift); ``started=True`` that the entries are
+/// lifted from start states; ``overrun="zero"`` that an access the memory map bounds reads 0 or stores nothing
 /// outside its object instead of deopting (``"trap"``), ``"last"`` that such a load reads the
 /// last entry of the run below it and each table an indexed load reads is its own object;
-/// ``played`` ``[(addr, values)]`` the values of ``free`` on the runs of the songs the host
-/// calls init with alone (a pointer cell's words at an entry; empty: ``free``'s).
+/// ``played`` ``[(addr, values)]`` the values of ``free`` in the start states alone (a pointer cell's words at an entry; empty: ``free``'s).
 /// ``bank`` is a bank map: ``dir``/``data`` port
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], devices=None, holds=vec![], checked=false, known=vec![], driven=None, player=false, overrun="trap", played=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", played=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1665,7 +1664,7 @@ pub fn lift_program(
     checked: bool,
     known: Vec<(u16, Vec<u8>)>,
     driven: Option<Vec<(u16, Vec<u8>)>>,
-    player: bool,
+    started: bool,
     overrun: &str,
     played: Vec<(u16, Vec<u8>)>,
 ) -> PyResult<Program> {
@@ -1699,7 +1698,7 @@ pub fn lift_program(
         checked,
         known,
         driven,
-        player,
+        started,
         overrun_zero,
         overrun_last,
         played,

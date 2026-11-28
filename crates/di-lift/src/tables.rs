@@ -184,7 +184,7 @@ fn constant_index(
 ) -> bool {
     let mut seen = FxHashSet::default();
     let mut work = vec![(pc, r)];
-    // A pointer's read stays in the song's data, which no store writes (*Machine model*).
+    // A pointer's read stays in the state's data, which no store writes (*Machine model*).
     let fixed = |pc: u16, a: &crate::analysis::Access| {
         a.ptr.is_some()
             || match g.addr_sets.get(&(pc, false)) {

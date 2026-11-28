@@ -15,7 +15,7 @@
 //! bytes were stored from the two parts of one quantity holds that quantity's value.
 //!
 //! A byte of a run of data bytes added to a byte of a pair of the host init's variables that
-//! points into that run on each of its runs ([`Half::Rel`]: song data offsets plus the origin
+//! points into that run on each of its runs ([`Half::Rel`]: data offsets plus the origin
 //! a relocating init left) is a part of their sum; a pair whose two bytes are stored from the
 //! two parts of one such sum points into that run, taken as a table is taken to be read
 //! inside its extent.
