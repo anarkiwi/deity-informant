@@ -2485,6 +2485,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         ylo, yhi = self.f.iv(bi[1])
         idx = np.concatenate([np.arange(lo, hi) for lo, hi in runs])
         mem, parts = self.mod.mem, []
+        self.mod.whole_views.update([f"R{k}" for k in how[1]] + [f"C{j}" for j in how[2]])
         for k in how[1]:
             parts.append((f"R{k}", mem.regions[k][0], idx[mem.owner[idx] == k]))
         for j in how[2]:
@@ -2627,30 +2628,40 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if rest in self.f.kptrs:
             p = self.ex(rest)
             return E(cn.index(p.node, lit(c, 8).node), 0, 255, False, True, p.refs)
-        sub = self.sub(o, self.f.address(o), k, held)
+        pcs = self.mod.copy_pcs.get(self.f.name, {}).get(o.pc, [o.pc])
+        w = self.f.width(self.f.address(o))
+        iv = self.f.addr_iv(o)
+        obj = None if held or w != 16 else self.mod.base_object(k, c & 0xFFFF, pcs, iv)
+        if obj is not None:
+            name, org, n = obj
+            sub = self.sub(o, self.f.address(o), k, held, (org, n))
+        else:
+            sub = self.sub(o, self.f.address(o), k, held)
         sub = clean(sub, 16) if sub.lo < 0 else sub
         if held:
             self.mod.used.add("CODE")
             self.mod.spans_used.add(k)
         else:
             self.mod.regions_used.add(k)
+        self.mod.view_pcs.setdefault(name, set()).update(pcs)
         return E(cn.index(name, sub.node), 0, 255, False, True, sub.refs)
 
     def block_ref(self, o, b):
         """The element ``Bb[...]`` of block array ``b`` access ``o`` addresses."""
         self.mod.mem.blocks_used.add(b)
         a = self.addr(self.f.address(o))
-        off = cn.cast("uint16_t", cn.binop("-", a.node, cn.ident(f"B{b}_ORG")))
-        return E(cn.index(f"B{b}", off), 0, 255, False, True, a.refs)
+        return E(_element(f"B{b}", a.node), 0, 255, False, True, a.refs)
 
-    def sub(self, o, a, k, held):
+    def sub(self, o, a, k, held, at=None):
         """The offset of address value ``a`` of access ``o`` into region ``k`` (or held span
-        ``k``): a constant inside it, wherever the additions place it, relative to its origin
-        (a ``.h`` name where the layout decides the distance), plus the rest."""
+        ``k``; ``at``: the ``(origin, length)`` of its object there): a constant inside it,
+        wherever the additions place it, relative to its origin (a ``.h`` name where the
+        layout decides the distance), plus the rest."""
         name = f"C{k}" if held else f"R{k}"
         mem, f = self.mod.mem, self.f
         org, n = mem.held[k] if held else mem.regions[k]
         n = n - org if held else n
+        org, n = at or (org, n)
         sym = named(f"{name}_ORG", org, org, True)
         c, rest = self.f.split(a)
         top = (1 << f.width(a)) - 1
@@ -3860,7 +3871,7 @@ def _count(array, ctype, body):
 
 
 #: The arrays an element of which an access prints as.
-_ARRAY = re.compile(r"[RCB]\d+")
+_ARRAY = re.compile(r"(?:[RCB]|table)\d+")
 #: The readers and writers whose address is their one operand, or the sum of their two (a
 #: base and a byte).
 _SUMMED = re.compile(r"(oob_)?(rd|wr)(B\d+|C\d+)?|B\d+r")
@@ -3868,11 +3879,14 @@ _SUMMED = re.compile(r"(oob_)?(rd|wr)(B\d+|C\d+)?|B\d+r")
 
 def _zero_shape(node):
     """``(name, operands, params, address, access)`` of access expression ``node``: an
-    array's element ``N[i]`` or ``CGEN_IX(N, b, y)``, or the call of a reader or writer of
-    :data:`_SUMMED`: its operands, the parameters standing for them, and the address and the
-    access over those; None for another."""
+    array's element ``N[i]`` (a block's by its address), ``CGEN_IX(N, b, y)``, or the call of a
+    reader or writer of :data:`_SUMMED`: its operands, the parameters standing for them, and the
+    address and the access over those; None for another."""
     if isinstance(node, c_ast.ArrayRef) and _ARRAY.fullmatch(getattr(node.name, "name", "")):
-        n, i = node.name.name, cn.ident("i")
+        n, i, sub = node.name.name, cn.ident("i"), node.subscript
+        if isinstance(sub, c_ast.FuncCall) and sub.name.name == f"{n}_IX":
+            a = cn.ident("a")
+            return n, list(sub.args.exprs), [("a", "uint16_t")], a, _element(n, a)
         addr = cn.binop("+", cn.ident(f"{n}_ORG"), i)
         return n, [node.subscript], [("i", "uint16_t")], addr, cn.index(n, i)
     if not isinstance(node, c_ast.FuncCall):
@@ -3909,7 +3923,10 @@ def _call(node, args):
 
 
 def _element(name, a):
-    """``name[(uint16_t)(a - name_ORG)]``."""
+    """``name[(uint16_t)(a - name_ORG)]``; of a block array ``Bb``, ``Bb[Bb_IX(a)]``: where
+    each song's header places address ``a``."""
+    if name[0] == "B":
+        return cn.index(name, cn.call(f"{name}_IX", a))
     return cn.index(name, cn.cast("uint16_t", cn.binop("-", a, cn.ident(name + "_ORG"))))
 
 
@@ -4001,6 +4018,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The held spans whose bounds-checked readers find promoted cells' variables.
         self.var_spans, self.var_at = set(), []
         self.offsets, self.insn = {}, np.zeros(0x10000, dtype=bool)
+        #: Per base address of song data the code indexes from, ``(name, region, pcs)``.
+        self.dobjs = {}
+        #: Per array the ``.c`` indexes from its origin, the sites reading it so; the arrays
+        #: it names otherwise, whose every byte a song holds.
+        self.view_pcs, self.whole_views = {}, set()
+        self.read_only = None
         self.inert, self.regs, self.regfile = set(), {}, []
         self.bounded, self.cells, self.state = {}, None, State()
         #: Per opcode cell whose values the lift bounds, its values, ascending.
@@ -4847,11 +4870,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
             head = cn.function(
                 f"B{b}r", "uint8_t", [("p", "uint16_t"), ("y", "uint8_t")], ("static",), noinline
             )
-            off = cn.cast(
-                "uint16_t",
-                cn.binop("-", cn.binop("+", cn.ident("p"), cn.ident("y")), cn.ident(f"B{b}_ORG")),
-            )
-            out.append(cn.define(head, [cn.ret(cn.index(f"B{b}", off))]))
+            at = cn.binop("+", cn.ident("p"), cn.ident("y"))
+            out.append(cn.define(head, [cn.ret(_element(f"B{b}", at))]))
         kt = "uint8_t" if max(self.traps, default=0) < 0x100 else "uint16_t"
         # A block array's readers checking a window (slack objects) and the others of their
         # object: each its window, from the address plus ``lo`` to ``k`` bytes past it,
@@ -4929,6 +4949,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         element is the base's place indexed, as the 6502's ``(zp),Y`` is; ``tests`` replace
         the address's tests."""
         names = [f"R{k}" for k in regs] + [f"C{j}" for j in spans]
+        self.whole_views.update(names)
         self.regions_used.update(regs)
         if spans:
             self.used.add("CODE")
@@ -5023,6 +5044,27 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.used.add("IMG_ORG")
         return name
 
+    def base_object(self, k, base, pcs=(), iv=None):
+        """``(name, origin, length)`` of the song-data object at 16-bit address ``base`` in
+        region ``k`` (``table<n>``, numbered by first use; ``pcs`` the sites reading it) where the
+        base lies in it and moves with it and play stores to no byte the access (``iv``) reaches."""
+        org, n = self.mem.regions[k]
+        if not 0 <= base - org < n:
+            return None
+        if self.mem.moves(org, True) != self.mem.moves(base):
+            return None
+        if self.read_only is None:
+            may = self.stored()
+            self.read_only = np.zeros(0x10000, dtype=bool) if may is None else ~may
+        lo, hi = iv or (org, org + n - 1)
+        if not self.read_only[max(lo, org) : min(hi, org + n - 1) + 1].all():
+            return None
+        if base not in self.dobjs:
+            self.dobjs[base] = (f"table{len(self.dobjs)}", k, set())
+        self.dobjs[base][2].update(pcs)
+        self.regions_used.add(k)
+        return self.dobjs[base][0], base, org + n - base
+
     def placed(self, addr, org):
         """Whether the distance of ``addr`` from a span's origin ``org`` below it is the
         layout's: a byte from one to the other is no instruction's, so where the program's
@@ -5062,6 +5104,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.regions_used.add(j)
             name, org = f"R{j}", self.mem.regions[j][0]
         offs = [int(a) - org for a in addrs]
+        self.whole_views.add(name)
         return self.table("ptr", [(name, d) for d in offs])
 
     def ret_type(self, f):

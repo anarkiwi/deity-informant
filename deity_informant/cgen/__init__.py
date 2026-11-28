@@ -21,7 +21,7 @@ from wayward_eagle.c import format_c
 from .. import c64devices, certified as proofs, masks, postinit, wholeprog
 from ..trace import Facts
 
-from . import cnodes as cn, cost, emit, mlir, printer, traps as trapinfo, units
+from . import cnodes as cn, cost, emit, mlir, packing, printer, traps as trapinfo, units
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
 
@@ -73,8 +73,10 @@ def _slices(mem, used):
 
 def _header(mem, used, traps, konsts, store):
     """The ``.h``: origins, lengths and initial bytes of the regions (those inside a held span
-    are its slices) and of the held spans when ``used``, the constant bytes ``konsts``
-    (``{name: byte}``) the ``.c`` reads by name and the arrays' definitions ``store``."""
+    are its slices), of the blocks (laid out as ``mem.packs`` gives, :mod:`.packing`) and of
+    the held spans when ``used``, the constant bytes ``konsts`` the ``.c`` reads by name and
+    the arrays' definitions ``store``."""
+    packs = mem.packs
     out, slices = ["#ifndef CGEN_DATA_H", "#define CGEN_DATA_H", "#include <stdint.h>"], _slices(
         mem, used
     )
@@ -83,9 +85,8 @@ def _header(mem, used, traps, konsts, store):
         if slices[k] is None and _block(mem, org, org + n) is None:
             out.append(f"#define R{k}_INIT {hexes(mem.init[org : org + n])}")
     for b in sorted(mem.blocks_used):
-        lo, hi = mem.blocks[b]
-        out += [f"#define B{b}_ORG 0x{lo:04X}", f"#define B{b}_LEN {hi - lo}"]
-        out.append(f"#define B{b}_INIT {hexes(mem.block_init(b, 'CODE' in used))}")
+        init = mem.block_init(b, "CODE" in used)
+        out += packing.block_h(b, mem.blocks[b], packs.get(b), init)
     if "CODE" in used or "CODE_ORG" in used:
         out.append(f"#define CODE_ORG 0x{mem.code_span[0]:04X}")
     for j, (lo, hi) in enumerate(mem.held if "CODE" in used else ()):
@@ -334,7 +335,9 @@ def _storage(mem, used, helpers, regions):
     """The ``.h``'s arrays, laid out by where the song puts its data: ``CGEN_STORAGE`` (the
     ``.c`` defines them by it) holds the held spans, the ``regions`` not inside one and the
     spans' data bits; a region inside a span is its slice; ``rd`` and ``wr`` find them by
-    the ``CGEN_ARRAYS`` and ``CGEN_REGIONS`` lists; ``CGEN_EXTERN`` declares them."""
+    the ``CGEN_ARRAYS`` and ``CGEN_REGIONS`` lists; ``CGEN_EXTERN`` declares them (a block
+    laid out as ``mem.packs`` gives)."""
+    packs = mem.packs
     spans = range(len(mem.held)) if "CODE" in used else range(0)
     blocks = sorted(mem.blocks_used)
     defs = [("uint8_t", f"B{b}", f"B{b}_LEN", f"B{b}_INIT") for b in blocks]
@@ -344,14 +347,14 @@ def _storage(mem, used, helpers, regions):
         if b is None:
             defs.append(("uint8_t", f"C{j}", f"C{j}_LEN", f"C{j}_INIT"))
         else:
-            out.append(f"#define C{j} (B{b} + (C{j}_ORG - B{b}_ORG))")
+            out.append(packing.view(b, packs.get(b), f"C{j}", mem.held[j][0]))
     for k in regions:
         j, (org, n) = slices[k], mem.regions[k]
         b = _block(mem, org, org + n)
         if j is not None:
             out.append(f"#define R{k} (C{j} + (R{k}_ORG - C{j}_ORG))")
         elif b is not None:
-            out.append(f"#define R{k} (B{b} + (R{k}_ORG - B{b}_ORG))")
+            out.append(packing.view(b, packs.get(b), f"R{k}", org))
         else:
             defs.append(("uint8_t", f"R{k}", f"R{k}_LEN", f"R{k}_INIT"))
     for j in spans if "codechk" in helpers else ():
@@ -372,6 +375,52 @@ def _storage(mem, used, helpers, regions):
             for x in ("ORG", "LEN")
         ]
     return out
+
+
+def _objects_h(mem, dobjs, packs, extents):
+    """The ``.h`` lines of the song-data objects ``dobjs`` (``{base: (name, region, pcs)}``):
+    each one's origin, length and place, in its block as ``packs`` lays it out (its extent
+    in ``extents``) else in its region."""
+    out = []
+    for base, (name, k, _) in dobjs.items():
+        org, n = mem.regions[k]
+        b = _block(mem, org, org + n)
+        out.append(f"#define {name}_ORG 0x{base:04X}")
+        if b in packs:
+            ext = extents.get(base)
+            out.append(f"#define {name}_LEN {0 if ext is None else ext[1] - base}")
+            out.append(packing.view(b, packs[b], name, base))
+            continue
+        out.append(f"#define {name}_LEN {org + n - base}")
+        out.append(f"#define {name} (R{k} + ({name}_ORG - R{k}_ORG))")
+    return out
+
+
+def _packs(mem, mod, text, acc):
+    """``(packs, extents)``: per block the runs of one song's layout (:func:`packing.parts`;
+    its accesses ``acc``, the ``.c`` ``text``), and per object base its extent: an array the
+    ``.c`` names only by its sites' offsets is an object from its origin, any other whole."""
+    names, packs, extents = packing.named(text), {}, {}
+    arrays = [(f"R{k}", o, n) for k, (o, n) in enumerate(mem.regions)]
+    arrays += [(f"C{j}", a, z - a) for j, (a, z) in enumerate(mem.held)]
+    for b in sorted(mem.blocks_used):
+        lo, hi = mem.blocks[b]
+        views = [
+            (o, n)
+            for x, o, n in arrays
+            if x in names and (x in mod.whole_views or x not in mod.view_pcs)
+        ]
+        objs = {
+            base: pcs
+            for base, (_, k, pcs) in mod.dobjs.items()
+            if _block(mem, mem.regions[k][0], sum(mem.regions[k])) == b or lo <= base < hi
+        }
+        for x, o, _ in arrays:
+            if x in names and x in mod.view_pcs and x not in mod.whole_views and lo <= o < hi:
+                objs[o] = set(objs.get(o, ())) | mod.view_pcs[x]
+        packs[b], ext = packing.parts((lo, hi), views, objs, acc)
+        extents.update(ext)
+    return packs, extents
 
 
 def _guarded(lines, conds):
@@ -954,6 +1003,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     c = [units.Part((runtime, PROLOGUE.format(header=header)), units.EVERY)]
     if "CGEN_IX" in used:
         c.append(units.Part((runtime, IX), units.EVERY))
+    states = p.proof.states if p.proof is not None and not helpers & packing.FINDERS else ()
+    for b in sorted(mem.blocks_used) if states else ():
+        c.append(units.Part((runtime, packing.IX.format(b=b)), units.EVERY))
     c.append(units.Part((runtime, "CGEN_STORAGE"), units.STATE))
     for x in mod.state_c():
         c.append(units.Part(_tagged(x, runtime), units.STATE if x.name else units.HEADER))
@@ -1026,14 +1078,15 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     elif lines:
         c_text = cn.render(units.single(c), mod.marks.recs, line)[0]
 
-    def header_of(state_bytes, writes):
-        """The ``.h`` of the song whose state init leaves is ``state_bytes``."""
+    def header_of(state_bytes, writes, k=0):
+        """The ``.h`` of song ``k``, whose state init leaves is ``state_bytes``."""
         mem.init = bytes(held(state_bytes))
-        store = _storage(mem, used, helpers, regions) + mod.state_h()
+        mem.packs, extents = _packs(mem, mod, c_text, states[k]) if states else ({}, {})
+        store = _storage(mem, used, helpers, regions)
+        store += _objects_h(mem, mod.dobjs, mem.packs, extents) + mod.state_h()
         store += ([] if writes is None else _io_h(writes)) + unheld
-        return format_c(
-            _header(mem, used, [key[1] for key in traps], mod.konsts, objs + store + extern)
-        )
+        traps_h = [key[1] for key in traps]
+        return format_c(_header(mem, used, traps_h, mod.konsts, objs + store + extern))
 
     if p.init is None:
         headers = {None: header_of(data, None)}
@@ -1043,7 +1096,11 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         if not set(want) <= set(st.songs):
             raise ValueError(f"song {song} is not one of the songs {st.songs}")
         headers = {
-            a: header_of(st.states[st.songs.index(a)], _io_rows(st, st.songs.index(a), p.sensitive))
+            a: header_of(
+                st.states[st.songs.index(a)],
+                _io_rows(st, st.songs.index(a), p.sensitive),
+                st.songs.index(a),
+            )
             for a in want
         }
     h_text = next(iter(headers.values()))

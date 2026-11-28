@@ -160,6 +160,8 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         self.image, self.code, self.pairs = bytes(image), code, pairs or {}
         #: The initial bytes of the regions: ``image`` unless an init run on them differs.
         self.init = self.image
+        #: Per block, the runs of one song's layout (:mod:`.packing`); none: whole.
+        self.packs = {}
         self.written = list(written)
         self.tables = np.zeros(0x10000, dtype=bool) if tables is None else tables
         self.pairs_to = {}

@@ -1,0 +1,71 @@
+"""Per-song block layout (:mod:`deity_informant.cgen.packing`): a song's header holds the bytes
+of a block it needs, packed, and places each address there."""
+
+import pytest
+
+from deity_informant.cgen import packing
+
+
+def test_parts_hold_views_objects_and_accesses():
+    """A view is held whole, an object from its base to its last byte read, any other access
+    byte by byte; bytes nothing needs are left out, and runs that meet are one."""
+    acc = {(0x10, False): frozenset({0x2005, 0x2007}), (0x20, False): frozenset({0x2040})}
+    runs, ext = packing.parts((0x2000, 0x2100), [(0x2080, 4)], {0x2004: {0x10}}, acc)
+    assert runs == [(0x2004, 0x2008), (0x2040, 0x2041), (0x2080, 0x2084)]
+    assert ext == {0x2004: (0x2004, 0x2008)}
+
+
+def test_an_object_no_site_reaches_has_no_extent():
+    """An object whose sites never run in a song takes no bytes there; a song needing nothing
+    of a block still holds one byte of it."""
+    runs, ext = packing.parts((0x2000, 0x2100), [], {0x2010: {0x30}}, {})
+    assert ext == {0x2010: None}
+    assert runs == [(0x2000, 0x2001)]
+
+
+def test_accesses_outside_the_block_are_not_its_bytes():
+    """Accesses elsewhere (the zero page, other arrays) need none of the block."""
+    acc = {(0x10, True): frozenset({0x00FB, 0x3000}), (0x11, False): frozenset({0x2001})}
+    runs, _ = packing.parts((0x2000, 0x2100), [], {}, acc)
+    assert runs == [(0x2001, 0x2002)]
+
+
+@pytest.mark.parametrize(
+    "addr, want", [(0x2004, 0), (0x2007, 3), (0x2040, 4), (0x2083, 8), (0x2008, None)]
+)
+def test_place_counts_the_runs_before(addr, want):
+    """An address's position is its offset in its run plus the lengths of the runs before."""
+    runs = [(0x2004, 0x2008), (0x2040, 0x2041), (0x2080, 0x2084)]
+    assert packing.place(runs, addr) == want
+
+
+def test_block_h_packs_the_runs_and_finds_them():
+    """Packed, the header holds the runs' bytes in order with their origins and positions, and
+    reads through the part search; whole, by the address less the origin."""
+    init = bytes(range(16))
+    packed = "\n".join(
+        packing.block_h(0, (0x2000, 0x2010), [(0x2002, 0x2004), (0x2008, 0x2009)], init)
+    )
+    assert "#define B0_LEN 3" in packed
+    assert "#define CGEN_B0_LO 0x2002, 0x2008" in packed
+    assert "#define CGEN_B0_POS 0, 2" in packed
+    assert "#define B0_IX(a) cgen_ix0(a)" in packed
+    assert "0x02, 0x03, 0x08" in packed
+    whole = "\n".join(packing.block_h(0, (0x2000, 0x2010), None, init))
+    assert "#define B0_LEN 16" in whole
+    assert "#define B0_IX(a) ((uint16_t)((a) - B0_ORG))" in whole
+
+
+def test_views_sit_at_their_packed_position():
+    """A view of a packed block starts at its origin's position; one outside every run (an
+    object no site reaches) at the start; of a whole block, at its distance from the origin."""
+    runs = [(0x2004, 0x2008), (0x2040, 0x2041)]
+    assert packing.view(0, runs, "table1", 0x2040) == "#define table1 (B0 + 4)"
+    assert packing.view(0, runs, "table2", 0x2090) == "#define table2 (B0 + 0)"
+    assert packing.view(0, None, "R3", 0x2040) == "#define R3 (B0 + (R3_ORG - B0_ORG))"
+
+
+def test_named_finds_the_arrays_the_c_names():
+    """The regions and held spans a ``.c`` names as arrays, by whole identifiers only: an
+    origin alone (``R30_ORG``) is a number, holding no byte."""
+    assert packing.named("R3[0x10 + v1] = C2[v]; R30_ORG; xR4; table5[1];") == {"R3", "C2"}

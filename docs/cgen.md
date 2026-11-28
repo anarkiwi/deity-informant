@@ -481,7 +481,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   the song's data block (`Program.data`, [wholeprog](wholeprog.md#static-proofs), *Machine
   model*) touches the block's runs alone, each a region whatever the lift read of it, and
   reaches them through the region holding its address; where they are several, through the
-  block's one array over its hull (`Bb[a - Bb_ORG]`: the regions and held spans in it are
+  block's one array over its hull (`Bb[Bb_IX(a)]`, *Song-data objects*: the regions and held spans in it are
   its slices; its other bytes are padding, zero, `info["blocks"][b]["padding"]`, which no
   valid run reads), after the memory map's check against the runs (`cgen_outj(p, k)`:
   whether `p` lies outside every run of the `.h`'s `CGEN_OBJj_LO` and `CGEN_OBJj_LIM` with
@@ -711,6 +711,34 @@ address its reads take apart; the address argument of `rd`, `wr`, `oob_*`, `rdCj
 `codechk`, which find the byte by it; and `cgen_var`'s switch over the promoted bytes'
 addresses.
 
+### Song-data objects
+
+Where a song's data lies, and how long it is, is in the header and never changes the `.c`.
+An access with a constant base into a region play never stores to (an `abs,X`/`abs,Y` operand,
+a constant address) reads the object at that base, `table<n>` (numbered by first use), indexed by
+the index the code computes: `table3[v]`, not `R7[0x7E + v]`. The header defines `table<n>_ORG` (the
+base), `table<n>_LEN` and `table<n>` as a constant pointer into its storage, so a read costs what the
+region's did. Bases are objects apart unless they are one address; the objects, their
+numbers and which sites use which come from the lift of the union of the states, the same
+in every song's `.c`. Arrays play stores to (player state, at the places its code fixes)
+keep their offsets.
+
+With certified facts (*Certified facts*, `Facts.states`: each song's accesses), each song's
+header holds of a data block only the bytes that song needs, packed in address order
+(`deity_informant/cgen/packing.py`):
+
+- every byte of the arrays the `.c` names there otherwise than by its sites' offsets;
+- each object, and each array named only by its sites' offsets, from its origin to the last
+  byte its sites reach in that song's run (none where no site runs: `table<n>_LEN` 0);
+- every other byte the song's run accesses there.
+
+The `.c` reads a block as `Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the
+part holding `a` by `CGEN_Bb_LO` and places it by `CGEN_Bb_POS`. The views (`Rk`, `Cj`, `table<n>`)
+are `Bb` plus their packed position. Without the facts, or where the `.c` has a helper that
+finds an array by an address alone (`rd`, `wr`, `oob_*`, `cgen_var`, `codechk`), a block is
+whole and `Bb_IX(a)` is the address less `Bb_ORG`. The object checks (`CGEN_OBJj_*`) keep
+the union's bounds: a check's window is not what one song reads.
+
 ### Certified facts
 
 `translate(..., certified=True)` proves each instruction's data accesses over every run
@@ -925,7 +953,8 @@ header; init relocating by `A`, reading data, making I/O writes the data decides
 block per value of `A`, the same `.c` for every song, each song played from its own `.h`; an
 opcode init leaves per song a dispatch over the songs' opcodes; code states shaping the code
 with no `.h`; a probe patching an opcode settled at the machine's value), each song from a
-fresh image, and an llvm-mos build. `tools/cgenplay.py` does the
+fresh image, each song's header packing only the block bytes its certified run reads
+(`tests/test_certified.py`, `tests/test_packing.py`), and an llvm-mos build. `tools/cgenplay.py` does the
 same for a PSID (its init called once, first, for the one song its calls give: `--init`) or raw image (`--loaded LO-HI`
 names the program's bytes in a raw 64 KiB state, as a memory dump after an init routine) and
 prints `tools/cmetrics.py`'s table, the sizes, the computed jumps resolved from the code, the
