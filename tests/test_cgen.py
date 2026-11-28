@@ -3717,7 +3717,7 @@ def test_init_writing_a_cell_per_song_dispatches_on_the_songs(prefix, tmp_path, 
         c, info, labels = songs(prefix, tmp_path, INITCELL, (0, 1))
         meta_keyed(info)
         assert all(f"case 0x{v:X}:" in body_of(c, "play") for v in (0x0A, 0xEA))
-    assert info["init"] == "replayed"
+    assert info["prologue"] == "replayed"
     assert guarded(info, "opcode") == [labels["op"]]
 
 
@@ -5296,7 +5296,7 @@ def test_operands_init_relocates_by_a_constant_base_are_constant(prefix, tmp_pat
     play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", a) for a in range(4)] * 2)
     ops = {labels[o] + k for o in ("o0", "o1") for k in (1, 2)}
     body = body_of(c, "play")
-    assert ops <= set(info["fixed"]) and "codechk(" not in c and info["init"] == "replayed"
+    assert ops <= set(info["fixed"]) and "codechk(" not in c and info["prologue"] == "replayed"
     assert re.search(OPERAND_K, body) and not re.search(r"rdC|\bS_", body)
 
 
@@ -5363,7 +5363,7 @@ def test_play_is_lifted_from_each_songs_state(prefix, tmp_path, probe):
     assert "codechk(" not in c
     init = body_of(c, "init")
     assert "io_write(IO_AT[i], IO_VAL[i]);" in init and "CP_" not in init
-    assert info["init"] == "replayed"
+    assert info["prologue"] == "replayed"
     body = body_of(c, "play")
     assert re.search(OPERAND_K, body) and not re.search(OPERAND_PTR, body)
 
@@ -5467,7 +5467,7 @@ def test_constants_init_leaves_are_named_by_the_header(prefix, tmp_path, probe):
         play(tmp_path / str(k), c, h, img, labels, [("init", 0)] + [("play", a) for a in range(4)])
         ops = {labels[o] + j for o in ("o0", "o1") for j in (1, 2)} | {labels["n"] + 1}
         assert ops | {0xFB, 0xFC} <= set(info["fixed"])
-        assert info["init"] == "replayed"
+        assert info["prologue"] == "replayed"
         body = body_of(c, "play")
         assert re.search(OPERAND_K, body) and re.search(r"\bG_\w+ < ", body)
         assert not re.search(r"rdC|\bS_|\brd\(", body)
@@ -5511,7 +5511,7 @@ def test_bytes_init_leaves_constant_are_held_where_read(prefix, tmp_path, indexe
     c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0)
     play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", a) for a in range(4)])
     a = labels["n"] + 1
-    assert a in info["fixed"] and info["init"] == "replayed"
+    assert a in info["fixed"] and info["prologue"] == "replayed"
     assert re.search(r"io_write\(0xC001, K_\w+\)", body_of(c, "play"))
     assert (a in held_bytes(h)) == indexed
 
@@ -5687,7 +5687,7 @@ def test_init_io_writes_are_replayed_in_order(prefix, tmp_path):
     for k, src in enumerate((IOCLEAR, probed(IOCLEAR))):
         c, info, _ = songs(prefix, tmp_path / str(k), src, (0,), declared=(0,))
         h = (tmp_path / str(k) / "0" / "t.h").read_text()
-        assert info["init"] == "replayed" and "#define CGEN_IO_N 5\n" in h
+        assert info["prologue"] == "replayed" and "#define CGEN_IO_N 5\n" in h
         assert "#define CGEN_IO_AT 0xC013, 0xC012, 0xC011, 0xC010, 0xC020\n" in h
         assert "#define CGEN_IO_VAL 0x00, 0x00, 0x00, 0x00, 0x11\n" in h
         init = body_of(c, "init")
@@ -5722,7 +5722,7 @@ def test_init_io_probe_is_settled_by_the_machine(prefix, tmp_path, model):
         prefix, img, labels, loaded, ("init", "play"), sensitive=(0xC030,), init=0
     )
     play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", k) for k in range(4)])
-    assert "io_read(0x" not in c and info["init"] == "replayed"
+    assert "io_read(0x" not in c and info["prologue"] == "replayed"
     assert labels["shift"] not in info["provenance"]["cells"]
     assert (labels["shift"] in info["fixed"]) == bool(model)
 
@@ -5759,7 +5759,7 @@ def test_polling_init_replays_its_writes(prefix, tmp_path, src, polled):
         states=states,
         prologue=name,
     )
-    assert info["init"] == "replayed" and "io_read(0x" not in body_of(c, "init")
+    assert info["prologue"] == "replayed" and "io_read(0x" not in body_of(c, "init")
     for song, h in info["headers"].items():
         writes = [(x, v) for x, v, w in run(bytearray(img), labels["init"], song)[0] if w]
         rows = [f"0x{x:04X}" for x, _ in writes]
@@ -5815,7 +5815,7 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
         states=states,
         prologue=name,
     )
-    assert info["init"] == "replayed" and "(void)io_read(IO_AT[i]);" in body_of(c, "init")
+    assert info["prologue"] == "replayed" and "(void)io_read(IO_AT[i]);" in body_of(c, "init")
     at = re.search(r"#define CGEN_IO_AT (.*)\n", h).group(1).split(", ")
     w = re.search(r"#define CGEN_IO_W (.*)\n", h).group(1).split(", ")
     assert ("0xDC0D", "0") in zip(at, w)
@@ -5882,7 +5882,7 @@ def test_init_table_block_copy_is_translated(prefix, tmp_path):
     for data in (list(range(1, 9)), list(range(9, 1, -1))):
         src = TABLECOPY.replace("1, 2, 3, 4, 5, 6, 7, 8", ", ".join(map(str, data)))
         c, info, labels = songs(prefix, tmp_path / str(data[0]), src, (0, 1, 2))
-        assert info["init"] == "replayed" and "CP_" not in c
+        assert info["prologue"] == "replayed" and "CP_" not in c
         cells = set(info["provenance"]["cells"])
         assert not cells & set(range(labels["pre"], labels["end"]))
         texts.add(c)
@@ -7690,7 +7690,7 @@ def test_init_walking_a_table_of_operands_writes_them_directly(prefix, tmp_path)
             [("init", 0)] + [("play", a) for a in range(4)] * 2,
         )
         ops = {labels[o] + k for o in ("o0", "o1", "o2") for k in (1, 2)}
-        assert info["init"] == "replayed" and ops <= set(info["fixed"])
+        assert info["prologue"] == "replayed" and ops <= set(info["fixed"])
         assert not DISPATCH.search(c) and re.search(OPERAND_K, body_of(c, "play"))
         texts.add(c)
     assert len(texts) == 1
@@ -7736,7 +7736,7 @@ def test_c_holds_for_any_count_of_declared_songs(prefix, tmp_path):
     for n in (1, 3, 32):
         values = sorted({0, n // 2, n - 1})
         c, info, _ = songs(prefix, tmp_path / str(n), SONGTABLES, values, declared=range(n))
-        assert info["init"] == "replayed"
+        assert info["prologue"] == "replayed"
         out[n] = (c, (tmp_path / str(n) / str(n - 1) / "t.h").read_text())
     assert out[3][0] == out[32][0] != out[1][0]
     assert "K_5" in out[1][0] and "K_5" not in out[3][0]

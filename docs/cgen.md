@@ -36,7 +36,7 @@ python tools/cgenplay.py tune.sid --psid --volatile 0xD400-0xD41D -o out/   # tr
 | `loaded` | the `[lo, hi)` bytes the program was loaded to (default: its code span) |
 | `header` | the name the `.c` includes |
 | `states` | `cgen.starts.State`s (a label, the 64 KiB memory, the volatile accesses `(addr, value, write)` to replay first, the addresses written to leave it): the entries are lifted from every one, one `.h` each by its label (*Init*; none: from `image`) |
-| `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the songs' states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what play does from them ([certified](certified.md)) (*Init*) |
+| `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the start states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what play does from them ([certified](certified.md)) (*Init*) |
 | `prologue` | the name of the `void` function replaying a state's volatile accesses (none: no such function) |
 | `devices` | what the volatile addresses answer (*Devices*; default the C64's, `c64devices.MODEL`; `None`: any byte) |
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
@@ -55,7 +55,7 @@ some access has an unknown address and the
 `structure` counts: C `functions` (and the identical ones `folded` into them) and the
 `gotos` printed, the `provenance` of the printed constructs in the machine code (below), the instruction
 starts translated (`starts`), the cells held as C variables (`state`, *State*) and, with
-`init`, `"replayed"` (`init`) and each song's `.h` (`headers`), and what the `.c` prints per
+start states, `"replayed"` (`prologue`, with a prologue) and each state's `.h` by its label (`headers`), and what the `.c` prints per
 original instruction and per check (`emission`, *Translation cost*).
 
 The host supplies `uint8_t io_read(uint16_t)`, `void io_write(uint16_t, uint8_t)` and
@@ -71,13 +71,13 @@ caller's return address. `tools/cgenplay.c` is a host harness.
    ([wholeprog](wholeprog.md#static-proofs), *Table extents*, *Stack extent*), with `fold=True`
    ([wholeprog](wholeprog.md#pipeline), *Tail calls*, *Instances*): a routine fallen or jumped
    into is a tail call of it, code two functions share at their entry height is a function, and
-   copies of one routine, whole blocks that differ only in their operands (a player's
-   unrolled per-voice code), are one function of the copy's index, its operands
+   copies of one routine, whole blocks that differ only in their operands (unrolled
+   per-voice code), are one function of the copy's index, its operands
    `base + stride * k`. Functions are
    named by ascending entry PC, deopts become `trap(k)` with `k` numbered in the order the
    lift's functions and blocks meet them; a deopt of an instance function is one trap for every
-   copy (`("deopt", pc, function)`, the first copy's start). With `init` the other entries
-   are lifted from the state init leaves and init from the image (*Init*).
+   copy (`("deopt", pc, function)`, the first copy's start). With start states the entries
+   are lifted from them (*Init*).
 2. **MLIR** (`emit.py`). Each lifted function is a private `func.func` taking and returning the
    register file as values; its registers, stack slots and block-crossing temporaries are
    rank-0 `memref.alloca`s, memory one global `@M`, volatile accesses `io_read`/`io_write`
@@ -199,16 +199,16 @@ from `code_states` (64 KiB images that shape the code alone), so the `.c` is the
 every state and only the `.h` differs: `info["headers"]` holds each by its label, `h_text`
 the first's. A byte a run stored (where a state gives no addresses, one differing from the
 image) is a variable whose value is the state's, the `.h`'s initial data; a code state has no
-`.h`. `tools/startruns.py` produces states by running init once per song
-(`startfacts.starts`), which the tests and tools use.
+`.h`. `tools/startruns.py` produces states by running an init routine once per value of
+`A` (`startfacts.starts`), which the tests and tools use.
 
-The bytes init leaves **constant** are the exception (`_fixed`): a byte init stores holding
-one value in every state given (every song's and every code state) that no store of the other
+The bytes the states hold **constant** are the exception (`_fixed`): a byte a run stored
+holding one value in every state given (every start state and every code state) that no store of the other
 entries' lift may write (`Program.stored`, a store's address set, else its address interval)
 is a byte of the image their lift starts from, lifted again with it `held`. A pair of bytes an
 instruction reads as one address is constant as a whole or not at all: a variable byte keeps
 the other a variable. A byte whose value differs between states, or one the other entries may
-write, stays a variable: song data, read from the `.h` like any other byte, never a set of
+write, stays a variable: state data, read from the `.h` like any other byte, never a set of
 values the code switches over. `info["fixed"]` lists the constant bytes. A byte init stores
 that the entries write too, holding one value in every state, is the value the driver head
 starts from (`driven`, [wholeprog](wholeprog.md#driver-loop)) and every value init leaves it
@@ -228,14 +228,14 @@ jump's or call's target init leaves are decided by the values, which every state
 is held only where an access other than a read by name reaches it; a byte read only by name is
 in no array.
 
-The runs of bytes init stores are data the host holds (`holds`, `Program.written`): the other
-entries' reads of them past the image are regions. The entries are a player's (`player`): a
-pointer from the song's data stays in the song's data block (*Machine model*). The init entry
-of the `.c` replays, in order, the song's volatile writes and its reads of the
+The runs of bytes the runs stored are data the host holds (`holds`, `Program.written`): the
+entries' reads of them past the image are regions. The entries start from given states
+(wholeprog `started`): a pointer from a state's data stays in its data block (*Machine
+model*). The prologue of the `.c` replays, in order, the state's volatile writes and its reads of the
 `sensitive_reads` addresses, whose reads have effects (`CGEN_IO_N`, `CGEN_IO_AT`,
 `CGEN_IO_VAL`, `CGEN_IO_W` 1 for a write, 0 for a read), and nothing else: a poll with no
-effect is not replayed, the song's state is the `.h`'s data, and the host calls init once,
-first.
+effect is not replayed, the state's memory is the `.h`'s data, and the host calls the
+prologue once, first.
 
 ### Devices
 
@@ -373,8 +373,8 @@ Names come from structure alone: C functions are `f1, f2, ...` in the order they
 called when printing (entries first), variables `v1, v2, ...` in order of first use. Callees
 are defined before callers; only recursive functions need prototypes. Functions whose
 definitions are the same up to their names and the functions they call (those merged so
-far) are kept once, until none is left (`info["structure"]["folded"]`), as a player's
-per-voice routines often are; the rest are renumbered in order.
+far) are kept once, until none is left (`info["structure"]["folded"]`), as per-voice
+routines often are; the rest are renumbered in order.
 
 ## State
 
@@ -417,7 +417,7 @@ every access the layout places (`state.py`):
   an access of unknown address keeps no byte of the code span a byte: what it reads or writes there goes through
   `cgen_var`, the promoted byte at an address (a `switch` on its offset from `CODE_ORG`,
   after one range test), so its reader (`rdCj`, `rd`) reads the variable and `wr` writes it.
-  Pointers the lift bounds to the song data reach no code byte and need none of it.
+  Pointers the lift bounds to the state's data reach no code byte and need none of it.
 
 A promoted byte no load reads is dropped with its stores (`unread`), and a store into cells
 left bytes no load may read is dead too (`Module.unread_stores`: only the constant bytes of the
@@ -425,7 +425,7 @@ code span count as read, a store there being a code check): a computed jump swit
 index reads its operand cells no more, so their stores go and no array holds them. The `.c` defines the
 variables (`uint8_t S_23 = S_23_INIT;`, `uint8_t V0_f0A[3] = {V0_f0A_INIT};`) and the `.h`
 their initial values from the state it holds (init's copies write them by address, `&S_23`),
-so the `.c` is the same for every song and placement. Promoted bytes are in no region unless
+so the `.c` is the same for every state and placement. Promoted bytes are in no region unless
 another access's interval spans them; `oob_rd` under `CGEN_OOB_EXACT` (`cgen_rd`) finds the
 code span's promoted bytes through `cgen_var` first, so a read past the hull the lift assumed
 reads the variable. Patched immediates are then plain variables: a compare or loop bound reads
@@ -468,7 +468,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   reaching other code reads `oob_rd`.
 - **Data regions** `R0, R1, ...` (ascending address, those only init's stores, block copies
   or the sources of init's copies touch after the others, so the `.c` names the same regions
-  whatever songs init runs for) are the maximal runs of other bytes that some access may touch, outside volatile
+  whatever start states it is given) are the maximal runs of other bytes that some access may touch, outside volatile
   ranges. An access's interval comes from its address
   expression (constants, an 8-bit index adds `[0, 255]`, masks, shifts, the hull of what flows
   into a block argument or a function's parameter from its call sites, a loop-carried value
@@ -487,10 +487,10 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   is kept across contexts (another function's intervals, a call's result, the constant a load
   reads) is found in no context, whichever context asks for it. A load
   the lift proves inside a hull (`Program.proven`) touches that hull alone. An access into
-  the song's data block (`Program.data`, [wholeprog](wholeprog.md#static-proofs), *Machine
+  the state's data block (`Program.data`, [wholeprog](wholeprog.md#static-proofs), *Machine
   model*) touches the block's runs alone, each a region whatever the lift read of it, and
   reaches them through the region holding its address; where they are several, through the
-  block's one array over its hull (`Bb[Bb_IX(a)]`, *Song-data objects*: the regions and held spans in it are
+  block's one array over its hull (`Bb[Bb_IX(a)]`, *Data objects*: the regions and held spans in it are
   its slices; its other bytes are padding, zero, `info["blocks"][b]["padding"]`, which no
   valid run reads), after the memory map's check against the runs (`cgen_outj(p, k)`:
   whether `p` lies outside every run of the `.h`'s `CGEN_OBJj_LO` and `CGEN_OBJj_LIM` with
@@ -550,9 +550,9 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   [wholeprog](wholeprog.md#static-proofs), *Pointer reach*: bases from tables read inside their
   extents, constants, a relocation constant added with carry, an offset in `Y`, a pointer
   advanced from them by the lengths it reads, a table byte tested before its pointer uses it, a
-  pointer read through one or from song data, a return stack's pop of what its push stored, a
-  pointer init leaves into the song data it unpacked (an idle voice's null taken not to be
-  read through), song data offsets plus the origin a relocating init leaves)
+  pointer read through one or from state data, a return stack's pop of what its push stored, a
+  pointer a state holds into the data its prologue unpacked (an idle voice's null taken not to
+  be read through), data offsets plus the origin a relocating prologue leaves)
   reads one span: from the first non-code byte of the hull inside `loaded` (and the bytes past it,
   below the volatile ranges, a block copy writes, `Program.written`) to its last, every base
   inside `loaded` in it, held as one array `Cj` (code bytes and the bytes between the program
@@ -603,17 +603,17 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   array by tables of their origins and lengths (`OOB_*` over the regions outside the spans and
   the spans for `rd` (`cgen_rd`), `WR_*` over every region for `wr`). They and
   `codechk` are `noinline`, as llvm-mos would otherwise copy them into every caller.
-- The arrays' definitions are the `.h`'s, as where a song puts its data decides them: the
+- The arrays' definitions are the `.h`'s, as where a state puts its data decides them: the
   `.c` defines them by `CGEN_STORAGE` (the held spans, the regions not inside one, a span's
   data bits); a region inside a held span is a `#define` of its slice there; `cgen_rd` and
   `wr` loop over the `CGEN_ARRAYS` and `CGEN_REGIONS` lists (`wr` writes a span's data bytes
   through its slices). An access's offset into a held span, where some byte from the span's
-  origin to its constant is no instruction's (a table of song data, or code past it), is a name
+  origin to its constant is no instruction's (a table of state data, or code past it), is a name
   the `.h` defines by the first instruction reading it (`C1_AT1A3` for the one at
   `CODE_ORG + 0x1A3`, `_1`, `_2` for its further constants). The constant is taken from every
   addition printed in the address, as an instance's table base plus its copy's offset and an
   index: `C1[C1_AT134 + v7 + v50]`, as is the offset a proven pointer read indexes (`CGEN_IX`).
-  Tunes of one player that differ in their song data and its placement give the same `.c`.
+  Programs of one code that differ in their data and its placement give the same `.c`.
 - A load of a constant byte (constant code or a table the lift read as constant) at a fixed
   address prints as a name the `.h` defines, relative to the origin that places the byte
   (`CODE_KA3` for `CODE_ORG + 0xA3`; `K_A3` for a byte init leaves constant, *Init*): the `.c`
@@ -662,7 +662,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   provenance; [wholeprog](wholeprog.md#static-proofs), *Machine model*) reaches the array
   holding it unchecked, after `objchk` of its address where its interval may leave the
   program (`def` `"machine"`, always for an address the program's bytes form: the check's
-  bounds are the `.h`'s, so the `.c` is the same whatever the song data holds); the lift's
+  bounds are the `.h`'s, so the `.c` is the same whatever the state data holds); the lift's
   proven hull decides it (`Program.proven`), cgen reads it. The C64's memory map is fixed: outside the program the access would take I/O,
   ROM or RAM the program never loaded for its own, and play after init is a closed program
   that works, so a valid run stays inside and the trap stops invalid input. Bases unknown,
@@ -720,33 +720,34 @@ address its reads take apart; the address argument of `rd`, `wr`, `oob_*`, `rdCj
 `codechk`, which find the byte by it; and `cgen_var`'s switch over the promoted bytes'
 addresses.
 
-### Song-data objects
+### Data objects
 
-Where a song's data lies, and how long it is, is in the header and never changes the `.c`.
+Where a state's data lies, and how long it is, is in the header and never changes the `.c`.
 An access with a constant base into a region play never stores to (an `abs,X`/`abs,Y` operand,
 a constant address) reads the object at that base, `table<n>` (numbered by first use), indexed by
 the index the code computes: `table3[v]`, not `R7[0x7E + v]`. The header defines `table<n>_ORG` (the
 base), `table<n>_LEN` and `table<n>` as a constant pointer into its storage, so a read costs what the
 region's did. Bases are objects apart unless they are one address; the objects, their
 numbers and which sites use which come from the lift of the union of the states, the same
-in every song's `.c`. Arrays play stores to (player state, at the places its code fixes)
+in every state's `.c`. Arrays the entries store to (their own variables, at the places their
+code fixes)
 keep their offsets.
 
-With certified facts (*Certified facts*, `Facts.states`: each song's accesses), each song's
-header holds of a data block only the bytes that song needs, packed in address order
+With run facts (*Certified facts*, `Facts.states`: each state's accesses), each state's
+header holds of a data block only the bytes that state needs, packed in address order
 (`deity_informant/cgen/packing.py`):
 
 - every byte of the arrays the `.c` names there otherwise than by its sites' offsets;
 - each object, and each array named only by its sites' offsets, from its origin to the last
-  byte its sites reach in that song's run (none where no site runs: `table<n>_LEN` 0);
-- every other byte the song's run accesses there.
+  byte its sites reach in that state's run (none where no site runs: `table<n>_LEN` 0);
+- every other byte the state's run accesses there.
 
 The `.c` reads a block as `Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the
 part holding `a` by `CGEN_Bb_LO` and places it by `CGEN_Bb_POS`. The views (`Rk`, `Cj`, `table<n>`)
 are `Bb` plus their packed position. Without the facts, or where the `.c` has a helper that
 finds an array by an address alone (`rd`, `wr`, `oob_*`, `cgen_var`, `codechk`), a block is
 whole and `Bb_IX(a)` is the address less `Bb_ORG`. The object checks (`CGEN_OBJj_*`) keep
-the union's bounds: a check's window is not what one song reads.
+the union's bounds: a check's window is not what one state reads.
 
 ### Certified facts
 
@@ -768,7 +769,7 @@ through the vector the program stores, and an `RTS` returning past a call's inli
 from the code alone ([wholeprog](wholeprog.md#static-proofs), *Computed jumps*; one through a
 vector no store writes is a call of the handler it holds, with no trap): the targets are
 the table's words over the index values inside the table's extent, which no store may change.
-An index the code does not bound, such as a command byte of song data, reads the table up to
+An index the code does not bound, such as a command byte of state data, reads the table up to
 where the layout ends it (*Table extents*: a split table's low column at its high column, any
 column at the next object the code accesses, the first of the jump's targets past its first
 byte, or the end of `loaded`), and an index guard
@@ -802,7 +803,7 @@ its targets: `jump_facts` keeps only the edges leaving those instructions, and t
 depends on the run that made the facts, which `info["facts_edges"]` reports.
 
 Code cells come from the lift too: every byte of a reached instruction that a store's address
-set holds (an indexed store's base plus each value of its bounded index, as a player clearing
+set holds (an indexed store's base plus each value of its bounded index, as code clearing
 its own operands with `STA abs,X` in a counted loop) is data, so its stores and the
 instruction's reads go to its region with no `codechk`. An opcode cell every store writes
 with known values (constants, table bytes, or its own byte saved with `PHA` and restored with
@@ -854,7 +855,7 @@ cell, the pointer or the address), and as the kind has them:
 
 | `kind` | guards |
 |---|---|
-| `entry` | an entry register outside its declared values; `init`'s `A` outside `songs` |
+| `entry` | an entry register outside its declared values |
 | `entry_sp`, `port` | an entry's SP or bank port registers other than the ones it is lifted for |
 | `index` | an index past its table's extent: `tables`, each `{of, base, end, by, store}`, `of` `"jump"` (a transfer's target words), `"branch"` (branch offsets), `"cell"` (values a store at `store` writes into a code cell), `"data"` (a pointer's seed words or other values) or `"store"` (a store's run inside `loaded`), the column at `base` ending at `end` (exclusive) at `by` `"object"` (the next object the code accesses), `"code"` (an instruction byte), `"loaded"` (the end of `loaded`), `"target"` (a target of the transfer), `"column"` (a byte another column reads) or `"wrap"` |
 | `opcode` | an opcode cell holding a value outside its variants (`ok`) |
@@ -875,7 +876,7 @@ traps whose guards already keep the register inside `ok` (`[]`: constants alone)
 path is not emitted (wholeprog *Implied guards*), nor an index guard whose register holds only
 values inside `ok` on every run (`proven`), so neither has a trap. `opcode`, `codechk` and `cell` guards list their
 `writers`, `{pc, entry, exact}`: the stores that may write the byte, from the entries' lift
-(`"play"`) or init's (`"init"`), `exact` for a store with one address or an address set.
+(`"play"`) or the prologue's (`"init"`), `exact` for a store with one address or an address set.
 
 ## Translation cost
 
@@ -950,7 +951,7 @@ addresses), computed jumps and calls through operands written from tables (in th
 or an earlier one), computed transfers switching on their index (carried past its register's
 write, pushed, a branch offset, read from data) and on the address where no one index
 selects, an index past a split table's extent trapping, a split table at the end of the program stored
-at an unbounded song byte held in arrays ending with the program and trapping past it, a cell reload forwarded from the register stored to it past such a guarded store, that store and a load of its index past it untested (one around the guard or
+at an unbounded data byte held in arrays ending with the program and trapping past it, a cell reload forwarded from the register stored to it past such a guarded store, that store and a load of its index past it untested (one around the guard or
 past the table tested), an opcode restored through
 the stack, a pointer into zero page with no stack check, a jump's or-ed high byte under
 relocation, determinism (repeated, with the blocks shuffled and under other hash seeds), play
@@ -958,10 +959,10 @@ lifted from the states init leaves, init replayed (a table-driven block copy wit
 self-modified length overwriting a routine init ran, with no copy tables; an init polling or
 reading the device, its writes replayed in order; a relocator's operands constants of the
 header; init relocating by `A`, reading data, making I/O writes the data decides or copying a
-block per value of `A`, the same `.c` for every song, each song played from its own `.h`; an
-opcode init leaves per song a dispatch over the songs' opcodes; code states shaping the code
-with no `.h`; a probe patching an opcode settled at the machine's value), each song from a
-fresh image, each song's header packing only the block bytes its certified run reads
+block per value of `A`, the same `.c` for every state, each state played from its own `.h`;
+an opcode init leaves per state a dispatch over the states' opcodes; code states shaping the
+code with no `.h`; a probe patching an opcode settled at the machine's value), each state from
+a fresh image, each state's header packing only the block bytes its run facts read
 (`tests/test_certified.py`, `tests/test_facts.py`, `tests/test_packing.py`), and an llvm-mos build. `tools/cgenplay.py` does the
 same for a PSID (its init called once, first, for the one song its calls give: `--init`) or raw image (`--loaded LO-HI`
 names the program's bytes in a raw 64 KiB state, as a memory dump after an init routine) and

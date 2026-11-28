@@ -2477,7 +2477,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         base alone, when the base determines the choice: the bases that reach each choice's
         part of the address set (its addresses less the index's interval) are disjoint
         intervals, so the test holds for every index the base is used with. An access into
-        the data block tests its address: what bases reach each part is the song's data."""
+        the data block tests its address: what bases reach each part is the state's data."""
         bi = self.f.base_index(o)
         runs = self.mod.addr_set(self.f.name, o)
         if bi is None or not runs or self.mod.block(self.f, o):
@@ -3926,7 +3926,7 @@ def _call(node, args):
 
 def _element(name, a):
     """``name[(uint16_t)(a - name_ORG)]``; of a block array ``Bb``, ``Bb[Bb_IX(a)]``: where
-    each song's header places address ``a``."""
+    each state's header places address ``a``."""
     if name[0] == "B":
         return cn.index(name, cn.call(f"{name}_IX", a))
     return cn.index(name, cn.cast("uint16_t", cn.binop("-", a, cn.ident(name + "_ORG"))))
@@ -4020,10 +4020,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The held spans whose bounds-checked readers find promoted cells' variables.
         self.var_spans, self.var_at = set(), []
         self.offsets, self.insn = {}, np.zeros(0x10000, dtype=bool)
-        #: Per base address of song data the code indexes from, ``(name, region, pcs)``.
+        #: Per base address of state data the code indexes from, ``(name, region, pcs)``.
         self.dobjs = {}
         #: Per array the ``.c`` indexes from its origin, the sites reading it so; the arrays
-        #: it names otherwise, whose every byte a song holds.
+        #: it names otherwise, whose every byte a state holds.
         self.view_pcs, self.whole_views = {}, set()
         self.read_only = None
         self.inert, self.regs, self.regfile = set(), {}, []
@@ -5047,7 +5047,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return name
 
     def base_object(self, k, base, pcs=(), iv=None):
-        """``(name, origin, length)`` of the song-data object at 16-bit address ``base`` in
+        """``(name, origin, length)`` of the data object at 16-bit address ``base`` in
         region ``k`` (``table<n>``, numbered by first use; ``pcs`` the sites reading it) where the
         base lies in it and moves with it and play stores to no byte the access (``iv``) reaches."""
         org, n = self.mem.regions[k]
@@ -5076,7 +5076,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def offset(self, span, pc, addr, org):
         """The offset of ``addr`` in held span ``span`` (origin ``org``) as the access of the
         instruction at ``pc`` names it: by a ``.h`` name where the layout places it
-        (:meth:`placed`), as where a song's tables lie is song data; else as a literal."""
+        (:meth:`placed`), as where a state's tables lie is its data; else as a literal."""
         at = self.mem.base(pc)[1] if pc is not None else None
         if at is None or not self.placed(addr, org):
             return lit(addr - org, 16)
