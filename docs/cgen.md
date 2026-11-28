@@ -162,7 +162,9 @@ caller's return address. `tools/cgenplay.c` is a host harness.
    conversions with a 16-bit `int` need it (a conversion another reduces modulo its width
    subsumes, an assignment's to a byte object too but on a constant). Each function goes to
    wayward-eagle's `reduce_function`, which declares each variable at the innermost scope
-   holding its uses; wayward-eagle's generator and its pinned clang-format print the C.
+   holding its uses and defines the helpers its rewrites call (`asr8`), each once in the `.c`
+   however many functions call it; wayward-eagle's generator and its pinned clang-format
+   print the C.
    - *Out of SSA*: the variables are congruence classes of SSA values (Boissinot et al., CGO
      2009): a block argument shares the variable of a value its edges pass where their live
      ranges (liveness over the blocks, uses through the values printed inline) do not

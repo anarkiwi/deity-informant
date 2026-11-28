@@ -168,7 +168,13 @@ lifted code is known to have covered.
 `tools/wplift.py IMAGE --org A --entry PC ... --calls PC:A*N,... --volatile LO-HI --check`
 lifts an image file (`--init PC:A` runs an init routine on the reference first, so the entries
 are lifted from its result; `--cycles` to count cycles), optionally saves or reuses facts and dumps
-the program, and checks it against the reference.
+the program, and checks it against the reference. `tools/wpsurvey.py` lifts the play
+routines of a directory of PSID tunes and tabulates stack privacy, its blockers and
+(optionally) exactness.
+
+`deity_informant/c64.py` is the C64 host of bank-aware lifting: the 6510 port/PLA bank map
+(ROM-less, or verified real ROMs), and facts and per-call reference records from
+vagrant-moses' cycle-exact machine (`c64.machine_facts`, `c64.machine_session`).
 
 ## Pipeline
 

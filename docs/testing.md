@@ -1,5 +1,18 @@
 # Testing
 
+## Running
+
+```bash
+black --check deity_informant/ tests/ tools/ && pylint deity_informant/
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+deity-informant emit-sleigh
+maturin develop --profile dev-release   # the coverage gate measures the native build
+pytest tests/ -n auto --cov=deity_informant --cov-fail-under=85
+```
+
+`tools/doclinks.py` (`tests/test_doclinks.py`) resolves every `[text](target)` in `docs/` and
+`README.md`: the file, and the `#anchor` against the target's own headings.
+
 ## Guards
 
 Every test runs under two guards, so a lift that runs away fails in seconds with its stacks
