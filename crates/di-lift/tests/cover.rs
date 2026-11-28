@@ -1,23 +1,23 @@
-//! Covered checks (`cover`): a player's machine-checked loads into its song's data
-//! block, a check a dominating check of the same address form makes left out.
+//! Covered checks (`cover`): machine-checked loads into a start state's data block by
+//! entries lifted from it, a check a dominating check of the same address form makes left out.
 
 #[allow(dead_code)]
 mod common;
 use common::{entries, image};
 use di_lift::{lift_with, Facts, Opts, Program};
 
-/// The song: data bytes at `$1100` past the play routine at `$1000`.
-const SONG: u16 = 0x1100;
+/// The state's data: bytes at `$1100` past the play routine at `$1000`.
+const DATA: u16 = 0x1100;
 
-/// The player lift of play routine `code` at `$1000` and the song, the host's init leaving
-/// `free` and holding `held`.
+/// The lift from a start state of play routine `code` at `$1000` and the data, the state
+/// leaving `free` and holding `held`.
 fn play(code: &[u8], free: Vec<(u16, Vec<u8>)>, held: Vec<u16>) -> Program {
-    let song: Vec<u8> = (0..0x80).collect();
-    let img = image(&[(0x1000, code), (SONG, &song)]);
+    let data: Vec<u8> = (0..0x80).collect();
+    let img = image(&[(0x1000, code), (DATA, &data)]);
     let opts = Opts {
         entry_sp: Some(0xfd),
-        loaded: Some((0x1000, SONG as u32 + song.len() as u32)),
-        player: true,
+        loaded: Some((0x1000, DATA as u32 + data.len() as u32)),
+        started: true,
         free,
         held,
         ..Opts::default()
@@ -39,7 +39,7 @@ fn widened(p: &Program, pc: u16) -> Vec<u16> {
         .collect()
 }
 
-/// A pair init leaves pointing into the song, read at `Y = 0` then `Y = 3`: the first read's
+/// A pair the state leaves pointing into the data, read at `Y = 0` then `Y = 3`: the first read's
 /// check is widened over both offsets and the second read needs none of its own.
 #[test]
 fn a_dominating_check_covers_a_later_offset_of_its_pair() {

@@ -449,7 +449,7 @@ pub struct Program {
     /// With [`crate::Opts::overrun_last`], per indexed load its table `(pc, lo, hi, entry
     /// size)`, bytes inclusive, ascending ([`crate::tables`]).
     pub owned: Vec<(u16, u32, u32, u32)>,
-    /// With [`crate::Opts::overrun_last`] in a player's entries, per access through a pointer
+    /// With [`crate::Opts::overrun_last`] in entries from start states, per access through a pointer
     /// cell its region `(pc, lo, hi)`, bytes inclusive, ascending ([`crate::pcells`]).
     pub regions: Vec<(u16, u32, u32)>,
     /// Per pointer access with no region, why ([`crate::pcells`]), ascending.

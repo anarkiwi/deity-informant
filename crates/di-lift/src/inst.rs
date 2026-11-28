@@ -1,5 +1,5 @@
 //! Instances: copies of one routine in the machine code that differ only in their operand bytes,
-//! as a player unrolls its per-voice code. A lockstep walk over the copies' instructions pairs
+//! as unrolled per-voice code is. A lockstep walk over the copies' instructions pairs
 //! them up (an instruction only some copies have is kept, run by those copies only); each
 //! [`Class`] of copies is lifted as one function taking the copy's index, its operands computed
 //! from the index (`base + stride * k` where they are affine in it), and each copy's entry
