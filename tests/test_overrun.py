@@ -7,6 +7,7 @@ import re
 import pytest
 
 import test_cgen as T
+import startfacts
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen, wholeprog
 
@@ -392,7 +393,8 @@ def proven(prefix, src):
     """``(c, h, img, labels, loaded, gone)`` of ``src`` (padded) translated with certified
     facts: ``gone`` whether the facts prove its read at ``rd`` needs no object check."""
     img, labels, loaded = padded(src, b"\xea" * 0x200)
-    c, h, info = rule(prefix, img, labels, loaded, "trap", certified=True)
+    proof, _ = startfacts.proven(img, [labels["entry"]], [T.W.IO])
+    c, h, info = rule(prefix, img, labels, loaded, "trap", proof=proof)
     rd = labels["rd"]
     gone = rd in info["traced_bounds"] and rd not in {u[0] for u in info["unbounded"]}
     return c, h, img, labels, loaded, gone

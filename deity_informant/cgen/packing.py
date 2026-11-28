@@ -1,7 +1,7 @@
 """Per-song layout of the data blocks: a song's header holds only the bytes of a block it needs.
 
 It needs the arrays the ``.c`` names there whole, each object from its base to the last byte its
-sites reach, and every other byte its certified run accesses. The ``.c`` reads a block as
+sites reach, and every other byte its run facts access. The ``.c`` reads a block as
 ``Bb[Bb_IX(a)]``: the address less the origin when whole, else ``cgen_ixb``'s part search.
 """
 

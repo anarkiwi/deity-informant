@@ -1,5 +1,6 @@
-"""Proven run facts (``docs/certified.md``): play certified and verified from each state init
-leaves and each code state, and anything unproven refused."""
+"""Run facts (``docs/certified.md``): play certified and verified by the producer
+(``tools/startfacts.py``) from each state init leaves and each code state, anything unproven
+refused, and the C generator lifting with the facts it is given."""
 
 import re
 
@@ -7,8 +8,9 @@ import numpy as np
 import pytest
 
 import test_cgen as T
+import startfacts
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant import certified, cgen
+from deity_informant import cgen
 
 pytestmark = T.pytestmark
 
@@ -54,12 +56,23 @@ end:
 """
 
 
-def lifted(src, entries=("init", "play"), **kw):
+def proof(img, labels, entries, code_states=(), **init):
+    """``(facts, code_states)`` the producer certifies for the entries but init."""
+    played = [labels[n] for n in entries if n != "init"]
+    at = labels["init"] if "init" in entries else None
+    songs = init.get("songs")
+    return startfacts.proven(img, played, [T.W.IO], at, songs, code_states=code_states)
+
+
+def lifted(src, entries=("init", "play"), code_states=(), **kw):
     """``(Program, labels)`` of ``src`` lifted with its run facts certified."""
     img, labels, loaded = T.assemble(src)
     ents = [(labels[n], n) for n in entries]
     init = {"init": 0, "songs": [0]} if "init" in entries else {}
-    p, _ = cgen.lift(img, ents, [T.W.IO], loaded=loaded, certified=True, **init, **kw)
+    facts, seen = proof(img, labels, entries, code_states, **init)
+    p, _ = cgen.lift(
+        img, ents, [T.W.IO], loaded=loaded, proof=facts, code_states=seen, **init, **kw
+    )
     return p, labels
 
 
@@ -92,15 +105,15 @@ def test_no_init_certifies_play_from_the_image():
 @pytest.mark.parametrize("src", [VOLATILE, JAM])
 def test_unprovable_play_is_refused(src):
     """A play reading an input or not returning has no certificate: the lift refuses it."""
-    with pytest.raises(certified.Unproven):
+    with pytest.raises(startfacts.Unproven):
         lifted(src, entries=("play",))
 
 
 def test_play_with_no_cover_point_is_refused():
     """A play whose state does not repeat within the limit is unproven."""
     img, labels, _ = T.assemble(COUNTER)
-    with pytest.raises(certified.Unproven, match="no cover point"):
-        certified.play([bytes(img)], labels["play"], [T.W.IO], limit=100)
+    with pytest.raises(startfacts.Unproven, match="no cover point"):
+        startfacts.certify([bytes(img)], labels["play"], [T.W.IO], limit=100)
 
 
 def test_certified_facts_need_the_trap_rule():
@@ -113,11 +126,12 @@ def test_translate_reports_its_facts(prefix):
     """``info["certified"]`` names how each entry is proven and what is assumed."""
     img, labels, loaded = T.assemble(WRAP)
     ents = [(labels["init"], "init"), (labels["play"], "play")]
+    facts, _ = proof(img, labels, ("init", "play"), songs=[0])
     _, _, info = cgen.translate(
-        img, ents, [T.W.IO], (), loaded=loaded, init=0, songs=[0], prefix=prefix, certified=True
+        img, ents, [T.W.IO], (), loaded=loaded, init=0, songs=[0], prefix=prefix, proof=facts
     )
     assert info["certified"]["entries"] == {f"{labels['play']:04x}": "certificate"}
-    assert info["certified"]["assumed"] == list(certified.ASSUMED)
+    assert info["certified"]["assumed"] == list(startfacts.ASSUMED)
 
 
 #: Play counting in a 16-bit counter only where ``on`` is set, which init clears: the songs'
@@ -171,7 +185,8 @@ def test_code_states_add_what_play_is_seen_to_do():
     )
     img, labels, loaded = T.assemble(GATED)
     ents = [(labels["init"], "init"), (labels["play"], "play")]
-    kw = {"loaded": loaded, "init": 0, "certified": True, "code_states": [on]}
+    facts, seen = proof(img, labels, ("init", "play"), [on])
+    kw = {"loaded": loaded, "init": 0, "proof": facts, "code_states": seen}
     _, _, info = cgen.translate(img, ents, [T.W.IO], **kw)
     assert info["code_states"]["states"] == 1 and info["code_states"]["executed"] >= 1
 
@@ -185,7 +200,7 @@ def test_a_code_state_that_fails_is_named(op):
     at = labels["count"]
     word = at if op == "jmp" else 0xC000
     bad[at : at + 3] = [0x4C if op == "jmp" else 0xAD, word & 0xFF, word >> 8]
-    with pytest.raises(certified.Unproven, match="code state 0: .*(return|volatile)"):
+    with pytest.raises(startfacts.Unproven, match="code state 0: .*(return|volatile)"):
         lifted(GATED, code_states=[bad])
 
 
@@ -199,6 +214,7 @@ STRIDED_NEAR = T.STRIDED_CALLED.replace(
 def strided_c(prefix, src, certified_):
     """The ``.c`` of ``src``'s entry, its facts certified or not."""
     img, labels, loaded = T.assemble(src)
+    facts = proof(img, labels, ("entry",))[0] if certified_ else None
     c, _, _ = cgen.translate(
         img,
         [(labels["entry"], "entry")],
@@ -206,7 +222,7 @@ def strided_c(prefix, src, certified_):
         (),
         loaded=loaded,
         prefix=prefix,
-        certified=certified_,
+        proof=facts,
     )
     return c
 
@@ -257,6 +273,7 @@ def test_songs_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     search; the ``.c`` is one text, and every song plays from its own header."""
     img, labels, loaded = T.assemble(SONGS)
     ents = [(labels["init"], "init"), (labels["play"], "play")]
+    facts, _ = proof(img, labels, ("init", "play"), songs=[0, 1])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -266,7 +283,7 @@ def test_songs_hold_only_the_block_bytes_they_read(prefix, tmp_path):
         init=0,
         songs=[0, 1],
         prefix=prefix,
-        certified=True,
+        proof=facts,
         header="t.h",
     )
     [whole] = [b["len"] for b in info["blocks"].values()]

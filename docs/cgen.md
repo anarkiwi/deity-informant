@@ -32,11 +32,12 @@ python tools/cgenplay.py tune.sid --psid --volatile 0xD400-0xD41D -o out/   # tr
 | `header` | the name the `.c` includes |
 | `init` | the index of the entry the host calls once, first, on `image` (`None`, the default: entries in any order); run per song on `machine`, never translated (*Init*) |
 | `songs` | the values of `A` the `init` entry is run with, one `.h` each (default `[0]`) |
-| `code_states` | 64 KiB images, or `(image, calls)`, the other entries are lifted from besides the songs' states: they shape the `.c`, have no `.h` and, `certified`, add what play is seen to do from them in `calls` calls, uncertified ([certified](certified.md)) (*Init*) |
+| `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the songs' states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what play does from them ([certified](certified.md)) (*Init*) |
 | `song` | the one song whose `.h` is made (default every song's, `info["headers"]`) |
 | `machine` | runs init (`postinit.run`; default the reference interpreter over `volatile`, whose device bytes hold what was written): `machine(mem, pc, a)` gives the volatile accesses `(addr, value, write)` in order (pairs `(addr, value)`: writes only) and the addresses stored to |
 | `devices` | what the volatile addresses answer (*Devices*; default the C64's, `c64devices.MODEL`; `None`: any byte) |
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
+| `proof` | the run facts of every start state (`cgen.facts.Facts`; default none), checked against the code ([certified](certified.md)) |
 | `overrun` | `"trap"` (the default), `"zero"` or `"last"`: an access the memory map bounds outside its object traps, or reads 0 (or with `"last"` the last entry of the run below it, each indexed table its own object) and stores nothing (*Memory*; CLI `--overrun`) |
 
 `info` holds the stage times (`lift`, `mlir`, `layout`, `structure`, `print`), the regions
@@ -743,9 +744,8 @@ the union's bounds: a check's window is not what one song reads.
 
 ### Certified facts
 
-`translate(..., certified=True)` proves each instruction's data accesses over every run
-([certified](certified.md)): play by a verified jennings certificate per state init leaves,
-init by its runs over every probe value. An object check whose instruction (every copy's, in an
+`translate(..., proof=facts)` takes each instruction's data accesses over every run from the
+caller ([certified](certified.md)), checked against the code. An object check whose instruction (every copy's, in an
 instance) never runs, or whose proven addresses past the zero page all lie inside the check's
 object, is none: the access prints unchecked and leaves `info["unbounded"]`;
 `info["traced_bounds"]` lists those instructions. An instruction with an address outside its
@@ -956,7 +956,7 @@ block per value of `A`, the same `.c` for every song, each song played from its 
 opcode init leaves per song a dispatch over the songs' opcodes; code states shaping the code
 with no `.h`; a probe patching an opcode settled at the machine's value), each song from a
 fresh image, each song's header packing only the block bytes its certified run reads
-(`tests/test_certified.py`, `tests/test_packing.py`), and an llvm-mos build. `tools/cgenplay.py` does the
+(`tests/test_certified.py`, `tests/test_facts.py`, `tests/test_packing.py`), and an llvm-mos build. `tools/cgenplay.py` does the
 same for a PSID (its init called once, first, for the one song its calls give: `--init`) or raw image (`--loaded LO-HI`
 names the program's bytes in a raw 64 KiB state, as a memory dump after an init routine) and
 prints `tools/cmetrics.py`'s table, the sizes, the computed jumps resolved from the code, the

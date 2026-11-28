@@ -33,7 +33,7 @@ c, h, info = cgen.translate(image, [(0x1003, "play")], volatile=[(0xD400, 0xD41D
 | `crates/`, `_native` | Rust P-Code IR and reference interpreter | [native](docs/native.md) |
 | `wholeprog`, `trace`, `c64` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `cgen/` | machine code as structured C99 | [cgen](docs/cgen.md) |
-| `certified` | proven run facts for the C generator | [certified](docs/certified.md) |
+| `cgen.facts`, `tools/startfacts.py` | run facts the C generator is given, and their producer | [certified](docs/certified.md) |
 | `layout` | memory layout recovery and Ghidra export | [layout](docs/layout.md) |
 | `tools/pcode2c.py` and others | a lift as C, MLIR and structured C | [structured](docs/structured.md) |
 | `smc/` | self-modifying code scenarios and oracles | [smc-scenarios](docs/smc-scenarios.md) |
