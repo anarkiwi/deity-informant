@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -91,3 +92,38 @@ def test_acme_is_the_interpreters_own(tmp_path, monkeypatch):
     assert cgenref.acme() == "jennings-acme"
     (tmp_path / "jennings-acme").touch()
     assert cgenref.acme() == str(tmp_path / "jennings-acme")
+
+
+def test_plugin_names_by_test_and_call_when_asked(tmp_path, monkeypatch):
+    """With ``$CGENREF_BY_TEST`` the name is the test's and the call's place in it: the same
+    arguments twice are two files, and other arguments in the same place the same name."""
+
+    def fake(image, entries, volatile, **kw):
+        return f"c{len(image)}{entries}{volatile}{sorted(kw)}", "h", {}
+
+    monkeypatch.setenv(cgenref.DUMP, str(tmp_path))
+    monkeypatch.setenv(cgenref.BY_TEST, "1")
+    monkeypatch.setattr(cgen, "translate", fake)
+    cleanups = []
+    cgenref.pytest_configure(SimpleNamespace(add_cleanup=cleanups.append))
+    for _ in range(2):
+        cgen.translate(bytearray(4), [(1, "e")], [W.IO])
+    for f in cleanups:
+        f()
+    assert len({p.stem for p in tmp_path.iterdir()}) == 2
+    monkeypatch.setattr(cgen, "translate", fake)
+    again = tmp_path / "again"
+    monkeypatch.setenv(cgenref.DUMP, str(again))
+    cgenref.pytest_configure(SimpleNamespace(add_cleanup=cleanups.append))
+    first = cgen.translate(bytes(9), [(2, "f")], [W.IO], header="x.h")
+    test = os.environ["PYTEST_CURRENT_TEST"].rsplit(" ", 1)[0]
+    name = hashlib.sha256(f"{test}#1".encode()).hexdigest()[:24]
+    assert (tmp_path / f"{name}.c").exists()
+    assert [p.stem for p in again.glob("*.c")] == [name]
+    assert (again / f"{name}.c").read_text() == first[0]
+
+
+def test_split_translations_are_written_as_one_text(tmp_path):
+    """A translation as units ``{file: text}`` is written as one ``.c``, unit by unit."""
+    cgenref.write(tmp_path, "n", {"b.c": "B\n", "a.c": "A\n"}, "h", {"times": {}})
+    assert (tmp_path / "n.c").read_text() == "/* a.c */\nA\n/* b.c */\nB\n"

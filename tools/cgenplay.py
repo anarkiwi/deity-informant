@@ -18,6 +18,7 @@ from pysidtracker.image import SidImage
 from tqdm import tqdm
 
 import cmetrics
+import startfacts
 from cplay import fresh
 from deity_informant import cgen, wholeprog
 from deity_informant.cgen.__main__ import addr_range
@@ -228,15 +229,19 @@ def main(argv=None):  # pylint: disable=too-many-locals
     if len(sung) > 1:
         raise SystemExit(f"one song per replay: init is called with {sung}")
     t = time.perf_counter()
+    played, states = entries, ()
+    if args.init:
+        played = [(pc, n) for pc, n in entries if n != args.init]
+        states = startfacts.starts(image, pcs[args.init], vol, sung or None)
     c, h, info = cgen.translate(
         image,
-        entries,
+        played,
         vol,
         args.sensitive,
         loaded=loaded,
         header=stem.with_suffix(".h").name,
-        init=[n for _, n in entries].index(args.init) if args.init else None,
-        songs=sung or None,
+        states=states,
+        prologue=args.init,
         overrun=args.overrun,
     )
     wall = time.perf_counter() - t

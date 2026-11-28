@@ -4,6 +4,7 @@ import pytest
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
+import startfacts
 import wholeprog_progs as W
 from deity_informant import NATIVE, cgen
 
@@ -14,7 +15,7 @@ VOLATILE = [W.IO, (0xD000, 0xD400)]
 
 
 def machine(count=3, flag=0xC1, addr=0xC00D, volatile=VOLATILE):
-    """A ``postinit`` machine on the jennings core: ``$D011``/``$D012`` the beam, ``addr``
+    """A ``startruns`` machine on the jennings core: ``$D011``/``$D012`` the beam, ``addr``
     answering 0 to its first ``count`` reads, then ``flag``; ``volatile`` accesses logged
     ``(addr, value, write)``."""
 
@@ -55,15 +56,14 @@ def machine(count=3, flag=0xC1, addr=0xC00D, volatile=VOLATILE):
 def lifted(src, **kw):
     """``(program, labels)`` of ``src``'s ``init`` and ``play`` lifted on :func:`machine`."""
     img, labels = W.assemble(src, 0x1000)
-    ents = [(labels["init"], "init"), (labels["play"], "play")]
+    states = startfacts.starts(img, labels["init"], VOLATILE, range(2), machine(**kw))
     p, _ = cgen.lift(
         img,
-        ents,
+        [(labels["play"], "play")],
         VOLATILE,
         loaded=(0x1000, labels["end"]),
-        init=0,
-        songs=range(2),
-        machine=machine(**kw),
+        states=states,
+        prologue="init",
     )
     return p, labels
 

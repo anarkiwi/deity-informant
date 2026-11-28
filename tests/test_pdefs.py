@@ -58,8 +58,8 @@ def lifted(src, songs=1):
     ``songs`` songs, the bytes past the program none of its own."""
     img, labels, loaded = T.assemble(src)
     img[labels["end"] : labels["end"] + 0x200] = bytes(range(0x80, 0x100)) * 4
-    ents = [(labels["init"], "init"), (labels["play"], "play")]
-    kw = {"loaded": loaded, "init": 0, "songs": range(songs), "overrun": "last"}
+    ents, states, name = T.starts(img, labels, ("init", "play"), 0, range(songs))
+    kw = {"loaded": loaded, "states": states, "prologue": name, "overrun": "last"}
     p, _ = cgen.lift(img, ents, [T.W.IO], **kw)
     return p, labels
 

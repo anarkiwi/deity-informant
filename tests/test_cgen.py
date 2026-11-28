@@ -21,7 +21,7 @@ from vagrant_moses.c64 import poweron_ram
 from wayward_eagle.c import text
 
 import wholeprog_progs as W
-from deity_informant import NATIVE, cgen, postinit, trace, wholeprog
+from deity_informant import NATIVE, cgen, trace, wholeprog
 from deity_informant.cgen import mlir, printer, regions, structure
 from deity_informant.lifter import OPS as OPCODES
 
@@ -30,6 +30,8 @@ import cclones  # noqa: E402  pylint: disable=wrong-import-position
 import cgenplay  # noqa: E402  pylint: disable=wrong-import-position
 import cmetrics  # noqa: E402  pylint: disable=wrong-import-position
 from testimages import MOS  # noqa: E402  pylint: disable=wrong-import-position
+import startfacts  # noqa: E402
+import startruns  # noqa: E402
 from test_pcode2mlir import OPS, UNARY, VALUES, op_function  # noqa: E402
 import test_polling as P  # noqa: E402  pylint: disable=wrong-import-position
 import test_valuesets as VS  # noqa: E402  pylint: disable=wrong-import-position
@@ -2120,9 +2122,9 @@ def translate(  # pylint: disable=too-many-arguments,too-many-positional-argumen
     songs=None,
     song=None,
 ):
-    """``(c, h, info)`` of the program (``song``: that song's ``.h``); every ``goto`` names a
-    label of its function."""
-    ents = [(labels[n], n) for n in entries]
+    """``(c, h, info)`` of the program (``song``: that song's ``.h``), ``entries[init]`` run
+    for the start states (:func:`starts`); every ``goto`` names a label of its function."""
+    ents, states, prologue = starts(img, labels, entries, init, songs)
     out = cgen.translate(
         img,
         ents,
@@ -2132,12 +2134,23 @@ def translate(  # pylint: disable=too-many-arguments,too-many-positional-argumen
         loaded=loaded,
         header="t.h",
         prefix=prefix,
-        init=init,
-        songs=songs,
-        song=song,
+        states=states,
+        prologue=prologue,
     )
     assert not cmetrics.unlabeled(out[0])
-    return out
+    return out if song is None else (out[0], out[2]["headers"][song], out[2])
+
+
+def starts(img, labels, entries, init=None, songs=None, **run):
+    """``(entries, states, prologue)``: the ``(pc, name)`` of ``entries`` but ``init``'s, the
+    start states the producer runs ``entries[init]`` for (each of ``songs``, default ``[0]``,
+    on ``run``'s ``machine`` over its ``volatile``; none without ``init``) and their replay."""
+    ents = [(labels[n], n) for n in entries]
+    if init is None:
+        return ents, (), None
+    pc, name = ents.pop(init)
+    volatile = list(run.get("volatile", [W.IO]))
+    return ents, startfacts.starts(img, pc, volatile, songs, run.get("machine")), name
 
 
 def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -2161,6 +2174,12 @@ def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
 
 #: An entry the ``.c`` defines with no argument (a replayed init).
 NOARG = re.compile(r"^void (\w+)\(void\) \{", re.M)
+
+
+def init_lift(img, labels, loaded, songs=None):
+    """The :class:`cgen.Program` of ``play`` lifted from what ``init`` leaves per song."""
+    ents, states, name = starts(img, labels, ("init", "play"), 0, songs)
+    return cgen.lift(img, ents, [W.IO], loaded=loaded, states=states, prologue=name)[0]
 
 
 def per_song(prefix, img, labels, loaded, values, **kw):
@@ -2698,8 +2717,7 @@ def test_pointer_init_leaves_bounds_its_reads(at):
     # runs, among it) on every valid run, the memory map checking them.
     src = LEFT.replace("lo(read)", f"lo({at})").replace("hi(read)", f"hi({at})")
     img, labels, loaded = assemble(src)
-    ents = [(labels["init"], "init"), (labels["play"], "play")]
-    p, _ = cgen.lift(img, ents, [W.IO], loaded=loaded, init=0)
+    p = init_lift(img, labels, loaded)
     read = labels["read"] + 2
     assert p.reach[read][0] == labels["plo" if at == "p1" else "p0"]
     assert p.proven[read][:2] == (loaded[0], loaded[1] - 1)
@@ -5522,9 +5540,11 @@ def test_code_states_shape_the_code_and_have_no_header(prefix, tmp_path):
     assert "switch" not in body_of(one, "play") and labels["op"] in info["fixed"]
     other = bytearray(img)
     other[labels["op"]] = 0x0A
-    ents = [(labels[n], n) for n in ("init", "play")]
+    ents, states, name = starts(img, labels, ("init", "play"), 0, [0])
     kw = {"loaded": loaded, "header": "t.h", "prefix": prefix}
-    c, _, info = cgen.translate(img, ents, [W.IO], init=0, songs=[0], code_states=[other], **kw)
+    c, _, info = cgen.translate(
+        img, ents, [W.IO], states=states, prologue=name, code_states=[other], **kw
+    )
     assert sorted(info["headers"]) == [0] and labels["op"] not in info["fixed"]
     assert all(f"case 0x{v:X}:" in body_of(c, "play") for v in (0x0A, 0xEA))
     assert guarded(info, "opcode") == [labels["op"]]
@@ -5589,8 +5609,8 @@ def test_split_units_play_each_song(prefix, tmp_path):
     and the state's, each defined once; the units built together play each song from its
     own ``.h`` as the one ``.c`` does."""
     img, labels, loaded = assemble(SHAREDOUT)
-    ents = [(labels[n], n) for n in ("init", "play", "poke")]
-    kw = {"loaded": loaded, "header": "t.h", "prefix": prefix, "init": 0, "songs": range(2)}
+    ents, states, name = starts(img, labels, ("init", "play", "poke"), 0, range(2))
+    kw = {"loaded": loaded, "header": "t.h", "prefix": prefix, "states": states, "prologue": name}
     files, _, info = cgen.translate(img, ents, [W.IO], split=True, **kw)
     assert sorted(files) == ["t_init.c", "t_play.c", "t_poke.c", "t_shared.c", "t_state.c"]
     assert sum(t.count("void out(") for t in files.values()) <= 1
@@ -5608,17 +5628,15 @@ def test_split_units_play_each_song(prefix, tmp_path):
 
 
 def test_songs_are_any_values(prefix):
-    """The songs init is run with are any values, a ``.h`` each (``song``: that one alone);
-    none, or a ``song`` not among them, is an error."""
+    """The songs init is run with are any values, a ``.h`` each; none is an error, and so
+    are start states whose labels repeat."""
     img, labels, loaded = assemble(SONGINIT)
     _, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=(0, 2))
     assert sorted(info["headers"]) == [0, 2] and h == info["headers"][0]
     assert "CGEN_SONG" not in h
-    kw = {"init": 0, "songs": (0, 2)}
-    one = translate(prefix, img, labels, loaded, ("init", "play"), song=2, **kw)[2]
-    assert sorted(one["headers"]) == [2] and one["headers"][2] == info["headers"][2]
-    with pytest.raises(ValueError, match="song 1"):
-        translate(prefix, img, labels, loaded, ("init", "play"), song=1, **kw)
+    ents, states, _ = starts(img, labels, ("init", "play"), 0, (0, 2))
+    with pytest.raises(ValueError, match="labels repeat"):
+        cgen.translate(img, ents, [W.IO], states=[states[0], states[0]], prefix=prefix)
     with pytest.raises(ValueError):
         translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=())
 
@@ -5728,8 +5746,9 @@ def test_polling_init_replays_its_writes(prefix, tmp_path, src, polled):
     song's play replays as the reference's with the device holding a byte the wait leaves
     on."""
     img, labels = W.assemble(src, 0x1000)
-    ents = [(labels["init"], "init"), (labels["play"], "play")]
     run = P.machine()
+    kw = {"machine": run, "volatile": P.VOLATILE}
+    ents, states, name = starts(img, labels, ("init", "play"), 0, range(2), **kw)
     c, _, info = cgen.translate(
         img,
         ents,
@@ -5737,9 +5756,8 @@ def test_polling_init_replays_its_writes(prefix, tmp_path, src, polled):
         loaded=(0x1000, labels["end"]),
         header="t.h",
         prefix=prefix,
-        init=0,
-        songs=range(2),
-        machine=run,
+        states=states,
+        prologue=name,
     )
     assert info["init"] == "replayed" and "io_read(0x" not in body_of(c, "init")
     for song, h in info["headers"].items():
@@ -5784,7 +5802,9 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
     used."""
     volatile = [W.IO, (0xDC00, 0xDD00)]
     img, labels = W.assemble(TIMERFLAG, 0x1000)
-    ents = [(labels[n], n) for n in ("init", "play")]
+    run = P.machine(count=0, flag=0x01, addr=0xDC0D, volatile=volatile)
+    kw = {"machine": run, "volatile": volatile}
+    ents, states, name = starts(img, labels, ("init", "play"), 0, **kw)
     c, h, info = cgen.translate(
         img,
         ents,
@@ -5792,8 +5812,8 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
         loaded=(0x1000, labels["end"]),
         header="t.h",
         prefix=prefix,
-        init=0,
-        machine=P.machine(count=0, flag=0x01, addr=0xDC0D, volatile=volatile),
+        states=states,
+        prologue=name,
     )
     assert info["init"] == "replayed" and "(void)io_read(IO_AT[i]);" in body_of(c, "init")
     at = re.search(r"#define CGEN_IO_AT (.*)\n", h).group(1).split(", ")
@@ -6111,7 +6131,7 @@ def test_program_lifted_from_init_state_matches_the_reference():
     """Play lifted from the state init leaves, every byte it stored a variable (``free``),
     makes the reference's accesses and leaves its memory (but the dead stack below SP)."""
     img, labels, loaded = assemble(INITREL)
-    state = postinit.run(img, labels["init"], [3], [W.IO])
+    state = startruns.run(img, labels["init"], [3], [W.IO])
     mem = bytearray(state.states[0].tobytes())
     prog = wholeprog.lift(
         mem, [labels["play"]], [W.IO], entry_sp=0xFD, loaded=loaded, free=state.values()
@@ -6127,16 +6147,18 @@ def test_program_lifted_from_init_state_matches_the_reference():
         assert mem[0x200:] == ref[0x200:] and mem[:0x100] == ref[:0x100]
 
 
-def test_cli_runs_the_named_init(prefix, tmp_path):
+def test_cli_replays_the_given_prologue(prefix, tmp_path):
     # pylint: disable=import-outside-toplevel
     from deity_informant.cgen.__main__ import main
 
     img, labels, loaded = assemble(INITREL)
     (tmp_path / "prog.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
-    ents = [a for n in ("init", "play") for a in ("--entry", f"{labels[n]}:{n}")]
+    states = startfacts.starts(img, labels["init"], [W.IO])
+    [path] = startfacts.write_states(states, tmp_path / "states")
     out = tmp_path / "prog.c"
     assert prefix is not None
-    main([str(tmp_path / "prog.bin"), "--org", "0x1000", *ents, "--init", "init", "-o", str(out)])
+    ents = ["--entry", f"{labels['play']}:play", "--state", str(path), "--prologue", "init"]
+    main([str(tmp_path / "prog.bin"), "--org", "0x1000", *ents, "-o", str(out)])
     c = out.read_text()
     assert "void init(void)" in c and "CGEN_SONGS" not in c
     assert "#define CGEN_IO_N" in out.with_suffix(".h").read_text()
@@ -7038,14 +7060,7 @@ def test_null_voice_pointer_into_unpacked_records_is_bounded(prefix, tmp_path):
     to the records it unpacked past the image, the null of an idle voice's song taken not to
     be read through: the read reaches no code, and the immediate play patches is a scalar."""
     img, labels, loaded = assemble(UNPACK)
-    p, _ = cgen.lift(
-        img,
-        [(labels["init"], "init"), (labels["play"], "play")],
-        [W.IO],
-        loaded=loaded,
-        init=0,
-        songs=range(2),
-    )
+    p = init_lift(img, labels, loaded, range(2))
     lo, hi = p.reach[labels["read"]][:2]
     assert labels["vlo"] <= lo < labels["end"] and 0x3007 <= hi < 0x3100
     c, info, _ = songs(prefix, tmp_path, UNPACK, (0, 1))
@@ -7089,8 +7104,7 @@ def test_offsets_plus_init_origin_point_into_its_run(prefix, tmp_path):
     no code, so the patched immediate is a scalar. The origin is one value for every ``A``,
     a constant. The read stays in that run's part of the song's data block, the records."""
     img, labels, loaded = assemble(ORIGIN)
-    ents = [(labels["init"], "init"), (labels["play"], "play")]
-    p, _ = cgen.lift(img, ents, [W.IO], loaded=loaded, init=0)
+    p = init_lift(img, labels, loaded)
     lo, hi = p.reach[labels["read"]][:2]
     assert labels["offlo"] <= lo and hi < labels["end"] + 0x100
     assert p.proven[labels["read"]][:2] == (labels["recs"], labels["end"] - 1)
@@ -7354,8 +7368,8 @@ def test_cursor_stepped_by_a_modelled_read_reads_plain(prefix, tmp_path):
     read answering any byte reads plain too, the memory map checking it."""
     img, labels, loaded = assemble(TO.POLLED)
     img[0xC003] = 1
-    ents = [(labels[n], n) for n in ("init", "play")]
-    kw = {"loaded": loaded, "header": "t.h", "prefix": prefix, "init": 0, "songs": range(4)}
+    ents, states, name = starts(img, labels, ("init", "play"), 0, range(4))
+    kw = {"loaded": loaded, "header": "t.h", "prefix": prefix, "states": states, "prologue": name}
     c, _, info = cgen.translate(img, ents, [W.IO], devices=TO.STEP, **kw)
     h = info["headers"]
     assert "rdC" not in c

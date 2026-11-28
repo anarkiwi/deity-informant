@@ -29,6 +29,7 @@ SEEDS = range(3)
 DEPS = ["pysidtracker", "vagrant-moses[cpu,cgen]", "tqdm", "pytest-timeout"]
 TEST_FILES = ["tests/test_cgen.py", "tests/test_decimal_sleigh.py", "tests/test_liftsweep_tool.py"]
 DUMP = "CGENREF_DUMP"
+BY_TEST = "CGENREF_BY_TEST"
 HERE = pathlib.Path(__file__).resolve().parent
 USAGE = """
   cgenref.py check main.whl out/ref --gi GI --tests          # reference from main's wheel
@@ -80,6 +81,8 @@ def write(out, name, c, h, info):
     """``out/name.{c,h,json}``; ``info`` without its timings."""
     out.mkdir(parents=True, exist_ok=True)
     info = {k: v for k, v in info.items() if k != "times"}
+    if isinstance(c, dict):
+        c = "".join(f"/* {f} */\n{t}" for f, t in sorted(c.items()))
     (out / f"{name}.c").write_text(c, encoding="utf-8")
     (out / f"{name}.h").write_text(h, encoding="utf-8")
     text = json.dumps(canonical(info), indent=1, sort_keys=True)
@@ -144,7 +147,8 @@ def gen(args):
         for f in tqdm(concurrent.futures.as_completed(futs), total=len(futs), desc="translate"):
             f.result()
     if args.tests:
-        env = {**os.environ, DUMP: str(out / "tests"), "PYTHONPATH": str(HERE)}
+        path = os.pathsep.join(filter(None, [str(HERE), os.environ.get("PYTHONPATH")]))
+        env = {**os.environ, DUMP: str(out / "tests"), "PYTHONPATH": path}
         root = pathlib.Path(args.tests_root).resolve()
         cmd = [sys.executable, "-m", "pytest", "-q", "-p", "cgenref", "-p", "no:cacheprovider"]
         cmd += ["-c", str(root / "pyproject.toml"), "--rootdir", str(root)]
@@ -234,7 +238,9 @@ def main(argv=None):
 
 def pytest_configure(config):
     """Plugin (``-p cgenref`` with ``$CGENREF_DUMP`` set): each ``cgen.translate`` result
-    written under ``$CGENREF_DUMP``, named by the digest of its arguments."""
+    written under ``$CGENREF_DUMP``, named by the digest of its arguments, or with
+    ``$CGENREF_BY_TEST`` by its test and place among the test's calls (a change of how a
+    test calls it then still meets the reference)."""
     out = os.environ.get(DUMP)
     if not out:
         return
@@ -242,10 +248,17 @@ def pytest_configure(config):
 
     inner = cgen.translate
 
+    made = {}
+
     def translate(*a, **kw):
         result = inner(*a, **kw)
         h = hashlib.sha256()
-        digest(h, (a, kw))
+        if os.environ.get(BY_TEST):
+            test = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" ", 1)[0]
+            made[test] = made.get(test, 0) + 1
+            h.update(f"{test}#{made[test]}".encode())
+        else:
+            digest(h, (a, kw))
         write(pathlib.Path(out), h.hexdigest()[:24], *result)
         return result
 

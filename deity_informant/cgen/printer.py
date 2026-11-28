@@ -3996,7 +3996,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.shared = set()
         #: The functions the cognitive-complexity reduction cut from the printed ones.
         self.pieces = set()
-        #: The bytes init stores (``postinit.Init.mask``), and those no store may write
+        #: The bytes init stores (``starts.Starts.mask``), and those no store may write
         #: (:meth:`unwritten`, None until found or when a store of unknown address may).
         self.init_stored, self.free = np.zeros(0x10000, dtype=bool), None
         self.reach, self.proven, self.checked, self.konsts = {}, {}, set(), {}

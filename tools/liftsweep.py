@@ -23,6 +23,7 @@ from pebble import ProcessPool  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
 import cgenplay  # noqa: E402
+import startfacts  # noqa: E402
 from deity_informant import cgen, wholeprog  # noqa: E402
 from deity_informant.cgen.__main__ import addr_range  # noqa: E402
 
@@ -46,9 +47,9 @@ def translate(data, volatile, base=None):
     image, entries, loaded, start = program(data, base)
     a = max(start - 1, 0)
     t = time.perf_counter()
-    c, h, info = cgen.translate(
-        image, entries, volatile, (), loaded=loaded, header="t.h", init=0, songs=range(a, a + 1)
-    )
+    states = startfacts.starts(image, entries[0][0], volatile, range(a, a + 1))
+    kw = {"loaded": loaded, "header": "t.h", "states": states, "prologue": entries[0][1]}
+    c, h, info = cgen.translate(image, entries[1:], volatile, (), **kw)
     return time.perf_counter() - t, c, h, len(info["traps"])
 
 

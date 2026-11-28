@@ -1,4 +1,5 @@
-"""The state an init routine leaves per song (``docs/cgen.md``, *Init*), and its provenance.
+"""Start states for the C generator: what a prologue entry (init) leaves per value of ``A``,
+and its provenance (``docs/cgen.md``, *Start states*).
 
 Tags (:class:`Run`): ``None`` a constant of init's code, ``("L", key)`` a byte loaded at ``key``,
 ``("W", keys, 0, n)``/``("W", key, 1, n)`` the low/high byte of chain ``n`` on a word, ``"X"``
@@ -7,7 +8,7 @@ anything else; a key is ``(base, off)``, ``off`` past the word at key ``base``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from tqdm import tqdm
@@ -18,9 +19,10 @@ from jennings.isa import length, pointer_bytes
 from jennings.opcodes import MEM_MODES as _MEM
 from jennings.opcodes import OPCODES
 
-from . import masks, wholeprog
+from deity_informant import masks, wholeprog
+from deity_informant.cgen.starts import Starts, State
 
-__all__ = ["Init", "reference", "run", "Run"]
+__all__ = ["Init", "reference", "run", "Run", "states"]
 
 
 def reference(volatile):
@@ -40,56 +42,19 @@ def reference(volatile):
 
 
 @dataclass
-class Init:
-    """What init leaves on ``image`` for each of ``songs``: ``states[i]`` the memory,
-    ``writes[i]`` the volatile writes in order; ``free`` the addresses it stored to outside the
-    stack page and the volatile ranges, ascending; ``io[i]`` the volatile accesses
-    ``(addr, value, write)`` in order, where the machine gives reads."""
+class Init(Starts):
+    """What init leaves on ``image`` for each of ``songs`` (the :class:`Starts` labels):
+    ``writes[i]`` the volatile writes of run ``i`` in order, ``stored[i]`` the addresses it
+    stored to, ``io[i]`` its volatile accesses ``(addr, value, write)``, reads included."""
 
-    image: np.ndarray
-    songs: list
-    states: np.ndarray
-    writes: list
-    free: np.ndarray
-    #: The bytes outside the stack page and the volatile ranges.
-    kept: np.ndarray | None = None
-    #: Per run, the addresses it stored to (:func:`run`), where known.
-    stored: list | None = None
-    io: list | None = None
+    image: np.ndarray | None = None
+    writes: list = field(default_factory=list)
+    stored: list = field(default_factory=list)
 
     @property
-    def mask(self):
-        """The free bytes, as a boolean array."""
-        return masks.mask(at=self.free)
-
-    def values(self):
-        """``{addr: [values]}``: the value each free byte holds on each song, in order."""
-        held = self.states[:, self.free]
-        return {int(a): held[:, i].tolist() for i, a in enumerate(self.free)}
-
-    def same(self):
-        """The free bytes holding one value on every run, ascending."""
-        held = self.states[:, self.free]
-        return self.free[(held == held[:1]).all(axis=0)]
-
-    def with_states(self, states):
-        """This init with the 64 KiB images ``states`` besides its runs' (no volatile writes):
-        its free bytes and those where one of them differs from its first run's state."""
-        if len(states) == 0:
-            return self
-        extra = np.stack([np.frombuffer(bytes(s), np.uint8)[:0x10000] for s in states])
-        free = self.mask
-        free[(extra != self.states[0]).any(axis=0)] = True
-        free &= self.kept
-        return Init(
-            self.image,
-            self.songs,
-            np.concatenate([self.states, extra]),
-            [*self.writes, *([] for _ in extra)],
-            np.flatnonzero(free),
-            self.kept,
-            io=None if self.io is None else [*self.io, *([] for _ in extra)],
-        )
+    def songs(self):
+        """The values of ``A`` init ran with, one per state."""
+        return self.labels
 
 
 def run(image, pc, songs, volatile, machine=None, skip=False):
@@ -116,7 +81,16 @@ def run(image, pc, songs, volatile, machine=None, skip=False):
         stored[each[-1]] = True
     img = np.frombuffer(bytes(image), dtype=np.uint8)
     held = np.stack(states) if states else np.zeros((0, 0x10000), np.uint8)
-    return Init(img, kept, held, writes, np.flatnonzero(stored & ~vol), ~vol, each, io)
+    free = np.flatnonzero(stored & ~vol)
+    return Init(kept, held, io, free, ~vol, image=img, writes=writes, stored=each)
+
+
+def states(init):
+    """The :class:`State` of each run of ``init`` (an :class:`Init`), labelled by its ``A``."""
+    return [
+        State(a, init.states[k].tobytes(), tuple(init.io[k]), tuple(init.stored[k].tolist()))
+        for k, a in enumerate(init.songs)
+    ]
 
 
 X = "X"

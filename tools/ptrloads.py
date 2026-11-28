@@ -21,6 +21,7 @@ from pathlib import Path  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
 import liftsweep  # noqa: E402
+import startfacts  # noqa: E402
 from deity_informant import cgen  # noqa: E402
 from jennings import isa  # noqa: E402
 from pysidtracker import parse_sid_header  # noqa: E402
@@ -107,7 +108,9 @@ def survey(data, songs=None, every=False):
     every access of no one address of the other entries' lift (:func:`accesses`)."""
     image, entries, loaded, _ = liftsweep.program(data)
     n = songs or parse_sid_header(data).songs or 1
-    p, _ = cgen.lift(image, entries, VOLATILE, loaded=loaded, init=0, songs=range(n))
+    states = startfacts.starts(image, entries[0][0], VOLATILE, range(n))
+    kw = {"loaded": loaded, "states": states, "prologue": entries[0][1]}
+    p, _ = cgen.lift(image, entries[1:], VOLATILE, **kw)
     if every:
         held = (loaded[0], max([loaded[1], *(b for a, b in p.written if a >= loaded[1])]))
         return accesses(p.image, p.starts, p, p.machine, held)
