@@ -67,7 +67,7 @@ def lift(
     checked=False,
     known=None,
     driven=None,
-    player=False,
+    started=False,
     overrun="trap",
     played=None,
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
@@ -96,13 +96,14 @@ def lift(
     may hold after the init, which that init's lift bounds it to (*Init*); ``driven``
     ``{addr: values}``, where the host calls the entries in a loop after such an init, what
     the init leaves whatever the data (``Program.exit`` of its lift): every entry starts
-    from the driver head (*Driver loop*); ``player=True`` that the entries are a player's,
-    lifted apart from the init that selects the song: its pointers from the song's data stay
-    in the song's data block (*Machine model*); ``overrun="zero"`` that an access the memory
-    map bounds reads 0 (a load) or does nothing (a store) where its address leaves its object,
+    from the driver head (*Driver loop*); ``started=True`` that the entries are lifted
+    from given start states, apart from the prologue that left them: their pointers from a
+    state's data stay in its data block (*Machine model*); ``overrun="zero"`` that an access
+    the memory map bounds reads 0 (a load) or does nothing (a store) where its address leaves
+    its object,
     instead of trapping (``"trap"``), ``"last"`` the last entry of the run below it; ``played``
-    ``{addr: values}`` the values of ``free`` on the runs of the songs the host calls init with
-    alone, what a player's pointer holds at an entry (*Pointer regions*; None: ``free``'s)."""
+    ``{addr: values}`` the values of ``free`` in the start states alone, what a pointer of
+    the entries holds at an entry (*Pointer regions*; None: ``free``'s)."""
     n = _native_or_raise()
     prog = n.lift_program(
         bytes(image),
@@ -129,7 +130,7 @@ def lift(
             if driven is None
             else sorted((int(a), sorted(int(x) for x in v)) for a, v in driven.items())
         ),
-        player=player,
+        player=started,
         overrun=overrun,
         played=sorted((int(a), [int(x) for x in v]) for a, v in (played or {}).items()),
     )

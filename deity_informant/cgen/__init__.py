@@ -333,7 +333,7 @@ def _block(mem, lo, hi):
 
 
 def _storage(mem, used, helpers, regions):
-    """The ``.h``'s arrays, laid out by where the song puts its data: ``CGEN_STORAGE`` (the
+    """The ``.h``'s arrays, laid out by where the state puts its data: ``CGEN_STORAGE`` (the
     ``.c`` defines them by it) holds the held spans, the ``regions`` not inside one and the
     spans' data bits; a region inside a span is its slice; ``rd`` and ``wr`` find them by
     the ``CGEN_ARRAYS`` and ``CGEN_REGIONS`` lists; ``CGEN_EXTERN`` declares them (a block
@@ -379,7 +379,7 @@ def _storage(mem, used, helpers, regions):
 
 
 def _objects_h(mem, dobjs, packs, extents):
-    """The ``.h`` lines of the song-data objects ``dobjs`` (``{base: (name, region, pcs)}``):
+    """The ``.h`` lines of the data objects ``dobjs`` (``{base: (name, region, pcs)}``):
     each one's origin, length and place, in its block as ``packs`` lays it out (its extent
     in ``extents``) else in its region."""
     out = []
@@ -398,7 +398,7 @@ def _objects_h(mem, dobjs, packs, extents):
 
 
 def _packs(mem, mod, text, acc):
-    """``(packs, extents)``: per block the runs of one song's layout (:func:`packing.parts`;
+    """``(packs, extents)``: per block the runs of one state's layout (:func:`packing.parts`;
     its accesses ``acc``, the ``.c`` ``text``), and per object base its extent: an array the
     ``.c`` names only by its sites' offsets is an object from its origin, any other whole."""
     names, packs, extents = packing.named(text), {}, {}
@@ -498,10 +498,6 @@ def _dispatch(
     return out, h
 
 
-#: The init entry's argument ``a`` as an index into the ``.h``'s range of its values.
-SONG = "(uint8_t)(a - CGEN_SONG0)"
-
-
 def _checked_reader(j, var):
     """``rdCj``: held span ``j``'s bounds-checked reader of a base plus a byte, the promoted
     cells first with ``var``."""
@@ -535,9 +531,9 @@ def _tagged(node, rec):
 
 
 def _init_c(name):
-    """The init entry ``name``: init's volatile writes and sensitive reads for the song, in
-    order, from the ``.h`` (``CGEN_IO_*``, ``CGEN_IO_W`` 1 for a write); the song's state is
-    the ``.h``'s data."""
+    """The prologue ``name``: the state's volatile writes and sensitive reads, in order, from
+    the ``.h`` (``CGEN_IO_*``, ``CGEN_IO_W`` 1 for a write); the state's memory is the
+    ``.h``'s data."""
     return [
         "#if CGEN_IO_N",
         "static const uint16_t IO_AT[CGEN_IO_N] = {CGEN_IO_AT};",
@@ -566,8 +562,8 @@ def _io_rows(st, k, sensitive):
 
 
 def _io_h(rows):
-    """The ``.h``'s init volatile accesses ``rows`` ``[(addr, value, write)]`` of the song,
-    in order."""
+    """The ``.h``'s replayed volatile accesses ``rows`` ``[(addr, value, write)]`` of the
+    state, in order."""
     out = [f"#define CGEN_IO_N {len(rows)}"]
     if rows:
         out += [
@@ -624,7 +620,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
     last: list = ()
     #: With ``overrun="last"``, per indexed load its table ``(pc, lo, hi, entry size)``.
     owned: list = ()
-    #: With ``overrun="last"`` in a player, per access through a pointer cell its region
+    #: With ``overrun="last"`` from start states, per access through a pointer cell its region
     #: ``(pc, lo, hi)``, bytes inclusive (``Program.regions``), and per pointer access with no
     #: region why (``Program.region_notes``).
     regions: list = ()
@@ -745,12 +741,12 @@ def _facts(src):
 
 
 def _fixed(prog, state):
-    """The bytes init leaves constant for the entries lifted as ``prog`` (*Init*): of the
-    bytes it stores (``state``, a :class:`.starts.Starts`: every song's run and every extra
-    state), those holding one value in every state that no store of ``prog`` may write (its
-    address set, else its address interval). A pair of bytes an instruction reads as one
-    address is constant as a whole or not at all: one of its bytes a variable keeps the other
-    a variable."""
+    """The bytes the start states hold constant for the entries lifted as ``prog`` (*Init*):
+    of the bytes their runs stored (``state``, a :class:`.starts.Starts`: every start state
+    and every code state), those holding one value in every state that no store of ``prog``
+    may write (its address set, else its address interval). A pair of bytes an instruction
+    reads as one address is constant as a whole or not at all: one of its bytes a variable
+    keeps the other a variable."""
     cand = state.same()
     var, held = masks.mask(prog.stored), np.zeros(0x10000, dtype=bool)
     held[cand] = ~var[cand]
@@ -764,9 +760,9 @@ def _fixed(prog, state):
 
 
 def _driven(state, held):
-    """``{addr: [value]}`` of the bytes init stores (``state``) but ``held`` holding one value
-    in every state: what the entries' first call starts from whatever the song, and every
-    value init leaves them."""
+    """``{addr: [value]}`` of the bytes the runs stored (``state``) but ``held`` holding one
+    value in every state: what the entries' first call starts from whatever the state, and
+    every value the states hold."""
     same = state.same()
     return {int(a): [int(state.states[0][a])] for a in same if int(a) not in held}
 
@@ -791,7 +787,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     they answer (:mod:`deity_informant.devices`, None: any byte). With ``states``
     (:class:`.starts.State`; none: from ``image``) the entries are lifted from every one,
     every byte their runs stored a variable but those left constant (:func:`_fixed`), and
-    from each of ``code_states`` (64 KiB images, or ``(image, facts)``) besides (*Init*);
+    from each of ``code_states`` (memory images, or ``(image, facts)``) besides (*Init*);
     ``prologue`` names the function replaying a state's volatile accesses. ``overrun`` is
     ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of every start state
     (:class:`.facts.Facts`), with each code state's, is checked and held (:func:`_given`)."""
@@ -823,7 +819,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             played=None if free is None else {a: v for a, v in free.items() if a not in held},
             held=held,
             holds=holds,
-            player=other is not None,
+            started=other is not None,
             known=None if other is None else _driven(other, held),
             driven=None if other is None else _driven(other, held),
             overrun=overrun,
@@ -868,7 +864,7 @@ def _prologue(p):
 
 
 def _code_states(code_states):
-    """``[(image, facts)]`` of ``code_states``: 64 KiB images, or ``(image, facts)`` pairs
+    """``[(image, facts)]`` of ``code_states``: memory images, or ``(image, facts)`` pairs
     (``facts`` None for an image alone)."""
     out = []
     for s in code_states:
@@ -1081,7 +1077,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         c_text = cn.render(units.single(c), mod.marks.recs, line)[0]
 
     def header_of(state_bytes, writes, k=0):
-        """The ``.h`` of song ``k``, whose state init leaves is ``state_bytes``."""
+        """The ``.h`` of start state ``k``, whose memory is ``state_bytes``."""
         mem.init = bytes(held(state_bytes))
         mem.packs, extents = _packs(mem, mod, c_text, states[k]) if states else ({}, {})
         store = _storage(mem, used, helpers, regions)
@@ -1200,7 +1196,7 @@ def translate(  # pylint: disable=too-many-arguments
     ranges whose reads at ``sensitive_reads`` (and the reads ``devices`` says change the
     device) are kept and ``devices`` what they answer; ``facts`` supply computed-jump targets only;
     the entries are lifted from every one of ``states`` (:class:`.starts.State`; none: from
-    ``image``) and of ``code_states`` (64 KiB images, or ``(image, facts)``, shaping the code
+    ``image``) and of ``code_states`` (memory images, or ``(image, facts)``, shaping the code
     alone), one ``.c`` for all, the ``.h`` each state's by its label (``info["headers"]``,
     ``h_text`` the first's), ``prologue`` the name of the function replaying its volatile
     accesses;
@@ -1234,5 +1230,5 @@ def translate(  # pylint: disable=too-many-arguments
     info["facts_edges"] = list(jf.edges) if jf is not None else []
     info["stats"] = stats
     info["starts"] = sorted(p.starts)
-    info["init"] = None if _prologue(p) is None else "replayed"
+    info["prologue"] = None if _prologue(p) is None else "replayed"
     return c, h, info

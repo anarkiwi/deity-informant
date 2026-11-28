@@ -160,7 +160,7 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         self.image, self.code, self.pairs = bytes(image), code, pairs or {}
         #: The initial bytes of the regions: ``image`` unless an init run on them differs.
         self.init = self.image
-        #: Per block, the runs of one song's layout (:mod:`.packing`); none: whole.
+        #: Per block, the runs of one state's layout (:mod:`.packing`); none: whole.
         self.packs = {}
         self.written = list(written)
         self.tables = np.zeros(0x10000, dtype=bool) if tables is None else tables
@@ -234,7 +234,7 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         of ``state`` (a mask: cells held as C variables) are in a region only where one of
         the ``accesses`` touches them. The regions only stores with address sets (``written``:
         init's among them) touch are numbered after the others, so the ``.c`` names the same
-        regions whatever songs init runs for. The
+        regions whatever start states it is given. The
         ``blocks`` runs (a data block's, ``hi`` exclusive) are regions, tables or not. Each of
         the ``hulls`` (a data block of several runs', ``hi`` exclusive) is one array (``Bj``,
         ``blocks``) the regions and held spans in it are slices of, indexed by address: its

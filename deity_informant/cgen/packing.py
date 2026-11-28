@@ -1,4 +1,4 @@
-"""Per-song layout of the data blocks: a song's header holds only the bytes of a block it needs.
+"""Per-state layout of the data blocks: a state's header holds only the bytes of a block it needs.
 
 It needs the arrays the ``.c`` names there whole, each object from its base to the last byte its
 sites reach, and every other byte its run facts access. The ``.c`` reads a block as
@@ -34,7 +34,7 @@ def named(text):
 
 
 def parts(block, views, objects, acc):
-    """``(runs, extents)`` of block ``(lo, hi)`` for one song: the runs of the bytes it needs
+    """``(runs, extents)`` of block ``(lo, hi)`` for one state: the runs of the bytes it needs
     (the ``views`` ``[(org, n)]`` whole, the ``objects`` ``{base: pcs}``, its accesses ``acc``
     ``{(pc, store): addresses}``) and per object base its extent, None where no site runs."""
     lo, hi = block

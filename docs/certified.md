@@ -12,8 +12,8 @@ the caller's claim, which it checks against the code before using them.
 - `accesses`: `(pc, store) -> addresses`, each instruction's data accesses;
 - `executed`: the instructions that run, and `edges`: `(pc, next)` of consecutive instructions
   within a call;
-- `states`: each start state's own accesses, in order (each song's, from which its header's
-  layout comes, [cgen](cgen.md#song-data-objects));
+- `states`: each start state's own accesses, in order, from which its header's layout comes
+  ([cgen](cgen.md#data-objects));
 - `proven`, `certificates` and `assumed`: how the caller proved them, as it reports them.
 
 `|` joins two (the states elementwise). A code state (`code_states`) comes with its own facts,
@@ -83,5 +83,5 @@ holds (`(w - base) / k`) is promoted as fields only where the lift's own address
 the proof, already admit it. Elsewhere the code keeps indexing the records' region by the
 offset it holds, which costs no element computation.
 
-The facts are those of the declared songs: two songs of one player can lift to different `.c`
+The facts are those of the given states: two sets of states of one program can lift to different `.c`
 where their runs differ.
