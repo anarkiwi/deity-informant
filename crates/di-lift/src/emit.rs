@@ -16,7 +16,7 @@ use crate::vsa::NOREG;
 use crate::why::{complement, Kind, Why};
 use di_pcode::{reg as R, CtrlKind, Op, Opc, PenKind, Slot, Space, Template, Vn};
 use fixedbitset::FixedBitSet;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
 const NONE: Vn = Vn::NONE;
@@ -715,12 +715,9 @@ impl<'a> Em<'a, '_> {
             Some(tv) => {
                 let pc = self.f.blocks[self.cur].pc;
                 let t: Vec<(u16, u32)> = fs.iter().map(|&f| (f, self.new_block(pc))).collect();
-                let (tv, i) = self.selected_call(self.ipc, &t).unwrap_or_else(|| {
-                    (
-                        tv,
-                        self.push_table(t.clone(), self.sh.g.stat.contains_key(&pc)),
-                    )
-                });
+                let (tv, i) = self
+                    .selected_call(self.ipc, &t)
+                    .unwrap_or_else(|| (tv, self.push_table(t.clone(), self.sh.g.closed_at(pc))));
                 self.emit(Opc::BranchInd, NONE, tv, NONE, i);
                 for ((_, b), &fi) in t.iter().zip(&fis) {
                     self.cur = *b as usize;
@@ -1135,9 +1132,14 @@ impl<'a> Em<'a, '_> {
     /// target, when the jump's targets are all static and planned (a closed table: the index
     /// guards keep the register among its cases).
     fn selected(&mut self, pc: u16) -> Option<(Vn, u32)> {
-        if !self.sh.g.stat.contains_key(&pc) {
+        let g = self.sh.g;
+        if !g.stat.contains_key(&pc) {
             return None;
         }
+        // Narrowed by the run facts: the index values of the targets they record, and any
+        // other leaves.
+        let closed = g.closed_at(pc);
+        let kept: Option<FxHashSet<u16>> = (!closed).then(|| g.stat[&pc].iter().copied().collect());
         let at = self.mem.as_ref().map_or(pc, |m| m.0);
         let xs: (Index, Vec<(u16, Key)>) = match &self.plan.inst {
             Some(x) => x.sel.get(&at)?.clone(),
@@ -1149,12 +1151,15 @@ impl<'a> Em<'a, '_> {
                 )
             }
         };
-        if !xs.1.iter().all(|k| self.planned(&k.1)) {
+        let ks: Vec<(u16, Key)> = (xs.1.into_iter())
+            .filter(|k| kept.as_ref().is_none_or(|r| r.contains(&k.1 .0)))
+            .collect();
+        if !ks.iter().all(|k| self.planned(&k.1)) {
             return None;
         }
         let v = self.index_vn(at, xs.0)?;
-        let t: Vec<(u16, u32)> = xs.1.into_iter().map(|(x, k)| (x, self.block(k))).collect();
-        Some((v, self.push_table(t, true)))
+        let t: Vec<(u16, u32)> = ks.into_iter().map(|(x, k)| (x, self.block(k))).collect();
+        Some((v, self.push_table(t, closed)))
     }
     /// The table of a computed `JSR` at `pc` to functions `fs` (their call blocks `t`) that
     /// selects its target by an index ([`Self::selected`]).
@@ -1162,13 +1167,15 @@ impl<'a> Em<'a, '_> {
         if self.plan.inst.is_some() || !self.sh.g.stat.contains_key(&pc) {
             return None;
         }
+        let closed = self.sh.g.closed_at(pc);
         let (ix, xs) = self.sh.g.sels.get(&pc)?.clone();
         let to: FxHashMap<u16, u32> = t.iter().copied().collect();
         let tb = (xs.iter())
+            .filter(|e| closed || to.contains_key(&e.1))
             .map(|&(x, f)| Some((x as u16, *to.get(&f)?)))
             .collect::<Option<Vec<_>>>()?;
         let v = self.index_vn(pc, ix)?;
-        Some((v, self.push_table(tb, true)))
+        Some((v, self.push_table(tb, closed)))
     }
     /// Before the instruction at `pc`, the copy of each index register it writes whose value
     /// a transfer switches on into that carry's register.
@@ -1214,7 +1221,7 @@ impl<'a> Em<'a, '_> {
             Tg::Calc(ts) => {
                 let (v, tb) = self.selected(pc).unwrap_or_else(|| {
                     let v = calc(self);
-                    (v, self.table(ts, self.sh.g.stat.contains_key(&pc)))
+                    (v, self.table(ts, self.sh.g.closed_at(pc)))
                 });
                 self.emit(Opc::BranchInd, NONE, v, NONE, tb);
             }
@@ -2054,9 +2061,9 @@ impl<'a> Em<'a, '_> {
                             self.pend = (1, vec![d]);
                             self.flush();
                         }
-                        let (v, tb) = self.selected(pc).unwrap_or_else(|| {
-                            (tgt, self.table(ts, self.sh.g.stat.contains_key(&pc)))
-                        });
+                        let (v, tb) = self
+                            .selected(pc)
+                            .unwrap_or_else(|| (tgt, self.table(ts, self.sh.g.closed_at(pc))));
                         self.emit(Opc::BranchInd, NONE, v, NONE, tb);
                     }
                 }
@@ -2092,7 +2099,7 @@ impl<'a> Em<'a, '_> {
                 self.flush();
                 let (v, tb) = self
                     .selected(pc)
-                    .unwrap_or_else(|| (tgt, self.table(ts, self.sh.g.stat.contains_key(&pc))));
+                    .unwrap_or_else(|| (tgt, self.table(ts, self.sh.g.closed_at(pc))));
                 self.emit(Opc::BranchInd, NONE, v, NONE, tb);
             }
             Ctl::Call { f, ret, to, c } => {
@@ -2174,7 +2181,7 @@ impl<'a> Em<'a, '_> {
                 self.exit_or(exit, tgt, |em| {
                     let (v, tb) = em
                         .selected(pc)
-                        .unwrap_or_else(|| (tgt, em.table(ts, em.sh.g.stat.contains_key(&pc))));
+                        .unwrap_or_else(|| (tgt, em.table(ts, em.sh.g.closed_at(pc))));
                     em.emit(Opc::BranchInd, NONE, v, NONE, tb);
                 });
             }
@@ -2210,7 +2217,7 @@ impl<'a> Em<'a, '_> {
                 self.check(chk, tgt);
                 self.flush();
                 // A vector no store may write is constant: its handlers are all it holds.
-                let fixed = self.sh.g.stat.contains_key(&pc) && self.sh.constant(vec);
+                let fixed = self.sh.g.closed_at(pc) && self.sh.constant(vec);
                 let tb = self.table(ts, fixed);
                 self.emit(Opc::BranchInd, NONE, tgt, NONE, tb);
             }

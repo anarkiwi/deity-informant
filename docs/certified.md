@@ -98,7 +98,10 @@ recorded transfer takes (a branch taken one way only), leaves by its own trap of
 ([cgen](cgen.md#trap-metadata)). The value sets, regions, objects and checks are those of the
 code that ran. The code past it that the lift without the facts reaches stays the program's
 constant code too (`Program.unran`), so no data block, region or table holds it. Without
-`proof`, every reached instruction is lifted.
+`proof`, every reached instruction is lifted. A computed transfer (a jump through a table or a
+pushed address) keeps only the targets the code gives that ran: any other leaves through the
+transfer's one trap (`ind`) in place of a case per target that never ran. A transfer of a class
+of copies keeps every target, so the copies still fold.
 
 Copies the lift folds into one instance function share their facts. An instruction of a class
 counts as run where the same instruction of any copy ran, and an arm of the instance function

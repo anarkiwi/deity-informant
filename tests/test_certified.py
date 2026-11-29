@@ -990,3 +990,49 @@ def test_a_narrow_read_inside_a_wide_object_takes_a_byte_index_into_its_table(pr
     for a, h in info["headers"].items():
         assert f"#define O0_0_0_ORG 0x{t1 + 20 + 130 * a:04X}" in h
     plays(tmp_path, img, labels, c, info, 300)
+
+
+#: Play jumps through a table of four handlers by a command the song sets: the code gives
+#: all four targets, the runs of both songs only the first two.
+JUMPS = """
+init:   AND #$01
+        STA cmd
+        RTS
+play:   LDA cmd
+        AND #$03
+        ASL A
+        TAX
+        LDA jt,X
+        STA $FB
+        LDA jt+1,X
+        STA $FC
+        JMP ($00FB)
+h0:     LDA #$10
+        STA $C000
+        RTS
+h1:     LDA #$11
+        STA $C000
+        RTS
+h2:     LDA #$12
+        STA $C000
+        RTS
+h3:     LDA #$13
+        STA $C000
+        RTS
+jt:     .byte lo(h0),hi(h0),lo(h1),hi(h1),lo(h2),hi(h2),lo(h3),hi(h3)
+cmd:    .byte 0
+end:
+"""
+
+
+def test_a_computed_jump_takes_only_the_targets_a_run_took(prefix, tmp_path):
+    """A jump through a table the runs took to two of its four handlers keeps those two,
+    and one trap at the jump takes any other target in place of a trap per handler no run
+    reached; without the facts all four are lifted. Both songs play."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, JUMPS)
+    stores = [f"0x{0x10 + k:X}" for k in range(4)]
+    assert all(s in c0 for s in stores)
+    assert all(s in c for s in stores[:2]) and not any(s in c for s in stores[2:])
+    traps = [(t["kind"], t["pc"]) for t in info["trap_info"].values()]
+    assert traps == [("ind", labels["play"])] and not info["unbounded"]
+    plays(tmp_path, img, labels, c, info, 4)
