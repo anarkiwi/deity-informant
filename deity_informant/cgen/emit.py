@@ -291,6 +291,9 @@ class Body:  # pylint: disable=too-many-instance-attributes
         blk = self.fn["blocks"][i]
         for op, self.node in zip(blk["ops"], blk.get("nodes") or [i] * len(blk["ops"])):
             name, self.pc = op[0], op[4] if len(op) > 4 else 0
+            if self.pc in getattr(self.ctx, "dead", ()):
+                # An instruction the run facts show no copy of ran: it traps before any effect.
+                return self.trap(("unrun", self.pc, None), op)
             if name == "CBRANCH":
                 cond = self.truth(self.read(op[2][0]), op[2][0][2])
                 part += 1
@@ -401,7 +404,7 @@ def exits(fn, op):
 class Context:  # pylint: disable=too-few-public-methods
     """What the functions of one program share: the register file, names and traps."""
 
-    def __init__(self, funcs, keep_dummy, symbols):
+    def __init__(self, funcs, keep_dummy, symbols, dead=frozenset()):
         sizes = {r: {2 if r == 16 else 1} for r in (0, *ENTRY_REGS)}
         for fn in funcs:
             for op in ops(fn):
@@ -416,19 +419,19 @@ class Context:  # pylint: disable=too-few-public-methods
         for j, i in enumerate(rank):
             self.names[i] = f"f{j}"
         self.traps, self.keep_dummy, self.symbols, self.funcs = {}, keep_dummy, symbols, funcs
-        self.whys = {}
+        self.whys, self.dead = {}, frozenset(dead)
         self.sites = Counter(op[3] for fn in funcs for op in ops(fn) if op[0] == "CALL")
 
 
-def emit(funcs, entries, keep_dummy, symbols):
+def emit(funcs, entries, keep_dummy, symbols, dead=frozenset()):
     """The MLIR module of lifted ``funcs`` (sorted by entry PC), ``{trap key: index}``,
     ``{trap key: [(function index, index into its "whys")]}``, what each trap stands for, and
     the register file ``[(slot, size)]`` the functions pass.
 
     ``entries`` are ``(pc, name)``; ``keep_dummy`` keeps throw-away reads as ``io_read`` s;
     a varnode ``["k", j, 1]`` reads element ``j`` of ``@G``, the ``symbols`` constants the
-    ``.h`` names, which no pass folds."""
-    ctx = Context(funcs, keep_dummy, symbols)
+    ``.h`` names, which no pass folds; an instruction at a ``dead`` PC traps (``unrun``)."""
+    ctx = Context(funcs, keep_dummy, symbols, dead)
     out = ["module {", '  memref.global "private" @M : memref<65536xi8>']
     if symbols:
         out.append(f'  memref.global "private" @G : memref<{symbols}xi8>')

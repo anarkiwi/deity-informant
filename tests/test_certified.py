@@ -10,7 +10,8 @@ import pytest
 import test_cgen as T
 import startfacts
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant import cgen
+from deity_informant import cgen, wholeprog
+from deity_informant.cgen import facts as cfacts, printer, traps
 
 pytestmark = T.pytestmark
 
@@ -726,3 +727,65 @@ def test_class_arms_name_each_copys_untaken_arm():
     br = {k: labels[f"v{k}"] + 3 for k in range(3)}
     want = [(br[0], 0, labels["n0"]), (br[1], 1, labels["i1"]), (br[2], 2, labels["i2"])]
     assert sorted(map(tuple, p.class_arms)) == sorted(want)
+
+
+def test_dead_pcs_are_class_run_instructions_no_copy_of_ran():
+    """With the facts, an instruction lifted only as its class ran traps where no copy its row
+    names ran, or, in no row, where it never ran itself; one whose row has a copy that ran, or
+    any without facts, does not."""
+    ran = {0x1000, 0x1100}
+    funcs = [{"copy_pcs": [[0x1000, 0x1010, 0x1020], [0x1040, 0x1050, None]]}]
+    p = cgen.Program(funcs, [], b"", set(), [])
+    p.proof = cfacts.Facts(executed=frozenset(ran))
+    p.class_run = [(0x1010, 1), (0x1050, 1), (0x1100, 0), (0x1200, 0)]
+    assert cgen.dead_pcs(p, funcs) == {0x1050, 0x1200}
+    p.proof = None
+    assert not cgen.dead_pcs(p, funcs)
+
+
+#: An instruction between a store and an I/O write: as dead, it and everything after trap.
+DEADSTEP = """
+entry:  LDA #1
+st:     STA $20
+rd:     LDA $30
+        STA $C000
+        RTS
+end:
+"""
+
+
+def at_pc(text, pc):
+    """The lines of MLIR ``text`` located at instruction ``pc``."""
+    return [ln for ln in text.splitlines() if f'loc("0x{pc:04x}"' in ln]
+
+
+def test_a_dead_instruction_traps_before_its_effects():
+    """The emitter replaces a dead instruction by the ``unrun`` trap at it, keyed by its PC
+    with no edge: none of its ops or those after it are emitted, the instruction before it is,
+    and the trap's metadata names it ``unrun``."""
+    img, labels, loaded = T.assemble(DEADSTEP)
+    kw = {"entry_sp": cgen.emit.ENTRY_REGS[3], "loaded": loaded, "fold": True}
+    funcs = wholeprog.lift(img, [labels["entry"]], [T.W.IO], **kw).functions
+    ents = [(labels["entry"], "entry")]
+    plain = cgen.emit.emit(funcs, ents, False, 0)[0]
+    text, keys, whys, _ = cgen.emit.emit(funcs, ents, False, 0, {labels["rd"]})
+    key = ("unrun", labels["rd"], None)
+    assert any("memref.load %M" in ln for ln in at_pc(plain, labels["rd"]))
+    assert "call @io_write(" in plain
+    assert key in keys and not any("memref" in ln for ln in at_pc(text, labels["rd"]))
+    assert any("@trap(" in ln for ln in at_pc(text, labels["rd"]))
+    assert "call @io_write(" not in text
+    assert any("memref.store" in ln for ln in at_pc(text, labels["st"]))
+    info = traps.trap_info(funcs, keys, whys, {keys[key]}, {"stores": {}, "jumps": {}})
+    assert (info[keys[key]]["kind"], info[keys[key]]["pc"]) == ("unrun", labels["rd"])
+    assert info[keys[key]]["from"] is None
+
+
+def test_copy_rows_reach_an_instance_inlined_elsewhere():
+    """A function an instance was inlined into finds the instance's copies of each of its
+    instructions; its own rows stay, and a function with none has every function's."""
+    rows = printer.CopyRows({"f0": {0x10: [0x10, 0x20]}, "f1": {0x30: [0x30, 0x40]}})
+    assert rows.get("f1", {}).get(0x10, [0x10]) == [0x10, 0x20]
+    assert rows.get("f1", {})[0x30] == [0x30, 0x40]
+    assert rows.get("play", {}).get(0x30) == [0x30, 0x40]
+    assert rows.get("play") is None

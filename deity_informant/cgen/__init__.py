@@ -933,7 +933,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if p.fixed is not None and p.fixed.size:
         funcs = copy.deepcopy(funcs)
         symbols = _guard_symbols(funcs, _reads_fixed(p.image, p.starts, p.fixed))
-    text, traps, whys, regfile = emit.emit(funcs, p.entries, bool(p.sensitive), len(symbols))
+    text, traps, whys, regfile = emit.emit(
+        funcs, p.entries, bool(p.sensitive), len(symbols), dead_pcs(p, funcs)
+    )
     run = mlir.runner(build=True) if prefix is None else prefix
     if run is None:
         raise RuntimeError("needs mlir-opt on PATH or Docker")
@@ -984,10 +986,12 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mod.cells[lo:hi] |= ~mem.constant[lo:hi] & ~mem.vol[lo:hi]
     mod.lifted = {f"f{j}": (fn["pc"], list(fn.get("copies", ()))) for j, fn in enumerate(p.funcs)}
     mod.lifted.update({name: (pc, []) for pc, name in p.entries})
-    mod.copy_pcs = {
-        f"f{j}": {q: pcs for pcs in fn.get("copy_pcs", ()) for q in pcs if q}
-        for j, fn in enumerate(p.funcs)
-    }
+    mod.copy_pcs = printer.CopyRows(
+        {
+            f"f{j}": {q: pcs for pcs in fn.get("copy_pcs", ()) for q in pcs if q}
+            for j, fn in enumerate(p.funcs)
+        }
+    )
     vars(mod).update(vars(_facts(p)))
     mod.ptr_objects, mod.ptr_parts = list(p.objects), dict(p.parts or {})
     mod.ptr_slack = dict(p.slack or {})
@@ -1177,6 +1181,19 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         },
     }
     return (files if split else c_text), h_text, info
+
+
+def dead_pcs(p, funcs):
+    """The PCs of the instructions lifted only as another copy of their class ran
+    (``class_run``) where the run facts show none of the copies the code serves
+    (``copy_pcs``) ran: they never run, so each traps."""
+    if p.proof is None or not p.class_run:
+        return frozenset()
+    rows = {q: row for fn in funcs for row in fn.get("copy_pcs", ()) for q in row if q}
+    kept = {pc for pc, _ in p.class_run}
+    return frozenset(
+        pc for pc in kept if not any(p.proof.ran(q) for q in rows.get(pc, [pc]) if q is not None)
+    )
 
 
 def _files(funcs, parts, entries, unit_of, split):

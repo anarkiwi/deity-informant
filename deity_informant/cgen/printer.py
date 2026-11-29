@@ -3961,6 +3961,20 @@ def _copies(items, pcs):
     return out
 
 
+class CopyRows(dict):
+    """Per lifted function, ``{pc: the pcs of its copies}``: an instance inlined into another
+    function keeps its copies there, so each function's rows hold every function's."""
+
+    def __init__(self, rows):
+        shared = {q: pcs for own in rows.values() for q, pcs in own.items()}
+        super().__init__({name: {**shared, **own} for name, own in rows.items()})
+        self.shared = shared
+
+    def get(self, key, default=None):
+        """The rows of function ``key``: every function's where it has none of its own."""
+        return super().get(key, self.shared if default is not None else default)
+
+
 class Module:  # pylint: disable=too-many-instance-attributes
     """The functions of the optimized module and the memory they share."""
 
