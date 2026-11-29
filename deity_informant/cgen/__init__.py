@@ -651,6 +651,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     pvalues: dict | None = None
     #: ``[(pc, copy)]`` run only as another copy of its class ran (``Program.class_run``).
     class_run: list = ()
+    #: Code bytes of never-run instructions kept constant code (``Program.unran``).
+    unran: list = ()
 
     def unbounded(self):
         """``[(pc, why)]`` of the pointer accesses (``reach``) and memory-map accesses
@@ -858,7 +860,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.exact, p.ptr_cells = list(prog.exact), list(prog.ptr_cells)
     p.pdefs = [_pdefs(prog)]
     p.pvalues = dict(prog.pdefs_values)
-    p.class_run = list(prog.class_run)
+    p.class_run, p.unran = list(prog.class_run), list(prog.unran)
     if given is not None:
         p.proof, p.observed = given
     p.stores = {"play": trapinfo.stores(prog)}
@@ -935,6 +937,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     times["mlir"] = time.perf_counter() - t0
     t1 = time.perf_counter()
     insn = code_bytes(p.image, p.starts)
+    insn[list(p.unran)] = True
     code, ran = insn.copy(), insn.copy()
     cells = np.zeros_like(code)
     tables = None

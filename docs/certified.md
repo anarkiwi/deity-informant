@@ -94,7 +94,9 @@ no successor, its bytes kept the program's code. Each path into it, and each bra
 recorded transfer takes (a branch taken one way only), leaves by its own trap of kind `unrun`:
 `trap_info[k]` has `pc`, the instruction not run, and `from`, the instruction left
 ([cgen](cgen.md#trap-metadata)). The value sets, regions, objects and checks are those of the
-code that ran. Without `proof`, every reached instruction is lifted.
+code that ran. The code past it that the lift without the facts reaches stays the program's
+constant code too (`Program.unran`), so no data block, region or table holds it. Without
+`proof`, every reached instruction is lifted.
 
 Copies the lift folds into one instance function share their facts. An instruction of a class
 counts as run where the same instruction of any copy ran, and an arm of the instance function

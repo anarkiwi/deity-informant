@@ -495,6 +495,9 @@ pub struct Program {
     /// With [`crate::Opts::ran`], the instructions lifted as run only because the same
     /// instruction of another copy of their class ran: `(pc, copy index)`, ascending.
     pub class_run: Vec<(u16, u16)>,
+    /// With [`crate::Opts::ran`], the code bytes of instructions cut off as never run that
+    /// stay the program's constant code, ascending.
+    pub unran: Vec<u16>,
     pub stats: Stats,
 }
 

@@ -1574,6 +1574,8 @@ fn machine_pass<H: Fn(Iv) -> bool>(
     // between its first instruction and its last). Entries not so lifted have none.
     let mut code = g.cells.clone();
     code.grow(0x10000);
+    code.union_with(&g.code);
+    code.union_with(&g.unran);
     for (&pc, vs) in &g.vars {
         let n = vs
             .iter()
