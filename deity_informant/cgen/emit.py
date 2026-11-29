@@ -315,7 +315,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
                 unrun = [self.fn["whys"][j] for j in exits(self.fn, op)]
                 if unrun and all(w["kind"] == "unrun" for w in unrun):
                     # A path to an instruction that never ran: one trap per edge.
-                    return self.trap(("unrun", unrun[0]["at"], unrun[0]["from"]), op)
+                    return self.trap(("unrun", unrun[0]["at"], unrun[0].get("from")), op)
                 if pc[0] == "c":
                     return self.trap(("deopt", pc[1]), op)
                 # A deopt of an instance function: the copy's start, one trap for all copies.

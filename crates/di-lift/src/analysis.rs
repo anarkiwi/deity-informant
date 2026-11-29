@@ -539,6 +539,9 @@ pub struct Graph {
     /// The transfers the run facts record between instructions that ran
     /// ([`crate::Opts::ran_edges`]); none: every branch arm is lifted.
     pub arms: Option<FxHashSet<(u16, u16)>>,
+    /// Copies of a class that never ran where others did, at an instruction forming its
+    /// address that each copy that ran has the facts' addresses for: each traps before it.
+    pub guarded: FxHashSet<u16>,
     /// Code bytes the program writes.
     pub cells: FixedBitSet,
     /// The variables the host's init leaves: bytes whose entry value is not known.
@@ -1456,6 +1459,7 @@ impl Fixpoint<'_> {
                     cut,
                     unran: FixedBitSet::with_capacity(0x10000),
                     arms: None,
+                    guarded: FxHashSet::default(),
                     cells,
                     free: free_bits.clone(),
                     code,
