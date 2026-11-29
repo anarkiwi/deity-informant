@@ -1312,6 +1312,7 @@ fn port_arm(v: &Var, ctl: &Ctl, bank: Option<&BankMap>) -> bool {
 /// `JSR` targets whose plans are balanced, by a decreasing fixpoint. A `CALL` keeps its
 /// configuration unless its callee may write the port (a least fixpoint over the plans).
 pub fn plan_all(g: &Graph, entries: &[(u16, Vec<u8>)], seen: &Seen, fold: bool) -> Vec<Plan> {
+    let _span = crate::prof::span("plan");
     // A computed `JSR`'s targets are arms of its dispatch function, which is called; a target
     // also called directly stays a function of its own.
     let mut calls: FxHashSet<u16> = g

@@ -263,6 +263,8 @@ def main(argv=None):  # pylint: disable=too-many-locals
     print(f"structure {info['structure']}")
     stages = ", ".join(f"{k} {v:.3f} s" for k, v in info["times"].items())
     print(f"translate {wall:.3f} s ({stages})", flush=True)
+    phases = ", ".join(f"{k} {v:.3f} s" for k, v in info["phase_times"].items())
+    print(f"lift phases: {phases}", flush=True)
     lib = build(stem.with_suffix(".c"), stem.with_suffix(".so"))
     zero = info["overruns"] if args.overrun != "trap" else None
     noarg = {args.init} if args.init else set()

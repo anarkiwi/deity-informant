@@ -619,6 +619,7 @@ fn next_full(t: &[u16]) -> Vec<Option<u16>> {
 /// saving; no start is in two classes. Copies are ordered by address, so their indices follow
 /// the layout.
 pub fn find(g: &Graph, roots: &[u16], calls: &FxHashSet<u16>) -> Vec<Class> {
+    let _span = crate::prof::span("inst.find");
     let mut preds: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
     let mut lead: BTreeSet<u16> = roots.iter().copied().collect();
     let mut pcs: Vec<u16> = g.vars.keys().copied().collect();

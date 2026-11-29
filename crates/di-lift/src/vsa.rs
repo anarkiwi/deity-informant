@@ -3994,6 +3994,7 @@ pub fn analyze(
     disp: &FxHashSet<u16>,
     given: &Given,
 ) -> Analysis {
+    let _span = crate::prof::span("vsa");
     let loaded = given.loaded;
     let mut live = FixedBitSet::with_capacity(0x10000);
     live.extend(vars.keys().map(|&pc| pc as usize));

@@ -251,6 +251,7 @@ pub fn objects(
     unread: Unread,
     zero: bool,
 ) -> (Objs, Proven) {
+    let _span = crate::prof::span("objects");
     let mut out = Objs::default();
     let mut proven = Vec::new();
     let Some((lo0, end)) = held.filter(|_| !g.runs.is_empty() && !roots.is_empty()) else {

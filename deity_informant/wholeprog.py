@@ -183,3 +183,9 @@ def _reference(name, *args, **kw):
     if "volatile" in kw:
         kw["volatile"] = _ranges(kw["volatile"])
     return getattr(_native_or_raise(), name)(*args, **kw)
+
+
+def phase_times():
+    """``{phase: seconds}`` of the native lift's phases since the last call, summed over their
+    runs (a phase run on several threads sums each thread's time)."""
+    return {name: secs for name, secs, _ in _native_or_raise().phase_times()}
