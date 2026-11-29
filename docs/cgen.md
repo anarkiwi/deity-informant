@@ -752,6 +752,17 @@ finds an array by an address alone (`rd`, `wr`, `oob_*`, `cgen_var`, `codechk`),
 whole and `Bb_IX(a)` is the address less `Bb_ORG`. The object checks (`CGEN_OBJj_*`) keep
 the union's bounds: a check's window is not what one state reads.
 
+With run facts, a block's reader sites read objects of it directly (`Ob_j[(uint16_t)(p -
+Ob_j_ORG)]`, `packing.read_objects`): sites whose proven addresses overlap or touch share an
+object, and one spanning objects at most `packing.JOIN` bytes apart joins them. With several
+start states the objects are those of each state's sets (`packing.state_objects`): sites one
+state reads in one object share it in every state, and a site one state reads across objects
+farther apart is read through the block reader and its part search (`Bbr`). Each state's header gives each object
+its own `Ob_j_ORG` and `Ob_j_LEN` (its sites' hull in that state) and `Ob_j` as a view into the
+packed `Bb`: an object's original address is its `_ORG`, not `Bb_ORG` plus its offset in
+`Bb`. Reads within a byte of each other form a table of the object, `Ob_j_t`, indexed by a
+byte.
+
 With run facts, `table<n>_LEN` is the object's extent in that state's run wherever it lies:
 from its origin to the last byte its sites reach, in a packed block as in a region (0 where no
 site runs); without them, to the end of its region.
