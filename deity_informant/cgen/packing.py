@@ -123,6 +123,46 @@ def read_objects(sets, join=JOIN):
     return extents, at
 
 
+def state_objects(sets, per, join=JOIN):
+    """:func:`read_objects` of reader sites read in several start states, their addresses
+    over every state ``sets`` and in each ``per``: sites one state's objects join share an
+    object, whose extent is the hull of its sites' ``sets``; a site one state reads through
+    the part search is searched in all."""
+    keys = list(sets)
+    parent = {k: k for k in keys}
+
+    def root(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    searched = set()
+    for state in per:
+        _, at = read_objects(state, join)
+        first = {}
+        for key, j in at.items():
+            if j is None:
+                searched.add(key)
+            elif j in first:
+                parent[root(key)] = root(first[j])
+            else:
+                first[j] = key
+    groups = {}
+    for key in keys:
+        if key not in searched:
+            groups.setdefault(root(key), []).append(key)
+    hulls = sorted(
+        (min(sets[k][0] for k in ks), max(sets[k][-1] for k in ks) + 1, r)
+        for r, ks in groups.items()
+    )
+    at = {key: None for key in keys}
+    for j, (_, _, r) in enumerate(hulls):
+        for key in groups[r]:
+            at[key] = j
+    return [(a, z) for a, z, _ in hulls], at
+
+
 def _merged(ivs):
     """The intervals ``ivs`` (``hi`` exclusive) merged where they overlap or touch, ascending."""
     return [(a, a + n) for a, n in masks.runs(masks.mask(ivs))]

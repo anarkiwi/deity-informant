@@ -293,9 +293,7 @@ def test_songs_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     hs = info["headers"]
     lens = {a: int(re.search(r"#define B0_LEN (\d+)", h)[1]) for a, h in hs.items()}
     assert all(n < 300 < whole for n in lens.values())
-    assert "B0_IX(" in c and "cgen_ix0" in c
-    los = {a: re.search(r"#define CGEN_B0_LO (.*)", h)[1] for a, h in hs.items()}
-    assert f"0x{labels['pats2']:04X}" in los[1] and f"0x{labels['pats2']:04X}" not in los[0]
+    assert "O0_0[" in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
     plays(tmp_path, img, labels, c, info, 60)
 
 
@@ -904,16 +902,19 @@ def test_reads_of_separate_tables_are_objects_read_directly(prefix, tmp_path):
     plays(tmp_path, img, labels, c, info, 12)
 
 
-def test_a_read_spanning_tables_far_apart_keeps_the_search(prefix, tmp_path):
-    """A site whose songs read two tables farther apart than :data:`packing.JOIN` reads
-    through the block's reader and its part search, and is counted as searched."""
+def test_a_read_whose_songs_each_read_one_far_table_is_direct(prefix, tmp_path):
+    """A site whose songs each read one of two tables farther apart than
+    :data:`packing.JOIN` reads one object directly, each song's header viewing only its own
+    table: no block reader and no part search. Both songs play."""
     labels, img, c, info = objects_of(FAR, prefix)
     [blk] = info["block_objects"].values()
     t1, t2 = labels["t1"], labels["t2"]
     assert t2 - t1 - 6 > cgen.packing.JOIN
-    assert (blk["direct"], blk["searched"]) == (0, 1)
-    assert blk["objects"] == [(t1, t1 + 3), (t2, t2 + 3)]
-    assert "B0r(" in c and "cgen_ix0" in c
+    assert (blk["direct"], blk["searched"]) == (1, 0)
+    assert not re.search(r"\bB\d+r\(|cgen_ix", c)
+    for a, t in ((0, t1), (1, t2)):
+        h = info["headers"][a]
+        assert f"#define O0_0_ORG 0x{t:04X}" in h and "#define O0_0_LEN 3" in h
     plays(tmp_path, img, labels, c, info, 12)
 
 

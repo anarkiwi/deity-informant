@@ -4705,8 +4705,29 @@ class Module:  # pylint: disable=too-many-instance-attributes
                         sets[(f.name, id(o))] = got
                         self.object_pcs[(f.name, id(o))] = self.copies_of(f.name, o.pc)
                         self.object_hulls[(f.name, id(o))] = (got[0], got[-1] + 1)
-            self.block_objs[b] = packing.read_objects(sets)
+            per = self.state_sets(sets, (lo, hi))
+            self.block_objs[b] = (
+                packing.read_objects(sets) if per is None else packing.state_objects(sets, per)
+            )
         return self.block_objs[b]
+
+    def state_sets(self, sets, block):
+        """Per start state of several, the addresses each reader site of ``sets`` (keyed
+        ``(function, op id)``) takes in block ``block`` in that state's runs; None with one."""
+        states = self.proof.states if self.proof is not None else ()
+        if len(states) < 2:
+            return None
+        lo, hi = block
+        out = []
+        for acc in states:
+            got = {}
+            for key in sets:
+                pcs = self.object_pcs[key]
+                at = sorted({a for q in pcs for a in acc.get((q, False), ()) if lo <= a < hi})
+                if at:
+                    got[key] = at
+            out.append(got)
+        return out
 
     def object_of(self, b, f, o):
         """The object of block array ``b`` load ``o`` of function ``f`` reads directly, else

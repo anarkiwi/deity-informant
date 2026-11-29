@@ -87,3 +87,15 @@ def test_a_slice_of_a_span_in_a_packed_block_sits_at_its_packed_place():
     from the block's layout, not from the span; laid out whole, it stays the span's slice."""
     assert "#define R0 (B0 + 6)" in storage_of({0: [(0x2000, 0x2004), (0x207E, 0x20C0)]})
     assert "#define R0 (C0 + (R0_ORG - C0_ORG))" in storage_of({})
+
+
+def test_sites_each_state_reads_in_one_object_are_direct_and_join():
+    """Reader sites over several start states: two that one state reads in one object share
+    it, each state's set apart from the others' far beyond :data:`packing.JOIN`; a site one
+    state reads across tables that far apart is searched, though the other state's is not."""
+    far = 0x1000 + 4 * packing.JOIN
+    sets = {"a": [0x1000, 0x1001, far], "b": [0x1002, far + 1], "c": [0x1100, far + 9]}
+    per = [{"a": [0x1000, 0x1001], "b": [0x1002], "c": [0x1100, far + 9]}, {"a": [far]}]
+    extents, at = packing.state_objects(sets, per)
+    assert at == {"a": 0, "b": 0, "c": None}
+    assert extents == [(0x1000, far + 2)]
