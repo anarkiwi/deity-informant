@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from jennings.coverage import facts as jfacts
 
 #: The size of the 6502's address space.
 SPACE = 0x10000
@@ -10,8 +11,7 @@ SPACE = 0x10000
 
 def runs(bits):
     """``[(start, length)]`` of the runs of True in ``bits``."""
-    edges = np.flatnonzero(np.diff(np.concatenate(([0], np.asarray(bits, np.int8), [0]))))
-    return [(int(a), int(b - a)) for a, b in zip(edges[::2], edges[1::2])]
+    return [(lo, hi + 1 - lo) for lo, hi in jfacts.runs(bits)]
 
 
 def hull(bits):
