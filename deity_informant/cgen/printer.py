@@ -88,6 +88,12 @@ def meet(a, b):
     return strided.meet(a, b) or a
 
 
+def by_instance(tab, ks):
+    """Table ``tab`` indexed by every instance index up to the greatest of ``ks``, the
+    instances called: an index no call passes takes the first called one's entry."""
+    return np.where(np.isin(np.arange(tab.size), ks), tab, tab[ks[0]])
+
+
 def lit(v, width):
     """A literal of ``width`` bits: decimal below 10, else hex, unsigned near ``INT16_MAX``."""
     v &= (1 << width) - 1
@@ -3008,7 +3014,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         f, w = self.f, self.f.width(o.res[0])
         tab, k = f.ktabs[o.res[0]], self.ex(o.args[0])
         if o.res[0] in f.kptrs:
-            name = self.mod.pointers(f.kptrs[o.res[0]], tab[f.kvals])
+            name = self.mod.pointers(f.kptrs[o.res[0]], by_instance(tab, f.kvals))
             return E(cn.index(name, k.node), 0, 0xFFFF, True, False, k.refs)
         m = (1 << w) - 1
         fit = line([(int(x), int(tab[x])) for x in f.kvals], m)

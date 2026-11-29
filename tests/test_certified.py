@@ -789,3 +789,12 @@ def test_copy_rows_reach_an_instance_inlined_elsewhere():
     assert rows.get("f1", {})[0x30] == [0x30, 0x40]
     assert rows.get("play", {}).get(0x30) == [0x30, 0x40]
     assert rows.get("play") is None
+
+
+def test_a_per_copy_table_is_indexed_by_each_called_copys_own_index():
+    """A per-copy table keeps every instance index up to the greatest called, so the copies a
+    trap leaves called (here 1 and 2, copy 0's call traps) each read their own entry; an
+    index none calls holds a called copy's entry, never one outside the table's object."""
+    ks = np.array([1, 2])
+    tab = printer.by_instance(np.array([0, 0x10, 0x1EF]), ks)
+    assert tab.tolist() == [0x10, 0x10, 0x1EF] and tab.size > int(ks.max())
