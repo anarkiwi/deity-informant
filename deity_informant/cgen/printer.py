@@ -2535,10 +2535,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if o.name == "func.call" and mem.is_volatile(lo, hi):
             return ("io",)
         blk = self.mod.block(self.f, o)
-        if blk and len(blk) > 1:
-            # An access of a data block of several runs indexes the array holding its hull.
+        if blk and self.mod.arrayed(blk):
             b = mem.block_of(blk[0][0], blk[-1][1] - 1)
             if b is not None:
+                self.mod.block_sites.setdefault(b, set()).add(id(o))
                 return ("barray", b)
         found = blk and self.mod.owners(blk, not is_write(o), False)
         if found and len(found[0]) + len(found[1]) == 1:
@@ -3995,6 +3995,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
+        #: The extents ``(lo, hi)`` of blocks of one run not packed: packing them pays nothing.
+        self.refused = frozenset()
+        #: Per block array, the accesses reading or writing it as its array.
+        self.block_sites = {}
         #: The instructions whose object checks those facts prove (:meth:`traced_inside`).
         self.traced_proved = set()
         self.shared = set()
@@ -4627,15 +4631,35 @@ class Module:  # pylint: disable=too-many-instance-attributes
         )
 
     def block_hulls(self, f):
-        """The hulls ``(lo, hi)`` (``hi`` exclusive) of the data blocks of several runs the
-        loads of function ``f`` lie in: each held as one array (:meth:`regions.Memory.partition`).
-        """
+        """The hulls ``(lo, hi)`` (``hi`` exclusive) of the data blocks the loads of function
+        ``f`` lie in that are arrays (:meth:`arrayed`): each held as one array
+        (:meth:`regions.Memory.partition`)."""
         out = set()
         for o, _, _ in f.accesses():
             runs = self.block(f, o) if o.name == "memref.load" else None
-            if runs and len(runs) > 1:
+            if runs and self.arrayed(runs):
                 out.add((runs[0][0], runs[-1][1]))
         return out
+
+    def arrayed(self, runs):
+        """Whether an access of the data block runs ``runs`` indexes the array holding them: of
+        several runs, or of one with the proven facts (each state's run packs it) unless its
+        extent is :attr:`refused`."""
+        lo, hi = runs[0][0], runs[-1][1]
+        if len(runs) > 1:
+            return True
+        return self.proof is not None and not any(a <= lo and hi <= b for a, b in self.refused)
+
+    def one_run_blocks(self):
+        """The block arrays the ``.c`` uses that no load's data block of several runs lies in:
+        arrays only by the proven facts."""
+        several = set()
+        for f in self.funcs:
+            for o, _, _ in f.accesses():
+                runs = self.block(f, o) if o.name == "memref.load" else None
+                if runs and len(runs) > 1:
+                    several.add(self.mem.block_of(runs[0][0], runs[-1][1] - 1))
+        return self.mem.blocks_used - several
 
     def blocks(self, f):
         """The runs of the data blocks the accesses of function ``f`` lie in."""

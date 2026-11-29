@@ -8180,3 +8180,16 @@ end:
     c, _, _ = check(prefix, tmp_path, src, entry_calls([0, 1]))
     body = body_of(c, "entry")
     assert bool(re.search(r"\bv\d+\b", body)) == late
+
+
+def test_a_header_initialises_only_the_regions_the_c_names(prefix):
+    """A region the ``.c`` never names (the pattern pointer's zero-page bytes, which play
+    stores before it reads them) has an origin and a length in the header but no bytes; each
+    region with bytes is one the ``.c`` holds."""
+    img, labels, loaded = assemble(SONGBLOCK)
+    c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, song=0)
+    orgs = {int(org, 16): r for r, org in re.findall(r"#define (R\d+)_ORG 0x(\w+)", h)}
+    zp = orgs[0xFB]
+    assert not re.search(rf"\b{zp}\b", c) and f"{zp}_INIT" not in h
+    held = re.search(r"#define CGEN_REGIONS (.*)", h)[1].split(", ")
+    assert set(re.findall(r"#define (R\d+)_INIT", h)) <= set(held)

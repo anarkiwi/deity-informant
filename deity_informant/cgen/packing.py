@@ -16,6 +16,14 @@ from .cnodes import hexes
 
 #: Helpers that find an array by an address alone: where the ``.c`` has one, blocks stay whole.
 FINDERS = frozenset({"rd", "wr", "oob_rd", "oob_wr", "cgen_var", "codechk"})
+#: Code bytes of a block's reader ``B<b>r``: its call frame, the index of the block, its return.
+READER = 10
+#: Code bytes a site saves calling a reader indexed directly in place of indexing a region inline.
+SITE = 6
+#: Code bytes of the part search ``cgen_ix<b>`` a layout of several segments calls.
+SEARCH = 8
+#: ``.h`` bytes a segment of a packed layout takes: a 16-bit ``CGEN_B<b>_LO`` and ``_POS``.
+SEGMENT = 4
 
 IX = """__attribute__((unused)) static const uint16_t cgen_lo_b{b}[] = {{CGEN_B{b}_LO}};
 __attribute__((unused)) static const uint16_t cgen_pos_b{b}[] = {{CGEN_B{b}_POS}};
@@ -70,9 +78,23 @@ def place(runs, addr):
     return None
 
 
-def block_h(b, block, runs, init):
+def pays(block, layouts, sites):
+    """Whether making block ``(lo, hi)`` an array read by its reader at ``sites``, laid out as
+    each state's ``layouts`` (its runs; none: whole), saves more bytes than its reader costs:
+    indexed directly (one segment each, :func:`block_h`), each site saves; else the part search
+    and the segment tables add to it."""
+    lo, hi = block
+    saved = hi - lo - max((sum(z - a for a, z in runs) for runs in layouts), default=hi - lo)
+    segments = max((len(runs) for runs in layouts), default=1)
+    if segments > 1:
+        return saved > READER + SEARCH + SEGMENT * segments
+    return saved + SITE * sites > READER
+
+
+def block_h(b, block, runs, init, direct=False):
     """The ``.h`` lines of block ``b`` (``(lo, hi)``, initial bytes ``init``) laid out as
-    ``runs`` (None: whole, indexed by the address less the origin)."""
+    ``runs`` (None: whole, indexed by the address less the origin; one run where ``direct``:
+    by the address less the run's origin)."""
     lo, hi = block
     out = [f"#define B{b}_ORG 0x{lo:04X}"]
     if runs is None:
@@ -88,7 +110,11 @@ def block_h(b, block, runs, init):
         f"#define B{b}_INIT {hexes(packed)}",
         f"#define CGEN_B{b}_LO {', '.join(f'0x{a:04X}' for a, _ in runs)}",
         f"#define CGEN_B{b}_POS {', '.join(str(int(p)) for p in poss)}",
-        f"#define B{b}_IX(a) cgen_ix{b}(a)",
+        (
+            f"#define B{b}_IX(a) ((uint16_t)((a) - 0x{runs[0][0]:04X}))"
+            if direct and len(runs) == 1
+            else f"#define B{b}_IX(a) cgen_ix{b}(a)"
+        ),
     ]
 
 
