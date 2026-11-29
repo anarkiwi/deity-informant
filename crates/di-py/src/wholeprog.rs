@@ -458,6 +458,9 @@ fn why<'py>(py: Python<'py>, w: &di_lift::why::Why) -> PyResult<Bound<'py, PyDic
     let d = PyDict::new(py);
     d.set_item("kind", w.kind.name())?;
     d.set_item("at", w.at)?;
+    if let Some(f) = w.from {
+        d.set_item("from", f)?;
+    }
     d.set_item("reg", w.reg.map(reg_name))?;
     d.set_item("ok", w.ok.clone())?;
     let tables = PyList::empty(py);
@@ -830,6 +833,13 @@ impl Program {
     #[getter]
     fn starts(&self) -> Vec<u16> {
         self.prog.starts.clone()
+    }
+
+    /// With ``ran``, the instructions lifted as run only because the same instruction of
+    /// another copy of their class ran: ``[(pc, copy index)]``, ascending.
+    #[getter]
+    fn class_run(&self) -> Vec<(u16, u16)> {
+        self.prog.class_run.clone()
     }
 
     /// Runs ``[(lo, hi)]`` (``hi`` exclusive) of the bytes stores with address sets may write.
@@ -1636,11 +1646,15 @@ pub fn reference_calls(
 /// outside its object instead of deopting (``"trap"``), ``"last"`` that such a load reads the
 /// last entry of the run below it and each table an indexed load reads is its own object;
 /// ``played`` ``[(addr, values)]`` the values of ``free`` in the start states alone (a pointer cell's words at an entry; empty: ``free``'s).
+/// ``ran`` the instruction starts the run facts show ran: any other is lifted as a deopt
+/// (kind ``unrun``, naming the instruction a path to it leaves); None: every reached one;
+/// ``ran_edges`` ``[(from, to)]`` with ``ran`` the transfers the facts record, a branch arm
+/// none records a deopt of the same kind.
 /// ``bank`` is a bank map: ``dir``/``data`` port
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", played=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", played=vec![], ran=None, ran_edges=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1667,6 +1681,8 @@ pub fn lift_program(
     started: bool,
     overrun: &str,
     played: Vec<(u16, Vec<u8>)>,
+    ran: Option<Vec<u16>>,
+    ran_edges: Vec<(u16, u16)>,
 ) -> PyResult<Program> {
     let (overrun_zero, overrun_last) = match overrun {
         "trap" => (false, false),
@@ -1702,6 +1718,8 @@ pub fn lift_program(
         overrun_zero,
         overrun_last,
         played,
+        ran,
+        ran_edges,
     };
     Ok(Program::new(py.detach(|| {
         di_lift::lift_banked(&img, &es, &volatile, &f, opts, bank.as_ref())

@@ -362,10 +362,21 @@ impl<'a> Em<'a, '_> {
     /// The block of node `key`, queued for emission on first use; a deopt to its start if
     /// the plan has no such node.
     fn block(&mut self, key: Key) -> u32 {
+        let pc = key.0;
+        if self.sh.g.cut.contains(pc as usize) {
+            // Each path to an instruction that never ran leaves by its own deopt, naming the
+            // instruction it leaves.
+            let b = self.new_block(pc);
+            let save = std::mem::replace(&mut self.cur, b as usize);
+            let mut why = Why::new(Kind::Unrun, pc);
+            why.from = Some(self.ipc);
+            self.deopt(k(pc as u32, 2), vec![why]);
+            self.cur = save;
+            return b;
+        }
         if let Some(&b) = self.blk.get(&key) {
             return b;
         }
-        let pc = key.0;
         let b = self.new_block(pc);
         self.blk.insert(key, b);
         if self.plan.nodes.contains_key(&key) {
@@ -415,6 +426,39 @@ impl<'a> Em<'a, '_> {
     /// The block of the current variant's successor at `pc`.
     fn to(&mut self, pc: u16) -> u32 {
         self.block(self.key(pc))
+    }
+    /// The block of branch arm `pc` of the current instruction: a deopt of its own where the
+    /// run facts record no transfer along it ([`Graph::arms`]), in an instance function along
+    /// it in no copy.
+    fn arm(&mut self, pc: u16) -> u32 {
+        let from = self.ipc;
+        let Some(arms) = self.sh.g.arms.as_ref() else {
+            return self.to(pc);
+        };
+        let taken = match self.plan.inst.as_ref().filter(|_| self.mem.is_some()) {
+            // In an instance function, an arm any copy's run takes is the class's.
+            Some(x) => match (x.node.get(&from), x.node.get(&pc)) {
+                (Some(&i), Some(&j)) => {
+                    let (a, b) = (&x.c.nodes[i as usize].pcs, &x.c.nodes[j as usize].pcs);
+                    a.iter().zip(b).any(|e| match e {
+                        (Some(p), Some(q)) => arms.contains(&(*p, *q)),
+                        _ => false,
+                    })
+                }
+                _ => true,
+            },
+            None => arms.contains(&(from, pc)),
+        };
+        if taken {
+            return self.to(pc);
+        }
+        let b = self.new_block(pc);
+        let save = std::mem::replace(&mut self.cur, b as usize);
+        let mut why = Why::new(Kind::Unrun, pc);
+        why.from = Some(from);
+        self.deopt(k(pc as u32, 2), vec![why]);
+        self.cur = save;
+        b
     }
     /// A temporary; numbering restarts per instruction start, as temporaries never outlive
     /// the blocks one instruction start emits.
@@ -1671,9 +1715,11 @@ impl<'a> Em<'a, '_> {
             .iter()
             .map(|p| p.map(|p| operand_bytes(img, cells, p, len)))
             .collect();
-        let first = bytes.iter().flatten().next().copied().unwrap();
+        // An operand byte is a constant of the copies only where it is one in every copy: one
+        // copy's held byte makes it every copy's read.
+        let known: [bool; 2] = [0, 1].map(|i| bytes.iter().flatten().all(|b| b[i].is_some()));
         let mut ob = [k(0, 1); 2];
-        if len == 3 && first[0].is_some() && first[1].is_some() {
+        if len == 3 && known[0] && known[1] {
             let w: Vec<Option<u32>> = bytes
                 .iter()
                 .map(|b| b.map(|b| u16::from_le_bytes([b[0].unwrap(), b[1].unwrap()]) as u32))
@@ -1685,15 +1731,15 @@ impl<'a> Em<'a, '_> {
             return ([lo, hi], Some(w));
         }
         for (i, o) in ob.iter_mut().enumerate().take(len as usize - 1) {
-            *o = match first[i] {
-                Some(_) => {
+            *o = match known[i] {
+                true => {
                     let v: Vec<Option<u32>> = bytes
                         .iter()
                         .map(|b| b.map(|b| b[i].unwrap() as u32))
                         .collect();
                     self.fam(&v, 1)
                 }
-                None => {
+                false => {
                     let a: Vec<Option<u32>> = ms
                         .iter()
                         .map(|p| p.map(|p| p.wrapping_add(i as u16 + 1) as u32))
@@ -1944,7 +1990,7 @@ impl<'a> Em<'a, '_> {
                             self.pend.1.push(z);
                         }
                         self.flush();
-                        let (bt, bf) = (self.to(*a), self.to(*f));
+                        let (bt, bf) = (self.arm(*a), self.arm(*f));
                         self.emit(Opc::CBranch, NONE, c, NONE, bt);
                         self.emit(Opc::Branch, NONE, NONE, NONE, bf);
                     }

@@ -845,6 +845,7 @@ store's code check and the pointer checks of its instruction share one exit):
 | `kind` | the kind of its guards, `"mixed"` when they differ (`kinds`: each) |
 | `pc` | where it leaves for the reference (`info["traps"][k][1]`) |
 | `fn`, `copies` | the function a trap keyed by one (`("deopt", pc, fn)`, `("ind", ...)`) is in; for an instance function each copy's `pc` |
+| `from` | of an `unrun` trap (one per edge): the instruction the path leaves |
 | `guards` | one dict per guard (below) |
 | `implied_by` | the union of the guards' `implied_by` when every guard is implied, else `None` |
 
@@ -865,6 +866,7 @@ cell, the pointer or the address), and as the kind has them:
 | `return`, `txs`, `decimal`, `sp`, `bank` | a callee returning elsewhere than its call pushed; a `TXS` off the saved height; a pulled status setting `D`; SP or the bank configuration at no planned node |
 | `transfer`, `ind` | a computed transfer to an address its table lacks; an unresolved transfer's switch default (`targets` the table's, `resolved` whether the code resolves it) |
 | `path`, `jam` | a successor the plan has no node for; a `JAM` |
+| `unrun` | with `proof`, a path the run facts do not show: into an instruction no run reached, or along a branch arm no recorded transfer takes; `at` the instruction not run, `from` (also the trap's) the one it leaves ([certified](certified.md#what-did-not-run)) |
 
 `seen` is the runs of values the analysis finds the register holds at the guard (what the
 lift proves). For `entry` and `index` guards on `A`, `X` or `Y`, `held` is what holds there on

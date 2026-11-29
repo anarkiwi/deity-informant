@@ -70,6 +70,8 @@ def lift(
     started=False,
     overrun="trap",
     played=None,
+    ran=None,
+    ran_edges=(),
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """Lift ``entries`` of the program in ``image`` (the memory each entry starts from);
     ``cycles=True`` counts cycles and stamps volatile accesses with them; ``bank`` is a bank
@@ -103,7 +105,10 @@ def lift(
     its object,
     instead of trapping (``"trap"``), ``"last"`` the last entry of the run below it; ``played``
     ``{addr: values}`` the values of ``free`` in the start states alone, what a pointer of
-    the entries holds at an entry (*Pointer regions*; None: ``free``'s)."""
+    the entries holds at an entry (*Pointer regions*; None: ``free``'s); ``ran`` the
+    instruction starts the run facts show ran, any other lifted as a deopt (kind ``unrun``;
+    None: every reached instruction lifted), and ``ran_edges`` ``[(from, to)]`` the transfers
+    they record, a branch arm none records a deopt of the same kind."""
     n = _native_or_raise()
     prog = n.lift_program(
         bytes(image),
@@ -133,6 +138,8 @@ def lift(
         started=started,
         overrun=overrun,
         played=sorted((int(a), [int(x) for x in v]) for a, v in (played or {}).items()),
+        ran=None if ran is None else sorted(int(a) for a in ran),
+        ran_edges=sorted((int(a), int(b)) for a, b in ran_edges),
     )
     prog.backend = backend or BACKEND
     return prog
