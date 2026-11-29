@@ -2792,7 +2792,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """``{id(op): ...}`` of the object checks a load through the data block's reader
         makes itself: the check's (the load) and the load's (``(j, k)``: the object, and the
         trap the check leaves by). A check of the address a load in the block it guards
-        reads, its other edge a trap, is the load's own (:meth:`Module.checked_fn`)."""
+        reads, its other edge a trap, is the load's own (:meth:`Module.checked_fn`), unless the
+        proven facts show it never fails (:meth:`Module.traced_inside`)."""
         if self._fused is not None:
             return self._fused
         f, out = self.f, {}
@@ -2822,8 +2823,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                     parts.append(d)
             for c in parts:
                 x = self.fused_load(c, cont) if k is not None else None
-                if x is not None and id(x) not in out:
-                    out[id(c)], out[id(x)] = x, (f.defs[c.args[1]].int_prop("value"), k)
+                if x is None or id(x) in out:
+                    continue
+                j = f.defs[c.args[1]].int_prop("value")
+                if not self.mod.traced_inside(f, c, j):
+                    out[id(c)], out[id(x)] = x, (j, k)
         # Loads printed as a base indexed by a byte read the base and the index.
         aware = self.mod.var_at and f.aware
         for x in (x for b in f.blocks for x in b.ops if x.name == "memref.load"):

@@ -298,3 +298,65 @@ def test_songs_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     for a in (0, 1):
         calls = [("init", a)] + [("play", 0)] * 60
         T.play(tmp_path / str(a), c, hs, img, labels, calls)
+
+
+#: A pointer init leaves per song into the song's data, read at two offsets, that play walks
+#: forward and back every third call: the lift bounds it to the data block only, so a check
+#: of its object folds into the block's reader, while every run stays inside the object.
+WALK = """
+init:   AND #$01
+        ASL A
+        TAX
+        LDA tab,X
+        STA $FB
+        LDA tab+1,X
+        STA $FC
+        RTS
+play:   LDY #$00
+rd:     LDA ($FB),Y
+        STA $C000
+        INY
+        LDA ($FB),Y
+        STA $C001
+        INC $FB
+        DEC cnt
+        BNE done
+        LDA #$03
+        STA cnt
+        LDA $FB
+        SEC
+        SBC #$03
+        STA $FB
+done:   RTS
+cnt:    .byte 3
+tab:    .byte lo(d0),hi(d0),lo(d1),hi(d1)
+d0:     .byte 1,2,3,4,5,6
+d1:     .byte 7,8,9,10,11,12
+end:
+"""
+
+
+def test_proven_reads_need_no_fused_check(prefix, tmp_path):
+    """A check folded into the data block's reader goes where the facts prove the reads it
+    guards stay inside its object, as an unfused check does: play reads through the plain
+    reader, the read is traced and not unbounded, and every song still plays."""
+    img, labels, loaded = T.assemble(WALK)
+    ents, states, name = started(img, labels, ("init", "play"), [0, 1])
+    facts, _ = proof(img, labels, ("init", "play"), songs=[0, 1])
+    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
+    out = {
+        p is not None: cgen.translate(img, ents, [T.W.IO], (), proof=p, header="t.h", **kw)
+        for p in (None, facts)
+    }
+    rd, fused = labels["rd"], re.compile(r"\bB\d+c\d+\(")
+    c0, _, plain = out[False]
+    assert fused.search(T.body_of(c0, "play")) and [rd, "checked", 1] in map(
+        list, plain["unbounded"]
+    )
+    c, _, info = out[True]
+    body = T.body_of(c, "play")
+    assert not fused.search(body) and "trap(" not in body and "B0r(" in body
+    assert rd in info["traced_bounds"] and not info["unbounded"]
+    for a in (0, 1):
+        calls = [("init", a)] + [("play", 0)] * 12
+        T.play(tmp_path / str(a), c, info["headers"], img, labels, calls)
