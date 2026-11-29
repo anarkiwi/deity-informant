@@ -55,7 +55,7 @@ pub struct Facts {
 }
 
 /// An unsigned interval of a value.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Iv {
     pub lo: u32,
     pub hi: u32,
