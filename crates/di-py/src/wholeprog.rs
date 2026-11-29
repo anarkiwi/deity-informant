@@ -842,6 +842,13 @@ impl Program {
         self.prog.class_run.clone()
     }
 
+    /// With ``ran``, each instance branch arm taken only as another copy's run took it:
+    /// ``[(branch pc, copy index, arm target)]`` of the copy whose own run never took it.
+    #[getter]
+    fn class_arms(&self) -> Vec<(u16, u16, u16)> {
+        self.prog.class_arms.clone()
+    }
+
     /// With ``ran``, the code bytes of instructions cut off as never run that stay the
     /// program's constant code, ascending.
     #[getter]

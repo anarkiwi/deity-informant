@@ -1395,6 +1395,11 @@ pub fn lift_banked(
         .filter_map(|(pc, e)| e.map(|(a, b)| (pc, a, b)))
         .collect();
     let ptr_cells = pcells::export(&g.regions.cells, |pc| starts.binary_search(&pc).is_ok());
+    let mut class_arms: Vec<(u16, u16, u16)> = (functions.iter())
+        .flat_map(|f| f.class_arms.iter().copied())
+        .collect();
+    class_arms.sort_unstable();
+    class_arms.dedup();
     Program {
         owned,
         regions,
@@ -1501,6 +1506,7 @@ pub fn lift_banked(
         },
         jumps: sorted(g.stat.iter().map(|(&pc, t)| (pc, t.clone()))),
         class_run,
+        class_arms,
         unran: g.unran.ones().map(|a| a as u16).collect(),
     }
 }

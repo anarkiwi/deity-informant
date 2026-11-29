@@ -716,3 +716,13 @@ def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
         [h] = info["headers"].values()
         assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) == labels["end"] - labels["plo"]
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
+
+
+def test_class_arms_name_each_copys_untaken_arm():
+    """``class_arms`` lists each instance branch arm a copy's own run never took that another
+    copy's did, as ``(branch, copy, target)``: the first voice never skips its count, the
+    others never take it."""
+    p, labels = lifted(VOICES, entries=("entry",))
+    br = {k: labels[f"v{k}"] + 3 for k in range(3)}
+    want = [(br[0], 0, labels["n0"]), (br[1], 1, labels["i1"]), (br[2], 2, labels["i2"])]
+    assert sorted(map(tuple, p.class_arms)) == sorted(want)
