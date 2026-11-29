@@ -45,15 +45,19 @@ def parts(block, views, objects, acc):
     need[at[(at >= lo) & (at < hi)] - lo] = True
     extents = {}
     for base, pcs in objects.items():
-        got = [a for pc in pcs for s in (False, True) for a in acc.get((pc, s), ())]
-        got = [a for a in got if lo <= a < hi]
-        extents[base] = None
-        if got:
-            a, b = min(base, *got), max(base, *got) + 1
-            need[a - lo : b - lo] = True
-            extents[base] = (a, b)
+        extents[base] = ext = extent((lo, hi), base, pcs, acc)
+        if ext is not None:
+            need[ext[0] - lo : ext[1] - lo] = True
     runs = [(lo + int(a), lo + int(a) + int(n)) for a, n in masks.runs(need)]
     return runs or [(lo, lo + 1)], extents
+
+
+def extent(span, base, pcs, acc):
+    """``[lo, hi)`` from object base ``base`` to the last byte of ``span`` (``(lo, hi)``) its
+    sites ``pcs`` access in one state's run (``acc``, :func:`parts`), None where none runs."""
+    lo, hi = span
+    got = [a for pc in pcs for s in (False, True) for a in acc.get((pc, s), ()) if lo <= a < hi]
+    return (min(base, *got), max(base, *got) + 1) if got else None
 
 
 def place(runs, addr):

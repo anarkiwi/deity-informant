@@ -378,12 +378,12 @@ def _storage(mem, used, helpers, regions):
     return out
 
 
-def _objects_h(mem, dobjs, packs, extents):
+def _objects_h(mem, dobjs, packs, extents, acc=None):
     """The ``.h`` lines of the data objects ``dobjs`` (``{base: (name, region, pcs)}``):
     each one's origin, length and place, in its block as ``packs`` lays it out (its extent
-    in ``extents``) else in its region."""
+    in ``extents``) else in its region, its length the state's run's (``acc``) if given."""
     out = []
-    for base, (name, k, _) in dobjs.items():
+    for base, (name, k, pcs) in dobjs.items():
         org, n = mem.regions[k]
         b = _block(mem, org, org + n)
         out.append(f"#define {name}_ORG 0x{base:04X}")
@@ -392,7 +392,9 @@ def _objects_h(mem, dobjs, packs, extents):
             out.append(f"#define {name}_LEN {0 if ext is None else ext[1] - base}")
             out.append(packing.view(b, packs[b], name, base))
             continue
-        out.append(f"#define {name}_LEN {org + n - base}")
+        ext = None if acc is None else packing.extent((org, org + n), base, pcs, acc)
+        size = org + n - base if acc is None else (0 if ext is None else ext[1] - base)
+        out.append(f"#define {name}_LEN {size}")
         out.append(f"#define {name} (R{k} + ({name}_ORG - R{k}_ORG))")
     return out
 
@@ -1090,7 +1092,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         mem.init = bytes(held(state_bytes))
         mem.packs, extents = _packs(mem, mod, c_text, states[k]) if states else ({}, {})
         store = _storage(mem, used, helpers, regions)
-        store += _objects_h(mem, mod.dobjs, mem.packs, extents) + mod.state_h()
+        run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
+        store += _objects_h(mem, mod.dobjs, mem.packs, extents, run) + mod.state_h()
         store += ([] if writes is None else _io_h(writes)) + unheld
         traps_h = [key[1] for key in traps]
         return format_c(_header(mem, used, traps_h, mod.konsts, objs + store + extern))

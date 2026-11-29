@@ -483,3 +483,37 @@ def test_copies_share_what_any_of_them_ran(prefix):
     assert c == c0 and "class_run" not in plain and not unrun_traps(info)
     assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
     assert info["class_run"] == [[labels["i1"], 1], [labels["i2"], 2]]
+
+
+#: Play reads a table through a counter that wraps at 3, inside a region a second read past
+#: it also reaches: the table is a view into a region longer than what its read takes.
+VIEW = """
+play:   LDX cnt
+        LDA tab,X
+        STA $C000
+        INX
+        CPX #$03
+        BNE keep
+        LDX #$00
+keep:   STX cnt
+        LDY tab+20
+        LDA tab,Y
+        STA $C001
+        RTS
+cnt:    .byte 0
+tab:    .byte 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,5
+        .byte 0,0,0,0,0,0,0,0,0,0
+end:
+"""
+
+
+def test_a_tables_length_is_what_its_reads_take(prefix):
+    """With the facts, a table that is a view into a longer region is as long as its sites'
+    reads in the state's run take, not to the region's end."""
+    img, labels, loaded = T.assemble(VIEW)
+    facts = proof(img, labels, ("play",))[0]
+    ents = [(labels["play"], "play")]
+    _, h, _ = cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, proof=facts)
+    defs = dict(re.findall(r"#define (\w+) (\S+)", h))
+    assert int(defs["table0_ORG"], 16) == int(defs["R0_ORG"], 16) == labels["tab"]
+    assert int(defs["table0_LEN"]) == 3 < int(defs["R0_LEN"])

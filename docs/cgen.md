@@ -749,6 +749,10 @@ finds an array by an address alone (`rd`, `wr`, `oob_*`, `cgen_var`, `codechk`),
 whole and `Bb_IX(a)` is the address less `Bb_ORG`. The object checks (`CGEN_OBJj_*`) keep
 the union's bounds: a check's window is not what one state reads.
 
+With run facts, `table<n>_LEN` is the object's extent in that state's run wherever it lies:
+from its origin to the last byte its sites reach, in a packed block as in a region (0 where no
+site runs); without them, to the end of its region.
+
 ### Certified facts
 
 `translate(..., proof=facts)` takes each instruction's data accesses over every run from the
