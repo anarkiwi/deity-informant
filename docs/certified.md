@@ -107,3 +107,9 @@ kept only because another copy ran it, the facts a run of that copy would add; w
 facts it is empty. `info["class_arms"]` lists `[branch, copy, target]` for each instance branch
 arm that copy's own run never took though another copy's did: the arm a run of that copy would
 have to take.
+
+Where an access of such a class forms its address (an indexed or indirect access) and every
+copy that ran has the facts' addresses for it, each copy that never ran traps (`unrun`, at its
+own instruction) before it: the instance function tests its copy index there, and the copy
+lifted on its own is the trap. The copies keep the checks they share, so they still fold, and
+the copy no run made makes no access, so none of its checks is an unbounded access.

@@ -766,6 +766,58 @@ fn reaches(r: &vsa::Hulls) -> Vec<ir::Reach> {
     v
 }
 
+/// An access: its instruction, the variant's opcode and its index in the instruction.
+type AKey = (u16, u8, usize);
+
+/// Per access of an instruction the facts give addresses for, the hull of those its own
+/// interval holds (an indirect load's pointer bytes apart from its data).
+fn ran_hulls(g: &analysis::Graph, ran: &[(u16, bool, Vec<u16>)]) -> FxHashMap<AKey, Iv> {
+    let mut out = FxHashMap::default();
+    for (pc, store, at) in ran {
+        for v in g.vars.get(pc).into_iter().flatten() {
+            for (i, a) in v.acc.iter().enumerate() {
+                let xs = at.iter().map(|&x| x as u32);
+                let xs: Vec<u32> = xs.filter(|x| a.addr.lo <= *x && *x <= a.addr.hi).collect();
+                if let (true, false, Some(&lo), Some(&hi)) =
+                    (a.store == *store, a.dummy, xs.first(), xs.last())
+                {
+                    out.insert((*pc, v.op, i), Iv { lo, hi });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The copies of a class node `pcs` that never ran where others did, at an instruction whose
+/// access forms its address and every copy that ran has the facts' addresses for: they trap
+/// before it, so its access is made only by copies that ran. The copies keep the bounds they
+/// share, so they still fold.
+fn class_guard(
+    g: &analysis::Graph,
+    pcs: &[Option<u16>],
+    ran: &FixedBitSet,
+    own: &FxHashMap<AKey, Iv>,
+) -> Vec<u16> {
+    let copies: Vec<(u16, &analysis::Var)> = (pcs.iter().flatten())
+        .filter_map(|&p| g.vars.get(&p).and_then(|v| v.first()).map(|v| (p, v)))
+        .collect();
+    let live = || copies.iter().filter(|c| ran.contains(c.0 as usize));
+    let n = copies.first().map_or(0, |c| c.1.acc.len());
+    let bounded = (0..n).any(|i| {
+        let formed =
+            (copies.iter()).any(|c| c.1.acc.get(i).is_some_and(|a| a.addr.lo != a.addr.hi));
+        formed && live().all(|c| own.contains_key(&(c.0, c.1.op, i)))
+    });
+    match bounded {
+        true => (copies.iter())
+            .filter(|c| !ran.contains(c.0 as usize))
+            .map(|c| c.0)
+            .collect(),
+        false => Vec::new(),
+    }
+}
+
 /// [`lift_with`] over memory seen through `bank` (flat when `None`).
 /// The constant code bytes of instructions the run facts cut off (those of `uncut`, the
 /// program's discovery without them, that `g` holds no instruction of and stores to none):
@@ -807,7 +859,8 @@ pub fn lift_banked(
     // An instruction of a class of copies runs where its copy in any of them ran: the copies
     // fold into one function. What only another copy's run shows is recorded.
     let mut class_run: Vec<(u16, u16)> = Vec::new();
-    let mut mixed: FxHashSet<u16> = FxHashSet::default();
+    let mut mixed: Vec<Vec<Option<u16>>> = Vec::new();
+    let mut ran0 = FixedBitSet::with_capacity(0x10000);
     let g0 = executed.as_ref().map(|_| {
         discover(
             img,
@@ -849,7 +902,7 @@ pub fn lift_banked(
                 if n.pcs.iter().flatten().all(|&p| ran.contains(p as usize)) {
                     continue;
                 }
-                mixed.extend(n.pcs.iter().flatten());
+                mixed.push(n.pcs.clone());
                 for (k, p) in n.pcs.iter().enumerate() {
                     if let Some(p) = p.filter(|&p| !ran.contains(p as usize)) {
                         x.insert(p as usize);
@@ -859,6 +912,7 @@ pub fn lift_banked(
             }
         }
         class_run.sort_unstable();
+        ran0 = ran;
     }
     // Overrun-zero: the loads of the memory map's accesses, which may read 0 in place of a byte.
     let mut zeroed = FixedBitSet::with_capacity(0x10000);
@@ -886,23 +940,21 @@ pub fn lift_banked(
         if executed.is_some() {
             g.arms = Some(opts.ran_edges.iter().copied().collect());
             g.unran = unran(g0.as_ref(), &g);
+            let own = ran_hulls(&g, &opts.ran_accesses);
+            let mut seed: Vec<(AKey, Iv)> = Vec::new();
+            let inmixed: FxHashSet<u16> = mixed.iter().flatten().flatten().copied().collect();
             // Copies of a class only some of which ran keep the bounds they share, so they fold.
-            for (pc, store, at) in (opts.ran_accesses.iter()).filter(|e| !mixed.contains(&e.0)) {
-                let (pc, store) = (*pc, *store);
-                for v in g.vars.get(&pc).into_iter().flatten() {
-                    for (i, a) in v.acc.iter().enumerate() {
-                        let xs = at.iter().map(|&x| x as u32);
-                        let xs: Vec<u32> =
-                            xs.filter(|x| a.addr.lo <= *x && *x <= a.addr.hi).collect();
-                        if let (true, false, Some(&lo), Some(&hi)) =
-                            (a.store == store, a.dummy, xs.first(), xs.last())
-                        {
-                            let (h, key) = (Iv { lo, hi }, (pc, v.op, i));
-                            let base = g.proven.get(&key).map_or(h, |e| e.1);
-                            vsa::prove(&mut g.proven, key, (h, base));
-                        }
-                    }
-                }
+            seed.extend(
+                own.iter()
+                    .filter(|e| !inmixed.contains(&e.0 .0))
+                    .map(|e| (*e.0, *e.1)),
+            );
+            for n in &mixed {
+                g.guarded.extend(class_guard(&g, n, &ran0, &own));
+            }
+            for (key, h) in seed {
+                let base = g.proven.get(&key).map_or(h, |e| e.1);
+                vsa::prove(&mut g.proven, key, (h, base));
             }
         }
         let roots: Vec<u16> = entries.iter().map(|e| e.pc).collect();
@@ -1472,10 +1524,17 @@ pub fn lift_banked(
         stats,
         chains,
         induction: g.ind.clone(),
-        reach: reaches(&g.reach),
+        reach: reaches(
+            &(g.reach.iter())
+                .filter(|e| !g.guarded.contains(&e.0 .0))
+                .map(|(k, v)| (*k, *v))
+                .collect(),
+        ),
         proven: reaches(&g.proven),
         bases: reaches(&g.bases),
-        machine: sorted_set(g.objs.machine.keys().map(|k| k.0)),
+        machine: sorted_set(
+            (g.objs.machine.keys().map(|k| k.0)).filter(|p| !g.guarded.contains(p)),
+        ),
         objects: g.objs.objects.clone(),
         pdefs: pdefs::defs(&g, &pcs),
         parts: sorted(g.objs.parts.iter().map(|(&j, r)| (j, r.clone()))),

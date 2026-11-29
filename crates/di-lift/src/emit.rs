@@ -1384,6 +1384,34 @@ impl<'a> Em<'a, '_> {
         self.side_exit(c, soft, |em| em.deopt(pc, whys));
     }
 
+    /// In an instance function, the copies of the node `ms` the facts show never ran while
+    /// others did ([`analysis::Graph::guarded`]) trap before its instruction, at their own PC.
+    fn dead_copies(&mut self, ms: &[Option<u16>]) {
+        let dead: Vec<Option<u32>> = (ms.iter())
+            .map(|p| p.filter(|p| self.sh.g.guarded.contains(p)).map(u32::from))
+            .collect();
+        let Some(&Some(first)) = dead.iter().find(|p| p.is_some()) else {
+            return;
+        };
+        let mut hit = NONE;
+        for (i, _) in dead.iter().enumerate().filter(|(_, p)| p.is_some()) {
+            let e = self.op(Opc::IntEqual, 1, r1(KREG), k(i as u32, 1));
+            hit = self.or(hit, e);
+        }
+        let (trap, cont) = (self.new_block(first as u16), self.new_block(first as u16));
+        self.emit(Opc::CBranch, NONE, hit, NONE, trap);
+        self.emit(Opc::Branch, NONE, NONE, NONE, cont);
+        self.cur = trap as usize;
+        let at = self.fam(&dead, 2);
+        let whys = dead
+            .iter()
+            .flatten()
+            .map(|&p| Why::new(Kind::Unrun, p as u16))
+            .collect();
+        self.deopt(at, whys);
+        self.cur = cont as usize;
+    }
+
     fn node(&mut self, key: Key) {
         let (plan, sh) = (self.plan, self.sh);
         let pc = key.0;
@@ -1408,9 +1436,14 @@ impl<'a> Em<'a, '_> {
                 self.emit(Opc::Branch, NONE, NONE, NONE, skip);
                 self.cur = run as usize;
             }
+            self.dead_copies(&ms);
             self.mem = Some((pc, len, ms));
             self.insn(pc, &vars[0].op, &arms[0]);
             self.mem = None;
+            return;
+        }
+        if sh.g.guarded.contains(&pc) {
+            self.deopt(k(pc as u32, 2), vec![Why::new(Kind::Unrun, pc)]);
             return;
         }
         if !sh.g.cells.contains(pc as usize) {

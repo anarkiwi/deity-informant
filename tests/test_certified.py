@@ -806,3 +806,22 @@ def test_a_read_the_facts_bound_needs_no_check_of_the_memory_map(prefix, tmp_pat
     assert T.machine_guard(plain, labels["rd"]) is not None
     assert T.machine_guard(info, labels["rd"]) is None and "CGEN_OBJ" not in c
     plays(tmp_path, img, labels, c, info, 20)
+
+
+#: :data:`VOICES` as a play, each voice's count a read through that voice's own pointer.
+POINTER_VOICES = "init:   RTS\n" + VOICES.replace("entry:", "play:")
+for _k in range(3):
+    POINTER_VOICES = POINTER_VOICES.replace(
+        f"INC $2{_k}", f"LDA (${0xF0 + 2 * _k:02X}),Y\n        STA $2{_k}"
+    )
+
+
+def test_a_copy_that_never_ran_traps_where_its_class_mate_reads(prefix, tmp_path):
+    """The pointer read only the first voice runs is the class's: the copies still fold, and
+    each copy whose run never reads traps at its own read, so only the read that ran is
+    bounded by what it took; without the facts no copy traps. Both songs play."""
+    labels, img, (_, _, plain), (c, _, info) = both(prefix, POINTER_VOICES)
+    assert not unrun_traps(plain) and info["stats"]["instances"] == 1
+    assert {labels["i1"], labels["i2"]} <= {pc for pc, _ in info["class_run"]}
+    assert labels["i1"] in {pc for pc, _ in unrun_traps(info)}
+    plays(tmp_path, img, labels, c, info, 3)
