@@ -43,7 +43,10 @@ python tools/cgenplay.py tune.sid --psid --volatile 0xD400-0xD41D -o out/   # tr
 | `proof` | the run facts of every start state (`cgen.facts.Facts`; default none), checked against the code ([certified](certified.md)) |
 | `overrun` | `"trap"` (the default), `"zero"` or `"last"`: an access the memory map bounds outside its object traps, or reads 0 (or with `"last"` the last entry of the run below it, each indexed table its own object) and stores nothing (*Memory*; CLI `--overrun`) |
 
-`info` holds the stage times (`lift`, `mlir`, `layout`, `structure`, `print`), the regions
+`info` holds the stage times (`lift`, `mlir`, `layout`, `structure`, `print`), the native lift's
+phase times (`phase_times`: `{phase: seconds}` for `discover`, `vsa`, `inst.find`, `plan`,
+`objects`, `emit`, `opt` and others, each summed over its runs and threads and including
+the phases it runs, as `discover` holds `vsa`), the regions
 `[(origin, length)]`, the code span, the traps in the `.c` (`{k: ("deopt", pc)}` or `("ind", pc,
 ...)` for a computed jump with no target) and what each stands for (`trap_info`, *Trap
 metadata*), the traps the runtime's access helpers may take (`runtime_traps`: `{OOB_TRAP:

@@ -1257,6 +1257,7 @@ def translate(  # pylint: disable=too-many-arguments
     trapping (*Memory*); ``proof`` gives what every run of the translation does and prints no
     check those facts show never fails (*Certified facts*)."""
     t0 = time.perf_counter()
+    wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None
     if devices is not None:
         sensitive_reads = sorted(set(sensitive_reads) | set(devices.sensitive(volatile)))
@@ -1276,8 +1277,10 @@ def translate(  # pylint: disable=too-many-arguments
     )
     p.sensitive, p.loaded = tuple(sensitive_reads), loaded
     lift_time = time.perf_counter() - t0
+    phases = wholeprog.phase_times()
     c, h, info = render(p, header, prefix, lines, split)
     info["times"] = {"lift": lift_time, **info["times"]}
+    info["phase_times"] = phases
     info["facts_edges"] = list(jf.edges) if jf is not None else []
     info["stats"] = stats
     info["starts"] = sorted(p.starts)

@@ -848,6 +848,7 @@ pub fn discover(
     zeroed: &FixedBitSet,
     executed: Option<&FixedBitSet>,
 ) -> Graph {
+    let _span = crate::prof::span("discover");
     let mut edges: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
     for &(p, q) in &facts.edges {
         edges.entry(p).or_default().push(q);

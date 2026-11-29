@@ -53,6 +53,7 @@ impl Ctx<'_> {
 /// Optimize function `fi` to a fixpoint: no pass adds ops, so the rounds end once one leaves
 /// the op count unchanged.
 pub fn optimize(f: &mut Function, cx: &Ctx, fi: usize) {
+    let _span = crate::prof::span("opt");
     pin_resume(f, cx, fi);
     cleanup(f);
     crate::lanes::split(f);

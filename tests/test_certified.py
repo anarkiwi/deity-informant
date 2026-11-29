@@ -825,3 +825,14 @@ def test_a_copy_that_never_ran_traps_where_its_class_mate_reads(prefix, tmp_path
     assert {labels["i1"], labels["i2"]} <= {pc for pc, _ in info["class_run"]}
     assert labels["i1"] in {pc for pc, _ in unrun_traps(info)}
     plays(tmp_path, img, labels, c, info, 3)
+
+
+def test_translate_reports_the_lift_phases_it_ran(prefix):
+    """``info["phase_times"]`` gives the seconds of each native lift phase this translation ran
+    (discovery, the value-set analysis, emission), and nothing of an earlier translation."""
+    img, labels, loaded = T.assemble(VOICES)
+    ents = [(labels["entry"], "entry")]
+    _, _, info = cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix)
+    phases = info["phase_times"]
+    assert {"discover", "vsa", "emit"} <= set(phases) and all(s >= 0 for s in phases.values())
+    assert not wholeprog.phase_times()

@@ -179,6 +179,7 @@ pub fn emit(
     entry_port: Option<(u8, u8)>,
     fi: usize,
 ) -> (Function, Counts) {
+    let _span = crate::prof::span("emit");
     let mut em = Em {
         sh,
         plan,
