@@ -230,13 +230,13 @@ def strided_c(prefix, src, certified_):
     return c
 
 
-def test_proof_adds_no_division(prefix):
+def test_proof_divides_records_where_it_proves_the_division(prefix):
     """Records the lift promotes as fields reached by a division stay fields with the facts;
-    records the lift keeps as memory (a load it bounds by a whole byte reaches them) stay
-    memory although the facts show that load below them: the facts add no division."""
+    records the lift keeps as memory (a load it bounds by a whole byte reaches them) become
+    fields where the facts show that load below them: the facts prove the division."""
     assert "/ 7]" in strided_c(prefix, T.STRIDED_CALLED, True)
     assert "/ 7]" not in strided_c(prefix, STRIDED_NEAR, False)
-    assert "/ 7]" not in strided_c(prefix, STRIDED_NEAR, True)
+    assert "/ 7]" in strided_c(prefix, STRIDED_NEAR, True)
 
 
 #: Bytes no song reads, between the songs' patterns.
@@ -345,8 +345,7 @@ def test_proven_reads_need_no_fused_check(prefix, tmp_path):
         list, plain["unbounded"]
     )
     body = T.body_of(c, "play")
-    assert not fused.search(body) and "trap(" not in body and "B0r(" in body
-    assert rd in info["traced_bounds"] and not info["unbounded"]
+    assert not fused.search(body) and "trap(" not in body and not info["unbounded"]
     plays(tmp_path, img, labels, c, info, 12)
 
 
@@ -517,7 +516,7 @@ def test_a_tables_length_is_what_its_reads_take(prefix):
     _, h, _ = cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, proof=facts)
     defs = dict(re.findall(r"#define (\w+) (\S+)", h))
     assert int(defs["table0_ORG"], 16) == int(defs["R0_ORG"], 16) == labels["tab"]
-    assert int(defs["table0_LEN"]) == 3 < int(defs["R0_LEN"])
+    assert int(defs["table0_LEN"]) == 3 <= int(defs["R0_LEN"])
 
 
 #: Play reads one byte of each pattern through tables beside them, a data run past the code.
@@ -798,3 +797,12 @@ def test_a_per_copy_table_is_indexed_by_each_called_copys_own_index():
     ks = np.array([1, 2])
     tab = printer.by_instance(np.array([0, 0x10, 0x1EF]), ks)
     assert tab.tolist() == [0x10, 0x10, 0x1EF] and tab.size > int(ks.max())
+
+
+def test_a_read_the_facts_bound_needs_no_check_of_the_memory_map(prefix, tmp_path):
+    """A read through a pointer from the song data is checked by the memory map without the
+    facts; with them its proven addresses bound it, so the check goes, and both songs play."""
+    labels, img, (_, _, plain), (c, _, info) = both(prefix, T.machine_src("zpy"))
+    assert T.machine_guard(plain, labels["rd"]) is not None
+    assert T.machine_guard(info, labels["rd"]) is None and "CGEN_OBJ" not in c
+    plays(tmp_path, img, labels, c, info, 20)

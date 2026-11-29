@@ -397,7 +397,7 @@ def proven(prefix, src):
     proof, _ = startfacts.proven(img, [labels["entry"]], [T.W.IO])
     c, h, info = rule(prefix, img, labels, loaded, "trap", proof=proof)
     rd = labels["rd"]
-    gone = rd in info["traced_bounds"] and rd not in {u[0] for u in info["unbounded"]}
+    gone = rd not in {u[0] for u in info["unbounded"]}
     return c, h, img, labels, loaded, gone
 
 

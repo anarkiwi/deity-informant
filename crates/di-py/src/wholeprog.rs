@@ -1663,12 +1663,13 @@ pub fn reference_calls(
 /// ``ran`` the instruction starts the run facts show ran: any other is lifted as a deopt
 /// (kind ``unrun``, naming the instruction a path to it leaves); None: every reached one;
 /// ``ran_edges`` ``[(from, to)]`` with ``ran`` the transfers the facts record, a branch arm
-/// none records a deopt of the same kind.
+/// none records a deopt of the same kind; ``ran_accesses`` ``[(pc, store, addresses)]`` with
+/// ``ran`` the addresses each access site reached, its proven bound.
 /// ``bank`` is a bank map: ``dir``/``data`` port
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", played=vec![], ran=None, ran_edges=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", played=vec![], ran=None, ran_edges=vec![], ran_accesses=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1697,6 +1698,7 @@ pub fn lift_program(
     played: Vec<(u16, Vec<u8>)>,
     ran: Option<Vec<u16>>,
     ran_edges: Vec<(u16, u16)>,
+    ran_accesses: Vec<(u16, bool, Vec<u16>)>,
 ) -> PyResult<Program> {
     let (overrun_zero, overrun_last) = match overrun {
         "trap" => (false, false),
@@ -1734,6 +1736,7 @@ pub fn lift_program(
         played,
         ran,
         ran_edges,
+        ran_accesses,
     };
     Ok(Program::new(py.detach(|| {
         di_lift::lift_banked(&img, &es, &volatile, &f, opts, bank.as_ref())
