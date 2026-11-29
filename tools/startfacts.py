@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from jennings.coverage import certificate as V
 from jennings.coverage import components as C
+from jennings.coverage.facts import LIMIT, MAX_CYCLES, TAINT
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
@@ -18,12 +19,6 @@ import startruns
 from deity_informant import masks
 from deity_informant.cgen.facts import Facts
 
-#: The calls a certificate may cover at most.
-LIMIT = 2_000_000
-#: The cycles one call may take.
-MAX_CYCLES = 10_000_000
-#: How ``verify`` taints the calls: every call, each from its own entry.
-TAINT = "calls"
 #: Calls observed from a code state given no count of its own.
 CODE_CALLS = 256
 #: What a certified fact rests on, beside the check itself.

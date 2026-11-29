@@ -19,6 +19,7 @@ import time  # noqa: E402
 from concurrent.futures import TimeoutError as FutureTimeout  # noqa: E402
 from pathlib import Path  # noqa: E402
 
+from jennings.coverage.facts import MAX_CYCLES  # noqa: E402
 from pebble import ProcessPool  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
@@ -30,7 +31,6 @@ from deity_informant.cgen.__main__ import addr_range  # noqa: E402
 NAMES = ("init", "run")
 #: The harness flags less ``-Werror``: a program that never returns compiles to C that warns.
 CFLAGS = tuple(f for f in cgenplay.CFLAGS if f != "-Werror")
-MAX_CYCLES = 10_000_000
 
 
 def program(data, base=None):
