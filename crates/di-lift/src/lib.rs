@@ -802,6 +802,7 @@ pub fn lift_banked(
     // An instruction of a class of copies runs where its copy in any of them ran: the copies
     // fold into one function. What only another copy's run shows is recorded.
     let mut class_run: Vec<(u16, u16)> = Vec::new();
+    let mut class_peers: Vec<(u16, Vec<u16>)> = Vec::new();
     let g0 = executed.as_ref().map(|_| {
         discover(
             img,
@@ -840,15 +841,20 @@ pub fn lift_banked(
                 if !n.pcs.iter().flatten().any(|&p| ran.contains(p as usize)) {
                     continue;
                 }
+                let peers: Vec<u16> = (n.pcs.iter().flatten().copied())
+                    .filter(|&q| ran.contains(q as usize))
+                    .collect();
                 for (k, p) in n.pcs.iter().enumerate() {
                     if let Some(p) = p.filter(|&p| !ran.contains(p as usize)) {
                         x.insert(p as usize);
                         class_run.push((p, k as u16));
+                        class_peers.push((p, peers.clone()));
                     }
                 }
             }
         }
         class_run.sort_unstable();
+        class_peers.sort_unstable();
     }
     // Overrun-zero: the loads of the memory map's accesses, which may read 0 in place of a byte.
     let mut zeroed = FixedBitSet::with_capacity(0x10000);
@@ -1507,6 +1513,7 @@ pub fn lift_banked(
         jumps: sorted(g.stat.iter().map(|(&pc, t)| (pc, t.clone()))),
         class_run,
         class_arms,
+        class_peers,
         unran: g.unran.ones().map(|a| a as u16).collect(),
     }
 }

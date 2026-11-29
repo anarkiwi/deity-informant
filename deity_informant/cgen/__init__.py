@@ -653,6 +653,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     class_run: list = ()
     #: ``[(pc, copy, target)]`` arms taken only as another copy ran (``Program.class_arms``).
     class_arms: list = ()
+    #: ``{pc: [pcs]}`` per class_run pc its class-mates that ran (``Program.class_peers``).
+    class_peers: dict = None
     #: Code bytes of never-run instructions kept constant code (``Program.unran``).
     unran: list = ()
 
@@ -863,7 +865,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.pdefs = [_pdefs(prog)]
     p.pvalues = dict(prog.pdefs_values)
     p.class_run, p.unran = list(prog.class_run), list(prog.unran)
-    p.class_arms = list(prog.class_arms)
+    p.class_arms, p.class_peers = list(prog.class_arms), dict(prog.class_peers)
     if given is not None:
         p.proof, p.observed = given
     p.stores = {"play": trapinfo.stores(prog)}

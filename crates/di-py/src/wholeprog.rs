@@ -849,6 +849,13 @@ impl Program {
         self.prog.class_arms.clone()
     }
 
+    /// With ``ran``, per instruction of ``class_run`` the instructions of its class's other
+    /// copies at the same place that ran: ``{pc: [pcs]}``.
+    #[getter]
+    fn class_peers(&self) -> std::collections::HashMap<u16, Vec<u16>> {
+        self.prog.class_peers.iter().cloned().collect()
+    }
+
     /// With ``ran``, the code bytes of instructions cut off as never run that stay the
     /// program's constant code, ascending.
     #[getter]

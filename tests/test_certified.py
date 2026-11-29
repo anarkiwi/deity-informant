@@ -527,3 +527,10 @@ def test_class_arms_name_each_copys_untaken_arm():
     br = {k: labels[f"v{k}"] + 3 for k in range(3)}
     want = [(br[0], 0, labels["n0"]), (br[1], 1, labels["i1"]), (br[2], 2, labels["i2"])]
     assert sorted(map(tuple, p.class_arms)) == sorted(want)
+
+
+def test_class_peers_name_the_copy_that_ran():
+    """``class_peers`` gives each instruction kept only as its class ran the instructions of
+    the other copies at its place that did run: each other voice's count names the first's."""
+    p, labels = lifted(VOICES, entries=("entry",))
+    assert p.class_peers == {labels["i1"]: [labels["i0"]], labels["i2"]: [labels["i0"]]}

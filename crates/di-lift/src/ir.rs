@@ -500,6 +500,9 @@ pub struct Program {
     pub class_run: Vec<(u16, u16)>,
     /// With [`crate::Opts::ran`], every function's [`Function::class_arms`], ascending.
     pub class_arms: Vec<(u16, u16, u16)>,
+    /// With [`crate::Opts::ran`], per instruction of [`Program::class_run`] the instructions of
+    /// its class's other copies at the same place that ran, ascending.
+    pub class_peers: Vec<(u16, Vec<u16>)>,
     /// With [`crate::Opts::ran`], the code bytes of instructions cut off as never run that
     /// stay the program's constant code, ascending.
     pub unran: Vec<u16>,
