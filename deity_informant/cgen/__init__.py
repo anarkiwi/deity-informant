@@ -87,7 +87,9 @@ def _header(mem, used, traps, konsts, store, regions=None):
             out.append(f"#define R{k}_INIT {hexes(mem.init[org : org + n])}")
     for b in sorted(mem.blocks_used):
         init = mem.block_init(b, "CODE" in used)
-        out += packing.block_h(b, mem.blocks[b], packs.get(b), init, b in mem.direct)
+        out += packing.block_h(
+            b, mem.blocks[b], packs.get(b), init, b in mem.direct, b in mem.searched
+        )
     if "CODE" in used or "CODE_ORG" in used:
         out.append(f"#define CODE_ORG 0x{mem.code_span[0]:04X}")
     for j, (lo, hi) in enumerate(mem.held if "CODE" in used else ()):
@@ -352,7 +354,7 @@ def _storage(mem, used, helpers, regions):
     for k in regions:
         j, (org, n) = slices[k], mem.regions[k]
         b = _block(mem, org, org + n)
-        if j is not None:
+        if j is not None and packs.get(b) is None:
             out.append(f"#define R{k} (C{j} + (R{k}_ORG - C{j}_ORG))")
         elif b is not None:
             out.append(packing.view(b, packs.get(b), f"R{k}", org))
@@ -421,9 +423,31 @@ def _packs(mem, mod, text, acc):
         for x, o, _ in arrays:
             if x in names and x in mod.view_pcs and x not in mod.whole_views and lo <= o < hi:
                 objs[o] = set(objs.get(o, ())) | mod.view_pcs[x]
+        for j, span in enumerate(mod.block_objects(b)[0]):
+            ext = packing.hull(span, mod.object_sites(b, j), acc)
+            extents[("obj", b, j)] = ext
+            views += [(ext[0], ext[1] - ext[0])] if ext else []
+            for t, (a, z, _) in enumerate(mod.object_tables(b, j)):
+                extents[("obj", b, j, t)] = packing.hull((a, z), mod.table_sites(b, j, t), acc)
         packs[b], ext = packing.parts((lo, hi), views, objs, acc)
         extents.update(ext)
     return packs, extents
+
+
+def _block_objects_h(mem, mod, packs, extents):
+    """The ``.h`` lines of the objects of the data blocks and their tables the ``.c`` reads
+    (:meth:`printer.Module.block_objects`, :meth:`~printer.Module.object_tables`): each one's
+    origin, length and place in its block, as one state lays it out (its extent in
+    ``extents``) where ``packs`` does, else whole."""
+    out = []
+    for key in sorted(k for k in mod.objects_read if k[0] in mem.blocks_used):
+        b, j = key[:2]
+        span = mod.block_objects(b)[0][j] if len(key) == 2 else mod.object_tables(b, j)[key[2]]
+        name, ext = "O" + "_".join(map(str, key)), extents.get(("obj", *key))
+        lo, hi = ext or (span[:2] if b not in packs else (span[0], span[0]))
+        out += [f"#define {name}_ORG 0x{lo:04X}", f"#define {name}_LEN {hi - lo}"]
+        out.append(packing.view(b, packs.get(b), name, lo))
+    return out
 
 
 def _guarded(lines, conds):
@@ -1028,7 +1052,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if "CGEN_IX" in used:
         c.append(units.Part((runtime, IX), units.EVERY))
     states = p.proof.states if p.proof is not None and not helpers & packing.FINDERS else ()
-    for b in sorted(mem.blocks_used) if states else ():
+    mem.searched = mod.searched()
+    for b in sorted(mem.blocks_used & mem.searched) if states else ():
         c.append(units.Part((runtime, packing.IX.format(b=b)), units.EVERY))
     c.append(units.Part((runtime, "CGEN_STORAGE"), units.STATE))
     for x in mod.state_c():
@@ -1076,7 +1101,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     refuse = set()
     for b in mod.one_run_blocks() if p.proof is not None else ():
         runs = [packs[b] for packs in layouts]
-        if not packing.pays(mem.blocks[b], runs, len(mod.block_sites.get(b, ()))):
+        sites = len(mod.block_sites.get(b, ()))
+        if not packing.pays(mem.blocks[b], runs, sites, b in mem.searched):
             refuse.add(mem.blocks[b])
         mem.direct.add(b)
     if refuse:
@@ -1118,6 +1144,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         store = _storage(mem, used, helpers, regions)
         run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
         store += _objects_h(mem, mod.dobjs, mem.packs, extents, run) + mod.state_h()
+        store += _block_objects_h(mem, mod, mem.packs, extents)
         store += ([] if writes is None else _io_h(writes)) + unheld
         traps_h = [key[1] for key in traps]
         return format_c(
@@ -1133,6 +1160,16 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             for k, a in enumerate(st.labels)
         }
     h_text = next(iter(headers.values()))
+    objects_info = {
+        b: {
+            "objects": mod.block_objects(b)[0],
+            "direct": sum(j is not None for j in mod.block_objects(b)[1].values()),
+            "searched": sum(j is None for j in mod.block_objects(b)[1].values()),
+            "byte": sum(mod.table_of(b, key) is not None for key in mod.block_objects(b)[1]),
+        }
+        for b in sorted(mem.blocks_used)
+        if mod.block_objects(b)[1]
+    }
     info = {
         "times": times,
         "regions": mem.regions,
@@ -1184,6 +1221,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             },
         },
     }
+    if objects_info:
+        info["block_objects"] = objects_info
     return (files if split else c_text), h_text, info
 
 

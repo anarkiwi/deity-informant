@@ -568,11 +568,8 @@ def test_a_read_kept_to_one_run_of_the_block_packs_per_state(prefix, tmp_path):
         proof=facts,
         header="t.h",
     )
-    [blk] = info["blocks"].values()
-    assert (blk["org"], blk["org"] + blk["len"]) == (labels["plo"], labels["end"])
-    [h] = info["headers"].values()
-    assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) < labels["p1"] - labels["p0"]
-    assert "B0r(" in c and not re.search(r"#define C\d+_INIT", h)
+    assert not re.search(r"\bB\d+r\(|cgen_ix", c)
+    assert re.search(r"\bR\d+\[\(uint16_t\)\(", T.body_of(c, "play"))
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
 
@@ -667,10 +664,10 @@ def test_a_block_of_one_segment_per_state_is_indexed_directly(prefix, tmp_path):
         header="t.h",
     )
     hs = info["headers"]
-    for a, org in ((0, labels["plo0"]), (1, labels["plo1"])):
-        assert f"#define B0_IX(a) ((uint16_t)((a) - 0x{org:04X}))" in hs[a]
+    for a, org in ((0, labels["p0"]), (1, labels["q0"])):
+        assert f"#define O0_0_ORG 0x{org:04X}" in hs[a]
         assert int(re.search(r"#define B0_LEN (\d+)", hs[a])[1]) == labels["plo1"] - labels["plo0"]
-    assert "B0r(" in c
+    assert "O0_0[" in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
     plays(tmp_path, img, labels, c, info, 12)
 
 
@@ -711,7 +708,7 @@ def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
         proof=facts,
         header="t.h",
     )
-    assert bool(info["blocks"]) == block and ("B0r(" in c) == block
+    assert bool(info["blocks"]) == block and ("O0_0[" in c) == block and "B0r(" not in c
     if block:
         [h] = info["headers"].values()
         assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) == labels["end"] - labels["plo"]
@@ -836,3 +833,160 @@ def test_translate_reports_the_lift_phases_it_ran(prefix):
     phases = info["phase_times"]
     assert {"discover", "vsa", "emit"} <= set(phases) and all(s >= 0 for s in phases.values())
     assert not wholeprog.phase_times()
+
+
+#: Each song's two pointers, which init leaves, into its rows of two tables play reads.
+SPLIT = """
+init:   AND #1
+        ASL A
+        TAX
+        LDA ptrs,X
+        STA $FB
+        LDA ptrs+1,X
+        STA $FC
+        LDA ptrs+4,X
+        STA $FD
+        LDA ptrs+5,X
+        STA $FE
+        LDA #0
+        STA cnt
+        RTS
+cnt:    .byte 0
+play:   LDY cnt
+ra:     LDA ($FB),Y
+        STA $C000
+rb:     LDA ($FD),Y
+        STA $C001
+        INY
+        CPY #3
+        BNE keep
+        LDY #0
+keep:   STY cnt
+        RTS
+ptrs:   .byte lo(t1),hi(t1),lo(t1+3),hi(t1+3),lo(t2),hi(t2),lo(t2+3),hi(t2+3)
+t1:     .byte 1,2,3,4,5,6
+        .byte 9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9
+t2:     .byte 7,8,9,10,11,12
+end:
+"""
+#: One pointer each song's init leaves into its own table, the two tables far apart.
+FAR = (
+    SPLIT.replace("LDA ptrs+4,X", "LDA #0")
+    .replace("LDA ptrs+5,X", "LDA #0")
+    .replace("rb:     LDA ($FD),Y\n        STA $C001\n", "")
+    .replace(
+        "        .byte 9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9\n",
+        "        .byte 9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9\n" * 10,
+    )
+    .replace("lo(t1+3),hi(t1+3),lo(t2),hi(t2)", "lo(t2),hi(t2),lo(t2),hi(t2)")
+)
+
+
+def objects_of(src, prefix):
+    """``(labels, img, c, info)`` of ``src`` translated from both songs' states with their
+    run facts."""
+    labels, img, _, (c, _, info) = both(prefix, src)
+    return labels, img, c, info
+
+
+def test_reads_of_separate_tables_are_objects_read_directly(prefix, tmp_path):
+    """With the facts, each table a site reads (its songs' rows) is an object of its own,
+    indexed by the address less its origin in each song's header: no block reader and no part
+    search. Both songs play."""
+    labels, img, c, info = objects_of(SPLIT, prefix)
+    assert not re.search(r"\bB\d+r\(|cgen_ix", c) and len(re.findall(r"\bO\d+_\d+\[", c)) == 2
+    objs = [o for b in info["block_objects"].values() for o in b["objects"]]
+    t1, t2 = labels["t1"], labels["t2"]
+    assert sorted(objs) == [(t1, t1 + 6), (t2, t2 + 6)]
+    assert all(b["searched"] == 0 for b in info["block_objects"].values())
+    for a, h in info["headers"].items():
+        assert f"_ORG 0x{t1 + 3 * a:04X}" in h and f"_ORG 0x{t2 + 3 * a:04X}" in h
+    plays(tmp_path, img, labels, c, info, 12)
+
+
+def test_a_read_spanning_tables_far_apart_keeps_the_search(prefix, tmp_path):
+    """A site whose songs read two tables farther apart than :data:`packing.JOIN` reads
+    through the block's reader and its part search, and is counted as searched."""
+    labels, img, c, info = objects_of(FAR, prefix)
+    [blk] = info["block_objects"].values()
+    t1, t2 = labels["t1"], labels["t2"]
+    assert t2 - t1 - 6 > cgen.packing.JOIN
+    assert (blk["direct"], blk["searched"]) == (0, 1)
+    assert blk["objects"] == [(t1, t1 + 3), (t2, t2 + 3)]
+    assert "B0r(" in c and "cgen_ix0" in c
+    plays(tmp_path, img, labels, c, info, 12)
+
+
+#: One pointer per song 130 bytes apart in a table, each song's rows 140 bytes on from it.
+WIDE = (
+    FAR.replace("CPY #3", "CPY #140")
+    .replace(
+        "lo(t1),hi(t1),lo(t2),hi(t2),lo(t2),hi(t2),lo(t2+3),hi(t2+3)",
+        "lo(t1),hi(t1),lo(t1+130),hi(t1+130),lo(t1),hi(t1),lo(t1+130),hi(t1+130)",
+    )
+    .replace("t1:     .byte 1,2,3,4,5,6\n", "t1:\n" + "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27)
+)
+
+
+def test_a_read_within_a_byte_of_its_object_takes_a_byte_index(prefix, tmp_path):
+    """A direct read whose proven addresses lie within a byte of its object's start indexes it
+    by the byte offset; one reaching farther keeps the 16-bit offset. Both songs play."""
+    labels, img, c, info = objects_of(SPLIT, prefix)
+    reads = re.findall(r"\bO\d+_\d+\[\((uint\d+_t)\)", c)
+    assert reads == ["uint8_t", "uint8_t"]
+    assert all(b["byte"] == b["direct"] for b in info["block_objects"].values())
+    plays(tmp_path, img, labels, c, info, 12)
+    labels, img, c, info = objects_of(WIDE, prefix)
+    assert re.findall(r"\bO\d+_\d+\[\((uint\d+_t)\)", c) == ["uint16_t"]
+    plays(tmp_path, img, labels, c, info, 300)
+
+
+#: Each song's two pointers into one table: one walks 140 bytes from the song's start, the other
+#: reads a few bytes 20 on from it.
+TABLED = """
+init:   AND #1
+        ASL A
+        TAX
+        LDA ptrs,X
+        STA $FB
+        LDA ptrs+1,X
+        STA $FC
+        LDA ptrs+4,X
+        STA $FD
+        LDA ptrs+5,X
+        STA $FE
+        LDA #0
+        STA cnt
+        RTS
+cnt:    .byte 0
+play:   LDY cnt
+ra:     LDA ($FB),Y
+        STA $C000
+        TYA
+        AND #3
+        TAY
+rb:     LDA ($FD),Y
+        STA $C001
+        LDY cnt
+        INY
+        CPY #140
+        BNE keep
+        LDY #0
+keep:   STY cnt
+        RTS
+ptrs:   .byte lo(t1),hi(t1),lo(t1+130),hi(t1+130),lo(t1+20),hi(t1+20),lo(t1+150),hi(t1+150)
+t1:
+""" + "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27 + "end:\n"
+
+
+def test_a_narrow_read_inside_a_wide_object_takes_a_byte_index_into_its_table(prefix, tmp_path):
+    """Inside an object a read reaching farther than a byte spans, the reads whose proven
+    addresses lie within a byte are a table of it, indexed by the byte offset from the table's
+    origin in each song's header. Both songs play."""
+    labels, img, c, info = objects_of(TABLED, prefix)
+    t1 = labels["t1"]
+    assert [o for b in info["block_objects"].values() for o in b["objects"]] == [(t1, t1 + 270)]
+    assert re.search(r"\bO0_0\[\(uint16_t\)", c) and re.search(r"\bO0_0_0\[\(uint8_t\)", c)
+    for a, h in info["headers"].items():
+        assert f"#define O0_0_0_ORG 0x{t1 + 20 + 130 * a:04X}" in h
+    plays(tmp_path, img, labels, c, info, 300)
