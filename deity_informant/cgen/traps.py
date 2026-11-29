@@ -116,7 +116,7 @@ class _Census:
         implied = [g["implied_by"] for g in guards]
         unrun = key[0] == "unrun"
         out = {
-            "kind": kinds[0] if len(kinds) == 1 else "mixed",
+            "kind": kinds[0] if len(kinds) == 1 else "unrun" if unrun and not kinds else "mixed",
             "kinds": kinds,
             "pc": key[1],
             "fn": key[2] if len(key) > 2 and not unrun else None,
