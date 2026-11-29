@@ -72,22 +72,22 @@ def _slices(mem, used):
     return [mem.holding(org, org + n - 1) if "CODE" in used else None for org, n in mem.regions]
 
 
-def _header(mem, used, traps, konsts, store):
-    """The ``.h``: origins, lengths and initial bytes of the regions (those inside a held span
-    are its slices), of the blocks (laid out as ``mem.packs`` gives, :mod:`.packing`) and of
-    the held spans when ``used``, the constant bytes ``konsts`` the ``.c`` reads by name and
-    the arrays' definitions ``store``."""
+def _header(mem, used, traps, konsts, store, regions=None):
+    """The ``.h``: origins, lengths and initial bytes of the regions (bytes only of those the
+    ``.c`` uses, ``regions``, where given; those inside a held span are its slices), of the
+    blocks (laid out as ``mem.packs`` gives, :mod:`.packing`) and of the held spans when
+    ``used``, the constant bytes ``konsts`` the ``.c`` reads by name and the arrays' ``store``."""
     packs = mem.packs
     out, slices = ["#ifndef CGEN_DATA_H", "#define CGEN_DATA_H", "#include <stdint.h>"], _slices(
         mem, used
     )
     for k, (org, n) in enumerate(mem.regions):
         out += [f"#define R{k}_ORG 0x{org:04X}", f"#define R{k}_LEN {n}"]
-        if slices[k] is None and _block(mem, org, org + n) is None:
+        if slices[k] is None and _block(mem, org, org + n) is None and k in (regions or {k}):
             out.append(f"#define R{k}_INIT {hexes(mem.init[org : org + n])}")
     for b in sorted(mem.blocks_used):
         init = mem.block_init(b, "CODE" in used)
-        out += packing.block_h(b, mem.blocks[b], packs.get(b), init)
+        out += packing.block_h(b, mem.blocks[b], packs.get(b), init, b in mem.direct)
     if "CODE" in used or "CODE_ORG" in used:
         out.append(f"#define CODE_ORG 0x{mem.code_span[0]:04X}")
     for j, (lo, hi) in enumerate(mem.held if "CODE" in used else ()):
@@ -919,11 +919,12 @@ def _pdefs(prog):
 
 
 def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-positional-arguments
-    p, header="cgen.h", prefix=None, lines=False, split=False
+    p, header="cgen.h", prefix=None, lines=False, split=False, *, refused=frozenset()
 ):
     """``(c, h_text, info)`` of :class:`Program` ``p``: MLIR, structured and printed;
     ``lines``: with ``#line`` markers (*Translation cost*); ``split``: ``c`` the translation
-    units ``{file: text}`` (:mod:`.units`), else one text."""
+    units ``{file: text}`` (:mod:`.units`), else one text. A block of one run whose packing
+    does not pay (:func:`packing.pays`) is printed again ``refused``, its regions whole."""
     times, t0 = {}, time.perf_counter()
     symbols, funcs = [], p.funcs
     if p.fixed is not None and p.fixed.size:
@@ -963,7 +964,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mem = Memory(held(data), code, p.volatile, loaded, p.sensitive, pairs, tables, p.written)
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
-    mod.proof = p.proof
+    mod.proof, mod.refused = p.proof, refused
     mod.insn, mod.fixed = ran, fixed
     if p.fixed is not None:
         folded = masks.mask(at=p.fixed)
@@ -1060,6 +1061,15 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         for x in fns
     ]
     c_text, order = cn.render(units.single(c), mod.marks.recs, pieces=mod.pieces)
+    layouts = [_packs(mem, mod, c_text, s)[0] for s in states]
+    refuse = set()
+    for b in mod.one_run_blocks() if p.proof is not None else ():
+        runs = [packs[b] for packs in layouts]
+        if not packing.pays(mem.blocks[b], runs, len(mod.block_sites.get(b, ()))):
+            refuse.add(mem.blocks[b])
+        mem.direct.add(b)
+    if refuse:
+        return render(p, header, prefix, lines, split, refused=refused | refuse)
     objs = [_obj_h(j, mod.ptr_objects[j], mod.ptr_parts.get(j)) for j in sorted(mod.objs_used)]
     times["print"] = time.perf_counter() - t1
     trap_info = trapinfo.trap_info(
@@ -1099,7 +1109,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         store += _objects_h(mem, mod.dobjs, mem.packs, extents, run) + mod.state_h()
         store += ([] if writes is None else _io_h(writes)) + unheld
         traps_h = [key[1] for key in traps]
-        return format_c(_header(mem, used, traps_h, mod.konsts, objs + store + extern))
+        return format_c(
+            _header(mem, used, traps_h, mod.konsts, objs + store + extern, set(regions))
+        )
 
     if p.init is None:
         headers = {None: header_of(data, None)}

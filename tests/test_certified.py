@@ -517,3 +517,202 @@ def test_a_tables_length_is_what_its_reads_take(prefix):
     defs = dict(re.findall(r"#define (\w+) (\S+)", h))
     assert int(defs["table0_ORG"], 16) == int(defs["R0_ORG"], 16) == labels["tab"]
     assert int(defs["table0_LEN"]) == 3 < int(defs["R0_LEN"])
+
+
+#: Play reads one byte of each pattern through tables beside them, a data run past the code.
+ONERUN = """
+init:   LDA #0
+        STA cnt
+        RTS
+pad:    .byte 7,7,7,7
+cnt:    .byte 0
+play:   LDX cnt
+        LDA plo,X
+        STA $FB
+        LDA phi,X
+        STA $FC
+        LDY #0
+rd:     LDA ($FB),Y
+        STA $C000
+        INX
+        CPX #3
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+plo:    .byte lo(p0),lo(p1),lo(p2)
+phi:    .byte hi(p0),hi(p1),hi(p2)
+p0:     .byte 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29
+p1:     .byte 30
+p2:     .byte 31
+end:
+"""
+
+
+def test_a_read_kept_to_one_run_of_the_block_packs_per_state(prefix, tmp_path):
+    """With the facts, a pointer whose bytes come from tables in one run of the data block
+    (``pad``, before the code, is another) reads that run alone: the run is a block the
+    header packs to the bytes the state reads, the patterns never held whole."""
+    img, labels, loaded = T.assemble(ONERUN)
+    ents, states, name = started(img, labels, ("init", "play"), [0])
+    facts, _ = proof(img, labels, ("init", "play"), songs=[0])
+    c, _, info = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        (),
+        loaded=loaded,
+        states=states,
+        prologue=name,
+        prefix=prefix,
+        proof=facts,
+        header="t.h",
+    )
+    [blk] = info["blocks"].values()
+    assert (blk["org"], blk["org"] + blk["len"]) == (labels["plo"], labels["end"])
+    [h] = info["headers"].values()
+    assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) < labels["p1"] - labels["p0"]
+    assert "B0r(" in c and not re.search(r"#define C\d+_INIT", h)
+    T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
+
+
+#: :data:`ONERUN` reading nearly every byte of its run: a byte left out between its patterns.
+NEARLY = ONERUN.replace(
+    "p0:     .byte 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29",
+    "p0:     .byte 1,0",
+).replace("p1:     .byte 30", "p1:     .byte 30,0")
+
+
+def test_a_block_of_one_run_packing_saves_too_little_stays_a_region(prefix, tmp_path):
+    """With the facts, a run of the data block whose states read all but a few of its bytes,
+    in several segments, is no block: packing it saves less than its reader and its segments
+    cost (:func:`packing.pays`), so its region is held whole and indexed directly."""
+    img, labels, loaded = T.assemble(NEARLY)
+    ents, states, name = started(img, labels, ("init", "play"), [0])
+    facts, _ = proof(img, labels, ("init", "play"), songs=[0])
+    c, _, info = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        (),
+        loaded=loaded,
+        states=states,
+        prologue=name,
+        prefix=prefix,
+        proof=facts,
+        header="t.h",
+    )
+    assert not info["blocks"] and not re.search(r"\bB\d+r?\b", c)
+    [h] = info["headers"].values()
+    orgs = dict(re.findall(r"#define (R\d+)_ORG 0x(\w+)", h))
+    assert [r for r, org in orgs.items() if int(org, 16) == labels["p0"]]
+    T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
+
+
+#: Each song reads its own tables and patterns, one span of the run past the code.
+SPANS = """
+init:   STA sg
+        LDA #0
+        STA cnt
+        RTS
+cnt:    .byte 0
+sg:     .byte 0
+play:   LDX cnt
+        LDA sg
+        BNE s1
+        LDA plo0,X
+        STA $FB
+        LDA phi0,X
+        STA $FC
+        JMP go
+s1:     LDA plo1,X
+        STA $FB
+        LDA phi1,X
+        STA $FC
+go:     LDY #0
+rd:     LDA ($FB),Y
+        STA $C000
+        INX
+        CPX #5
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+plo0:   .byte lo(p0),lo(p0+1),lo(p0+2),lo(p0+3),lo(p0+4)
+phi0:   .byte hi(p0),hi(p0+1),hi(p0+2),hi(p0+3),hi(p0+4)
+p0:     .byte 1,2,3,4,5
+plo1:   .byte lo(q0),lo(q0+1),lo(q0+2),lo(q0+3),lo(q0+4)
+phi1:   .byte hi(q0),hi(q0+1),hi(q0+2),hi(q0+3),hi(q0+4)
+q0:     .byte 6,7,8,9,10
+end:
+"""
+
+
+def test_a_block_of_one_segment_per_state_is_indexed_directly(prefix, tmp_path):
+    """With the facts, a block of one run each song lays out as one segment, its own span, is
+    indexed by the address less that span's origin, with no part search."""
+    img, labels, loaded = T.assemble(SPANS)
+    ents, states, name = started(img, labels, ("init", "play"), [0, 1])
+    facts, _ = proof(img, labels, ("init", "play"), songs=[0, 1])
+    c, _, info = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        (),
+        loaded=loaded,
+        states=states,
+        prologue=name,
+        prefix=prefix,
+        proof=facts,
+        header="t.h",
+    )
+    hs = info["headers"]
+    for a, org in ((0, labels["plo0"]), (1, labels["plo1"])):
+        assert f"#define B0_IX(a) ((uint16_t)((a) - 0x{org:04X}))" in hs[a]
+        assert int(re.search(r"#define B0_LEN (\d+)", hs[a])[1]) == labels["plo1"] - labels["plo0"]
+    assert "B0r(" in c
+    plays(tmp_path, img, labels, c, info, 12)
+
+
+#: :data:`ONERUN` with one-byte patterns, every byte of its run read: nothing to pack.
+WHOLE = ONERUN.replace(
+    "p0:     .byte 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29",
+    "p0:     .byte 1",
+)
+#: :data:`WHOLE` reading two bytes of each two-byte pattern, at two sites.
+TWICE = WHOLE.replace(
+    "        STA $C000\n",
+    "        STA $C000\n        INY\n        LDA ($FB),Y\n        STA $C001\n",
+).replace(
+    "p0:     .byte 1\np1:     .byte 30\np2:     .byte 31",
+    "p0: .byte 1,2\np1: .byte 3,4\np2: .byte 5,6",
+)
+
+
+@pytest.mark.parametrize("src, block", [(WHOLE, False), (TWICE, True)])
+def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
+    prefix, tmp_path, src, block
+):
+    """With the facts, a block of one run each state reads whole saves no data: it is an array
+    read by its reader where the reader replaces inline indexing at several sites, else its
+    region stays whole and its one site indexes it inline."""
+    img, labels, loaded = T.assemble(src)
+    ents, states, name = started(img, labels, ("init", "play"), [0])
+    facts, _ = proof(img, labels, ("init", "play"), songs=[0])
+    c, _, info = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        (),
+        loaded=loaded,
+        states=states,
+        prologue=name,
+        prefix=prefix,
+        proof=facts,
+        header="t.h",
+    )
+    assert bool(info["blocks"]) == block and ("B0r(" in c) == block
+    if block:
+        [h] = info["headers"].values()
+        assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) == labels["end"] - labels["plo"]
+    T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)

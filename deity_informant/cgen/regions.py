@@ -176,6 +176,8 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         self.held, self.blocks = [], []
         #: The block arrays the ``.c`` indexes.
         self.blocks_used = set()
+        #: The block arrays a state's layout of one segment indexes directly.
+        self.direct = set()
 
     def _span(self, mask):
         """The span of ``mask``, widened over the regions it overlaps."""
