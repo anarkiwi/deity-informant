@@ -861,6 +861,7 @@ pub fn lift_banked(
     let mut class_run: Vec<(u16, u16)> = Vec::new();
     let mut mixed: Vec<Vec<Option<u16>>> = Vec::new();
     let mut ran0 = FixedBitSet::with_capacity(0x10000);
+    let mut peers: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
     let g0 = executed.as_ref().map(|_| {
         discover(
             img,
@@ -877,6 +878,7 @@ pub fn lift_banked(
             opts.once,
             opts.entry_sp,
             &FixedBitSet::with_capacity(0x10000),
+            None,
             None,
         )
     });
@@ -896,6 +898,10 @@ pub fn lift_banked(
         let ran = x.clone();
         for c in inst::find(g0, &roots, &calls) {
             for n in &c.nodes {
+                let ps: Vec<u16> = n.pcs.iter().flatten().copied().collect();
+                for &p in ps.iter().filter(|_| ps.len() > 1) {
+                    peers.insert(p, ps.clone());
+                }
                 if !n.pcs.iter().flatten().any(|&p| ran.contains(p as usize)) {
                     continue;
                 }
@@ -936,6 +942,7 @@ pub fn lift_banked(
             opts.entry_sp,
             &zeroed,
             executed.as_ref(),
+            Some(&peers),
         );
         if executed.is_some() {
             g.arms = Some(opts.ran_edges.iter().copied().collect());

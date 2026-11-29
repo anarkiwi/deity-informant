@@ -80,7 +80,7 @@ def digest(h, obj):
 def write(out, name, c, h, info):
     """``out/name.{c,h,json}``; ``info`` without its timings."""
     out.mkdir(parents=True, exist_ok=True)
-    info = {k: v for k, v in info.items() if k != "times"}
+    info = {k: v for k, v in info.items() if k not in ("times", "phase_times")}
     if isinstance(c, dict):
         c = "".join(f"/* {f} */\n{t}" for f, t in sorted(c.items()))
     (out / f"{name}.c").write_text(c, encoding="utf-8")

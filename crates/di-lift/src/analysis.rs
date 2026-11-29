@@ -601,6 +601,10 @@ pub struct Graph {
     pub ind: Vec<crate::scev::Induction>,
     /// Computed transfers whose targets come from the code ([`crate::dispatch`]).
     pub stat: FxHashMap<u16, Vec<u16>>,
+    /// The transfers of `stat` the code gives a target of that no run reached
+    /// ([`crate::Opts::ran`]): `stat` holds the others, and any other target leaves the
+    /// lift.
+    pub narrowed: FxHashSet<u16>,
     /// Per computed transfer of `stat`, `(low byte address, target)` of each target read from
     /// a table, ascending.
     pub origins: FxHashMap<u16, Vec<(u16, u16)>>,
@@ -847,6 +851,7 @@ pub fn discover(
     entry_sp: Option<u8>,
     zeroed: &FixedBitSet,
     executed: Option<&FixedBitSet>,
+    peers: Option<&FxHashMap<u16, Vec<u16>>>,
 ) -> Graph {
     let _span = crate::prof::span("discover");
     let mut edges: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
@@ -878,6 +883,7 @@ pub fn discover(
     let mut fix = Fixpoint {
         ran,
         executed,
+        peers,
         img,
         entries,
         facts,
@@ -1028,6 +1034,9 @@ struct Fixpoint<'a> {
     ran: crate::once::Ran,
     /// The instruction starts the run facts show ran ([`crate::Opts::ran`]).
     executed: Option<&'a FixedBitSet>,
+    /// Per instruction start of a class of copies ([`crate::inst`]) the same instruction of
+    /// each copy: a computed transfer of one keeps every target, so the copies still fold.
+    peers: Option<&'a FxHashMap<u16, Vec<u16>>>,
 }
 
 /// The bytes `facts` saw written and the host init's variables (`free`, of which `known`
@@ -1135,6 +1144,7 @@ impl Fixpoint<'_> {
         let mut cells = FixedBitSet::with_capacity(0x10000);
         let mut values = observed.clone();
         let mut stat: FxHashMap<u16, BTreeSet<u16>> = FxHashMap::default();
+        let mut narrowed: FxHashSet<u16> = FxHashSet::default();
         // The stores' address sets, each round taken as what the stores write: a store keeps
         // its set while every round finds one, growing to the sets found; one a round finds
         // none for (or no store) is dropped for good, so the rounds end at sets that hold of
@@ -1301,7 +1311,12 @@ impl Fixpoint<'_> {
                 if let (crate::dispatch::Jump::Targets(t, _, _, _), false) =
                     (j, self.failed.contains(&pc))
                 {
-                    nstat.entry(pc).or_default().extend(t);
+                    let classed = self.peers.is_some_and(|p| p.contains_key(&pc));
+                    let kept = ran_targets(self.executed.filter(|_| !classed), t);
+                    if kept.len() < t.len() {
+                        narrowed.insert(pc);
+                    }
+                    nstat.entry(pc).or_default().extend(kept);
                 }
             }
             let mut naimed = crate::vsa::Aimed::default();
@@ -1476,6 +1491,7 @@ impl Fixpoint<'_> {
                     dec: an.dec,
                     pull_clear,
                     ind: an.ind,
+                    narrowed,
                     stat: stat
                         .into_iter()
                         .map(|(pc, t)| (pc, t.into_iter().collect()))
@@ -1781,6 +1797,27 @@ impl<'a> After<'a> {
 /// are fully constant).
 pub fn operands(b: [Option<u8>; 2]) -> Operands {
     Operands::new(b[0].unwrap_or(0), b[1].unwrap_or(0))
+}
+
+/// The targets `t` of a computed transfer that the starts `executed` shows ran hold: none of
+/// the program is a target no run reached (none `executed`: every target).
+fn ran_targets(executed: Option<&FixedBitSet>, t: &[u16]) -> Vec<u16> {
+    match executed {
+        Some(x) => t
+            .iter()
+            .copied()
+            .filter(|&a| x.contains(a as usize))
+            .collect(),
+        None => t.to_vec(),
+    }
+}
+
+impl Graph {
+    /// Whether the code gives every target the computed transfer at `pc` may take: its
+    /// table in `stat` is closed (none the run facts did not record left out).
+    pub fn closed_at(&self, pc: u16) -> bool {
+        self.stat.contains_key(&pc) && !self.narrowed.contains(&pc)
+    }
 }
 
 #[cfg(test)]
