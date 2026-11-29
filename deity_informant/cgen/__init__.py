@@ -651,6 +651,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     pvalues: dict | None = None
     #: ``[(pc, copy)]`` run only as another copy of its class ran (``Program.class_run``).
     class_run: list = ()
+    #: ``[(pc, copy, target)]`` arms taken only as another copy ran (``Program.class_arms``).
+    class_arms: list = ()
     #: Code bytes of never-run instructions kept constant code (``Program.unran``).
     unran: list = ()
 
@@ -861,6 +863,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.pdefs = [_pdefs(prog)]
     p.pvalues = dict(prog.pdefs_values)
     p.class_run, p.unran = list(prog.class_run), list(prog.unran)
+    p.class_arms = list(prog.class_arms)
     if given is not None:
         p.proof, p.observed = given
     p.stores = {"play": trapinfo.stores(prog)}
@@ -1248,4 +1251,5 @@ def translate(  # pylint: disable=too-many-arguments
     info["prologue"] = None if _prologue(p) is None else "replayed"
     if p.proof is not None:
         info["class_run"] = [list(r) for r in p.class_run]
+        info["class_arms"] = [list(r) for r in p.class_arms]
     return c, h, info

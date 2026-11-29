@@ -102,4 +102,6 @@ Copies the lift folds into one instance function share their facts. An instructi
 counts as run where the same instruction of any copy ran, and an arm of the instance function
 is taken where any copy took it. `info["class_run"]` lists `[pc, copy]` for each instruction
 kept only because another copy ran it, the facts a run of that copy would add; with complete
-facts it is empty.
+facts it is empty. `info["class_arms"]` lists `[branch, copy, target]` for each instance branch
+arm that copy's own run never took though another copy's did: the arm a run of that copy would
+have to take.

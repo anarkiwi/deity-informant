@@ -517,3 +517,13 @@ def test_a_tables_length_is_what_its_reads_take(prefix):
     defs = dict(re.findall(r"#define (\w+) (\S+)", h))
     assert int(defs["table0_ORG"], 16) == int(defs["R0_ORG"], 16) == labels["tab"]
     assert int(defs["table0_LEN"]) == 3 < int(defs["R0_LEN"])
+
+
+def test_class_arms_name_each_copys_untaken_arm():
+    """``class_arms`` lists each instance branch arm a copy's own run never took that another
+    copy's did, as ``(branch, copy, target)``: the first voice never skips its count, the
+    others never take it."""
+    p, labels = lifted(VOICES, entries=("entry",))
+    br = {k: labels[f"v{k}"] + 3 for k in range(3)}
+    want = [(br[0], 0, labels["n0"]), (br[1], 1, labels["i1"]), (br[2], 2, labels["i2"])]
+    assert sorted(map(tuple, p.class_arms)) == sorted(want)
