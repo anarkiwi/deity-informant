@@ -309,6 +309,10 @@ class Body:  # pylint: disable=too-many-instance-attributes
                 self.write(op[1], self.op(f"func.call @{op[3]}({a}, {v}) : {EXTERNS[op[3]]}"))
             elif name == "CALLOTHER":
                 pc = op[2][0]
+                unrun = [self.fn["whys"][j] for j in exits(self.fn, op)]
+                if unrun and all(w["kind"] == "unrun" for w in unrun):
+                    # A path to an instruction that never ran: one trap per edge.
+                    return self.trap(("unrun", unrun[0]["at"], unrun[0]["from"]), op)
                 if pc[0] == "c":
                     return self.trap(("deopt", pc[1]), op)
                 # A deopt of an instance function: the copy's start, one trap for all copies.

@@ -492,6 +492,9 @@ pub struct Program {
     pub induction: Vec<crate::scev::Induction>,
     /// Computed transfers whose targets come from the code, ascending.
     pub jumps: Vec<(u16, Vec<u16>)>,
+    /// With [`crate::Opts::ran`], the instructions lifted as run only because the same
+    /// instruction of another copy of their class ran: `(pc, copy index)`, ascending.
+    pub class_run: Vec<(u16, u16)>,
     pub stats: Stats,
 }
 

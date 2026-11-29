@@ -647,6 +647,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     #: Per instruction start of the entries' lift, the ids into its ``pdefs`` definitions of
     #: ``A``, ``X`` and ``Y`` as values reaching it (``Program.pdefs_values``).
     pvalues: dict | None = None
+    #: ``[(pc, copy)]`` run only as another copy of its class ran (``Program.class_run``).
+    class_run: list = ()
 
     def unbounded(self):
         """``[(pc, why)]`` of the pointer accesses (``reach``) and memory-map accesses
@@ -807,6 +809,10 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     # The bytes init leaves, past what the entries' stores write: data the host holds.
     holds = [] if other is None else [(a, a + n) for a, n in masks.runs(other.mask)]
 
+    given = None if proof is None else _given(proof, image, state, code_states)
+    ran = None if given is None else sorted(given[0].executed)
+    ran_edges = () if given is None else sorted(given[0].edges)
+
     def entries_lift(held):
         """The lift of the entries but init, the bytes ``held`` constant (:func:`_fixed`)."""
         return wholeprog.lift(
@@ -823,6 +829,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             known=None if other is None else _driven(other, held),
             driven=None if other is None else _driven(other, held),
             overrun=overrun,
+            ran=ran,
+            ran_edges=ran_edges,
             **kw,
         )
 
@@ -848,8 +856,9 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.exact, p.ptr_cells = list(prog.exact), list(prog.ptr_cells)
     p.pdefs = [_pdefs(prog)]
     p.pvalues = dict(prog.pdefs_values)
-    if proof is not None:
-        p.proof, p.observed = _given(proof, image, state, code_states)
+    p.class_run = list(prog.class_run)
+    if given is not None:
+        p.proof, p.observed = given
     p.stores = {"play": trapinfo.stores(prog)}
     if state is not None:
         p.init, p.fixed = (prologue, state), np.array(sorted(fixed), dtype=np.int64)
@@ -1231,4 +1240,6 @@ def translate(  # pylint: disable=too-many-arguments
     info["stats"] = stats
     info["starts"] = sorted(p.starts)
     info["prologue"] = None if _prologue(p) is None else "replayed"
+    if p.proof is not None:
+        info["class_run"] = [list(r) for r in p.class_run]
     return c, h, info

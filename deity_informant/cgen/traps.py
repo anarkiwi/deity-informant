@@ -114,16 +114,20 @@ class _Census:
         kinds = sorted({g["kind"] for g in guards})
         fis = {fi for fi, _ in whys if self.funcs[fi].get("copies")}
         implied = [g["implied_by"] for g in guards]
-        return {
+        unrun = key[0] == "unrun"
+        out = {
             "kind": kinds[0] if len(kinds) == 1 else "mixed",
             "kinds": kinds,
             "pc": key[1],
-            "fn": key[2] if len(key) > 2 else None,
+            "fn": key[2] if len(key) > 2 and not unrun else None,
             "copies": sorted({q for fi in fis for q in self.copies(fi, key[1])}),
             "guards": guards,
             "implied_by": (_union(implied) if implied and None not in implied else None),
             "proven": bool(guards) and all(g["proven"] for g in guards),
         }
+        if unrun:
+            out["from"] = key[2]
+        return out
 
 
 def trap_info(funcs, traps, whys, used, ctx):

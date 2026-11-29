@@ -114,6 +114,12 @@ pub struct Opts {
     pub overrun_last: bool,
     /// Per byte of `free`, its values in the start states, in state order: what a pointer cell holds at an entry ([`pcells`]; empty: `free`'s).
     pub played: Vec<(u16, Vec<u8>)>,
+    /// The instruction starts the run facts show ran: any other is lifted as none, a path
+    /// to it a deopt ([`why::Kind::Unrun`]); none: every reached instruction is lifted.
+    pub ran: Option<Vec<u16>>,
+    /// With [`Opts::ran`], the transfers the run facts record: a branch arm none records is
+    /// a deopt ([`why::Kind::Unrun`]).
+    pub ran_edges: Vec<(u16, u16)>,
 }
 
 impl Default for Opts {
@@ -138,6 +144,8 @@ impl Default for Opts {
             overrun_zero: false,
             overrun_last: false,
             played: Vec::new(),
+            ran: None,
+            ran_edges: Vec::new(),
         }
     }
 }
@@ -772,6 +780,58 @@ pub fn lift_banked(
     let mut held = FixedBitSet::with_capacity(0x10000);
     held.extend(opts.held.iter().map(|&a| a as usize));
     let mut matched = true;
+    let mut executed = opts.ran.as_ref().map(|r| {
+        let mut x = FixedBitSet::with_capacity(0x10000);
+        x.extend(r.iter().map(|&a| a as usize));
+        x
+    });
+    // An instruction of a class of copies runs where its copy in any of them ran: the copies
+    // fold into one function. What only another copy's run shows is recorded.
+    let mut class_run: Vec<(u16, u16)> = Vec::new();
+    if let Some(x) = executed
+        .as_mut()
+        .filter(|_| opts.fold && !opts.cycles && facts.starts.is_empty() && bank.is_none())
+    {
+        let g0 = discover(
+            img,
+            entries,
+            facts,
+            bank,
+            matched,
+            opts.loaded,
+            volatile,
+            &opts.devices,
+            None,
+            &free,
+            &known,
+            opts.once,
+            opts.entry_sp,
+            &FixedBitSet::with_capacity(0x10000),
+            None,
+        );
+        let calls: FxHashSet<u16> = (g0.vars.values().flatten())
+            .flat_map(|v| match &v.flow {
+                Flow::Jsr { t, .. } => t.all().to_vec(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let roots: Vec<u16> = entries.iter().map(|e| e.pc).collect();
+        let ran = x.clone();
+        for c in inst::find(&g0, &roots, &calls) {
+            for n in &c.nodes {
+                if !n.pcs.iter().flatten().any(|&p| ran.contains(p as usize)) {
+                    continue;
+                }
+                for (k, p) in n.pcs.iter().enumerate() {
+                    if let Some(p) = p.filter(|&p| !ran.contains(p as usize)) {
+                        x.insert(p as usize);
+                        class_run.push((p, k as u16));
+                    }
+                }
+            }
+        }
+        class_run.sort_unstable();
+    }
     // Overrun-zero: the loads of the memory map's accesses, which may read 0 in place of a byte.
     let mut zeroed = FixedBitSet::with_capacity(0x10000);
     let (g, plans, fidx, callees, recursive, slots, constcode, touches, seen, sites, private) = loop {
@@ -793,7 +853,11 @@ pub fn lift_banked(
             opts.once,
             opts.entry_sp,
             &zeroed,
+            executed.as_ref(),
         );
+        if executed.is_some() {
+            g.arms = Some(opts.ran_edges.iter().copied().collect());
+        }
         let roots: Vec<u16> = entries.iter().map(|e| e.pc).collect();
         // Declared entry SP: the windows also keep pointers out of the volatile pages.
         let zones = match opts.entry_sp {
@@ -1264,7 +1328,13 @@ pub fn lift_banked(
     let mut planned = FixedBitSet::with_capacity(0x10000);
     for &pc in &starts {
         for v in &g.vars[&pc] {
-            for i in 0..di_pcode::Template::of(v.op).len as u16 {
+            // An instruction that never ran keeps its bytes the program's code.
+            let op = if g.cut.contains(pc as usize) {
+                g.img[pc as usize]
+            } else {
+                v.op
+            };
+            for i in 0..di_pcode::Template::of(op).len as u16 {
                 planned.insert(pc.wrapping_add(i) as usize);
             }
         }
@@ -1410,6 +1480,7 @@ pub fn lift_banked(
             s
         },
         jumps: sorted(g.stat.iter().map(|(&pc, t)| (pc, t.clone()))),
+        class_run,
     }
 }
 

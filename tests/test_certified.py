@@ -295,9 +295,7 @@ def test_songs_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     assert "B0_IX(" in c and "cgen_ix0" in c
     los = {a: re.search(r"#define CGEN_B0_LO (.*)", h)[1] for a, h in hs.items()}
     assert f"0x{labels['pats2']:04X}" in los[1] and f"0x{labels['pats2']:04X}" not in los[0]
-    for a in (0, 1):
-        calls = [("init", a)] + [("play", 0)] * 60
-        T.play(tmp_path / str(a), c, hs, img, labels, calls)
+    plays(tmp_path, img, labels, c, info, 60)
 
 
 #: A pointer init leaves per song into the song's data, read at two offsets, that play walks
@@ -340,23 +338,148 @@ def test_proven_reads_need_no_fused_check(prefix, tmp_path):
     """A check folded into the data block's reader goes where the facts prove the reads it
     guards stay inside its object, as an unfused check does: play reads through the plain
     reader, the read is traced and not unbounded, and every song still plays."""
-    img, labels, loaded = T.assemble(WALK)
-    ents, states, name = started(img, labels, ("init", "play"), [0, 1])
-    facts, _ = proof(img, labels, ("init", "play"), songs=[0, 1])
-    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
-    out = {
-        p is not None: cgen.translate(img, ents, [T.W.IO], (), proof=p, header="t.h", **kw)
-        for p in (None, facts)
-    }
+    labels, img, (c0, _, plain), (c, _, info) = both(prefix, WALK)
     rd, fused = labels["rd"], re.compile(r"\bB\d+c\d+\(")
-    c0, _, plain = out[False]
     assert fused.search(T.body_of(c0, "play")) and [rd, "checked", 1] in map(
         list, plain["unbounded"]
     )
-    c, _, info = out[True]
     body = T.body_of(c, "play")
     assert not fused.search(body) and "trap(" not in body and "B0r(" in body
     assert rd in info["traced_bounds"] and not info["unbounded"]
+    plays(tmp_path, img, labels, c, info, 12)
+
+
+def both(prefix, src):
+    """``(labels, img, plain, proven)``: ``src``'s ``(c, h, info)`` translated from
+    both songs' states without and with their run facts."""
+    img, labels, loaded = T.assemble(src)
+    ents, states, name = started(img, labels, ("init", "play"), [0, 1])
+    facts, _ = proof(img, labels, ("init", "play"), songs=[0, 1])
+    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
+    out = [
+        cgen.translate(img, ents, [T.W.IO], (), proof=p, header="t.h", **kw) for p in (None, facts)
+    ]
+    return labels, img, *out
+
+
+def plays(tmp_path, img, labels, c, info, n):
+    """Play ``c`` from each of both songs' headers: init, then ``n`` plays."""
     for a in (0, 1):
-        calls = [("init", a)] + [("play", 0)] * 12
+        calls = [("init", a)] + [("play", 0)] * n
         T.play(tmp_path / str(a), c, info["headers"], img, labels, calls)
+
+
+#: Play reads a command from the state's data and, on a command no state holds, stores
+#: through an index from the data into a buffer below the code: a store the lift checks
+#: that no run makes.
+UNRUN = """
+buf:    .byte 0,0,0,0
+init:   AND #$01
+        ASL A
+        TAX
+        LDA tab,X
+        STA $FB
+        LDA tab+1,X
+        STA $FC
+        RTS
+play:   LDY #$00
+        LDA ($FB),Y
+        CMP #$FF
+br:     BNE skip
+cut:    INY
+        LDA ($FB),Y
+        TAX
+        LDA #$60
+        STA buf,X
+skip:   STA $C000
+        RTS
+tab:    .byte lo(d0),hi(d0),lo(d1),hi(d1)
+d0:     .byte 1,2
+d1:     .byte 3,4
+end:
+"""
+#: Play's branch only ever falls through; its target runs all the same.
+ARM = """
+init:   AND #$01
+        ASL A
+        TAX
+        LDA tab,X
+        STA $FB
+        LDA tab+1,X
+        STA $FC
+        RTS
+play:   LDY #$00
+        LDA ($FB),Y
+        CMP #$FF
+br:     BEQ join
+        STA $C001
+join:   STA $C000
+        RTS
+tab:    .byte lo(d0),hi(d0),lo(d1),hi(d1)
+d0:     .byte 1,2
+d1:     .byte 3,4
+end:
+"""
+
+
+def unrun_traps(info):
+    """``[(pc, from)]`` of the ``unrun`` traps of ``info``."""
+    return [(t["pc"], t["from"]) for t in info["trap_info"].values() if t["kind"] == "unrun"]
+
+
+def test_code_that_never_ran_is_a_trap_naming_its_edge(prefix, tmp_path):
+    """With the facts, the store no run makes is none of the C: the path to it traps,
+    naming its first instruction and the branch it leaves, its checks go and the headers
+    shrink; without them it is lifted and checked. Both songs play."""
+    labels, img, (c0, _, plain), (c, _, info) = both(prefix, UNRUN)
+    h, h0 = info["headers"], plain["headers"]
+    assert "= 0x60;" in T.body_of(c0, "play") and not unrun_traps(plain)
+    assert "= 0x60;" not in T.body_of(c, "play") and "CGEN_OBJ" not in c
+    assert unrun_traps(info) == [(labels["cut"], labels["br"])]
+    assert all(len(h[a]) < len(h0[a]) for a in h)
+    plays(tmp_path, img, labels, c, info, 4)
+
+
+def test_a_branch_arm_no_run_takes_traps(prefix, tmp_path):
+    """A branch every run takes one way traps on its other arm though the arm's target
+    ran by the other path; without the facts both arms are lifted. Both songs play."""
+    labels, img, (c0, _, plain), (c, _, info) = both(prefix, ARM)
+    assert "trap(" not in T.body_of(c0, "play") and not unrun_traps(plain)
+    assert unrun_traps(info) == [(labels["join"], labels["br"])]
+    assert T.body_of(c, "play").count("io_write(0xC000") == 1
+    plays(tmp_path, img, labels, c, info, 4)
+
+
+def voice(k):
+    """Voice ``k`` of :data:`VOICES`: counts its byte only where its flag is set."""
+    return f"""v{k}:     LDA f{k}
+        BEQ n{k}
+i{k}:     INC $2{k}
+n{k}:     LDA $2{k}
+        STA $C00{k}
+"""
+
+
+#: Three copies of one voice; only the first voice's flag is set, so only its count runs.
+VOICES = (
+    "entry:\n"
+    + "".join(voice(k) for k in range(3))
+    + "        RTS\nf0:     .byte 1\nf1:     .byte 0\nf2:     .byte 0\nend:\n"
+)
+
+
+def test_copies_share_what_any_of_them_ran(prefix):
+    """Copies folded into one function share their facts: the count only the first voice
+    runs is the class's, so the copies still fold and no path traps; ``class_run`` names
+    each other copy's count, which a run of that voice would show."""
+    img, labels, loaded = T.assemble(VOICES)
+    facts = proof(img, labels, ("entry",))[0]
+    ents = [(labels["entry"], "entry")]
+    out = [
+        cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, proof=p)
+        for p in (None, facts)
+    ]
+    (c0, _, plain), (c, _, info) = out
+    assert c == c0 and "class_run" not in plain and not unrun_traps(info)
+    assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
+    assert info["class_run"] == [[labels["i1"], 1], [labels["i2"], 2]]

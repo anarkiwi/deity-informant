@@ -50,6 +50,9 @@ pub enum Kind {
     Path,
     /// A `JAM`: an instruction the lift does not translate.
     Jam,
+    /// An instruction the run facts show never ran ([`crate::Opts::ran`]): the lift holds
+    /// none of it.
+    Unrun,
 }
 
 impl Kind {
@@ -73,6 +76,7 @@ impl Kind {
             Kind::Transfer => "transfer",
             Kind::Path => "path",
             Kind::Jam => "jam",
+            Kind::Unrun => "unrun",
         }
     }
 }
@@ -176,6 +180,8 @@ pub struct Why {
     /// [`Function::whys`]) that narrowed them, and the entry register it still holds, if any.
     /// A guard is implied when those values are among the ones it lets pass.
     pub held: Option<(Bits, Vec<u32>, Option<u8>)>,
+    /// The instruction a path to an unrun one leaves ([`Kind::Unrun`]).
+    pub from: Option<u16>,
 }
 
 impl Why {
@@ -192,6 +198,7 @@ impl Why {
             addr: None,
             seen: None,
             held: None,
+            from: None,
         }
     }
     /// The values a register guard lets pass, when it guards `A`, `X` or `Y`.

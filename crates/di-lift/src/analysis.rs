@@ -483,6 +483,10 @@ pub fn absint_ranges(
     }
 }
 
+/// The opcode standing for an instruction that never ran (`JAM`: one byte, no access, no
+/// successor).
+pub const CUT_OP: u8 = 0x02;
+
 /// A transfer target: static, or computed from code cells with its candidate targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tg {
@@ -527,6 +531,11 @@ pub struct Var {
 pub struct Graph {
     /// Variants per instruction start (more than one only at opcode cells).
     pub vars: FxHashMap<u16, Vec<Var>>,
+    /// Instruction starts the run facts show never ran, each a [`CUT_OP`] stop in `vars`.
+    pub cut: FixedBitSet,
+    /// The transfers the run facts record between instructions that ran
+    /// ([`crate::Opts::ran_edges`]); none: every branch arm is lifted.
+    pub arms: Option<FxHashSet<(u16, u16)>>,
     /// Code bytes the program writes.
     pub cells: FixedBitSet,
     /// The variables the host's init leaves: bytes whose entry value is not known.
@@ -831,6 +840,7 @@ pub fn discover(
     once: bool,
     entry_sp: Option<u8>,
     zeroed: &FixedBitSet,
+    executed: Option<&FixedBitSet>,
 ) -> Graph {
     let mut edges: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
     for &(p, q) in &facts.edges {
@@ -860,6 +870,7 @@ pub fn discover(
     };
     let mut fix = Fixpoint {
         ran,
+        executed,
         img,
         entries,
         facts,
@@ -1008,6 +1019,8 @@ struct Fixpoint<'a> {
     zeroed: &'a FixedBitSet,
     /// The operands of the one run no input decides ([`crate::once`]).
     ran: crate::once::Ran,
+    /// The instruction starts the run facts show ran ([`crate::Opts::ran`]).
+    executed: Option<&'a FixedBitSet>,
 }
 
 /// The bytes `facts` saw written and the host init's variables (`free`, of which `known`
@@ -1126,6 +1139,7 @@ impl Fixpoint<'_> {
             let mut rom_code = FixedBitSet::with_capacity(0x10000);
             let mut cfg: FxHashMap<u16, u8> = FxHashMap::default();
             let mut vars: FxHashMap<u16, Vec<Var>> = FxHashMap::default();
+            let mut cut = FixedBitSet::with_capacity(0x10000);
             let mut work: Vec<(u16, u8)> = entries
                 .iter()
                 .map(|e| (e.pc, bank.map_or(0, |m| entry_config(m, img, facts, e.pc))))
@@ -1157,22 +1171,40 @@ impl Fixpoint<'_> {
                     values: &values,
                     brk: u16::from_le_bytes([vec(0xfffe), vec(0xffff)]),
                 };
-                let vs: Vec<Var> = ctx
-                    .opcodes(pc)
-                    .into_iter()
-                    .map(|op| Var {
-                        op,
-                        flow: ctx.flow(pc, op),
+                let vs: Vec<Var> = if self.executed.is_some_and(|x| !x.contains(pc as usize)) {
+                    // Never run: a one-byte stop holding nothing of the instruction.
+                    cut.insert(pc as usize);
+                    vec![Var {
+                        op: CUT_OP,
+                        flow: Flow::Jam,
                         acc: Vec::new(),
-                    })
-                    .collect();
+                    }]
+                } else {
+                    ctx.opcodes(pc)
+                        .into_iter()
+                        .map(|op| Var {
+                            op,
+                            flow: ctx.flow(pc, op),
+                            acc: Vec::new(),
+                        })
+                        .collect()
+                };
                 work.extend(vs.iter().flat_map(|v| flow_succs(&v.flow)).map(|t| (t, c)));
                 vars.insert(pc, vs);
             }
             let mut code = FixedBitSet::with_capacity(0x10000);
             for (&pc, vs) in &vars {
+                // An instruction that never ran keeps its bytes the program's code.
+                let len = |v: &Var| {
+                    let op = if cut.contains(pc as usize) {
+                        cimg[pc as usize]
+                    } else {
+                        v.op
+                    };
+                    Template::of(op).len as u16
+                };
                 for v in vs {
-                    for i in 0..Template::of(v.op).len as u16 {
+                    for i in 0..len(v) {
                         code.insert(pc.wrapping_add(i) as usize);
                     }
                 }
@@ -1418,6 +1450,8 @@ impl Fixpoint<'_> {
                     steady: Vec::new(),
                     disp,
                     vars,
+                    cut,
+                    arms: None,
                     cells,
                     free: free_bits.clone(),
                     code,

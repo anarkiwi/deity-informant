@@ -1,10 +1,11 @@
 """Translate a program with ``deity_informant.cgen`` and play the C against the reference.
 
 ``python tools/cgenplay.py FILE (--psid | --org ORG --entry PC:NAME ...) --volatile LO-HI
-[--calls NAME:A*N,...] [--overrun zero|last] [-o DIR]`` compiles the ``.c`` with
+[--calls NAME:A*N,...] [--overrun zero|last] [--proof] [-o DIR]`` compiles the ``.c`` with
 ``tools/cgenplay.c`` and checks each call's volatile writes (and reads of ``--sensitive``
 addresses) against the reference; with ``--overrun zero`` or ``last`` the reference plays the
-translation's rule (:class:`Overruns`).
+translation's rule (:class:`Overruns`); with ``--proof`` the entries' run facts are certified
+from the start states and the translation lifts what they show ran.
 """
 
 import argparse
@@ -205,6 +206,9 @@ def main(argv=None):  # pylint: disable=too-many-locals
     ap.add_argument(
         "--overrun", choices=("trap", "zero", "last"), default="trap", help="cgen overrun"
     )
+    ap.add_argument(
+        "--proof", action="store_true", help="certify the entries' run facts and lift with them"
+    )
     args = ap.parse_args(argv)
     data = Path(args.file).read_bytes()
     if args.psid:
@@ -233,6 +237,9 @@ def main(argv=None):  # pylint: disable=too-many-locals
     if args.init:
         played = [(pc, n) for pc, n in entries if n != args.init]
         states = startfacts.starts(image, pcs[args.init], vol, sung or None)
+    proof = None
+    if args.proof:
+        proof, _ = startfacts.proven(image, [pc for pc, _ in played], vol, states=states or None)
     c, h, info = cgen.translate(
         image,
         played,
@@ -243,6 +250,7 @@ def main(argv=None):  # pylint: disable=too-many-locals
         states=states,
         prologue=args.init,
         overrun=args.overrun,
+        proof=proof,
     )
     wall = time.perf_counter() - t
     stem.with_suffix(".c").write_text(c, encoding="utf-8")

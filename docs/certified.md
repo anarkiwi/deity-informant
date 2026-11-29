@@ -85,3 +85,19 @@ offset it holds, which costs no element computation.
 
 The facts are those of the given states: two sets of states of one program can lift to different `.c`
 where their runs differ.
+
+## What did not run
+
+With `proof`, `cgen.lift` lifts only what the facts show ran (`executed`, `edges`, every start
+state's and code state's). An instruction no run reached is a one-byte stop with no access and
+no successor, its bytes kept the program's code. Each path into it, and each branch arm no
+recorded transfer takes (a branch taken one way only), leaves by its own trap of kind `unrun`:
+`trap_info[k]` has `pc`, the instruction not run, and `from`, the instruction left
+([cgen](cgen.md#trap-metadata)). The value sets, regions, objects and checks are those of the
+code that ran. Without `proof`, every reached instruction is lifted.
+
+Copies the lift folds into one instance function share their facts. An instruction of a class
+counts as run where the same instruction of any copy ran, and an arm of the instance function
+is taken where any copy took it. `info["class_run"]` lists `[pc, copy]` for each instruction
+kept only because another copy ran it, the facts a run of that copy would add; with complete
+facts it is empty.
