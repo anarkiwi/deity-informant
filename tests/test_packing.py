@@ -1,9 +1,11 @@
 """Per-song block layout (:mod:`deity_informant.cgen.packing`): a song's header holds the bytes
 of a block it needs, packed, and places each address there."""
 
+import numpy as np
 import pytest
 
-from deity_informant.cgen import packing
+from deity_informant import cgen
+from deity_informant.cgen import packing, regions
 
 
 def test_parts_hold_views_objects_and_accesses():
@@ -69,3 +71,19 @@ def test_named_finds_the_arrays_the_c_names():
     """The regions and held spans a ``.c`` names as arrays, by whole identifiers only: an
     origin alone (``R30_ORG``) is a number, holding no byte."""
     assert packing.named("R3[0x10 + v1] = C2[v]; R30_ORG; xR4; table5[1];") == {"R3", "C2"}
+
+
+def storage_of(packs):
+    """The ``.h`` storage lines of a block holding span ``C0`` with region ``R0`` its slice,
+    the block laid out as ``packs``."""
+    held = regions.Memory(bytes(0x10000), np.zeros(0x10000, dtype=bool), [], (0x2000, 0x2001))
+    held.held, held.blocks, held.blocks_used = [(0x2000, 0x2100)], [(0x2000, 0x2100)], {0}
+    held.regions, held.packs = [(0x2080, 0x40)], packs
+    return cgen._storage(held, {"CODE"}, set(), [0])
+
+
+def test_a_slice_of_a_span_in_a_packed_block_sits_at_its_packed_place():
+    """Packing drops the bytes between a span's reads and its slice: the slice is placed
+    from the block's layout, not from the span; laid out whole, it stays the span's slice."""
+    assert "#define R0 (B0 + 6)" in storage_of({0: [(0x2000, 0x2004), (0x207E, 0x20C0)]})
+    assert "#define R0 (C0 + (R0_ORG - C0_ORG))" in storage_of({})

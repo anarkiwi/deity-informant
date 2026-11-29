@@ -25,7 +25,7 @@ from wayward_eagle.c import stmt as cs
 from .. import masks, strided
 from . import llvmopt, mlir
 from .mlir import Op, _types
-from . import cnodes as cn, marks, recompute, regions, ssa
+from . import cnodes as cn, marks, packing, recompute, regions, ssa
 from .state import INDEXED, POINTER, UNKNOWN, State, classify
 from .structure import Conds, Graph, Structurer, new_ids
 
@@ -2655,6 +2655,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
     def block_ref(self, o, b):
         """The element ``Bb[...]`` of block array ``b`` access ``o`` addresses."""
         self.mod.mem.blocks_used.add(b)
+        self.mod.block_writes.add(b)
         a = self.addr(self.f.address(o))
         return E(_element(f"B{b}", a.node), 0, 255, False, True, a.refs)
 
@@ -2751,6 +2752,15 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 at, idx = self.f.address(o), lit(0, 8)
             p = self.addr(at)
             refs = p.refs | idx.refs
+            j = self.mod.object_of(how[1], self.f, o) if fused is None else None
+            if j is not None:
+                at = p.node if bi is None else cn.binop("+", p.node, idx.node)
+                name = self.mod.table_of(how[1], (self.f.name, id(o)))
+                t = "uint16_t" if name is None else "uint8_t"
+                name = name or f"O{how[1]}_{j}"
+                self.mod.objects_read.add(tuple(int(x) for x in name[1:].split("_")))
+                off = cn.cast(t, cn.binop("-", at, cn.ident(f"{name}_ORG")))
+                return E(cn.index(name, off), 0, 255, False, True, refs)
             if fused is None:
                 self.mod.block_readers.add(how[1])
                 return E(cn.call(f"B{how[1]}r", p.node, idx.node), 0, 255, False, True, refs)
@@ -4042,6 +4052,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.checked_fns = set()
         #: The block arrays read through their unchecked reader ``Bbr(base, index)``.
         self.block_readers = set()
+        #: The block arrays an access writes by address (``Bb[Bb_IX(a)]``).
+        self.block_writes = set()
+        #: Per block array its objects (:meth:`block_objects`); per reader site its instructions.
+        self.block_objs, self.object_pcs, self.object_hulls, self.obj_tables = {}, {}, {}, {}
+        #: The block objects and their tables (``(b, j[, t])``) the ``.c`` reads.
+        self.objects_read = set()
         #: Per access helper reading 0 or storing nothing outside an object (:meth:`zero_fn`),
         #: its name.
         self.zero_fns = {}
@@ -4669,6 +4685,81 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if len(runs) > 1:
             return True
         return self.proof is not None and not any(a <= lo and hi <= b for a, b in self.refused)
+
+    def block_objects(self, b):
+        """``(extents, at)`` of block array ``b`` with the proven facts: the objects its reader
+        sites read (:func:`packing.read_objects` over each site's proven set in the block), and per
+        site ``(function, op id)`` its object, None for one read through the part search."""
+        if b not in self.block_objs:
+            lo, hi = self.mem.blocks[b]
+            sets = {}
+            for f in self.funcs if self.proof is not None else ():
+                for o, _, _ in f.accesses():
+                    runs = self.block(f, o) if o.name == "memref.load" else None
+                    if not runs or not self.arrayed(runs):
+                        continue
+                    if self.mem.block_of(runs[0][0], runs[-1][1] - 1) != b:
+                        continue
+                    got = [a for a in self.proven_set(f, o) or () if lo <= a < hi]
+                    if got:
+                        sets[(f.name, id(o))] = got
+                        self.object_pcs[(f.name, id(o))] = self.copies_of(f.name, o.pc)
+                        self.object_hulls[(f.name, id(o))] = (got[0], got[-1] + 1)
+            self.block_objs[b] = packing.read_objects(sets)
+        return self.block_objs[b]
+
+    def object_of(self, b, f, o):
+        """The object of block array ``b`` load ``o`` of function ``f`` reads directly, else
+        None."""
+        return self.block_objects(b)[1].get((f.name, id(o)))
+
+    def object_tables(self, b, j):
+        """The tables of object ``j`` of block ``b``, ``[(lo, hi, keys)]``: its direct reads
+        whose proven addresses, with those of the reads overlapping or touching them, lie
+        within a byte. One holding every read of the object is the object."""
+        if (b, j) not in self.obj_tables:
+            reads = sorted(
+                (self.object_hulls[k], k) for k, i in self.block_objects(b)[1].items() if i == j
+            )
+            groups = []
+            for (lo, hi), k in reads:
+                if hi - lo > 0x100:
+                    continue
+                if groups and lo <= groups[-1][1]:
+                    a, z, ks = groups[-1]
+                    groups[-1] = (a, max(z, hi), ks | {k})
+                else:
+                    groups.append((lo, hi, {k}))
+            self.obj_tables[(b, j)] = [g for g in groups if g[1] - g[0] <= 0x100]
+        return self.obj_tables[(b, j)]
+
+    def table_of(self, b, key):
+        """The array direct read ``key`` (``(function, op id)``) of block ``b`` takes a byte
+        offset into (:meth:`object_tables`): its object's table, the object where that holds
+        every read of it, else None (a 16-bit offset into its object)."""
+        j = self.block_objects(b)[1].get(key)
+        if j is None:
+            return None
+        reads = sum(1 for i in self.block_objects(b)[1].values() if i == j)
+        for t, (_, _, keys) in enumerate(self.object_tables(b, j)):
+            if key in keys:
+                return f"O{b}_{j}" if len(keys) == reads else f"O{b}_{j}_{t}"
+        return None
+
+    def table_sites(self, b, j, t):
+        """The instruction PCs (every copy's) of the reads of table ``t`` of object ``j``."""
+        return {q for key in self.object_tables(b, j)[t][2] for q in self.object_pcs[key]}
+
+    def object_sites(self, b, j):
+        """The instruction PCs (every copy's) of the sites reading object ``j`` of block ``b``."""
+        _, at = self.block_objects(b)
+        return {q for key, k in at.items() if k == j for q in self.object_pcs[key]}
+
+    def searched(self):
+        """The block arrays an access finds bytes of by address (``Bb_IX``): read through
+        their reader or a checked one, or written."""
+        checked = {int(n[1:]) for n, _ in self.checked_fns if re.fullmatch(r"B\d+", n)}
+        return self.block_readers | self.block_writes | checked
 
     def one_run_blocks(self):
         """The block arrays the ``.c`` uses that no load's data block of several runs lies in:

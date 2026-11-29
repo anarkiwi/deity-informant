@@ -24,6 +24,8 @@ SITE = 6
 SEARCH = 8
 #: ``.h`` bytes a segment of a packed layout takes: a 16-bit ``CGEN_B<b>_LO`` and ``_POS``.
 SEGMENT = 4
+#: Most bytes between two objects one site reads both of that join them: past it, a search.
+JOIN = 128
 
 IX = """__attribute__((unused)) static const uint16_t cgen_lo_b{b}[] = {{CGEN_B{b}_LO}};
 __attribute__((unused)) static const uint16_t cgen_pos_b{b}[] = {{CGEN_B{b}_POS}};
@@ -63,9 +65,8 @@ def parts(block, views, objects, acc):
 def extent(span, base, pcs, acc):
     """``[lo, hi)`` from object base ``base`` to the last byte of ``span`` (``(lo, hi)``) its
     sites ``pcs`` access in one state's run (``acc``, :func:`parts`), None where none runs."""
-    lo, hi = span
-    got = [a for pc in pcs for s in (False, True) for a in acc.get((pc, s), ()) if lo <= a < hi]
-    return (min(base, *got), max(base, *got) + 1) if got else None
+    got = hull(span, pcs, acc)
+    return (min(base, got[0]), max(base + 1, got[1])) if got else None
 
 
 def place(runs, addr):
@@ -78,23 +79,67 @@ def place(runs, addr):
     return None
 
 
-def pays(block, layouts, sites):
+def pays(block, layouts, sites, searched=True):
     """Whether making block ``(lo, hi)`` an array read by its reader at ``sites``, laid out as
     each state's ``layouts`` (its runs; none: whole), saves more bytes than its reader costs:
     indexed directly (one segment each, :func:`block_h`), each site saves; else the part search
-    and the segment tables add to it."""
+    and the segment tables add to it. Read only as objects (not ``searched``), any saving pays."""
     lo, hi = block
     saved = hi - lo - max((sum(z - a for a, z in runs) for runs in layouts), default=hi - lo)
+    if not searched:
+        return saved > 0
     segments = max((len(runs) for runs in layouts), default=1)
     if segments > 1:
         return saved > READER + SEARCH + SEGMENT * segments
     return saved + SITE * sites > READER
 
 
-def block_h(b, block, runs, init, direct=False):
+def read_objects(sets, join=JOIN):
+    """``(extents, at)``: the objects ``[(lo, hi)]`` (``hi`` exclusive) the reader sites
+    ``{key: addresses}`` read, the hulls of the sets that overlap or touch, and per site its
+    object, None where its set spans objects more than ``join`` bytes apart (a searched read).
+    A site spanning objects closer than that joins them."""
+    runs = {
+        key: [(int(a), int(a) + int(n)) for a, n in masks.runs(masks.mask(at=list(got)))]
+        for key, got in sets.items()
+    }
+    extra, extents = [], []
+    while True:
+        extents = _merged([r for rs in runs.values() for r in rs] + extra)
+        grown = False
+        for rs in runs.values():
+            touched = [e for e in extents if e[0] < rs[-1][1] and rs[0][0] < e[1]]
+            gaps = [b[0] - a[1] for a, b in zip(touched, touched[1:])]
+            whole = (rs[0][0], rs[-1][1])
+            if len(touched) > 1 and max(gaps) <= join and whole not in extra:
+                extra.append(whole)
+                grown = True
+        if not grown:
+            break
+    at = {}
+    for key, rs in runs.items():
+        js = [j for j, e in enumerate(extents) if e[0] <= rs[0][0] and rs[-1][1] <= e[1]]
+        at[key] = js[0] if js else None
+    return extents, at
+
+
+def _merged(ivs):
+    """The intervals ``ivs`` (``hi`` exclusive) merged where they overlap or touch, ascending."""
+    return [(a, a + n) for a, n in masks.runs(masks.mask(ivs))]
+
+
+def hull(span, pcs, acc):
+    """``[lo, hi)``: the hull of the bytes of ``span`` (``(lo, hi)``) sites ``pcs`` access in
+    one state's run (``acc``, :func:`parts`), None where none runs."""
+    lo, hi = span
+    got = [a for pc in pcs for s in (False, True) for a in acc.get((pc, s), ()) if lo <= a < hi]
+    return (min(got), max(got) + 1) if got else None
+
+
+def block_h(b, block, runs, init, direct=False, searched=True):
     """The ``.h`` lines of block ``b`` (``(lo, hi)``, initial bytes ``init``) laid out as
     ``runs`` (None: whole, indexed by the address less the origin; one run where ``direct``:
-    by the address less the run's origin)."""
+    by the address less the run's origin; packed, no part search unless ``searched``)."""
     lo, hi = block
     out = [f"#define B{b}_ORG 0x{lo:04X}"]
     if runs is None:
@@ -105,9 +150,10 @@ def block_h(b, block, runs, init, direct=False):
         ]
     packed = b"".join(init[a - lo : z - lo] for a, z in runs)
     poss = np.cumsum([0] + [z - a for a, z in runs])[:-1]
+    out += [f"#define B{b}_LEN {len(packed)}", f"#define B{b}_INIT {hexes(packed)}"]
+    if not searched:
+        return out
     return out + [
-        f"#define B{b}_LEN {len(packed)}",
-        f"#define B{b}_INIT {hexes(packed)}",
         f"#define CGEN_B{b}_LO {', '.join(f'0x{a:04X}' for a, _ in runs)}",
         f"#define CGEN_B{b}_POS {', '.join(str(int(p)) for p in poss)}",
         (
