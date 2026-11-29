@@ -440,10 +440,21 @@ impl<'a> Em<'a, '_> {
             Some(x) => match (x.node.get(&from), x.node.get(&pc)) {
                 (Some(&i), Some(&j)) => {
                     let (a, b) = (&x.c.nodes[i as usize].pcs, &x.c.nodes[j as usize].pcs);
-                    a.iter().zip(b).any(|e| match e {
-                        (Some(p), Some(q)) => arms.contains(&(*p, *q)),
-                        _ => false,
-                    })
+                    // Each copy's own arm, and whether its run took it.
+                    let own: Vec<(u16, u16, u16, bool)> = (a.iter().zip(b).enumerate())
+                        .filter_map(|(c, e)| match e {
+                            (Some(p), Some(q)) => {
+                                Some((*p, c as u16, *q, arms.contains(&(*p, *q))))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let any = own.iter().any(|t| t.3);
+                    if any {
+                        let left = own.iter().filter(|t| !t.3).map(|t| (t.0, t.1, t.2));
+                        self.f.class_arms.extend(left);
+                    }
+                    any
                 }
                 _ => true,
             },

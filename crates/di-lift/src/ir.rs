@@ -286,6 +286,9 @@ pub struct Function {
     pub copy_pcs: Vec<Vec<u16>>,
     /// The guards and transfers its deopts and `BRANCHIND`s stand for ([`crate::why`]).
     pub whys: Vec<crate::why::Why>,
+    /// In an instance function, each branch arm taken only as another copy's run took it:
+    /// `(branch pc, copy index, arm target)` of the copy whose own run never took it.
+    pub class_arms: Vec<(u16, u16, u16)>,
     /// Per tag ([`LOp::why`] less one), the indices into `whys` of what it stands for.
     pub exits: Vec<Vec<u32>>,
     /// The registers (bits below [`NREG`]) a call of it may write, through its own calls
@@ -495,6 +498,8 @@ pub struct Program {
     /// With [`crate::Opts::ran`], the instructions lifted as run only because the same
     /// instruction of another copy of their class ran: `(pc, copy index)`, ascending.
     pub class_run: Vec<(u16, u16)>,
+    /// With [`crate::Opts::ran`], every function's [`Function::class_arms`], ascending.
+    pub class_arms: Vec<(u16, u16, u16)>,
     /// With [`crate::Opts::ran`], the code bytes of instructions cut off as never run that
     /// stay the program's constant code, ascending.
     pub unran: Vec<u16>,
