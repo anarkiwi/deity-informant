@@ -69,7 +69,7 @@ impl Class {
 /// What must agree between paired instructions besides their flow: opcode, which operand bytes
 /// are cells, decimal mode, index guard, `JSR` target, and per store whether it may hit
 /// constant code and the pointer windows it checks.
-#[derive(PartialEq)]
+#[derive(PartialEq, Eq, Hash)]
 struct Shape {
     op: u8,
     cells: [bool; 2],
@@ -98,12 +98,29 @@ struct Cx<'a> {
     ext: FxHashSet<u16>,
     /// Block starts: entries, callees and every successor of a branch, jump, call or return.
     lead: FxHashSet<u16>,
+    /// Each start's [`Shape`] as the index of its distinct value (none: compared per query).
+    shapes: FxHashMap<u16, u32>,
 }
 
 impl Cx<'_> {
     fn var(&self, pc: u16) -> Option<&crate::analysis::Var> {
         let vs = self.g.vars.get(&pc)?;
         (vs.len() == 1 && !self.g.cells.contains(pc as usize)).then(|| &vs[0])
+    }
+    /// Whether the starts `t` all have one [`Shape`], from [`Cx::shapes`] when it holds them.
+    fn one_shape(&self, t: &[u16]) -> bool {
+        if self.shapes.is_empty() {
+            let Some(s0) = self.shape(t[0]) else {
+                return false;
+            };
+            return t[1..]
+                .iter()
+                .all(|&p| self.shape(p).is_some_and(|s| s == s0));
+        }
+        let Some(s0) = self.shapes.get(&t[0]) else {
+            return false;
+        };
+        t[1..].iter().all(|p| self.shapes.get(p) == Some(s0))
     }
     fn shape(&self, pc: u16) -> Option<Shape> {
         let v = self.var(pc)?;
@@ -243,13 +260,7 @@ impl Cx<'_> {
         }) {
             return false;
         }
-        let Some(s0) = self.shape(t[0]) else {
-            return false;
-        };
-        t[1..]
-            .iter()
-            .all(|&p| self.shape(p).is_some_and(|s| s == s0))
-            && self.slots(t).is_some()
+        self.one_shape(t) && self.slots(t).is_some()
     }
 
     /// The successor tuple `t` (every copy present): a merged instruction, an instruction some
@@ -636,13 +647,22 @@ pub fn find(g: &Graph, roots: &[u16], calls: &FxHashSet<u16>) -> Vec<Class> {
     }
     let ext: FxHashSet<u16> = roots.iter().chain(calls.iter()).copied().collect();
     lead.extend(ext.iter().copied());
-    let cx = Cx {
+    let mut cx = Cx {
         g,
         calls,
         preds,
         ext,
         lead: lead.iter().copied().collect(),
+        shapes: FxHashMap::default(),
     };
+    let mut ids: FxHashMap<Shape, u32> = FxHashMap::default();
+    for &p in &pcs {
+        if let Some(s) = cx.shape(p) {
+            let n = ids.len() as u32;
+            let id = *ids.entry(s).or_insert(n);
+            cx.shapes.insert(p, id);
+        }
+    }
     let mut by_op: FxHashMap<u8, Vec<u16>> = FxHashMap::default();
     for &p in &pcs {
         if let Some(v) = cx.var(p) {
@@ -654,9 +674,11 @@ pub fn find(g: &Graph, roots: &[u16], calls: &FxHashSet<u16>) -> Vec<Class> {
     let mut found: Vec<Class> = Vec::new();
     for &a in &lead {
         let Some(v) = cx.var(a) else { continue };
+        // A pair walks only from starts of one shape ([`Cx::fits`]).
+        let sa = cx.shapes.get(&a);
         let mut partners: Vec<(usize, u16)> = by_op[&v.op]
             .iter()
-            .filter(|&&b| b != a)
+            .filter(|&&b| b != a && cx.shapes.get(&b) == sa)
             .filter_map(|&b| {
                 let mut ms = [a, b];
                 ms.sort_unstable();
@@ -731,6 +753,7 @@ pub fn heights(g: &Graph, c: &Class) -> Vec<i32> {
         preds: FxHashMap::default(),
         ext: FxHashSet::default(),
         lead: FxHashSet::default(),
+        shapes: FxHashMap::default(),
     };
     cx.heights(c).expect("a found class has heights")
 }
