@@ -78,10 +78,12 @@ The C generator (`printer.Module.proven_set`) gives an access the addresses its 
   static interval;
 - it reaches the one region or held span its addresses lie in unchecked.
 
-The facts add no division: a record family whose element is a division of the index the code
-holds (`(w - base) / k`) is promoted as fields only where the lift's own address facts, without
-the proof, already admit it. Elsewhere the code keeps indexing the records' region by the
-offset it holds, which costs no element computation.
+The lift takes each access's proven addresses from `accesses` too: the addresses an
+instruction's site gives, kept to the part its access's own interval holds (an `LDA (zp),Y`'s
+pointer bytes apart from its data), bound that access as the lift's own proof does. So its
+objects, regions, checks and record families follow the facts: a record family whose element
+is a division of the index the code holds (`(w - base) / k`) is promoted as fields where the
+facts prove every index lies in it, and an object the facts keep a read inside needs no check.
 
 The facts are those of the given states: two sets of states of one program can lift to different `.c`
 where their runs differ.

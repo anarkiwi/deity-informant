@@ -120,6 +120,10 @@ pub struct Opts {
     /// With [`Opts::ran`], the transfers the run facts record: a branch arm none records is
     /// a deopt ([`why::Kind::Unrun`]).
     pub ran_edges: Vec<(u16, u16)>,
+    /// With [`Opts::ran`], per access site `(pc, store)` the addresses it reached in the
+    /// certified runs: each access of the instruction takes those inside its interval as its
+    /// proven bound.
+    pub ran_accesses: Vec<(u16, bool, Vec<u16>)>,
 }
 
 impl Default for Opts {
@@ -146,6 +150,7 @@ impl Default for Opts {
             played: Vec::new(),
             ran: None,
             ran_edges: Vec::new(),
+            ran_accesses: Vec::new(),
         }
     }
 }
@@ -802,6 +807,7 @@ pub fn lift_banked(
     // An instruction of a class of copies runs where its copy in any of them ran: the copies
     // fold into one function. What only another copy's run shows is recorded.
     let mut class_run: Vec<(u16, u16)> = Vec::new();
+    let mut mixed: FxHashSet<u16> = FxHashSet::default();
     let g0 = executed.as_ref().map(|_| {
         discover(
             img,
@@ -840,6 +846,10 @@ pub fn lift_banked(
                 if !n.pcs.iter().flatten().any(|&p| ran.contains(p as usize)) {
                     continue;
                 }
+                if n.pcs.iter().flatten().all(|&p| ran.contains(p as usize)) {
+                    continue;
+                }
+                mixed.extend(n.pcs.iter().flatten());
                 for (k, p) in n.pcs.iter().enumerate() {
                     if let Some(p) = p.filter(|&p| !ran.contains(p as usize)) {
                         x.insert(p as usize);
@@ -876,6 +886,24 @@ pub fn lift_banked(
         if executed.is_some() {
             g.arms = Some(opts.ran_edges.iter().copied().collect());
             g.unran = unran(g0.as_ref(), &g);
+            // Copies of a class only some of which ran keep the bounds they share, so they fold.
+            for (pc, store, at) in (opts.ran_accesses.iter()).filter(|e| !mixed.contains(&e.0)) {
+                let (pc, store) = (*pc, *store);
+                for v in g.vars.get(&pc).into_iter().flatten() {
+                    for (i, a) in v.acc.iter().enumerate() {
+                        let xs = at.iter().map(|&x| x as u32);
+                        let xs: Vec<u32> =
+                            xs.filter(|x| a.addr.lo <= *x && *x <= a.addr.hi).collect();
+                        if let (true, false, Some(&lo), Some(&hi)) =
+                            (a.store == store, a.dummy, xs.first(), xs.last())
+                        {
+                            let (h, key) = (Iv { lo, hi }, (pc, v.op, i));
+                            let base = g.proven.get(&key).map_or(h, |e| e.1);
+                            vsa::prove(&mut g.proven, key, (h, base));
+                        }
+                    }
+                }
+            }
         }
         let roots: Vec<u16> = entries.iter().map(|e| e.pc).collect();
         // Declared entry SP: the windows also keep pointers out of the volatile pages.

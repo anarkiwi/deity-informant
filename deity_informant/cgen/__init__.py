@@ -818,6 +818,9 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     given = None if proof is None else _given(proof, image, state, code_states)
     ran = None if given is None else sorted(given[0].executed)
     ran_edges = () if given is None else sorted(given[0].edges)
+    ran_accesses = (
+        () if given is None else sorted((*k, sorted(at)) for k, at in given[0].accesses.items())
+    )
 
     def entries_lift(held):
         """The lift of the entries but init, the bytes ``held`` constant (:func:`_fixed`)."""
@@ -837,6 +840,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             overrun=overrun,
             ran=ran,
             ran_edges=ran_edges,
+            ran_accesses=ran_accesses,
             **kw,
         )
 
