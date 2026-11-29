@@ -762,6 +762,20 @@ fn reaches(r: &vsa::Hulls) -> Vec<ir::Reach> {
 }
 
 /// [`lift_with`] over memory seen through `bank` (flat when `None`).
+/// The constant code bytes of instructions the run facts cut off (those of `uncut`, the
+/// program's discovery without them, that `g` holds no instruction of and stores to none):
+/// they stay code, as the bytes of the instructions that ran.
+fn unran(uncut: Option<&analysis::Graph>, g: &analysis::Graph) -> FixedBitSet {
+    let mut c = FixedBitSet::with_capacity(0x10000);
+    if let Some(u) = uncut {
+        c.union_with(&u.code);
+        for x in [&u.cells, &u.rom_code, &g.code, &g.cells, &g.rom_code] {
+            c.difference_with(x);
+        }
+    }
+    c
+}
+
 pub fn lift_banked(
     img: &[u8; 0x10000],
     entries: &[Entry],
@@ -788,11 +802,8 @@ pub fn lift_banked(
     // An instruction of a class of copies runs where its copy in any of them ran: the copies
     // fold into one function. What only another copy's run shows is recorded.
     let mut class_run: Vec<(u16, u16)> = Vec::new();
-    if let Some(x) = executed
-        .as_mut()
-        .filter(|_| opts.fold && !opts.cycles && facts.starts.is_empty() && bank.is_none())
-    {
-        let g0 = discover(
+    let g0 = executed.as_ref().map(|_| {
+        discover(
             img,
             entries,
             facts,
@@ -808,7 +819,14 @@ pub fn lift_banked(
             opts.entry_sp,
             &FixedBitSet::with_capacity(0x10000),
             None,
-        );
+        )
+    });
+    if let (Some(x), Some(g0)) = (
+        executed
+            .as_mut()
+            .filter(|_| opts.fold && !opts.cycles && facts.starts.is_empty() && bank.is_none()),
+        g0.as_ref(),
+    ) {
         let calls: FxHashSet<u16> = (g0.vars.values().flatten())
             .flat_map(|v| match &v.flow {
                 Flow::Jsr { t, .. } => t.all().to_vec(),
@@ -817,7 +835,7 @@ pub fn lift_banked(
             .collect();
         let roots: Vec<u16> = entries.iter().map(|e| e.pc).collect();
         let ran = x.clone();
-        for c in inst::find(&g0, &roots, &calls) {
+        for c in inst::find(g0, &roots, &calls) {
             for n in &c.nodes {
                 if !n.pcs.iter().flatten().any(|&p| ran.contains(p as usize)) {
                     continue;
@@ -857,6 +875,7 @@ pub fn lift_banked(
         );
         if executed.is_some() {
             g.arms = Some(opts.ran_edges.iter().copied().collect());
+            g.unran = unran(g0.as_ref(), &g);
         }
         let roots: Vec<u16> = entries.iter().map(|e| e.pc).collect();
         // Declared entry SP: the windows also keep pointers out of the volatile pages.
@@ -1045,6 +1064,7 @@ pub fn lift_banked(
         let mut constcode = g.code.clone();
         constcode.difference_with(&g.cells);
         constcode.difference_with(&g.rom_code);
+        constcode.union_with(&g.unran);
         // Per function whether a load or store other than a push or pull may reach page 1.
         let touches: Vec<(bool, bool)> = plans
             .iter()
@@ -1325,7 +1345,7 @@ pub fn lift_banked(
         }
         s.into_iter().collect()
     };
-    let mut planned = FixedBitSet::with_capacity(0x10000);
+    let mut planned = g.unran.clone();
     for &pc in &starts {
         for v in &g.vars[&pc] {
             // An instruction that never ran keeps its bytes the program's code.
@@ -1481,6 +1501,7 @@ pub fn lift_banked(
         },
         jumps: sorted(g.stat.iter().map(|(&pc, t)| (pc, t.clone()))),
         class_run,
+        unran: g.unran.ones().map(|a| a as u16).collect(),
     }
 }
 

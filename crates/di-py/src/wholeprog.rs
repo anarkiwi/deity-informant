@@ -842,6 +842,13 @@ impl Program {
         self.prog.class_run.clone()
     }
 
+    /// With ``ran``, the code bytes of instructions cut off as never run that stay the
+    /// program's constant code, ascending.
+    #[getter]
+    fn unran(&self) -> Vec<u16> {
+        self.prog.unran.clone()
+    }
+
     /// Runs ``[(lo, hi)]`` (``hi`` exclusive) of the bytes stores with address sets may write.
     #[getter]
     fn written(&self) -> Vec<(u32, u32)> {

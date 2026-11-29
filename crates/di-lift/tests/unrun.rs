@@ -88,3 +88,12 @@ fn a_branch_arm_no_transfer_takes_is_a_deopt() {
         [(0x1008, Some(0x1003))]
     );
 }
+
+#[test]
+fn the_code_past_an_instruction_that_never_ran_stays_code() {
+    // Only the load and the branch ran: both stores and the RTS lie past the cut.
+    let p = lift(Some((&[0x1000, 0x1003], &[(0x1000, 0x1003)])));
+    let code: Vec<u16> = p.code.iter().map(|c| c.0).collect();
+    assert!((0x1000..0x100c).all(|a| code.contains(&a)));
+    assert!(p.unran.contains(&0x100b) && !p.unran.contains(&0x1003));
+}
