@@ -1181,7 +1181,10 @@ fn plan_inst(g: &Graph, ci: u32, c: &Arc<Class>) -> Plan {
                     .pcs
                     .iter()
                     .flatten()
-                    .flat_map(|q| g.origins[q].iter().map(|o| o.1).zip(succ.iter().copied()))
+                    .flat_map(|q| {
+                        let o = g.kept_origins(*q).unwrap_or_default();
+                        o.into_iter().map(|o| o.1).zip(succ.iter().copied())
+                    })
                     .collect();
                 ts.sort_unstable();
                 ts.dedup();
@@ -1280,12 +1283,13 @@ fn copy_sel(
         if reg.replace(r).is_some_and(|x| x != r) {
             return None;
         }
-        let to: FxHashMap<u16, Key> = g.origins[q]
-            .iter()
+        let to: FxHashMap<u16, Key> = (g.kept_origins(*q)?.into_iter())
             .map(|o| o.1)
             .zip(succ.iter().copied())
             .collect();
-        for (x, t) in xs {
+        // A narrowed transfer's index values of a target it left out take no arm.
+        let kept = |t: &u16| !g.narrowed.contains(q) || to.contains_key(t);
+        for (x, t) in xs.iter().filter(|e| kept(&e.1)) {
             out.push((*x as u16, *to.get(t)?));
         }
     }
