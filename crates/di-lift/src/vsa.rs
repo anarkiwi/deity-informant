@@ -1448,19 +1448,18 @@ impl<'a> Code<'a> {
             return xs.map(byte).reduce(|p, q| Some(hull(p?, q?))).flatten();
         }
         match self.clip.get(&pc) {
-            Some(xs) => xs
+            // Ascending ([`clips`]): those in `a` from the first at or past its low end.
+            Some(xs) => xs[xs.partition_point(|&x| (x as u32) < a.lo)..]
                 .iter()
                 .map(|&x| x as u32)
-                .filter(|&x| a.meets(x, x + 1))
+                .take_while(|&x| x <= a.hi)
                 .map(byte)
                 .reduce(|p, q| Some(hull(p?, q?)))
                 .flatten(),
             None => self.konst(a).or_else(|| {
                 let ok = !self.bound.is_empty() && a.hi - a.lo < 0x100 && a.hi < 0x10000;
-                (a.lo..=a.hi)
-                    .filter(|_| ok)
-                    .map(byte)
-                    .reduce(|p, q| Some(hull(p?, q?)))
+                ok.then(|| (a.lo..=a.hi).map(byte).reduce(|p, q| Some(hull(p?, q?))))
+                    .flatten()
                     .flatten()
             }),
         }
