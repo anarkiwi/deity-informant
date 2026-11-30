@@ -1,6 +1,8 @@
 """Run facts a caller gives the C generator (:mod:`deity_informant.cgen.facts`): checked
 against the code they name, and refused where it contradicts them."""
 
+import pickle
+
 import pytest
 
 import test_cgen as T
@@ -188,3 +190,16 @@ def test_the_join_holds_each_sides_slots_bases_cells_and_scratch():
     assert j.state_slots == ({k: frozenset({0x20, 0x21})},)
     assert j.state_bases == a.state_bases
     assert j.cells == {0x20: (0, 1), 0x41: (7,)} and j.scratch == {0x30, 0x31}
+
+
+def test_facts_an_older_version_pickled_load_with_the_fields_it_lacked_at_their_defaults():
+    """Facts pickled with only some of today's fields (an older version's) load with the rest
+    at their defaults and the ones they had kept, and join."""
+    acc, ran = {(0x1000, False): frozenset({0x20})}, frozenset({0x1000})
+    old = object.__new__(Facts)
+    vars(old).update(accesses=acc, executed=ran)
+    loaded = pickle.loads(pickle.dumps(old))
+    assert (loaded.accesses, loaded.executed) == (acc, ran)
+    assert (loaded.slots, loaded.bases, loaded.cells, loaded.proven) == ({}, {}, {}, {})
+    assert (loaded.states, loaded.state_slots, loaded.scratch) == ((), (), frozenset())
+    assert (loaded | Facts(executed=frozenset({0x1003}))).executed == ran | {0x1003}

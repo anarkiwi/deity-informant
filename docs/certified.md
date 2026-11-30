@@ -22,6 +22,8 @@ the caller's claim, which it checks against the code before using them.
 - `cells`: `addr -> values` each byte the runs stored held, and `scratch`: the bytes they store
   before they load. The lift does not yet take these.
 
+Facts an older version pickled load with the fields it lacked at their defaults.
+
 `|` joins two (the states elementwise, `state_slots` and `state_bases` as `states`). A code
 state (`code_states`) comes with its own facts, `(image, facts)`: what play does from it,
 joined with the start states'. `info["certified"]` reports the counts and the caller's records;
