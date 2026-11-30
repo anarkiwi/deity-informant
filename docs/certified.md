@@ -106,8 +106,9 @@ code that ran. The code past it that the lift without the facts reaches stays th
 constant code too (`Program.unran`), so no data block, region or table holds it. Without
 `proof`, every reached instruction is lifted. A computed transfer (a jump through a table or a
 pushed address) keeps only the targets the code gives that ran: any other leaves through the
-transfer's one trap (`ind`) in place of a case per target that never ran. A transfer of a class
-of copies keeps every target, so the copies still fold.
+transfer's one trap (`ind`) in place of a case per target that never ran. Copies of a class
+pair their transfers' kept table entries slot by slot, so they still fold where every copy
+keeps the same slots, and the instance still switches on the index.
 
 Copies the lift folds into one instance function share their facts. An instruction of a class
 counts as run where the same instruction of any copy ran, and an arm of the instance function

@@ -178,7 +178,7 @@ impl Cx<'_> {
             Flow::Br { t: Tg::At(a), f } => Some(vec![*a, *f]),
             Flow::Jmp(Tg::At(a)) => Some(vec![*a]),
             Flow::Jmp(Tg::Calc(_)) => {
-                let o = self.g.origins.get(&pc)?;
+                let o = self.g.kept_origins(pc)?;
                 let st = self.g.stat.get(&pc)?;
                 let ts: BTreeSet<u16> = o.iter().map(|x| x.1).collect();
                 (!o.is_empty() && st.iter().all(|t| ts.contains(t)) && ts.len() == st.len())
@@ -198,10 +198,13 @@ impl Cx<'_> {
             return None;
         }
         if matches!(self.var(t[0])?.flow, Flow::Jmp(Tg::Calc(_))) {
-            let o: Vec<&Vec<(u16, u16)>> = t.iter().map(|p| &self.g.origins[p]).collect();
+            let o: Vec<Vec<(u16, u16)>> = t
+                .iter()
+                .map(|&p| self.g.kept_origins(p))
+                .collect::<Option<_>>()?;
             for x in &o[1..] {
                 let d = x[0].0.wrapping_sub(o[0][0].0);
-                if x.iter().zip(o[0]).any(|(a, b)| a.0.wrapping_sub(b.0) != d) {
+                if x.iter().zip(&o[0]).any(|(a, b)| a.0.wrapping_sub(b.0) != d) {
                     return None;
                 }
             }

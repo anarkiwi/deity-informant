@@ -1026,6 +1026,28 @@ end:
 """
 
 
+#: :func:`test_cgen.carried_copies` of three voices played after an init that leaves each
+#: voice the song's command, 0 or 1.
+JUMPERS = "init:   AND #$01\n" + T.carried_copies(3).replace("entry:  ", "        ", 1).replace(
+    "v0:", "        RTS\nplay:\nv0:", 1
+)
+
+
+def test_copies_jumping_through_their_own_tables_keep_the_slots_a_run_took(prefix, tmp_path):
+    """Copies of a jump through per-copy tables keep the slots any run took: they still fold
+    into one instance that switches on the index, one trap at the jump takes any other
+    target, and no handler no run reached is lifted; without the facts every handler is.
+    Both songs play."""
+    labels, img, (c0, _, plain), (c, _, info) = both(prefix, JUMPERS)
+    arms = {j for j in range(4) if f"0xC00{j}" in c}
+    assert arms == {0, 1} and all(f"0xC00{j}" in c0 for j in range(4))
+    folded = [(i["stats"]["instances"], i["stats"]["instance_copies"]) for i in (plain, info)]
+    assert folded == [(1, 3)] * 2 and len(info["trap_info"]) == 1
+    assert {t["kind"]: t["pc"] for t in info["trap_info"].values()} == {"ind": labels["v0"]}
+    assert not info["unbounded"] and re.findall(r"case (\w+):", c) == ["0", "1"]
+    plays(tmp_path, img, labels, c, info, 4)
+
+
 def test_a_computed_jump_takes_only_the_targets_a_run_took(prefix, tmp_path):
     """A jump through a table the runs took to two of its four handlers keeps those two,
     and one trap at the jump takes any other target in place of a trap per handler no run

@@ -851,7 +851,6 @@ pub fn discover(
     entry_sp: Option<u8>,
     zeroed: &FixedBitSet,
     executed: Option<&FixedBitSet>,
-    peers: Option<&FxHashMap<u16, Vec<u16>>>,
 ) -> Graph {
     let _span = crate::prof::span("discover");
     let mut edges: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
@@ -883,7 +882,6 @@ pub fn discover(
     let mut fix = Fixpoint {
         ran,
         executed,
-        peers,
         img,
         entries,
         facts,
@@ -1034,9 +1032,6 @@ struct Fixpoint<'a> {
     ran: crate::once::Ran,
     /// The instruction starts the run facts show ran ([`crate::Opts::ran`]).
     executed: Option<&'a FixedBitSet>,
-    /// Per instruction start of a class of copies ([`crate::inst`]) the same instruction of
-    /// each copy: a computed transfer of one keeps every target, so the copies still fold.
-    peers: Option<&'a FxHashMap<u16, Vec<u16>>>,
 }
 
 /// The bytes `facts` saw written and the host init's variables (`free`, of which `known`
@@ -1311,8 +1306,7 @@ impl Fixpoint<'_> {
                 if let (crate::dispatch::Jump::Targets(t, _, _, _), false) =
                     (j, self.failed.contains(&pc))
                 {
-                    let classed = self.peers.is_some_and(|p| p.contains_key(&pc));
-                    let kept = ran_targets(self.executed.filter(|_| !classed), t);
+                    let kept = ran_targets(self.executed, t);
                     if kept.len() < t.len() {
                         narrowed.insert(pc);
                     }
@@ -1817,6 +1811,15 @@ impl Graph {
     /// table in `stat` is closed (none the run facts did not record left out).
     pub fn closed_at(&self, pc: u16) -> bool {
         self.stat.contains_key(&pc) && !self.narrowed.contains(&pc)
+    }
+    /// The `origins` of the computed transfer at `pc`: of one the run facts narrowed, those
+    /// whose target it kept.
+    pub fn kept_origins(&self, pc: u16) -> Option<Vec<(u16, u16)>> {
+        let o = self.origins.get(&pc)?;
+        Some(match (self.narrowed.contains(&pc), self.stat.get(&pc)) {
+            (true, Some(st)) => o.iter().copied().filter(|x| st.contains(&x.1)).collect(),
+            _ => o.clone(),
+        })
     }
 }
 
