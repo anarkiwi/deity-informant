@@ -2,7 +2,7 @@
 between instructions over the runs it claims, checked against the code they name
 (docs/certified.md)."""
 
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 
 import numpy as np
 
@@ -70,6 +70,17 @@ class Facts:
             },
             self.scratch | other.scratch,
         )
+
+    def __setstate__(self, state):
+        """Unpickle ``state``, the fields a version that pickled it lacked at their defaults."""
+        for f in fields(self):
+            if f.name in state:
+                value = state[f.name]
+            elif f.default is not MISSING:
+                value = f.default
+            else:
+                value = f.default_factory()
+            object.__setattr__(self, f.name, value)
 
     def addresses(self, pcs):
         """The addresses the data accesses (loads and stores) of instructions ``pcs`` take."""
