@@ -763,6 +763,18 @@ packed `Bb`: an object's original address is its `_ORG`, not `Bb_ORG` plus its o
 `Bb`. Reads within a byte of each other form a table of the object, `Ob_j_t`, indexed by a
 byte.
 
+`translate(..., placed=True)` prints each read of a block object as `Ob_j_AT(X, K)` (`K` the
+address's constant, `X` the rest) and gives each state's header a place per block whose objects
+the `.c` reads: `Bb_ADDR`, the address where the object most sites read lies at its origin.
+Built with `CGEN_PLACED`, `Bb` is `((uint8_t *)Bb_ADDR)` in place of the array (`CGEN_STORAGE`
+and `CGEN_EXTERN` leave it out; `Bb_LEN` and `Bb_INIT` are for the loader) and that object's
+`_AT` reads the byte at `X + K` itself, any other object's that less its `unfolded` offset
+(`K` a number where there is a pointer part, as it is an offset from it). Built without it,
+every `_AT` is the read without `placed`, so one lift builds either way.
+`info["placed"]` gives per state and block `addr`, `object` and `unfolded`, each other object's
+origin less where it then lies (the constant its reads still add). A block that would run past
+`$FFFF` raises `ValueError`. Without `placed` nothing changes.
+
 With run facts, `table<n>_LEN` is the object's extent in that state's run wherever it lies:
 from its origin to the last byte its sites reach, in a packed block as in a region (0 where no
 site runs); without them, to the end of its region.

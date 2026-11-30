@@ -2528,6 +2528,19 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return self.ex(rest)
         return binary("+", self.reloc(c), self.ex(rest), 16)
 
+    def placed_read(self, o, bi, idx, name):
+        """``name_AT(X, K)`` of block object read ``o`` (``bi`` its base and index, ``idx``
+        printed): ``K`` its address's constant, ``X`` the rest; ``K`` is an offset from ``X``
+        (a number), or the address itself (relocated) where there is no rest."""
+        c, rest = self.f.split(self.f.address(o) if bi is None else bi[0])
+        parts = ([] if rest is None else [self.ex(rest).node]) + ([] if bi is None else [idx.node])
+        if not parts:
+            return cn.call(f"{name}_AT", lit(0, 16).node, self.reloc(c).node)
+        x = parts[0]
+        for y in parts[1:]:
+            x = cn.binop("+", x, y)
+        return cn.call(f"{name}_AT", x, lit(c, 16).node)
+
     def target(self, o):
         """How access ``o`` reaches memory: ``("region", k)``, ``("held", j)``, ``("io",)``,
         ``("code",)``, ``("set", regions, spans)`` (a pointer access with an address set over
@@ -2756,6 +2769,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             if j is not None:
                 at = p.node if bi is None else cn.binop("+", p.node, idx.node)
                 name = self.mod.table_of(how[1], (self.f.name, id(o)))
+                if self.mod.placing and name in (None, f"O{how[1]}_{j}"):
+                    self.mod.objects_read.add((how[1], j))
+                    return E(
+                        self.placed_read(o, bi, idx, f"O{how[1]}_{j}"), 0, 255, False, True, refs
+                    )
                 t = "uint16_t" if name is None else "uint8_t"
                 name = name or f"O{how[1]}_{j}"
                 self.mod.objects_read.add(tuple(int(x) for x in name[1:].split("_")))
@@ -4058,6 +4076,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.block_objs, self.object_pcs, self.object_hulls, self.obj_tables = {}, {}, {}, {}
         #: The block objects and their tables (``(b, j[, t])``) the ``.c`` reads.
         self.objects_read = set()
+        #: Print each block object's reads as its ``Ob_j_AT(X, K)`` (``translate(placed=)``).
+        self.placing = False
         #: Per access helper reading 0 or storing nothing outside an object (:meth:`zero_fn`),
         #: its name.
         self.zero_fns = {}
@@ -4766,6 +4786,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if key in keys:
                 return f"O{b}_{j}" if len(keys) == reads else f"O{b}_{j}_{t}"
         return None
+
+    def byte_object(self, b, j):
+        """Whether every read of object ``j`` of block ``b`` takes a byte offset into it
+        (:meth:`table_of`)."""
+        keys = [k for k, i in self.block_objects(b)[1].items() if i == j]
+        return bool(keys) and self.table_of(b, keys[0]) == f"O{b}_{j}"
 
     def table_sites(self, b, j, t):
         """The instruction PCs (every copy's) of the reads of table ``t`` of object ``j``."""
