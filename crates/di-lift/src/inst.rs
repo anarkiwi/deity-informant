@@ -223,6 +223,9 @@ struct Walk {
     exit_ix: FxHashMap<Vec<u16>, u32>,
     owner: FxHashMap<u16, usize>,
     work: VecDeque<u32>,
+    /// Successor tuples ([`Cx::slots`]) of merged instructions every copy has, found as
+    /// they were added.
+    slots: FxHashMap<u32, Vec<Vec<u16>>>,
 }
 
 impl Walk {
@@ -254,16 +257,25 @@ impl Walk {
 impl Cx<'_> {
     /// Whether present starts `t` can be one merged instruction.
     fn fits(&self, t: &[u16], w: &Walk, banned: &FxHashSet<u16>, entry: bool) -> bool {
-        let mut seen = FxHashSet::default();
-        if t.iter().any(|p| {
+        self.fitting(t, w, banned, entry).is_some()
+    }
+    /// The successor tuples ([`Cx::slots`]) of starts `t` where they [`Cx::fits`].
+    fn fitting(
+        &self,
+        t: &[u16],
+        w: &Walk,
+        banned: &FxHashSet<u16>,
+        entry: bool,
+    ) -> Option<Vec<Vec<u16>>> {
+        if t.iter().enumerate().any(|(k, p)| {
             w.owner.contains_key(p)
                 || banned.contains(p)
                 || (!entry && self.ext.contains(p))
-                || !seen.insert(*p)
+                || t[..k].contains(p)
         }) {
-            return false;
+            return None;
         }
-        self.one_shape(t) && self.slots(t).is_some()
+        self.one_shape(t).then(|| self.slots(t)).flatten()
     }
 
     /// The successor tuple `t` (every copy present): a merged instruction, an instruction some
@@ -276,8 +288,10 @@ impl Cx<'_> {
         if t.iter().all(|&p| p == t[0]) {
             return w.exit(t);
         }
-        if self.fits(&t, w, banned, false) {
-            return Succ::Node(w.add(full));
+        if let Some(s) = self.fitting(&t, w, banned, false) {
+            let i = w.add(full);
+            w.slots.insert(i, s);
+            return Succ::Node(i);
         }
         let ops: Vec<Option<u8>> = t.iter().map(|&p| self.var(p).map(|v| v.op)).collect();
         let kinds: BTreeSet<Option<u8>> = ops.iter().copied().collect();
@@ -331,18 +345,16 @@ impl Cx<'_> {
             exit_ix: FxHashMap::default(),
             owner: FxHashMap::default(),
             work: VecDeque::new(),
+            slots: FxHashMap::default(),
         };
-        if !self.fits(ms, &w, banned, true) {
-            return None;
-        }
-        w.add(ms.iter().map(|&p| Some(p)).collect());
+        let s = self.fitting(ms, &w, banned, true)?;
+        let i = w.add(ms.iter().map(|&p| Some(p)).collect());
+        w.slots.insert(i, s);
         while let Some(i) = w.work.pop_front() {
-            let pcs = w.nodes[i as usize].pcs.clone();
             let succ = match w.cont.get(&i) {
                 Some(next) => vec![self.resolve(next.clone(), &mut w, banned)],
                 None => {
-                    let t: Vec<u16> = pcs.iter().map(|p| p.unwrap()).collect();
-                    let slots = self.slots(&t).unwrap();
+                    let slots = w.slots.remove(&i).unwrap();
                     slots
                         .into_iter()
                         .map(|s| self.resolve(s, &mut w, banned))
@@ -673,6 +685,8 @@ pub fn find(g: &Graph, roots: &[u16], calls: &FxHashSet<u16>) -> Vec<Class> {
         }
     }
     let none = FxHashSet::default();
+    // Pairs walk with nothing banned, so a pair's walk is the same from either start.
+    let mut paired: FxHashMap<[u16; 2], Option<usize>> = FxHashMap::default();
     let mut earlier: FxHashMap<Vec<u16>, Option<Class>> = FxHashMap::default();
     let mut found: Vec<Class> = Vec::new();
     for &a in &lead {
@@ -685,7 +699,10 @@ pub fn find(g: &Graph, roots: &[u16], calls: &FxHashSet<u16>) -> Vec<Class> {
             .filter_map(|&b| {
                 let mut ms = [a, b];
                 ms.sort_unstable();
-                let n = cx.walk(&ms, &none)?.nodes.len();
+                let n = *paired
+                    .entry(ms)
+                    .or_insert_with(|| cx.walk(&ms, &none).map(|c| c.nodes.len()));
+                let n = n?;
                 (n > 1).then_some((n, b))
             })
             .collect();
