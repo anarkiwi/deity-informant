@@ -816,7 +816,7 @@ impl<'a, 'b> Fb<'a, 'b> {
             let a = self.b.ins().ishl_imm_u(a, 1);
             let base = self.b.ins().iconst(self.ptr, self.guard);
             let p = self.at(base, a);
-            let g = self.b.ins().uload16(i32t, T.with_readonly(), p, 0);
+            let g = self.b.ins().uload16(i32t, T.with_readonly(true), p, 0);
             let v = self.get(o.b);
             let some = self.b.ins().icmp_imm_u(IntCC::NotEqual, g, NOGUARD);
             let ne = self.b.ins().icmp(IntCC::NotEqual, g, v);

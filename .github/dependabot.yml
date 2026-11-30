@@ -8,6 +8,10 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      # The cranelift crates share their IR types: one moved alone does not build.
+      cranelift:
+        patterns: ["cranelift-*"]
   - package-ecosystem: docker
     directory: "/docker"
     schedule:
