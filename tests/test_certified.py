@@ -3,6 +3,7 @@
 refused, and the C generator lifting with the facts it is given."""
 
 import re
+import types
 
 import numpy as np
 import pytest
@@ -347,13 +348,13 @@ def test_proven_reads_need_no_fused_check(prefix, tmp_path):
     plays(tmp_path, img, labels, c, info, 12)
 
 
-def both(prefix, src):
+def both(prefix, src, **opts):
     """``(labels, img, plain, proven)``: ``src``'s ``(c, h, info)`` translated from
-    both songs' states without and with their run facts."""
+    both songs' states without and with their run facts (and ``translate``'s ``opts``)."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
     facts, _ = proof(img, labels, ("init", "play"), songs=[0, 1])
-    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
+    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix, **opts}
     out = [
         cgen.translate(img, ents, [T.W.IO], (), proof=p, header="t.h", **kw) for p in (None, facts)
     ]
@@ -900,6 +901,72 @@ def test_reads_of_separate_tables_are_objects_read_directly(prefix, tmp_path):
     for a, h in info["headers"].items():
         assert f"_ORG 0x{t1 + 3 * a:04X}" in h and f"_ORG 0x{t2 + 3 * a:04X}" in h
     plays(tmp_path, img, labels, c, info, 12)
+
+
+def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_path):
+    """``placed``: each object read is its ``Ob_j_AT``; each song's header puts each block,
+    built with ``CGEN_PLACED``, at the address where its object lies at that object's origin,
+    read at the pointer itself, and else in its array as before. It plays unplaced and
+    builds placed."""
+    _, _, _, (c0, _, _) = both(prefix, SPLIT)
+    labels, img, _, (c, _, info) = both(prefix, SPLIT, placed=True)
+    reads = re.compile(r"\bO\d+_\d+\[")
+    assert len(re.findall(r"\bO\d+_\d+_AT\(", c)) == len(reads.findall(c0)) == 2
+    assert not reads.search(c)
+    for a, h in info["headers"].items():
+        org = {n: int(v, 16) for n, v in re.findall(r"#define (O\d+_\d+)_ORG (0x\w+)", h)}
+        assert len(info["placed"][a]) == 2
+        for b, at in info["placed"][a].items():
+            o = at["object"]
+            [pos] = re.findall(rf"#define {o} \(B{b} \+ (\d+)\)", h)
+            assert at["addr"] == org[o] - int(pos) and at["unfolded"] == {}
+            assert f"#define B{b}_ADDR 0x{at['addr']:04X}" in h and h.count(f"B{b}[B{b}_LEN]") == 2
+            assert f"#define B{b} ((uint8_t *)B{b}_ADDR)" in h
+            assert f"#define {o}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[K])" in h
+            [t] = set(re.findall(rf"\b{o}\[\((\w+)\)", c0))
+            assert f"#define {o}_AT(X, K) ({o}[({t})((X) + (K) - {o}_ORG)])" in h
+        (tmp_path / f"p{a}").mkdir()
+        T.compiled(tmp_path / f"p{a}", c, "#define CGEN_PLACED\n" + h)
+    plays(tmp_path, img, labels, c, info, 12)
+
+
+def placing(spans, sites, runs, block):
+    """:func:`cgen.placement` of one block ``block`` laid out as ``runs`` with objects
+    ``spans`` read by ``sites`` (``{site: object}``)."""
+    mem = types.SimpleNamespace(blocks_used={0}, blocks={0: block})
+    mod = types.SimpleNamespace(
+        objects_read={(0, j) for j in range(len(spans))},
+        block_objects=lambda b: (spans, sites),
+    )
+    return cgen.placement(mem, mod, {0: runs}, {})
+
+
+def test_a_block_of_two_objects_is_placed_at_the_more_read_one():
+    """A block of two objects lies where the one more sites read is at its origin; the other's
+    origin less where it then lies is reported."""
+    spans = [(0x1000, 0x1010), (0x1080, 0x1090)]
+    runs = [(0x1000, 0x1010), (0x1080, 0x1090)]
+    got = placing(spans, {"s1": 0, "s2": 1, "s3": 1}, runs, (0x1000, 0x1100))
+    assert got == {0: {"addr": 0x1070, "object": "O0_1", "unfolded": {"O0_0": -0x70}}}
+
+
+def test_a_placed_objects_reads_take_off_its_offset_from_where_it_lies():
+    """Built with ``CGEN_PLACED``, the object at its origin reads the byte at ``X + K`` and
+    one an offset from where it lies reads that much past it; else each reads its view."""
+    at = {0: {"addr": 0x1070, "object": "O0_1", "unfolded": {"O0_0": -0x70}}}
+    h = cgen.placed_h(at, {(0, 0), (0, 1)}, {(0, 0)})
+    at_ = "#define O0_{}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[{}])"
+    assert h[0] == "#define B0_ADDR 0x1070" and at_.format(1, "K") in h
+    assert at_.format(0, "(K) + 112") in h and "#define B0 ((uint8_t *)B0_ADDR)" in h
+    rest = h[h.index("#else") :]
+    assert "#define O0_0_AT(X, K) (O0_0[(uint8_t)((X) + (K) - O0_0_ORG)])" in rest
+    assert "#define O0_1_AT(X, K) (O0_1[(uint16_t)((X) + (K) - O0_1_ORG)])" in rest
+
+
+def test_a_block_placed_past_the_address_space_is_refused():
+    """A block whose placed address would run it past $FFFF raises."""
+    with pytest.raises(ValueError, match="wraps"):
+        placing([(0xFFF0, 0xFFF8)], {"s": 0}, [(0xFF00, 0xFF80)], (0xFF00, 0xFFFF))
 
 
 def test_a_read_whose_songs_each_read_one_far_table_is_direct(prefix, tmp_path):

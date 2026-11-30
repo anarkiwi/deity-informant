@@ -6,6 +6,7 @@ that differ only in their data or their origin give the same ``.c``.
 
 from __future__ import annotations
 
+import collections
 import copy
 import itertools
 import time
@@ -334,12 +335,13 @@ def _block(mem, lo, hi):
     return b if b in mem.blocks_used else None
 
 
-def _storage(mem, used, helpers, regions):
+def _storage(mem, used, helpers, regions, placed=None):
     """The ``.h``'s arrays, laid out by where the state puts its data: ``CGEN_STORAGE`` (the
     ``.c`` defines them by it) holds the held spans, the ``regions`` not inside one and the
     spans' data bits; a region inside a span is its slice; ``rd`` and ``wr`` find them by
     the ``CGEN_ARRAYS`` and ``CGEN_REGIONS`` lists; ``CGEN_EXTERN`` declares them (a block
-    laid out as ``mem.packs`` gives)."""
+    laid out as ``mem.packs`` gives); where ``placed`` (:func:`placement`) is given, built
+    with ``CGEN_PLACED`` they leave its blocks out, at their addresses."""
     packs = mem.packs
     spans = range(len(mem.held)) if "CODE" in used else range(0)
     blocks = sorted(mem.blocks_used)
@@ -363,10 +365,7 @@ def _storage(mem, used, helpers, regions):
     for j in spans if "codechk" in helpers else ():
         if j in slices:
             defs.append(("const uint8_t", f"C{j}_DATA", "", f"C{j}_DATA_INIT"))
-    out.append(
-        f"#define CGEN_STORAGE {' '.join(f'{t} {n}[{d}] = {{{i}}};' for t, n, d, i in defs)}"
-    )
-    out.append(f"#define CGEN_EXTERN {' '.join(f'extern {t} {n}[{d}];' for t, n, d, _ in defs)}")
+    out += _defined(defs, None if placed is None else {f"B{b}" for b in placed})
     whole = [f"R{k}" for k in regions if slices[k] is None]
     for name, arrays in (
         ("ARRAYS", [*whole, *(f"C{j}" for j in spans)]),
@@ -378,6 +377,22 @@ def _storage(mem, used, helpers, regions):
             for x in ("ORG", "LEN")
         ]
     return out
+
+
+def _defined(defs, placed=None):
+    """``CGEN_STORAGE`` and ``CGEN_EXTERN`` of the arrays ``defs``; with ``placed`` names,
+    those left out where ``CGEN_PLACED`` is defined."""
+
+    def lines(ds):
+        return [
+            f"#define CGEN_STORAGE {' '.join(f'{t} {n}[{d}] = {{{i}}};' for t, n, d, i in ds)}",
+            f"#define CGEN_EXTERN {' '.join(f'extern {t} {n}[{d}];' for t, n, d, _ in ds)}",
+        ]
+
+    if placed is None:
+        return lines(defs)
+    kept = [d for d in defs if d[1] not in placed]
+    return ["#ifdef CGEN_PLACED", *lines(kept), "#else", *lines(defs), "#endif"]
 
 
 def _objects_h(mem, dobjs, packs, extents, acc=None):
@@ -434,6 +449,75 @@ def _packs(mem, mod, text, acc):
     return packs, extents
 
 
+def _object_extent(mod, packs, extents, key):
+    """``[lo, hi)`` of block object (or table) ``key`` in one state's layout (its extent in
+    ``extents``) where ``packs`` lays its block out, else whole."""
+    b, j = key[:2]
+    span = mod.block_objects(b)[0][j] if len(key) == 2 else mod.object_tables(b, j)[key[2]]
+    return extents.get(("obj", *key)) or (span[:2] if b not in packs else (span[0], span[0]))
+
+
+def _object_place(mem, mod, packs, extents, key):
+    """``(origin, position)`` of block object (or table) ``key`` in one state's layout: its
+    origin and where it lies in its block."""
+    b = key[0]
+    lo = _object_extent(mod, packs, extents, key)[0]
+    if b not in packs:
+        return lo, lo - mem.blocks[b][0]
+    pos = packing.place(packs[b], lo)
+    return lo, 0 if pos is None else pos
+
+
+def placement(mem, mod, packs, extents):
+    """Per data block whose objects the ``.c`` reads, where it loads so that the object with
+    the most read sites lies at its origin: ``{b: {"addr", "object", "unfolded"}}``, the
+    other objects' origins less where they then lie (``unfolded``). Raises ``ValueError``
+    where the block would not fit the address space."""
+    out = {}
+    for b in sorted(mem.blocks_used):
+        keys = sorted(k for k in mod.objects_read if k[0] == b and len(k) == 2)
+        if not keys:
+            continue
+        sites = collections.Counter(mod.block_objects(b)[1].values())
+        best = max((sites[k[1]], -k[1], k) for k in keys)[2]
+        lo, pos = _object_place(mem, mod, packs, extents, best)
+        runs = packs.get(b)
+        size = mem.blocks[b][1] - mem.blocks[b][0] if runs is None else sum(z - a for a, z in runs)
+        addr = lo - pos
+        if addr < 0 or addr + size > 0x10000:
+            raise ValueError(f"block {b} placed at its object's origin wraps: ${addr:X}+{size}")
+        unfolded = {}
+        for key in sorted(k for k in mod.objects_read if k[0] == b and k != best):
+            org, at = _object_place(mem, mod, packs, extents, key)
+            unfolded["O" + "_".join(map(str, key))] = org - (addr + at)
+        name = "O" + "_".join(map(str, best))
+        out[b] = {"addr": addr, "object": name, "unfolded": unfolded}
+    return out
+
+
+def placed_h(placed, objects, byte=frozenset()):
+    """The ``.h`` lines of the blocks ``placed`` puts at addresses (:func:`placement`) and
+    the reads ``Ob_j_AT(X, K)`` of the block ``objects`` (keys): built with ``CGEN_PLACED``,
+    each block at its address and each object read at ``X + K`` less its ``unfolded``
+    offset (none for the one at its origin); else in the block array, as without
+    ``placed`` (a byte offset into those in ``byte``)."""
+    out = ["#ifdef CGEN_PLACED"]
+    left = {n: r for at in placed.values() for n, r in [(at["object"], 0), *at["unfolded"].items()]}
+    names = {"O" + "_".join(map(str, k)): k in byte for k in sorted(objects)}
+
+    def view(n):
+        t = "uint8_t" if names[n] else "uint16_t"
+        return f"#define {n}_AT(X, K) ({n}[({t})((X) + (K) - {n}_ORG)])"
+
+    out += [f"#define B{b} ((uint8_t *)B{b}_ADDR)" for b in sorted(placed)]
+    for n in names:
+        r = left[n]
+        k = "K" if r == 0 else f"(K) {'-' if r > 0 else '+'} {abs(r)}"
+        out.append(f"#define {n}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[{k}])")
+    out += ["#else", *(view(n) for n in names), "#endif"]
+    return [f"#define B{b}_ADDR 0x{at['addr']:04X}" for b, at in sorted(placed.items())] + out
+
+
 def _block_objects_h(mem, mod, packs, extents):
     """The ``.h`` lines of the objects of the data blocks and their tables the ``.c`` reads
     (:meth:`printer.Module.block_objects`, :meth:`~printer.Module.object_tables`): each one's
@@ -441,10 +525,8 @@ def _block_objects_h(mem, mod, packs, extents):
     ``extents``) where ``packs`` does, else whole."""
     out = []
     for key in sorted(k for k in mod.objects_read if k[0] in mem.blocks_used):
-        b, j = key[:2]
-        span = mod.block_objects(b)[0][j] if len(key) == 2 else mod.object_tables(b, j)[key[2]]
-        name, ext = "O" + "_".join(map(str, key)), extents.get(("obj", *key))
-        lo, hi = ext or (span[:2] if b not in packs else (span[0], span[0]))
+        b, name = key[0], "O" + "_".join(map(str, key))
+        lo, hi = _object_extent(mod, packs, extents, key)
         out += [f"#define {name}_ORG 0x{lo:04X}", f"#define {name}_LEN {hi - lo}"]
         out.append(packing.view(b, packs.get(b), name, lo))
     return out
@@ -950,12 +1032,20 @@ def _pdefs(prog):
 
 
 def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-positional-arguments
-    p, header="cgen.h", prefix=None, lines=False, split=False, *, refused=frozenset()
+    p,
+    header="cgen.h",
+    prefix=None,
+    lines=False,
+    split=False,
+    *,
+    refused=frozenset(),
+    placed=False,
 ):
     """``(c, h_text, info)`` of :class:`Program` ``p``: MLIR, structured and printed;
     ``lines``: with ``#line`` markers (*Translation cost*); ``split``: ``c`` the translation
-    units ``{file: text}`` (:mod:`.units`), else one text. A block of one run whose packing
-    does not pay (:func:`packing.pays`) is printed again ``refused``, its regions whole."""
+    units ``{file: text}`` (:mod:`.units`), else one text; ``placed``: each data block at its
+    address (:func:`placement`). A block of one run whose packing does not pay
+    (:func:`packing.pays`) is printed again ``refused``, its regions whole."""
     times, t0 = {}, time.perf_counter()
     symbols, funcs = [], p.funcs
     if p.fixed is not None and p.fixed.size:
@@ -997,7 +1087,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mem = Memory(held(data), code, p.volatile, loaded, p.sensitive, pairs, tables, p.written)
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
-    mod.proof, mod.refused = p.proof, refused
+    mod.proof, mod.refused, mod.placing = p.proof, refused, placed
     mod.insn, mod.fixed = ran, fixed
     if p.fixed is not None:
         folded = masks.mask(at=p.fixed)
@@ -1106,7 +1196,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             refuse.add(mem.blocks[b])
         mem.direct.add(b)
     if refuse:
-        return render(p, header, prefix, lines, split, refused=refused | refuse)
+        return render(p, header, prefix, lines, split, refused=refused | refuse, placed=placed)
     objs = [_obj_h(j, mod.ptr_objects[j], mod.ptr_parts.get(j)) for j in sorted(mod.objs_used)]
     times["print"] = time.perf_counter() - t1
     trap_info = trapinfo.trap_info(
@@ -1137,11 +1227,18 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     elif lines:
         c_text = cn.render(units.single(c), mod.marks.recs, line)[0]
 
+    placements = {}
+
     def header_of(state_bytes, writes, k=0):
         """The ``.h`` of start state ``k``, whose memory is ``state_bytes``."""
         mem.init = bytes(held(state_bytes))
         mem.packs, extents = _packs(mem, mod, c_text, states[k]) if states else ({}, {})
-        store = _storage(mem, used, helpers, regions)
+        at = placement(mem, mod, mem.packs, extents) if placed else None
+        placements[k] = at
+        store = _storage(mem, used, helpers, regions, at)
+        if at is not None:
+            objects = {key for key in mod.objects_read if len(key) == 2 and key[0] in at}
+            store += placed_h(at, objects, {key for key in objects if mod.byte_object(*key)})
         run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
         store += _objects_h(mem, mod.dobjs, mem.packs, extents, run) + mod.state_h()
         store += _block_objects_h(mem, mod, mem.packs, extents)
@@ -1223,6 +1320,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     }
     if objects_info:
         info["block_objects"] = objects_info
+    if placed:
+        labels = [None] if p.init is None else list(p.init[1].labels)
+        info["placed"] = {a: placements[k] for k, a in enumerate(labels)}
     return (files if split else c_text), h_text, info
 
 
@@ -1280,6 +1380,7 @@ def translate(  # pylint: disable=too-many-arguments
     overrun="trap",
     proof=None,
     code_states=(),
+    placed=False,
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
@@ -1294,7 +1395,8 @@ def translate(  # pylint: disable=too-many-arguments
     it as translation units ``{file: text}`` (:mod:`.units`); ``overrun="zero"`` makes an
     access the memory map bounds read 0 or store nothing outside its object instead of
     trapping (*Memory*); ``proof`` gives what every run of the translation does and prints no
-    check those facts show never fails (*Certified facts*)."""
+    check those facts show never fails (*Certified facts*); ``placed`` puts each data block
+    at an address, its most read object at that object's origin (``info["placed"]``)."""
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None
@@ -1317,7 +1419,7 @@ def translate(  # pylint: disable=too-many-arguments
     p.sensitive, p.loaded = tuple(sensitive_reads), loaded
     lift_time = time.perf_counter() - t0
     phases = wholeprog.phase_times()
-    c, h, info = render(p, header, prefix, lines, split)
+    c, h, info = render(p, header, prefix, lines, split, placed=placed)
     info["times"] = {"lift": lift_time, **info["times"]}
     info["phase_times"] = phases
     info["facts_edges"] = list(jf.edges) if jf is not None else []
