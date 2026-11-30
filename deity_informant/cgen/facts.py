@@ -26,6 +26,15 @@ class Facts:
         certificates: JSON-ready records of the caller's proofs.
         states: per start state, in order, its own ``accesses``.
         assumed: what the caller's proof rests on.
+        slots: ``{(pc, store, i): frozenset of addresses}`` of each access ``i`` of an
+            instruction.
+        bases: ``{(pc, store, i): frozenset of (base, index)}`` each access ``i`` was formed
+            from: for ``(zp),Y`` the pointer word and ``Y``, for ``abs,X``/``abs,Y`` the
+            operand and the register.
+        state_slots: per start state, in order, its own ``slots``.
+        state_bases: per start state, in order, its own ``bases``.
+        cells: ``{addr: values}`` each byte the runs stored held, ascending.
+        scratch: the bytes the runs store before they load.
     """
 
     accesses: dict = field(default_factory=dict)
@@ -35,21 +44,31 @@ class Facts:
     certificates: tuple = ()
     states: tuple = ()
     assumed: tuple = ()
+    slots: dict = field(default_factory=dict)
+    bases: dict = field(default_factory=dict)
+    state_slots: tuple = ()
+    state_bases: tuple = ()
+    cells: dict = field(default_factory=dict)
+    scratch: frozenset = frozenset()
 
     def __or__(self, other):
-        a, b = self.states, other.states
-        if a and b and len(a) == len(b):
-            states = tuple(union(x, y) for x, y in zip(a, b))
-        else:
-            states = a or b
         return Facts(
             union(self.accesses, other.accesses),
             self.executed | other.executed,
             self.edges | other.edges,
             {**self.proven, **other.proven},
             self.certificates + other.certificates,
-            states,
+            per_state(self.states, other.states),
             tuple(dict.fromkeys(self.assumed + other.assumed)),
+            union(self.slots, other.slots),
+            union(self.bases, other.bases),
+            per_state(self.state_slots, other.state_slots),
+            per_state(self.state_bases, other.state_bases),
+            {
+                a: tuple(sorted(set(self.cells.get(a, ())) | set(other.cells.get(a, ()))))
+                for a in self.cells.keys() | other.cells.keys()
+            },
+            self.scratch | other.scratch,
         )
 
     def addresses(self, pcs):
@@ -75,8 +94,16 @@ class Facts:
         }
 
 
+def per_state(a, b):
+    """Per-state facts ``a`` and ``b`` (tuples of ``{key: set}``) together: each state's
+    joined where both give the same states, else the side that gives any."""
+    if a and b and len(a) == len(b):
+        return tuple(union(x, y) for x, y in zip(a, b))
+    return a or b
+
+
 def union(a, b):
-    """The accesses ``a`` and ``b`` (``{(pc, store): addresses}``) together."""
+    """The accesses ``a`` and ``b`` (``{key: addresses}``) together."""
     out = dict(a)
     for k, at in b.items():
         out[k] = out.get(k, frozenset()) | at

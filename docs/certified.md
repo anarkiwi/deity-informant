@@ -14,12 +14,18 @@ the caller's claim, which it checks against the code before using them.
   within a call;
 - `states`: each start state's own accesses, in order, from which its header's layout comes
   ([cgen](cgen.md#data-objects));
-- `proven`, `certificates` and `assumed`: how the caller proved them, as it reports them.
+- `proven`, `certificates` and `assumed`: how the caller proved them, as it reports them;
+- `slots`: `(pc, store, i) -> addresses` per access `i` of an instruction, and `bases`:
+  `(pc, store, i) -> (base, index)` pairs each was formed from (the pointer word and `Y` of a
+  `(zp),Y`, the operand and register of an indexed access); `state_slots` and `state_bases`
+  each start state's own, in order;
+- `cells`: `addr -> values` each byte the runs stored held, and `scratch`: the bytes they store
+  before they load. The lift does not yet take these.
 
-`|` joins two (the states elementwise). A code state (`code_states`) comes with its own facts,
-`(image, facts)`: what play does from it, joined with the start states'. `info["certified"]`
-reports the counts and the caller's records; `info["code_states"]` the code states and the
-instructions and edges they add.
+`|` joins two (the states elementwise, `state_slots` and `state_bases` as `states`). A code
+state (`code_states`) comes with its own facts, `(image, facts)`: what play does from it,
+joined with the start states'. `info["certified"]` reports the counts and the caller's records;
+`info["code_states"]` the code states and the instructions and edges they add.
 
 ## What is checked
 

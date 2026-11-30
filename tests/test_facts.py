@@ -161,3 +161,30 @@ def test_facts_must_match_the_start_states():
     kw["code_states"] = [bytes(img2)]
     with pytest.raises(ValueError, match="code state 0 has no facts"):
         cgen.lift(img2, ents2, [T.W.IO], **kw)
+
+
+def test_the_join_holds_each_sides_slots_bases_cells_and_scratch():
+    """Joined facts hold both sides' slots, bases, cells and scratch, and each start state's
+    own slots and bases joined state by state; one side's per-state facts alone are kept."""
+    k, q = (0x1000, False, 0), (0x1003, True, 0)
+    a = Facts(
+        slots={k: frozenset({0x20})},
+        bases={k: frozenset({(0x2000, 0)})},
+        state_slots=({k: frozenset({0x20})},),
+        state_bases=({k: frozenset({(0x2000, 0)})},),
+        cells={0x20: (1,)},
+        scratch=frozenset({0x30}),
+    )
+    b = Facts(
+        slots={k: frozenset({0x21}), q: frozenset({0x40})},
+        bases={k: frozenset({(0x2000, 1)})},
+        state_slots=({k: frozenset({0x21})},),
+        cells={0x20: (0, 1), 0x41: (7,)},
+        scratch=frozenset({0x31}),
+    )
+    j = a | b
+    assert j.slots == {k: frozenset({0x20, 0x21}), q: frozenset({0x40})}
+    assert j.bases == {k: frozenset({(0x2000, 0), (0x2000, 1)})}
+    assert j.state_slots == ({k: frozenset({0x20, 0x21})},)
+    assert j.state_bases == a.state_bases
+    assert j.cells == {0x20: (0, 1), 0x41: (7,)} and j.scratch == {0x30, 0x31}
