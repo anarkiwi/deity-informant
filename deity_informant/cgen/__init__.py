@@ -499,8 +499,8 @@ def placed_h(placed, objects, byte=frozenset()):
     """The ``.h`` lines of the blocks ``placed`` puts at addresses (:func:`placement`) and
     the reads ``Ob_j_AT(X, K)`` of the block ``objects`` (keys): built with ``CGEN_PLACED``,
     each block at its address and each object read at ``X + K`` less its ``unfolded``
-    offset (none for the one at its origin); else in the block array, as without
-    ``placed`` (a byte offset into those in ``byte``)."""
+    offset (none for the one at its origin) but those in ``byte``, read by a byte offset
+    into their view either way; else in the block array, as without ``placed``."""
     out = ["#ifdef CGEN_PLACED"]
     left = {n: r for at in placed.values() for n, r in [(at["object"], 0), *at["unfolded"].items()]}
     names = {"O" + "_".join(map(str, k)): k in byte for k in sorted(objects)}
@@ -510,7 +510,10 @@ def placed_h(placed, objects, byte=frozenset()):
         return f"#define {n}_AT(X, K) ({n}[({t})((X) + (K) - {n}_ORG)])"
 
     out += [f"#define B{b} ((uint8_t *)B{b}_ADDR)" for b in sorted(placed)]
-    for n in names:
+    for n, byte_index in names.items():
+        if byte_index:
+            out.append(view(n))
+            continue
         r = left[n]
         k = "K" if r == 0 else f"(K) {'-' if r > 0 else '+'} {abs(r)}"
         out.append(f"#define {n}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[{k}])")

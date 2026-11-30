@@ -922,9 +922,11 @@ def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_
             assert at["addr"] == org[o] - int(pos) and at["unfolded"] == {}
             assert f"#define B{b}_ADDR 0x{at['addr']:04X}" in h and h.count(f"B{b}[B{b}_LEN]") == 2
             assert f"#define B{b} ((uint8_t *)B{b}_ADDR)" in h
-            assert f"#define {o}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[K])" in h
             [t] = set(re.findall(rf"\b{o}\[\((\w+)\)", c0))
-            assert f"#define {o}_AT(X, K) ({o}[({t})((X) + (K) - {o}_ORG)])" in h
+            view = f"#define {o}_AT(X, K) ({o}[({t})((X) + (K) - {o}_ORG)])"
+            folded = f"#define {o}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[K])"
+            assert h.count(view) == (2 if t == "uint8_t" else 1)
+            assert (folded in h) == (t == "uint16_t")
         (tmp_path / f"p{a}").mkdir()
         T.compiled(tmp_path / f"p{a}", c, "#define CGEN_PLACED\n" + h)
     plays(tmp_path, img, labels, c, info, 12)
@@ -951,16 +953,18 @@ def test_a_block_of_two_objects_is_placed_at_the_more_read_one():
 
 
 def test_a_placed_objects_reads_take_off_its_offset_from_where_it_lies():
-    """Built with ``CGEN_PLACED``, the object at its origin reads the byte at ``X + K`` and
-    one an offset from where it lies reads that much past it; else each reads its view."""
-    at = {0: {"addr": 0x1070, "object": "O0_1", "unfolded": {"O0_0": -0x70}}}
-    h = cgen.placed_h(at, {(0, 0), (0, 1)}, {(0, 0)})
+    """Built with ``CGEN_PLACED``, the object at its origin reads the byte at ``X + K``, one
+    an offset from where it lies reads that much past it, and one read by a byte offset
+    keeps it; built without, each reads its view."""
+    at = {0: {"addr": 0x1070, "object": "O0_1", "unfolded": {"O0_0": -0x70, "O0_2": 4}}}
+    h = cgen.placed_h(at, {(0, 0), (0, 1), (0, 2)}, {(0, 2)})
     at_ = "#define O0_{}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[{}])"
-    assert h[0] == "#define B0_ADDR 0x1070" and at_.format(1, "K") in h
-    assert at_.format(0, "(K) + 112") in h and "#define B0 ((uint8_t *)B0_ADDR)" in h
-    rest = h[h.index("#else") :]
-    assert "#define O0_0_AT(X, K) (O0_0[(uint8_t)((X) + (K) - O0_0_ORG)])" in rest
-    assert "#define O0_1_AT(X, K) (O0_1[(uint16_t)((X) + (K) - O0_1_ORG)])" in rest
+    byte = "#define O0_2_AT(X, K) (O0_2[(uint8_t)((X) + (K) - O0_2_ORG)])"
+    placed, rest = h[: h.index("#else")], h[h.index("#else") :]
+    assert h[0] == "#define B0_ADDR 0x1070" and at_.format(1, "K") in placed
+    assert at_.format(0, "(K) + 112") in placed and "#define B0 ((uint8_t *)B0_ADDR)" in placed
+    assert byte in placed and byte in rest
+    assert "#define O0_0_AT(X, K) (O0_0[(uint16_t)((X) + (K) - O0_0_ORG)])" in rest
 
 
 def test_a_block_placed_past_the_address_space_is_refused():

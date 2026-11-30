@@ -769,7 +769,8 @@ the `.c` reads: `Bb_ADDR`, the address where the object most sites read lies at 
 Built with `CGEN_PLACED`, `Bb` is `((uint8_t *)Bb_ADDR)` in place of the array (`CGEN_STORAGE`
 and `CGEN_EXTERN` leave it out; `Bb_LEN` and `Bb_INIT` are for the loader) and that object's
 `_AT` reads the byte at `X + K` itself, any other object's that less its `unfolded` offset
-(`K` a number where there is a pointer part, as it is an offset from it). Built without it,
+(`K` a number where there is a pointer part, as it is an offset from it); an object read by a
+byte offset keeps it, its view then at a constant address. Built without it,
 every `_AT` is the read without `placed`, so one lift builds either way.
 `info["placed"]` gives per state and block `addr`, `object` and `unfolded`, each other object's
 origin less where it then lies (the constant its reads still add). A block that would run past
