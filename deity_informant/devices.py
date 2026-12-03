@@ -8,7 +8,7 @@ does not describe answers any byte. A set holds every value the hardware may ans
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 import numpy as np
 
@@ -16,6 +16,7 @@ __all__ = [
     "ALL",
     "Reg",
     "Model",
+    "Named",
     "State",
     "submasks",
     "latch",
@@ -106,15 +107,32 @@ def bitmap(values):
     return np.packbits(bits, bitorder="little").tobytes()
 
 
+class Named(NamedTuple):
+    """Register ``name`` at an address: item ``index`` of a group whose item 0 is at ``base``,
+    its items ``stride`` apart, or (``index`` None) the one register at ``base``."""
+
+    name: str
+    index: int | None
+    base: int
+    stride: int = 0
+
+    @property
+    def addr(self):
+        """The register's address."""
+        return self.base + self.stride * (self.index or 0)
+
+
 @dataclass(frozen=True)
 class Model:
     """A machine's devices: ``regs`` by canonical address, ``mirrors`` ``[(lo, hi, size)]``
     (``a`` in ``[lo, hi)`` is ``lo + (a - lo) % size``), ``elapsed(n)`` the ``(lo, hi)``
-    machine cycles of ``n`` CPU cycles between two accesses (DMA stalls)."""
+    machine cycles of ``n`` CPU cycles between two accesses (DMA stalls), ``names(addr)`` the
+    register named at ``addr`` (:class:`Named`, or None; no names: None)."""
 
     regs: dict
     mirrors: tuple = ()
     elapsed: Callable = field(default=lambda n: (n, n))
+    names: Callable | None = None
 
     def canon(self, addr):
         """The canonical address of ``addr``."""

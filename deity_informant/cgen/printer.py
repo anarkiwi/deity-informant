@@ -2528,6 +2528,29 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return self.ex(rest)
         return binary("+", self.reloc(c), self.ex(rest), 16)
 
+    def hw_addr(self, o):
+        """The address of I/O call ``o`` named by the register at its constant
+        (``Module.names``), ``NAME``, ``NAME(k)`` or either plus the rest, where every address
+        the call takes is that register or another item of its group; else None."""
+        names, a = self.mod.names, o.args[0]
+        if names is None or self.f.width(a) < 16:
+            return None
+        c, rest = self.f.split(a)
+        reg = names(c)
+        addrs = self.mod.io_set(self.f, o) if rest is not None else [c]
+        if reg is None or not addrs:
+            return None
+        for x in addrs:
+            r = names(x)
+            if r is None or r.name != reg.name:
+                return None
+        self.mod.hw_names[reg.name] = reg
+        node = cn.ident(reg.name)
+        if reg.index is not None:
+            node = cn.call(reg.name, lit(reg.index, 8).node)
+        e = E(node, c, c, True)
+        return e if rest is None else binary("+", e, self.ex(rest), 16)
+
     def placed_read(self, o, bi, idx, name):
         """``name_AT(X, K)`` of block object read ``o`` (``bi`` its base and index, ``idx``
         printed): ``K`` its address's constant, ``X`` the rest; ``K`` is an offset from ``X``
@@ -3373,14 +3396,14 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         how = self.target(o)
         if callee == "io_write":
             if how[0] == "io":
-                a, v = self.addr(o.args[0]), self.ex(o.args[1])
+                a, v = self.hw_addr(o) or self.addr(o.args[0]), self.ex(o.args[1])
                 out.append(cn.call("io_write", a.node, stored(v, 8).node))
             else:
                 self.store(o, out)
             return
         e = None
         if how[0] == "io":
-            a = self.addr(o.args[0])
+            a = self.hw_addr(o) or self.addr(o.args[0])
             e = E(cn.call("io_read", a.node), hi=255, refs=a.refs)
         if self.uses.get(o.res[0]):
             self.define(o.res[0], e or self.load(o), out)
@@ -4043,6 +4066,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
+        #: The register named at an address (``devices.Model.names``), or None, and the
+        #: names the ``.c`` prints (``devices.Named`` by name).
+        self.names, self.hw_names = None, {}
         #: The extents ``(lo, hi)`` of blocks of one run not packed: packing them pays nothing.
         self.refused = frozenset()
         #: Per block array, the accesses reading or writing it as its array.
@@ -4154,6 +4180,20 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if not calls and o.name == "func.call":
             return None
         return self.fx(name).addr_sets.get((o.pc, is_write(o)))
+
+    def io_set(self, f, o):
+        """The ascending addresses I/O call ``o`` of function ``f`` takes over every run: the
+        proven facts' (:meth:`proven_set`), else the lift's address set; None where neither
+        gives them."""
+        lo, hi = f.addr_iv(o)
+        if self.proof is not None:
+            pcs = self.copies_of(f.name, o.pc)
+            store = is_write(o)
+            got = {a for q in pcs for a in self.proof.accesses.get((q, store), ()) if lo <= a <= hi}
+        else:
+            runs = self.addr_set(f.name, o) or ()
+            got = {a for a0, a1 in runs for a in range(max(a0, lo), min(a1, hi + 1))}
+        return sorted(got) or None
 
     def proven_set(self, f, o):
         """The ascending addresses access ``o`` of function ``f`` takes over every run, where
