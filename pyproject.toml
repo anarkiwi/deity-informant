@@ -20,11 +20,11 @@ classifiers = [
     "Topic :: Software Development :: Disassemblers",
     "Topic :: System :: Emulators",
 ]
-dependencies = ["jennings>=0.28.0", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.5.13"]
+dependencies = ["jennings>=0.28.0", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.5.16", "vagrant-moses>=0.23.0"]
 
 [project.optional-dependencies]
 ghidra = ["pypcode"]
-dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "vagrant-moses[cpu]>=0.20.0", "pysidtracker>=0.65.0", "pylibresidfp>=0.6.1", "zstandard", "pyelftools", "pysayme>=0.2.0"]
+dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "vagrant-moses[cpu]>=0.23.0", "pysidtracker>=0.65.0", "pylibresidfp>=0.6.1", "zstandard", "pyelftools", "pysayme>=0.2.0"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/deity-informant"

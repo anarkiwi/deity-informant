@@ -12,10 +12,31 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import sys
+import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 import networkx as nx
 from dd import cudd
+
+#: The stack and recursion limit :func:`deep` runs a structuring under: it recurses once per
+#: level of the dominator tree, which a long chain of branches makes deep.
+STACK, DEPTH = 1 << 28, 100_000
+
+
+def deep(fn, *args, **kw):
+    """``fn(*args, **kw)`` on a thread of a :data:`STACK`-byte stack under a recursion limit of at
+    least :data:`DEPTH`."""
+    limit, stack = sys.getrecursionlimit(), threading.stack_size()
+    sys.setrecursionlimit(max(limit, DEPTH))
+    threading.stack_size(STACK)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            return pool.submit(fn, *args, **kw).result()
+    finally:
+        threading.stack_size(stack)
+        sys.setrecursionlimit(limit)
 
 
 class Conds:
@@ -27,8 +48,19 @@ class Conds:
         self.bdd = cudd.BDD()
         self.bdd.configure(reordering=True)
         self.keys, self.vars, self.families = {}, {}, {}
-        self.care = self.bdd.true
+        #: Per family the condition that none of its atoms holds, and the exclusions of the
+        #: atoms declared since :attr:`care` last took them.
+        self.none, self.fresh = {}, self.bdd.true
+        self._care = self.bdd.true
         self.memo = {}
+
+    @property
+    def care(self):
+        """The condition that no two atoms of one family hold together."""
+        if self.fresh != self.bdd.true:
+            self._care &= self.fresh
+            self.fresh = self.bdd.true
+        return self._care
 
     def var(self, key):
         """The BDD variable of ``key``, declared at the next level on first use."""
@@ -37,28 +69,24 @@ class Conds:
             self.bdd.declare(name)
             new = self.bdd.var(name)
             if key[0] == "e":
-                fam = self.families.setdefault(key[1], [])
-                none = self.bdd.true
-                for k in fam:
-                    none &= ~self.vars[("e", key[1], k)]
-                fam.append(key[2])
-                self.care &= ~new | none
+                self.families.setdefault(key[1], []).append(key[2])
+                none = self.none.get(key[1], self.bdd.true)
+                self.fresh &= ~new | none
+                self.none[key[1]] = none & ~new
             self.vars[key], self.keys[name] = new, key
         return self.vars[key]
 
     def close(self):
         """Release every BDD so the manager can go."""
-        self.vars, self.memo, self.care = {}, {}, None
+        self.vars, self.memo, self.none = {}, {}, {}
+        self._care = self.fresh = None
         self.bdd = None
 
     def sel(self, fam, k):
         """The condition that selector ``fam`` is ``k``; ``None``: none of its atoms."""
         if k is not None:
             return self.var(("e", fam, k))
-        out = self.bdd.true
-        for j in self.families[fam]:
-            out &= ~self.vars[("e", fam, j)]
-        return out
+        return self.none.get(fam, self.bdd.true)
 
     def implies(self, f, g):
         """Whether ``f`` implies ``g``."""

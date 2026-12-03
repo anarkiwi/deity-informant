@@ -24,7 +24,7 @@ from .. import c64devices, masks, wholeprog
 from ..trace import Facts
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
-from . import starts as start_states, traps as trapinfo, units
+from . import starts as start_states, structure, traps as trapinfo, units
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
 
@@ -1442,7 +1442,7 @@ def translate(  # pylint: disable=too-many-arguments
     p.sensitive, p.loaded = tuple(sensitive_reads), loaded
     lift_time = time.perf_counter() - t0
     phases = wholeprog.phase_times()
-    c, h, info = render(p, header, prefix, lines, split, placed=placed)
+    c, h, info = structure.deep(render, p, header, prefix, lines, split, placed=placed)
     info["times"] = {"lift": lift_time, **info["times"]}
     info["phase_times"] = phases
     info["facts_edges"] = list(jf.edges) if jf is not None else []

@@ -20,6 +20,7 @@ import numpy as np
 from jennings.opcodes import MODE_LEN, OPCODES as OPS
 from pycparser import c_ast
 from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpers
+from wayward_eagle.c.reduce import declarators
 from wayward_eagle.c import stmt as cs
 
 from .. import masks, strided
@@ -1979,6 +1980,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
                     g.succ[n].append([node[tb.name], key])
         pre = g.dfs()[0]
         g.remove(set(g.items) - set(pre))
+        self.declare_families(key for n in pre for _, key in g.succ[n])
         for n in pre:
             merged = {}
             for t, key in g.succ[n]:
@@ -1998,6 +2000,20 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         mask = (1 << self.width(x)) - 1
         cases = [("e", x, v & mask) for _, _, v in term.edges()[1:]]
         return [("none", cases)] + [("lit", k, True) for k in cases]
+
+    def declare_families(self, keys):
+        """Declare the atoms of the edge conditions ``keys`` family by family, in the order the
+        families first appear: each family's atoms adjacent, their exclusions are a chain."""
+        fams = {}
+        for key in keys:
+            if key is None:
+                continue
+            for k in key[1] if key[0] == "none" else [key[1]]:
+                if isinstance(k, tuple) and k[0] == "e":
+                    fams.setdefault(k[1], {})[k] = None
+        for atoms in fams.values():
+            for k in atoms:
+                self.conds.var(k)
 
     def bdd_of(self, key):
         """The BDD of a symbolic edge condition."""
@@ -3761,7 +3777,12 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         structured = _goto_edges(body)
         locals_ = [cn.decl(v, self.types[v]) for v in sorted(self.types, key=cs.order)]
         self.head_decl = head
-        got = reduce_function(cn.define(head, [*locals_, *body]), NORETURN, cn.type_decl("uint8_t"))
+        got = reduce_function(
+            cn.define(head, [*locals_, *body]),
+            NORETURN,
+            cn.type_decl("uint8_t"),
+            outer=self.mod.outer,
+        )
         self.prov["pieces"] = [
             x.decl.name for x in got if x.decl.name != self.name and not is_helper(x)
         ]
@@ -4057,6 +4078,14 @@ class CopyRows(dict):
         return super().get(key, self.shared if default is not None else default)
 
 
+#: The host functions every ``.c`` declares (``cgen.PROLOGUE``): name, result, parameters.
+RUNTIME_PROTOS = (
+    ("io_read", "uint8_t", [("a", "uint16_t")]),
+    ("io_write", "void", [("a", "uint16_t"), ("v", "uint8_t")]),
+    ("trap", "void", [("k", "uint16_t")]),
+)
+
+
 class Module:  # pylint: disable=too-many-instance-attributes
     """The functions of the optimized module and the memory they share."""
 
@@ -4094,6 +4123,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The register named at an address (``devices.Model.names``), or None, and the
         #: names the ``.c`` prints (``devices.Named`` by name).
         self.names, self.hw_names = None, {}
+        #: ``reduce_function``'s ``outer``: the file-scope declarators (:meth:`file_scope`).
+        self.outer = None
         #: The extents ``(lo, hi)`` of blocks of one run not packed: packing them pays nothing.
         self.refused = frozenset()
         #: Per block array, the accesses reading or writing it as its array.
@@ -5418,6 +5449,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.mains[f.name] = CFunc(f, f.graph(self.ids))
             self.mains[f.name].structure()
 
+    def file_scope(self):
+        """``{name: declarator}`` of the file-scope objects and runtime functions the
+        functions may mention (``reduce_function``'s ``outer``): the promoted state and the
+        host's I/O and ``trap``."""
+        runtime = [cn.function(*proto) for proto in RUNTIME_PROTOS]
+        return declarators(c_ast.FileAST([*self.state_c(), *runtime]))
+
     def functions(self):
         """The C text of every function: struct types and the prototypes recursion needs,
         then the definitions, callees first."""
@@ -5425,6 +5463,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for c in self.entries:
             c.name = c.f.name
         self.order = list(self.entries)
+        self.outer = self.file_scope()
         defs, k = {}, 0
         while k < len(self.order):
             c = self.order[k]
