@@ -893,19 +893,19 @@ def _ends(items):
     return last[0] == "if" and _ends(last[3]) and _ends(last[4])
 
 
-def _rewrite(items, fn, deep=True):
+def _rewrite(items, fn, nested=True):
     """``items`` with each statement ``s`` as ``fn(s)``, dropped where that is None, through
-    ``if`` arms and (``deep``) loop bodies and switch arms."""
+    ``if`` arms and (``nested``) loop bodies and switch arms."""
     out = []
     for it in items:
         it = fn(it)
         if it is None:
             continue
         if it[0] == "if":
-            it = (*it[:3], _rewrite(it[3], fn, deep), _rewrite(it[4], fn, deep), it[5])
-        elif deep and it[0] == "loop":
+            it = (*it[:3], _rewrite(it[3], fn, nested), _rewrite(it[4], fn, nested), it[5])
+        elif nested and it[0] == "loop":
             it = ("loop", _rewrite(it[1], fn), *it[2:])
-        elif deep and it[0] == "switch":
+        elif nested and it[0] == "switch":
             it = ("switch", it[1], [(c, _rewrite(b, fn)) for c, b in it[2]], it[3])
         out.append(it)
     return out

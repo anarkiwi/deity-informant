@@ -414,7 +414,17 @@ def test_proven_addresses_inside_their_objects_need_no_check(prefix, tmp_path):
     assert replay(tmp_path, c, h, img, labels, calls) == len(calls)
 
 
-def test_proven_address_outside_its_object_keeps_the_check(prefix):
-    """A read whose certified addresses leave its object keeps its check."""
-    c, _, _, _, _, gone = proven(prefix, WRAPREAD)
-    assert not gone and "CGEN_OBJ" in T.body_of(c, "entry")
+def unchecked_replays(prefix, tmp_path, src, n):
+    """Whether ``src``'s read, lifted from certified runs, has no object check and is no
+    unbounded access, and its C replays the reference for ``n`` calls."""
+    c, h, img, labels, _, gone = proven(prefix, src)
+    calls = [("entry", 0)] * n
+    unchecked = gone and "CGEN_OBJ" not in T.body_of(c, "entry")
+    return unchecked and replay(tmp_path, c, h, img, labels, calls) == n
+
+
+def test_proven_addresses_outside_a_narrow_object_widen_it(prefix, tmp_path):
+    """A read whose certified addresses leave the object its operand names reads an object
+    holding them all, so it needs no check; the C still plays the reference over every
+    index."""
+    assert unchecked_replays(prefix, tmp_path, WRAPREAD, 12)

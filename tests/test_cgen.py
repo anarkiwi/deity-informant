@@ -3106,7 +3106,7 @@ def test_call_through_an_operand_written_earlier(prefix, tmp_path):
     for (labels, _, _, info), org in zip(runs, (0x1000, 0x2300)):
         assert info["jumps"] == {labels["site"]: [labels[f"j{i}"] for i in range(4)]}
         assert pointer_checks_only(info, OPCALL, org)
-    assert "rd(MEM_K00FB | ((uint16_t)MEM_K00FC << 8))" in runs[0][1]
+    assert "rd(MEM_W00FB)" in runs[0][1]
 
 
 def test_effect_index_copied_by_its_command_handler(prefix, tmp_path):
@@ -5287,14 +5287,14 @@ def test_registers_a_callee_leaves_are_its_arguments(prefix, tmp_path):
         and "f2" not in c
         and len(re.findall(r"static uint8_t f1\(uint8_t v1\)", c)) == 1
     )
-    assert re.search(r"uint8_t (v\d+) = f1\(v1\);\n *io_write\(0xC000, \1\);", c)
+    assert re.search(r"io_write\(0xC000, f1\(v1\)\);", c)
 
 
 OPERAND_PTR = r"rdC\d+\(S_\w+ \| \(\(uint16_t\)S_\w+ << 8\), "
 #: A direct access of the span at an operand init leaves constant, named by the ``.h``.
 #: A byte variable: a cell init sets, promoted or in its region.
 BYTE = r"S_\w+|R\d+\[\w+\]"
-OPERAND_K = r"\b[CR]\d+\[\(uint16_t\)\(\(K_\w+ \| \(\(uint16_t\)K_\w+ << 8\)\) \+ "
+OPERAND_K = r"\b[CR]\d+\[\(uint16_t\)\(W_\w+ \+ "
 
 
 @pytest.mark.parametrize("src", ["RUNREL", "RELOCATE"])
@@ -5831,7 +5831,7 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
     at = re.search(r"#define CGEN_IO_AT (.*)\n", h).group(1).split(", ")
     w = re.search(r"#define CGEN_IO_W (.*)\n", h).group(1).split(", ")
     assert ("0xDC0D", "0") in zip(at, w)
-    assert body_of(c, "play").count("io_read(0xDC0D)") == 2
+    assert body_of(c, "play").count("io_read(CIA1_ICR)") == 2
     img[0xDC0D] = 0x01
     lib = compiled(tmp_path, c, h)
     calls = [("init", 0)] + [("play", k) for k in range(4)]
@@ -6680,7 +6680,7 @@ def test_written_inline_argument_is_a_variable(prefix, tmp_path):
     read of it at each call reads: not a constant, and no code address a value."""
     c, _, _ = check(prefix, tmp_path, W.ARG_WRITTEN, entry_calls(range(3), 2))
     at = W.assemble(W.ARG_WRITTEN)[1]["a1"] - 0x1000
-    assert f"S_{at:X} = v1;" in c and f"CODE_K{at:X}" not in c and "CODE_ORG" not in c
+    assert f"S_{at:X} = io_read(0xC011);" in c and f"CODE_K{at:X}" not in c and "CODE_ORG" not in c
 
 
 def test_pushed_constant_return_is_a_branch(prefix, tmp_path):
@@ -6943,7 +6943,7 @@ def test_operands_set_from_one_word_are_constants(  # pylint: disable=too-many-a
         assert ops <= set(info["fixed"]) and not ops & set(info["provenance"]["cells"])
         body = body_of(c, "play")
         assert not re.search(r"rdC|\brd\(|\bS_", body)
-        direct = re.findall(r"\(K_\w+ \| \(\(uint16_t\)K_\w+ << 8\)\) \+ v1 - C0_ORG", body)
+        direct = re.findall(r"\bW_\w+ \+ v1 - C0_ORG", body)
         assert pairs is None or len(direct) == pairs
 
 
