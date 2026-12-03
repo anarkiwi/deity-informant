@@ -1172,7 +1172,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         c.append(units.Part(_tagged(x, runtime), units.STATE if x.name else units.HEADER))
     ram = mod.stored()
     ram = True if ram is None else ram
-    dispatch, unheld = _dispatch(mem, helpers, used, mod.var_at, mod.init_stored, ram)
+    var_at = mod.var_lvalues()
+    dispatch, unheld = _dispatch(mem, helpers, used, var_at, mod.init_stored, ram)
     if dispatch:
         given = frozenset(HELPERS) & (
             helpers | {"oob_rd", "oob_wr"} | ({"cgen_var_at"} if mod.var_at else set())
@@ -1180,7 +1181,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
 
         def runtime_c(ext):
             return "\n".join(
-                _dispatch(mem, helpers, set(used), mod.var_at, mod.init_stored, ram, ext)[0]
+                _dispatch(mem, helpers, set(used), var_at, mod.init_stored, ram, ext)[0]
             )
 
         protos = tuple(HELPERS[n]() for n in sorted(given))

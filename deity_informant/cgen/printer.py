@@ -4587,10 +4587,18 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return f"S_A{a:04X}"
 
     def var_cases(self):
-        """``[(offset, lvalue)]`` of the promoted cells of the code span, by offset from its
-        origin: what ``cgen_var`` finds for an access :meth:`mapped` leaves to them."""
+        """The promoted cells of the code span, ascending: what ``cgen_var`` finds for an
+        access :meth:`mapped` leaves to them."""
         lo, hi = self.mem.code_span
-        return [(a - lo, self.var_ref(a)) for a in sorted(self.state.at) if lo <= a < hi]
+        return [a for a in sorted(self.state.at) if lo <= a < hi]
+
+    def var_lvalues(self):
+        """``[(offset, lvalue)]`` of the cells :attr:`var_at` holds, by offset from the code
+        span's origin as the ``.c`` names it: the span may have grown since they were found."""
+        lo, hi = self.mem.code_span
+        if not all(lo <= a < hi for a in self.var_at):
+            raise ValueError("a promoted cell left the code span")
+        return [(a - lo, self.var_ref(a)) for a in self.var_at]
 
     def var_ref(self, a):
         """The C lvalue of promoted cell ``a``, or None."""

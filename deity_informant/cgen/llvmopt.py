@@ -78,7 +78,7 @@ DROPPED = {"llvm.insertvalue", "llvm.extractvalue", "llvm.intr.assume", *TRANSPA
 #: ``arith.cmpi`` predicates, which ``llvm.icmp`` numbers alike.
 EQ, NE, SLT, SLE, SGT, SGE, ULT, ULE, UGT, UGE = range(10)
 
-_LOC = re.compile(r'"o":(\d+):\d+')
+_LOC = re.compile(r'"o":(\d+):1(?!\d)')
 _FUSED = re.compile(r"fused<#llvm\.di_subprogram<.*?>>\[(.*?)\]")
 _MEM = re.compile(r'"memref\.(load|store)"\(([^)]*)\) : \(([^)]*)\) -> (\S+)')
 _GET = re.compile(r'^(%[\w$.-]+) = "memref\.get_global"\(\) <\{name = @(\w+)\}>')
@@ -241,7 +241,8 @@ def _results(head):
 
 
 def _number(o):
-    """The location number of llvm operation ``o``, 0 where unknown or merged."""
+    """The location number of llvm operation ``o``, 0 where unknown or merged: one LLVM made
+    without a location takes its position in the IR text, a column past the first."""
     m = _LOC.search(o.where)
     return int(m.group(1)) if m else 0
 
