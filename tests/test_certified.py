@@ -1160,3 +1160,24 @@ def test_a_computed_jump_takes_only_the_targets_a_run_took(prefix, tmp_path):
     traps = [(t["kind"], t["pc"]) for t in info["trap_info"].values()]
     assert traps == [("ind", labels["play"])] and not info["unbounded"]
     plays(tmp_path, img, labels, c, info, 4)
+
+
+def test_an_indirect_reads_own_addresses_are_its_last_slots():
+    """An indirect load's own addresses are its data slot's, not its pointer bytes'; a
+    store's, or a load with no slots, are all its accesses of the kind."""
+    acc = {(0x10, False): frozenset({0xFC, 0xFD, 0x1A03, 0x1A13}), (0x20, False): {0x1A00}}
+    slots = {(0x10, False, 0): {0xFC}, (0x10, False, 1): {0xFD}, (0x10, False, 2): {0x1A03}}
+    slots[(0x10, False, 3)] = {0x1A13}
+    image = np.zeros(0x10000, dtype=np.uint8)
+    image[0x10], image[0x20], image[0x30] = 0xB1, 0xBD, 0xB1
+    mod = types.SimpleNamespace(
+        proof=types.SimpleNamespace(accesses=acc, slots=slots),
+        mem=types.SimpleNamespace(image=image),
+        last_slot=None,
+    )
+    own = printer.Module.own_accesses
+    assert own(mod, 0x10, False) == {0x1A13}
+    assert own(mod, 0x20, False) == {0x1A00}
+    assert own(mod, 0x10, True) == frozenset()
+    acc[(0x30, False)] = frozenset({0xFC, 0x2000})
+    assert own(mod, 0x30, False) == {0xFC, 0x2000}

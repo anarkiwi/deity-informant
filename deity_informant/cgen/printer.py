@@ -2615,17 +2615,29 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if found:
             return ("block", *found)
         run = self.f.wide.get(id(o))
-        if run is not None:
-            j = mem.held_span(*run, wide=True)
-            if j is not None:
-                return ("checked", "held", j)
-        # An access proven (run facts, else the lift) in one region or held span is unchecked.
+        if run is not None and (j := mem.held_span(*run, wide=True)) is not None:
+            return ("checked", "held", j)
+        # An access proven (run facts, else the lift) in one region or held span is unchecked;
+        # one the facts keep in several goes through their block's reader. Either is traced
+        # bound where the facts prove it.
         got = self.mod.proven_set(self.f, o)
         sure = (got[0], got[-1]) if got is not None else self.f.proven_iv(o)
+        how = None
         if sure is not None and (k := mem.region(*sure)) is not None:
-            return ("region", k)
-        if sure is not None and not is_write(o) and (j := mem.held_span(*sure)) is not None:
-            return ("held", j)
+            how = ("region", k)
+        elif sure is not None and not is_write(o) and (j := mem.held_span(*sure)) is not None:
+            how = ("held", j)
+        if how is None and got is not None:
+            runs = [(a, a + n) for a, n in masks.runs(masks.mask(at=got))]
+            found = self.mod.owners(runs, not is_write(o))
+            if found and len(found[0]) + len(found[1]) == 1:
+                how = ("set", *found)
+            elif found:
+                how = ("block", *found)
+        if how is not None and got is not None:
+            self.mod.traced_proved.update(self.mod.copies_of(self.f.name, o.pc))
+        if how is not None:
+            return how
         bound = self.bound_region(o, lo, hi)
         if bound is not None:
             return bound
@@ -4133,6 +4145,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
+        #: Per instruction and kind, the index of its last slot in the proven facts.
+        self.last_slot = None
         #: The register named at an address (``devices.Model.names``), or None, and the
         #: names the ``.c`` prints (``devices.Named`` by name).
         self.names, self.hw_names = None, {}
@@ -4275,10 +4289,22 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         lo, hi = f.addr_iv(o)
         store = is_write(o)
-        got = sorted(
-            a for q in pcs for a in self.proof.accesses.get((q, store), ()) if lo <= a <= hi
-        )
+        got = sorted(a for q in pcs for a in self.own_accesses(q, store) if lo <= a <= hi)
         return got or None
+
+    def own_accesses(self, pc, store):
+        """The addresses the proven facts give instruction ``pc``'s data access of its kind: an
+        indirect load's last slot (:attr:`.facts.Facts.slots`), apart from its pointer's bytes,
+        where the facts have its slots; else all its accesses of the kind."""
+        at = self.proof.accesses.get((pc, store), frozenset())
+        if store or OPS[self.mem.image[pc]][1] not in ("indx", "indy"):
+            return at
+        if self.last_slot is None:
+            self.last_slot = {}
+            for q, st, i in self.proof.slots:
+                self.last_slot[(q, st)] = max(i, self.last_slot.get((q, st), i))
+        i = self.last_slot.get((pc, False))
+        return at if i is None else self.proof.slots[(pc, False, i)]
 
     def block(self, f, o):
         """The runs ``[(lo, hi)]`` (``hi`` exclusive) of the data block access ``o`` of function
@@ -4797,6 +4823,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 run = None
                 joined.extend(held_runs(seen))
                 ranges.extend(held_runs(seen))
+            elif run is not None and seen and id(o) not in f.sure:
+                # A load the facts keep inside its run reads it unchecked, traced bound.
+                f.sure.add(id(o))
+                if not (id(o) in f.aware and self.var_at):
+                    self.traced_proved.update(self.copies_of(f.name, o.pc))
             if run is None:
                 ranges.append(r)
                 continue
