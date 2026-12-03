@@ -364,7 +364,7 @@ impl<'a> Em<'a, '_> {
     /// the plan has no such node.
     fn block(&mut self, key: Key) -> u32 {
         let pc = key.0;
-        if self.sh.g.cut.contains(pc as usize) {
+        if self.unrun(&key) {
             // Each path to an instruction that never ran leaves by its own deopt, naming the
             // instruction it leaves.
             let b = self.new_block(pc);
@@ -406,6 +406,20 @@ impl<'a> Em<'a, '_> {
             self.cur = save;
         }
         b
+    }
+    /// Whether the instruction of `key` never ran: an instance function's exit only where
+    /// no copy's target ran, as each copy's call continues at its own.
+    fn unrun(&self, key: &Key) -> bool {
+        let cut = |p: u16| self.sh.g.cut.contains(p as usize);
+        match self
+            .plan
+            .inst
+            .as_ref()
+            .and_then(|x| Some((x, *x.exits.get(key)?)))
+        {
+            Some((x, j)) => x.c.exits[j as usize].iter().all(|&p| cut(p)),
+            None => cut(key.0),
+        }
     }
     /// Whether `key` is entered by a block of its own: a node, a tail call, a copy's call or
     /// an instance function's exit.

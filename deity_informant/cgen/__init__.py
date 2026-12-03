@@ -12,6 +12,7 @@ import itertools
 import time
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Callable
 
 import numpy as np
 from jennings.coverage import cfg
@@ -23,7 +24,7 @@ from .. import c64devices, masks, wholeprog
 from ..trace import Facts
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
-from . import starts as start_states, traps as trapinfo, units
+from . import starts as start_states, structure, traps as trapinfo, units
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
 
@@ -51,6 +52,18 @@ IX = """#if UINTPTR_MAX == 0xFFFF
 #else
 #define CGEN_IX(a, b, y) (a)[(uint16_t)((uint16_t)(b) + (y))]
 #endif"""
+
+
+def _hw_defines(named):
+    """The ``#define`` of each register name of ``named`` (``devices.Named`` by name): a
+    group's as a macro of its item."""
+    out = []
+    for name, r in sorted(named.items()):
+        if r.index is None:
+            out.append(f"#define {name} 0x{r.base:04X}")
+        else:
+            out.append(f"#define {name}(k) (0x{r.base:04X} + {r.stride} * (k))")
+    return "\n".join(out)
 
 
 def jump_facts(facts, image):
@@ -764,6 +777,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     class_arms: list = ()
     #: Code bytes of never-run instructions kept constant code (``Program.unran``).
     unran: list = ()
+    #: The register named at an address (``devices.Model.names``), or None: none named.
+    names: Callable | None = None
 
     def unbounded(self):
         """``[(pc, why)]`` of the pointer accesses (``reach``) and memory-map accesses
@@ -980,6 +995,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     if given is not None:
         p.proof, p.observed = given
     p.stores = {"play": trapinfo.stores(prog)}
+    p.names = None if devices is None else devices.names
     if state is not None:
         p.init, p.fixed = (prologue, state), np.array(sorted(fixed), dtype=np.int64)
         p.init_stored = other.mask
@@ -1091,6 +1107,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
     mod.proof, mod.refused, mod.placing = p.proof, refused, placed
+    mod.names = p.names
     mod.insn, mod.fixed = ran, fixed
     if p.fixed is not None:
         folded = masks.mask(at=p.fixed)
@@ -1142,6 +1159,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     )
     runtime, access = (mod.marks.add(("tag", f)) for f in ("runtime", "access"))
     c = [units.Part((runtime, PROLOGUE.format(header=header)), units.EVERY)]
+    if mod.hw_names:
+        c.append(units.Part((runtime, _hw_defines(mod.hw_names)), units.EVERY))
     if "CGEN_IX" in used:
         c.append(units.Part((runtime, IX), units.EVERY))
     states = p.proof.states if p.proof is not None and not helpers & packing.FINDERS else ()
@@ -1153,7 +1172,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         c.append(units.Part(_tagged(x, runtime), units.STATE if x.name else units.HEADER))
     ram = mod.stored()
     ram = True if ram is None else ram
-    dispatch, unheld = _dispatch(mem, helpers, used, mod.var_at, mod.init_stored, ram)
+    var_at = mod.var_lvalues()
+    dispatch, unheld = _dispatch(mem, helpers, used, var_at, mod.init_stored, ram)
     if dispatch:
         given = frozenset(HELPERS) & (
             helpers | {"oob_rd", "oob_wr"} | ({"cgen_var_at"} if mod.var_at else set())
@@ -1161,7 +1181,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
 
         def runtime_c(ext):
             return "\n".join(
-                _dispatch(mem, helpers, set(used), mod.var_at, mod.init_stored, ram, ext)[0]
+                _dispatch(mem, helpers, set(used), var_at, mod.init_stored, ram, ext)[0]
             )
 
         protos = tuple(HELPERS[n]() for n in sorted(given))
@@ -1295,6 +1315,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         "code_states": p.observed,
         "tables": [list(t) for t in p.owned],
         "runtime_traps": {OOB_TRAP: "unheld"} if helpers & OOB_HELPERS else {},
+        "status": sorted(c.name for c in mod.entries if 1 in c.f.live_args),
         "emission": emission,
         "unknown_access": mem.unknown,
         "jumps": p.jumps or {},
@@ -1422,7 +1443,7 @@ def translate(  # pylint: disable=too-many-arguments
     p.sensitive, p.loaded = tuple(sensitive_reads), loaded
     lift_time = time.perf_counter() - t0
     phases = wholeprog.phase_times()
-    c, h, info = render(p, header, prefix, lines, split, placed=placed)
+    c, h, info = structure.deep(render, p, header, prefix, lines, split, placed=placed)
     info["times"] = {"lift": lift_time, **info["times"]}
     info["phase_times"] = phases
     info["facts_edges"] = list(jf.edges) if jf is not None else []

@@ -12,10 +12,31 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import sys
+import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 import networkx as nx
 from dd import cudd
+
+#: The stack and recursion limit :func:`deep` runs a structuring under: it recurses once per
+#: level of the dominator tree, which a long chain of branches makes deep.
+STACK, DEPTH = 1 << 28, 100_000
+
+
+def deep(fn, *args, **kw):
+    """``fn(*args, **kw)`` on a thread of a :data:`STACK`-byte stack under a recursion limit of at
+    least :data:`DEPTH`."""
+    limit, stack = sys.getrecursionlimit(), threading.stack_size()
+    sys.setrecursionlimit(max(limit, DEPTH))
+    threading.stack_size(STACK)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            return pool.submit(fn, *args, **kw).result()
+    finally:
+        threading.stack_size(stack)
+        sys.setrecursionlimit(limit)
 
 
 class Conds:
@@ -27,8 +48,23 @@ class Conds:
         self.bdd = cudd.BDD()
         self.bdd.configure(reordering=True)
         self.keys, self.vars, self.families = {}, {}, {}
-        self.care = self.bdd.true
+        #: The declared variables' names.
+        self.names = set()
+        #: Per family the condition that none of its atoms holds, and the exclusions of the
+        #: atoms declared since :attr:`care` last took them.
+        self.none, self.fresh = {}, self.bdd.true
+        #: Per family the exclusions of its own atoms: :attr:`care` is their conjunction.
+        self.own = {}
+        self._care = self.bdd.true
         self.memo = {}
+
+    @property
+    def care(self):
+        """The condition that no two atoms of one family hold together."""
+        if self.fresh != self.bdd.true:
+            self._care &= self.fresh
+            self.fresh = self.bdd.true
+        return self._care
 
     def var(self, key):
         """The BDD variable of ``key``, declared at the next level on first use."""
@@ -37,32 +73,31 @@ class Conds:
             self.bdd.declare(name)
             new = self.bdd.var(name)
             if key[0] == "e":
-                fam = self.families.setdefault(key[1], [])
-                none = self.bdd.true
-                for k in fam:
-                    none &= ~self.vars[("e", key[1], k)]
-                fam.append(key[2])
-                self.care &= ~new | none
+                self.families.setdefault(key[1], []).append(key[2])
+                none = self.none.get(key[1], self.bdd.true)
+                self.fresh &= ~new | none
+                self.own[key[1]] = self.own.get(key[1], self.bdd.true) & (~new | none)
+                self.none[key[1]] = none & ~new
             self.vars[key], self.keys[name] = new, key
+            self.names.add(name)
         return self.vars[key]
 
     def close(self):
         """Release every BDD so the manager can go."""
-        self.vars, self.memo, self.care = {}, {}, None
+        self.vars, self.memo, self.none, self.own = {}, {}, {}, {}
+        self._care = self.fresh = None
         self.bdd = None
 
     def sel(self, fam, k):
         """The condition that selector ``fam`` is ``k``; ``None``: none of its atoms."""
         if k is not None:
             return self.var(("e", fam, k))
-        out = self.bdd.true
-        for j in self.families[fam]:
-            out &= ~self.vars[("e", fam, j)]
-        return out
+        return self.none.get(fam, self.bdd.true)
 
     def implies(self, f, g):
-        """Whether ``f`` implies ``g``."""
-        return (f & ~g) == self.bdd.false
+        """Whether ``f`` implies ``g``: ``f & ~g`` has no satisfying assignment, found with
+        every variable quantified away (no conjunction is built)."""
+        return cudd.and_exists(f, ~g, self.names) == self.bdd.false
 
     def cover(self, f, ctx):
         """An irredundant sum of products (Minato-Morreale ISOP) equal to ``f`` where ``ctx``
@@ -725,13 +760,15 @@ class Structurer:
         if not keys or any(k[0] != "e" for k in keys) or len({k[1] for k in keys}) > 1:
             return None
         fam = next(iter(keys))[1]
+        # The other families' exclusions share no variable with ``f``: its own decide.
+        care = conds.own[fam]
         got, union = [], conds.bdd.false
         for k in [*conds.families[fam], None]:
-            s = conds.sel(fam, k) & conds.care
+            s = conds.sel(fam, k) & care
             if conds.implies(s, f):
                 got.append(k)
                 union |= s
-        return (fam, got) if union == f & conds.care else None
+        return (fam, got) if union == f & care else None
 
     def finish(self, items):
         """The statements of a function: tests its enclosing tests decide dropped, then
@@ -856,19 +893,19 @@ def _ends(items):
     return last[0] == "if" and _ends(last[3]) and _ends(last[4])
 
 
-def _rewrite(items, fn, deep=True):
+def _rewrite(items, fn, nested=True):
     """``items`` with each statement ``s`` as ``fn(s)``, dropped where that is None, through
-    ``if`` arms and (``deep``) loop bodies and switch arms."""
+    ``if`` arms and (``nested``) loop bodies and switch arms."""
     out = []
     for it in items:
         it = fn(it)
         if it is None:
             continue
         if it[0] == "if":
-            it = (*it[:3], _rewrite(it[3], fn, deep), _rewrite(it[4], fn, deep), it[5])
-        elif deep and it[0] == "loop":
+            it = (*it[:3], _rewrite(it[3], fn, nested), _rewrite(it[4], fn, nested), it[5])
+        elif nested and it[0] == "loop":
             it = ("loop", _rewrite(it[1], fn), *it[2:])
-        elif deep and it[0] == "switch":
+        elif nested and it[0] == "switch":
             it = ("switch", it[1], [(c, _rewrite(b, fn)) for c, b in it[2]], it[3])
         out.append(it)
     return out

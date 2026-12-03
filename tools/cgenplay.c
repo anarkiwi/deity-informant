@@ -36,6 +36,12 @@ int call(void (*f)(uint8_t), uint8_t a) {
     f(a);
   return trapped;
 }
+int call2(void (*f)(uint8_t, uint8_t), uint8_t a, uint8_t p) {
+  trapped = -1;
+  if (!setjmp(env))
+    f(a, p);
+  return trapped;
+}
 int call0(void (*f)(void)) {
   trapped = -1;
   if (!setjmp(env))

@@ -459,3 +459,21 @@ def test_generic_text_round_trips():
     assert "^bb0(%a: i8):" in text
     ret = mlir.parse(text).regions[0][0].ops[2].regions[0][0].ops[-1]
     assert ret.attrs == "tag = 1 : i8" and ret.prop("tag") == "1 : i8"
+
+
+#: A body whose ``xor`` and ``zext`` LLVM made without locations: each takes the position
+#: IR text gives it, a column past the first, naming no location of the table.
+UNLOCATED = """
+    %t = "llvm.mlir.constant"() <{value = true}> : () -> i1
+    %4 = "llvm.icmp"(%a, %b) <{predicate = 9 : i64}> : (i8, i8) -> i1 {N:"0x100a"("1:6")}
+    %5 = "llvm.xor"(%4, %t) : (i1, i1) -> i1 loc("o":99999:57)
+    %8 = "llvm.zext"(%5) : (i1) -> i8 loc("o":2:7)
+    "llvm.return"(%8) : (i8) -> () {N:"0x100e"("1:8")}"""
+
+
+def test_positions_llvm_gives_unlocated_operations_are_no_location_numbers(lowered):
+    """An operation LLVM made without a location imports at its position in the IR text,
+    which names no location of the table even within its numbers: it takes its neighbour's,
+    as a merged one does."""
+    locs = {o.name: o.loc for o in ops(recovered(lowered[1], UNLOCATED)[0])}
+    assert locs["arith.xori"] == ((0x100A, "1:6"),) and locs["arith.extui"] == ((0x100E, "1:8"),)

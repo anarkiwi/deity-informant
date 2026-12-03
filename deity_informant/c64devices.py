@@ -6,9 +6,11 @@ register maps; reads answer sets over both SID models and PAL or NTSC timing.
 
 from __future__ import annotations
 
-from .devices import ALL, Model, counter, derived, latch, status, submasks, write_only
+from vagrant_moses import regnames
 
-__all__ = ["MODEL", "VIC", "SID", "CIA1", "CIA2", "COLOUR", "osc3"]
+from .devices import ALL, Model, Named, counter, derived, latch, status, submasks, write_only
+
+__all__ = ["MODEL", "named", "VIC", "SID", "CIA1", "CIA2", "COLOUR", "osc3"]
 
 VIC, SID, COLOUR, CIA1, CIA2 = 0xD000, 0xD400, 0xD800, 0xDC00, 0xDD00
 
@@ -16,6 +18,26 @@ VIC, SID, COLOUR, CIA1, CIA2 = 0xD000, 0xD400, 0xD800, 0xDC00, 0xDD00
 FREQ3, CTRL3 = SID + 0x0E, SID + 0x12
 SYNC, RING, TEST = 0x02, 0x04, 0x08
 TRI, SAW, PULSE = 0x10, 0x20, 0x40
+
+#: Per field of vagrant-moses' register groups, its item 0's address and the items' stride.
+_FIELDS = {
+    f: (g.base + i, g.stride)
+    for d in regnames.DEVICES.values()
+    for g in d.groups
+    for i, f in enumerate(g.fields)
+}
+
+
+def named(addr):
+    """The register vagrant-moses names at ``addr`` (:class:`~deity_informant.devices.Named`),
+    or None: unnamed, or a mirror of a named register."""
+    r = regnames.lookup(addr)
+    if r is None or r.canonical != addr:
+        return None
+    if r.index is None:
+        return Named(r.name, None, addr)
+    return Named(r.name, r.index, *_FIELDS[r.name])
+
 
 #: Fewest raster lines of a frame (NTSC 6567R56A): a compare line below it recurs.
 LINES = 262
@@ -167,5 +189,6 @@ MODEL = Model(
         **_cia(CIA2),
     },
     mirrors=((VIC, SID, 0x40), (SID, COLOUR, 0x20), (CIA1, CIA2, 0x10), (CIA2, 0xDE00, 0x10)),
+    names=named,
     elapsed=_span,
 )

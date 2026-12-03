@@ -484,6 +484,36 @@ def test_copies_share_what_any_of_them_ran(prefix):
     assert info["class_run"] == [[labels["i1"], 1], [labels["i2"], 2]]
 
 
+def exits(k):
+    """Copy ``k`` of :data:`EXITS` and its exit: the flag's set arm leaves by a store of its
+    own, then runs into the next copy."""
+    store, to = ("STX", "STY", "STA")[k], "done" if k == 2 else f"v{k + 1}"
+    copy = f"v{k}:     LDA f{k}\nb{k}:     BNE x{k}\n        STA $C00{k}\n        JMP {to}\n"
+    return copy, f"x{k}:     {store} $C01{k}\n        JMP {to}\n"
+
+
+#: Three copies whose flag's set arm leaves each by a store of its own; init sets the other
+#: copies' flags from the song, and the first copy's is clear in every run, so only the
+#: other copies leave there.
+EXITS = (
+    "init:   AND #$01\n        STA f1\n        STA f2\n        RTS\nplay:\n"
+    + "".join(exits(k)[0] for k in range(3))
+    + "done:   RTS\n"
+    + "".join(exits(k)[1] for k in range(3))
+    + "f0:     .byte 0\nf1:     .byte 0\nf2:     .byte 0\nend:\n"
+)
+
+
+def test_an_exit_some_copy_takes_is_the_classs(prefix, tmp_path):
+    """Copies folded into one function leave by an exit to each copy's own code: where the
+    first copy's target never ran but the others' did, the exit is the class's, not a trap of
+    the first copy's; that copy's own continuation is the one that traps."""
+    labels, img, _, (c, _, info) = both(prefix, EXITS)
+    assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
+    assert [pc for pc, _ in unrun_traps(info)] == [labels["x0"]]
+    plays(tmp_path, img, labels, c, info, 3)
+
+
 #: Play reads a table through a counter that wraps at 3, inside a region a second read past
 #: it also reaches: the table is a view into a region longer than what its read takes.
 VIEW = """
@@ -1130,3 +1160,24 @@ def test_a_computed_jump_takes_only_the_targets_a_run_took(prefix, tmp_path):
     traps = [(t["kind"], t["pc"]) for t in info["trap_info"].values()]
     assert traps == [("ind", labels["play"])] and not info["unbounded"]
     plays(tmp_path, img, labels, c, info, 4)
+
+
+def test_an_indirect_reads_own_addresses_are_its_last_slots():
+    """An indirect load's own addresses are its data slot's, not its pointer bytes'; a
+    store's, or a load with no slots, are all its accesses of the kind."""
+    acc = {(0x10, False): frozenset({0xFC, 0xFD, 0x1A03, 0x1A13}), (0x20, False): {0x1A00}}
+    slots = {(0x10, False, 0): {0xFC}, (0x10, False, 1): {0xFD}, (0x10, False, 2): {0x1A03}}
+    slots[(0x10, False, 3)] = {0x1A13}
+    image = np.zeros(0x10000, dtype=np.uint8)
+    image[0x10], image[0x20], image[0x30] = 0xB1, 0xBD, 0xB1
+    mod = types.SimpleNamespace(
+        proof=types.SimpleNamespace(accesses=acc, slots=slots),
+        mem=types.SimpleNamespace(image=image),
+        last_slot=None,
+    )
+    own = printer.Module.own_accesses
+    assert own(mod, 0x10, False) == {0x1A13}
+    assert own(mod, 0x20, False) == {0x1A00}
+    assert own(mod, 0x10, True) == frozenset()
+    acc[(0x30, False)] = frozenset({0xFC, 0x2000})
+    assert own(mod, 0x30, False) == {0xFC, 0x2000}

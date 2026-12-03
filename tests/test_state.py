@@ -1,7 +1,12 @@
 """Code cells as scalars and field arrays: deity_informant.cgen.state.classify."""
 
-import numpy as np
+import types
+from types import SimpleNamespace
 
+import numpy as np
+import pytest
+
+from deity_informant.cgen import printer
 from deity_informant.cgen.state import FAMILY, INDEXED, State, classify
 
 
@@ -91,3 +96,29 @@ def test_state_counts_unread():
         "unread": 1,
         "bytes": {"unaccessed": 1},
     }
+
+
+def test_cgen_var_cases_follow_the_code_span_as_printed():
+    """``cgen_var`` names each promoted cell by its offset from the code span's origin when
+    the ``.c`` is printed, which the span's growth after promotion moves; a cell the span
+    has left is refused."""
+    mem = SimpleNamespace(code_span=(0x1000, 0x2000), loaded=(0x1000, 0x2000))
+    mod = SimpleNamespace(mem=mem, state=State([0x1C0F]))
+    mod.var_name = types.MethodType(printer.Module.var_name, mod)
+    mod.var_ref = types.MethodType(printer.Module.var_ref, mod)
+    mod.var_at = printer.Module.var_cases(mod)
+    mem.code_span = (0x0BC0, 0x2000)
+    assert printer.Module.var_lvalues(mod) == [(0x104F, "S_104F")]
+    mem.code_span = (0x1C10, 0x2000)
+    with pytest.raises(ValueError):
+        printer.Module.var_lvalues(mod)
+
+
+def test_held_runs_join_consecutive_addresses():
+    assert printer.held_runs([]) == []
+    assert printer.held_runs([5]) == [(5, 5)]
+    assert printer.held_runs([0x11F5, 0x18D3, 0x18D4, 0x18D5, 0x18D7]) == [
+        (0x11F5, 0x11F5),
+        (0x18D3, 0x18D5),
+        (0x18D7, 0x18D7),
+    ]

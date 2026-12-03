@@ -20,6 +20,7 @@ import numpy as np
 from jennings.opcodes import MODE_LEN, OPCODES as OPS
 from pycparser import c_ast
 from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpers
+from wayward_eagle.c.reduce import declarators
 from wayward_eagle.c import stmt as cs
 
 from .. import masks, strided
@@ -321,6 +322,17 @@ def _resolve(sub, v):
     while v in sub:
         v = sub[v]
     return v
+
+
+def held_runs(addrs):
+    """The runs ``[(lo, hi)]`` (inclusive) of the ascending addresses ``addrs``."""
+    out = []
+    for a in addrs:
+        if out and out[-1][1] + 1 == a:
+            out[-1] = (out[-1][0], a)
+        else:
+            out.append((a, a))
+    return out
 
 
 def is_write(o):
@@ -1979,6 +1991,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
                     g.succ[n].append([node[tb.name], key])
         pre = g.dfs()[0]
         g.remove(set(g.items) - set(pre))
+        self.declare_families(key for n in pre for _, key in g.succ[n])
         for n in pre:
             merged = {}
             for t, key in g.succ[n]:
@@ -1998,6 +2011,20 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         mask = (1 << self.width(x)) - 1
         cases = [("e", x, v & mask) for _, _, v in term.edges()[1:]]
         return [("none", cases)] + [("lit", k, True) for k in cases]
+
+    def declare_families(self, keys):
+        """Declare the atoms of the edge conditions ``keys`` family by family, in the order the
+        families first appear: each family's atoms adjacent, their exclusions are a chain."""
+        fams = {}
+        for key in keys:
+            if key is None:
+                continue
+            for k in key[1] if key[0] == "none" else [key[1]]:
+                if isinstance(k, tuple) and k[0] == "e":
+                    fams.setdefault(k[1], {})[k] = None
+        for atoms in fams.values():
+            for k in atoms:
+                self.conds.var(k)
 
     def bdd_of(self, key):
         """The BDD of a symbolic edge condition."""
@@ -2528,6 +2555,29 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return self.ex(rest)
         return binary("+", self.reloc(c), self.ex(rest), 16)
 
+    def hw_addr(self, o):
+        """The address of I/O call ``o`` named by the register at its constant
+        (``Module.names``), ``NAME``, ``NAME(k)`` or either plus the rest, where every address
+        the call takes is that register or another item of its group; else None."""
+        names, a = self.mod.names, o.args[0]
+        if names is None or self.f.width(a) < 16:
+            return None
+        c, rest = self.f.split(a)
+        reg = names(c)
+        addrs = self.mod.io_set(self.f, o) if rest is not None else [c]
+        if reg is None or not addrs:
+            return None
+        for x in addrs:
+            r = names(x)
+            if r is None or r.name != reg.name:
+                return None
+        self.mod.hw_names[reg.name] = reg
+        node = cn.ident(reg.name)
+        if reg.index is not None:
+            node = cn.call(reg.name, lit(reg.index, 8).node)
+        e = E(node, c, c, True)
+        return e if rest is None else binary("+", e, self.ex(rest), 16)
+
     def placed_read(self, o, bi, idx, name):
         """``name_AT(X, K)`` of block object read ``o`` (``bi`` its base and index, ``idx``
         printed): ``K`` its address's constant, ``X`` the rest; ``K`` is an offset from ``X``
@@ -2565,17 +2615,29 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if found:
             return ("block", *found)
         run = self.f.wide.get(id(o))
-        if run is not None:
-            j = mem.held_span(*run, wide=True)
-            if j is not None:
-                return ("checked", "held", j)
-        # An access proven (run facts, else the lift) in one region or held span is unchecked.
+        if run is not None and (j := mem.held_span(*run, wide=True)) is not None:
+            return ("checked", "held", j)
+        # An access proven (run facts, else the lift) in one region or held span is unchecked;
+        # one the facts keep in several goes through their block's reader. Either is traced
+        # bound where the facts prove it.
         got = self.mod.proven_set(self.f, o)
         sure = (got[0], got[-1]) if got is not None else self.f.proven_iv(o)
+        how = None
         if sure is not None and (k := mem.region(*sure)) is not None:
-            return ("region", k)
-        if sure is not None and not is_write(o) and (j := mem.held_span(*sure)) is not None:
-            return ("held", j)
+            how = ("region", k)
+        elif sure is not None and not is_write(o) and (j := mem.held_span(*sure)) is not None:
+            how = ("held", j)
+        if how is None and got is not None:
+            runs = [(a, a + n) for a, n in masks.runs(masks.mask(at=got))]
+            found = self.mod.owners(runs, not is_write(o))
+            if found and len(found[0]) + len(found[1]) == 1:
+                how = ("set", *found)
+            elif found:
+                how = ("block", *found)
+        if how is not None and got is not None:
+            self.mod.traced_proved.update(self.mod.copies_of(self.f.name, o.pc))
+        if how is not None:
+            return how
         bound = self.bound_region(o, lo, hi)
         if bound is not None:
             return bound
@@ -2729,6 +2791,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return named(self.mod.var_name(p[1]), mem=True)
         _, s, d, e = p
         el = lit(e, 8) if isinstance(e, int) else self.ex(e)
+        el = clean(el, 8) if el.lo < 0 else el
         return E(cn.index(f"V{s}_f{d:02X}", el.node), 0, 255, False, True, el.refs)
 
     def load(self, o):
@@ -2997,6 +3060,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             self.mod.helpers.add("codechk")
             node = self.check("codechk", o, cn.call("codechk", a.node, v.node), self.trap_after(o))
             return E(node, 0, 1, **join(a, v))
+        if name == "arith.ori" and w == 16 and (k := self.konst_pair(o)) is not None:
+            return named(k, hi=0xFFFF, uns=True)
         args = [self.ex(a, (o, i)) for i, a in enumerate(o.args)]
         if name in BINOP:
             sym = BINOP[name]
@@ -3034,6 +3099,29 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if name == "arith.select":
             return scaled(*args) or ternary(truth(args[0]), args[1], args[2])
         raise NotImplementedError(name)
+
+    def konst_pair(self, o):
+        """The ``.h`` word (:meth:`Module.konst_word`) the ``|`` ``o`` builds of the named
+        constant bytes at ``a`` and ``a + 1``, ``lo | hi << 8``; else None."""
+        f = self.f
+
+        def byte(v, shifted):
+            d = f.defs.get(v)
+            if shifted:
+                if d is None or d.name != "arith.shli" or f.const_of(d.args[1]) != 8:
+                    return None
+                d = f.defs.get(d.args[0])
+            while d is not None and d.name == "arith.extui":
+                d = f.defs.get(d.args[0])
+            if d is None or d.name != "memref.load" or d.args[0] == f.symbols:
+                return None
+            return f.iv(f.address(d))[0] if f.named(d) is not None else None
+
+        for x, y in (o.args, o.args[::-1]):
+            lo, hi = byte(x, False), byte(y, True)
+            if lo is not None and hi == lo + 1:
+                return self.mod.konst_word(lo)
+        return None
 
     def kfam(self, o):
         """The C expression of an ``arith.kfam``: ``a + k`` or ``a - k`` where its values step
@@ -3373,14 +3461,14 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         how = self.target(o)
         if callee == "io_write":
             if how[0] == "io":
-                a, v = self.addr(o.args[0]), self.ex(o.args[1])
+                a, v = self.hw_addr(o) or self.addr(o.args[0]), self.ex(o.args[1])
                 out.append(cn.call("io_write", a.node, stored(v, 8).node))
             else:
                 self.store(o, out)
             return
         e = None
         if how[0] == "io":
-            a = self.addr(o.args[0])
+            a = self.hw_addr(o) or self.addr(o.args[0])
             e = E(cn.call("io_read", a.node), hi=255, refs=a.refs)
         if self.uses.get(o.res[0]):
             self.define(o.res[0], e or self.load(o), out)
@@ -3690,9 +3778,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """The C declaration of the function and its parameters' names."""
         f = self.f
         if not f.private:
-            arg = f.blocks[0].args[0][0]
-            self.names[self.classes.get(arg, arg)] = "a"
-            return cn.function(self.name, "void", [("a", "uint8_t")]), ["a"]
+            names = ["a", "p"][: 1 + (1 in f.live_args)]
+            for (arg, _), n in zip(f.blocks[0].args, names):
+                self.names[self.classes.get(arg, arg)] = n
+            return cn.function(self.name, "void", [(n, "uint8_t") for n in names]), names
         params = [f.blocks[0].args[i][0] for i in f.live_args]
         names = [self.var_of(p, f.width(p)) for p in params]
         ps = [(n, self.types.pop(n)) for n in names]
@@ -3713,7 +3802,12 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         structured = _goto_edges(body)
         locals_ = [cn.decl(v, self.types[v]) for v in sorted(self.types, key=cs.order)]
         self.head_decl = head
-        got = reduce_function(cn.define(head, [*locals_, *body]), NORETURN, cn.type_decl("uint8_t"))
+        got = reduce_function(
+            cn.define(head, [*locals_, *body]),
+            NORETURN,
+            cn.type_decl("uint8_t"),
+            outer=self.mod.outer,
+        )
         self.prov["pieces"] = [
             x.decl.name for x in got if x.decl.name != self.name and not is_helper(x)
         ]
@@ -4009,6 +4103,14 @@ class CopyRows(dict):
         return super().get(key, self.shared if default is not None else default)
 
 
+#: The host functions every ``.c`` declares (``cgen.PROLOGUE``): name, result, parameters.
+RUNTIME_PROTOS = (
+    ("io_read", "uint8_t", [("a", "uint16_t")]),
+    ("io_write", "void", [("a", "uint16_t"), ("v", "uint8_t")]),
+    ("trap", "void", [("k", "uint16_t")]),
+)
+
+
 class Module:  # pylint: disable=too-many-instance-attributes
     """The functions of the optimized module and the memory they share."""
 
@@ -4043,6 +4145,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
+        #: Per instruction and kind, the index of its last slot in the proven facts.
+        self.last_slot = None
+        #: The register named at an address (``devices.Model.names``), or None, and the
+        #: names the ``.c`` prints (``devices.Named`` by name).
+        self.names, self.hw_names = None, {}
+        #: ``reduce_function``'s ``outer``: the file-scope declarators (:meth:`file_scope`).
+        self.outer = None
         #: The extents ``(lo, hi)`` of blocks of one run not packed: packing them pays nothing.
         self.refused = frozenset()
         #: Per block array, the accesses reading or writing it as its array.
@@ -4155,6 +4264,20 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         return self.fx(name).addr_sets.get((o.pc, is_write(o)))
 
+    def io_set(self, f, o):
+        """The ascending addresses I/O call ``o`` of function ``f`` takes over every run: the
+        proven facts' (:meth:`proven_set`), else the lift's address set; None where neither
+        gives them."""
+        lo, hi = f.addr_iv(o)
+        if self.proof is not None:
+            pcs = self.copies_of(f.name, o.pc)
+            store = is_write(o)
+            got = {a for q in pcs for a in self.proof.accesses.get((q, store), ()) if lo <= a <= hi}
+        else:
+            runs = self.addr_set(f.name, o) or ()
+            got = {a for a0, a1 in runs for a in range(max(a0, lo), min(a1, hi + 1))}
+        return sorted(got) or None
+
     def proven_set(self, f, o):
         """The ascending addresses access ``o`` of function ``f`` takes over every run, where
         the proven facts (:attr:`proof`) give them: its instructions' (every copy's) accesses of
@@ -4166,10 +4289,22 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         lo, hi = f.addr_iv(o)
         store = is_write(o)
-        got = sorted(
-            a for q in pcs for a in self.proof.accesses.get((q, store), ()) if lo <= a <= hi
-        )
+        got = sorted(a for q in pcs for a in self.own_accesses(q, store) if lo <= a <= hi)
         return got or None
+
+    def own_accesses(self, pc, store):
+        """The addresses the proven facts give instruction ``pc``'s data access of its kind: an
+        indirect load's last slot (:attr:`.facts.Facts.slots`), apart from its pointer's bytes,
+        where the facts have its slots; else all its accesses of the kind."""
+        at = self.proof.accesses.get((pc, store), frozenset())
+        if store or OPS[self.mem.image[pc]][1] not in ("indx", "indy"):
+            return at
+        if self.last_slot is None:
+            self.last_slot = {}
+            for q, st, i in self.proof.slots:
+                self.last_slot[(q, st)] = max(i, self.last_slot.get((q, st), i))
+        i = self.last_slot.get((pc, False))
+        return at if i is None else self.proof.slots[(pc, False, i)]
 
     def block(self, f, o):
         """The runs ``[(lo, hi)]`` (``hi`` exclusive) of the data block access ``o`` of function
@@ -4522,10 +4657,18 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return f"S_A{a:04X}"
 
     def var_cases(self):
-        """``[(offset, lvalue)]`` of the promoted cells of the code span, by offset from its
-        origin: what ``cgen_var`` finds for an access :meth:`mapped` leaves to them."""
+        """The promoted cells of the code span, ascending: what ``cgen_var`` finds for an
+        access :meth:`mapped` leaves to them."""
         lo, hi = self.mem.code_span
-        return [(a - lo, self.var_ref(a)) for a in sorted(self.state.at) if lo <= a < hi]
+        return [a for a in sorted(self.state.at) if lo <= a < hi]
+
+    def var_lvalues(self):
+        """``[(offset, lvalue)]`` of the cells :attr:`var_at` holds, by offset from the code
+        span's origin as the ``.c`` names it: the span may have grown since they were found."""
+        lo, hi = self.mem.code_span
+        if not all(lo <= a < hi for a in self.var_at):
+            raise ValueError("a promoted cell left the code span")
+        return [(a - lo, self.var_ref(a)) for a in self.var_at]
 
     def var_ref(self, a):
         """The C lvalue of promoted cell ``a``, or None."""
@@ -4614,6 +4757,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     lo, hi = max(lo, run[0]), min(hi, run[1])
                 # An access the lift proves inside a hull touches that hull alone.
                 lo, hi = f.proven_iv(o) or (lo, hi)
+                # An address the proven facts give it past that is touched and held too.
+                seen = self.proven_set(f, o)
+                if seen and (seen[0] < lo or seen[-1] > hi):
+                    left = held_runs(seen)
+                    ranges.extend(left)
+                    joined.extend(left)
                 # An access with an address set reaches its addresses (a load's where they lie
                 # in the loaded program or reach code, which no pointer run holds): inside
                 # it, through one span holding them, as the image holds the bytes between; a
@@ -4669,6 +4818,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if sure is not None and self.mem.pointer_run(sure, True) is not None:
                 run = sure[:2]
                 f.sure.add(id(o))
+            seen = self.proven_set(f, o)
+            if run is not None and seen and not run[0] <= seen[0] <= seen[-1] <= run[1]:
+                run = None
+                joined.extend(held_runs(seen))
+                ranges.extend(held_runs(seen))
+            elif run is not None and seen and id(o) not in f.sure:
+                # A load the facts keep inside its run reads it unchecked, traced bound.
+                f.sure.add(id(o))
+                if not (id(o) in f.aware and self.var_at):
+                    self.traced_proved.update(self.copies_of(f.name, o.pc))
             if run is None:
                 ranges.append(r)
                 continue
@@ -5217,20 +5376,37 @@ class Module:  # pylint: disable=too-many-instance-attributes
         relative to it, a fixed machine address's ``MEM_K`` and the address; of a byte init
         leaves constant (:attr:`folded`) ``K_`` and the offset its variable would be named by
         (:meth:`var_name`)."""
+        name, v, sym = self.konst_of(addr)
+        self.konsts[name] = v
+        if sym in ("CODE_ORG", "IMG_ORG"):
+            self.used.add(sym)
+        return name
+
+    def konst_of(self, addr, k="K"):
+        """``(name, value, origin)`` :meth:`konst` gives the constant byte at ``addr``, its name
+        marked ``k``; ``origin`` the symbol it is relative to, else None."""
         if self.folded[0][addr]:
-            name = "K_" + self.var_name(addr)[2:]
-            self.konsts[name] = self.folded[1][addr]
-            return name
+            return f"{k}_" + self.var_name(addr)[2:], int(self.folded[1][addr]), None
         sym, off = self.mem.base(addr)
         if sym is None and self.mem.moves(addr):
             sym, off = "IMG_ORG", addr - self.mem.loaded[0]
-        name = f"MEM_K{addr:04X}" if sym is None else f"{sym[:-4]}_K{off:X}"
-        self.konsts[name] = self.mem.image[addr]
-        if sym == "CODE_ORG":
-            self.used.add("CODE_ORG")
-        elif sym == "IMG_ORG":
-            self.used.add("IMG_ORG")
-        return name
+        name = f"MEM_{k}{addr:04X}" if sym is None else f"{sym[:-4]}_{k}{off:X}"
+        return name, int(self.mem.image[addr]), sym
+
+    def konst_word(self, addr):
+        """The ``.h`` name of the constant little-endian word whose bytes :meth:`konst` names at
+        ``addr`` and ``addr + 1`` by one origin, marked ``W``; None where they have none."""
+        if addr >= 0xFFFF:
+            return None
+        lo, hi = self.konst_of(addr, "W"), self.konst_of(addr + 1, "W")
+        if self.folded[0][addr] != self.folded[0][addr + 1] or lo[2] != hi[2]:
+            return None
+        if lo[2] is not None and self.mem.base(addr)[0] != self.mem.base(addr + 1)[0]:
+            return None
+        self.konsts[lo[0]] = lo[1] | hi[1] << 8
+        if lo[2] in ("CODE_ORG", "IMG_ORG"):
+            self.used.add(lo[2])
+        return lo[0]
 
     def base_object(self, k, base, pcs=(), iv=None):
         """``(name, origin, length)`` of the data object at 16-bit address ``base`` in
@@ -5328,6 +5504,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.mains[f.name] = CFunc(f, f.graph(self.ids))
             self.mains[f.name].structure()
 
+    def file_scope(self):
+        """``{name: declarator}`` of the file-scope objects and runtime functions the
+        functions may mention (``reduce_function``'s ``outer``): the promoted state and the
+        host's I/O and ``trap``."""
+        runtime = [cn.function(*proto) for proto in RUNTIME_PROTOS]
+        return declarators(c_ast.FileAST([*self.state_c(), *runtime]))
+
     def functions(self):
         """The C text of every function: struct types and the prototypes recursion needs,
         then the definitions, callees first."""
@@ -5335,6 +5518,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for c in self.entries:
             c.name = c.f.name
         self.order = list(self.entries)
+        self.outer = self.file_scope()
         defs, k = {}, 0
         while k < len(self.order):
             c = self.order[k]

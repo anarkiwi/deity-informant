@@ -40,6 +40,10 @@ def build(src, out, flags=CFLAGS):
     return ctypes.CDLL(str(out))
 
 
+#: The status byte the host passes each entry: the flags clear, as :func:`entry_regs` has them.
+ENTRY_P = 0
+
+
 def entry_regs(a):
     """The register file an entry starts from: ``A``, ``SP`` $FF before the return address."""
     reg = [0] * 16
@@ -124,12 +128,14 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     trap=None,
     overruns=None,
     noarg=(),
+    status=(),
 ):
     """Play ``calls`` ``[(name, a)]`` of the library on its own memory and the reference at
     ``pcs[name]`` from ``image``; AssertionError at the first call whose log differs. With
     ``trap`` ``(n, k)`` call ``n`` traps with ``k`` and the replay ends there; with
     ``overruns`` (``info["overruns"]``) the reference is :class:`Overruns`; the entries
-    ``noarg`` take no argument in C (a replayed init), the reference's ``A`` still ``a``."""
+    ``noarg`` take no argument in C (a replayed init), the reference's ``A`` still ``a``, and
+    those of ``status`` (``info["status"]``) the status byte too, :data:`ENTRY_P`."""
     ctypes.memmove(ctypes.addressof(ctypes.c_uint8.in_dll(lib, "IO")), bytes(image), 0x10000)
     logn = ctypes.c_uint32.in_dll(lib, "logn")
     loga = (ctypes.c_uint16 * (1 << 20)).in_dll(lib, "loga")
@@ -140,6 +146,7 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
         sens[i] = a
     ctypes.c_int.in_dll(lib, "nsensitive").value = len(sensitive)
     lib.call.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
+    lib.call2.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8]
     lib.call0.argtypes = [ctypes.c_void_p]
     fns = {name: ctypes.cast(getattr(lib, name), ctypes.c_void_p) for name in pcs}
     ref = bytearray(image)
@@ -147,7 +154,12 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     keep = set(sensitive)
     for n, (name, a) in enumerate(tqdm(calls, disable=not progress, desc="calls", unit="call")):
         logn.value = 0
-        k = lib.call0(fns[name]) if name in noarg else lib.call(fns[name], a)
+        if name in noarg:
+            k = lib.call0(fns[name])
+        elif name in status:
+            k = lib.call2(fns[name], a, ENTRY_P)
+        else:
+            k = lib.call(fns[name], a)
         if trap is not None and n == trap[0]:
             assert k == trap[1], (n, name, "trap", k, "want", trap[1])
             return n
@@ -268,7 +280,18 @@ def main(argv=None):  # pylint: disable=too-many-locals
     lib = build(stem.with_suffix(".c"), stem.with_suffix(".so"))
     zero = info["overruns"] if args.overrun != "trap" else None
     noarg = {args.init} if args.init else set()
-    n = replay(lib, image, pcs, plan, vol, args.sensitive, True, overruns=zero, noarg=noarg)
+    n = replay(
+        lib,
+        image,
+        pcs,
+        plan,
+        vol,
+        args.sensitive,
+        True,
+        overruns=zero,
+        noarg=noarg,
+        status=info["status"],
+    )
     print(f"{n} calls identical to the reference")
     return 0
 

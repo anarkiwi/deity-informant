@@ -33,6 +33,9 @@ EXTERNS = {
 }
 #: Entry register values besides ``A`` (index: value; others 0): ``SP`` below the return address.
 ENTRY_REGS = {3: 0xFD, 16: 0xFF}
+#: The bit of the status byte ``p`` an entry takes each flag register from: ``C``, ``Z``, ``V``
+#: and ``N``, which the host's code before the call leaves; ``I`` and ``D`` enter clear.
+ENTRY_FLAGS = {8: 0, 9: 1, 13: 6, 14: 7}
 #: The first register past the register file: a function's stack slots, carries and lanes.
 NSLOT = NREG
 #: The register holding an instance function's copy index.
@@ -441,11 +444,18 @@ def emit(funcs, entries, keep_dummy, symbols, dead=frozenset()):
     by_pc = {fn["pc"]: i for i, fn in enumerate(funcs) if fn["entry"]}
     t = ctx.types
     for pc, label in entries:
-        out.append(f"  func.func @{label}(%a: i8) {{")
+        out.append(f"  func.func @{label}(%a: i8, %p: i8) {{")
         args = []
         for r, s in ctx.regfile:
             args.append("%a" if r == 0 else f"%e{r}")
-            if r:
+            if r in ENTRY_FLAGS and s == 1:
+                out += [
+                    f"    %s{r} = arith.constant {ENTRY_FLAGS[r]} : i8",
+                    f"    %one{r} = arith.constant 1 : i8",
+                    f"    %h{r} = arith.shrui %p, %s{r} : i8",
+                    f"    %e{r} = arith.andi %h{r}, %one{r} : i8",
+                ]
+            elif r:
                 out.append(f"    %e{r} = arith.constant {ENTRY_REGS.get(r, 0)} : {ty(s)}")
         callee = f"@{ctx.names[by_pc[pc]]}({', '.join(args)})"
         out.append(f"    %r:{len(args)} = func.call {callee} : ({t}) -> ({t})")

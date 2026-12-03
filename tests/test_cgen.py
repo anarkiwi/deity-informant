@@ -2167,13 +2167,25 @@ def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         h = h[song]
     lib = compiled(tmp_path, c, h)
     pcs = {n: labels[n] for n, _ in calls}
+    status = set(STATUS.findall(c))
     return cgenplay.replay(
-        lib, img, pcs, calls, [W.IO], sensitive, trap=trap, overruns=overruns, noarg=noarg
+        lib,
+        img,
+        pcs,
+        calls,
+        [W.IO],
+        sensitive,
+        trap=trap,
+        overruns=overruns,
+        noarg=noarg,
+        status=status,
     )
 
 
 #: An entry the ``.c`` defines with no argument (a replayed init).
 NOARG = re.compile(r"^void (\w+)\(void\) \{", re.M)
+#: An entry the ``.c`` defines taking the status byte too.
+STATUS = re.compile(r"^void (\w+)\(uint8_t a, uint8_t p\) \{", re.M)
 
 
 def init_lift(img, labels, loaded, songs=None):
@@ -3094,7 +3106,7 @@ def test_call_through_an_operand_written_earlier(prefix, tmp_path):
     for (labels, _, _, info), org in zip(runs, (0x1000, 0x2300)):
         assert info["jumps"] == {labels["site"]: [labels[f"j{i}"] for i in range(4)]}
         assert pointer_checks_only(info, OPCALL, org)
-    assert "rd(MEM_K00FB | ((uint16_t)MEM_K00FC << 8))" in runs[0][1]
+    assert "rd(MEM_W00FB)" in runs[0][1]
 
 
 def test_effect_index_copied_by_its_command_handler(prefix, tmp_path):
@@ -5275,14 +5287,14 @@ def test_registers_a_callee_leaves_are_its_arguments(prefix, tmp_path):
         and "f2" not in c
         and len(re.findall(r"static uint8_t f1\(uint8_t v1\)", c)) == 1
     )
-    assert re.search(r"uint8_t (v\d+) = f1\(v1\);\n *io_write\(0xC000, \1\);", c)
+    assert re.search(r"io_write\(0xC000, f1\(v1\)\);", c)
 
 
 OPERAND_PTR = r"rdC\d+\(S_\w+ \| \(\(uint16_t\)S_\w+ << 8\), "
 #: A direct access of the span at an operand init leaves constant, named by the ``.h``.
 #: A byte variable: a cell init sets, promoted or in its region.
 BYTE = r"S_\w+|R\d+\[\w+\]"
-OPERAND_K = r"\b[CR]\d+\[\(uint16_t\)\(\(K_\w+ \| \(\(uint16_t\)K_\w+ << 8\)\) \+ "
+OPERAND_K = r"\b[CR]\d+\[\(uint16_t\)\(W_\w+ \+ "
 
 
 @pytest.mark.parametrize("src", ["RUNREL", "RELOCATE"])
@@ -5819,7 +5831,7 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
     at = re.search(r"#define CGEN_IO_AT (.*)\n", h).group(1).split(", ")
     w = re.search(r"#define CGEN_IO_W (.*)\n", h).group(1).split(", ")
     assert ("0xDC0D", "0") in zip(at, w)
-    assert body_of(c, "play").count("io_read(0xDC0D)") == 2
+    assert body_of(c, "play").count("io_read(CIA1_ICR)") == 2
     img[0xDC0D] = 0x01
     lib = compiled(tmp_path, c, h)
     calls = [("init", 0)] + [("play", k) for k in range(4)]
@@ -6668,7 +6680,7 @@ def test_written_inline_argument_is_a_variable(prefix, tmp_path):
     read of it at each call reads: not a constant, and no code address a value."""
     c, _, _ = check(prefix, tmp_path, W.ARG_WRITTEN, entry_calls(range(3), 2))
     at = W.assemble(W.ARG_WRITTEN)[1]["a1"] - 0x1000
-    assert f"S_{at:X} = v1;" in c and f"CODE_K{at:X}" not in c and "CODE_ORG" not in c
+    assert f"S_{at:X} = io_read(0xC011);" in c and f"CODE_K{at:X}" not in c and "CODE_ORG" not in c
 
 
 def test_pushed_constant_return_is_a_branch(prefix, tmp_path):
@@ -6931,7 +6943,7 @@ def test_operands_set_from_one_word_are_constants(  # pylint: disable=too-many-a
         assert ops <= set(info["fixed"]) and not ops & set(info["provenance"]["cells"])
         body = body_of(c, "play")
         assert not re.search(r"rdC|\brd\(|\bS_", body)
-        direct = re.findall(r"\(K_\w+ \| \(\(uint16_t\)K_\w+ << 8\)\) \+ v1 - C0_ORG", body)
+        direct = re.findall(r"\bW_\w+ \+ v1 - C0_ORG", body)
         assert pairs is None or len(direct) == pairs
 
 
@@ -8193,3 +8205,90 @@ def test_a_header_initialises_only_the_regions_the_c_names(prefix):
     assert not re.search(rf"\b{zp}\b", c) and f"{zp}_INIT" not in h
     held = re.search(r"#define CGEN_REGIONS (.*)", h)[1].split(", ")
     assert set(re.findall(r"#define (R\d+)_INIT", h)) <= set(held)
+
+
+def test_flags_read_before_written_at_entry_come_from_the_host(prefix, tmp_path):
+    """An entry whose code reads a flag before writing it takes the status byte ``p`` the
+    host's code before the call leaves (``info["status"]``): a carry an ``ADC`` reads before
+    any ``CLC`` is its bit 0, not a constant the round trip folds; the host harness passes
+    the flags clear, as the reference call starts. An entry reading none takes ``a`` alone."""
+    src = "entry:  ADC #$01\n        STA $C000\n        RTS\nend:\n"
+    c, _, info = check(prefix, tmp_path, src, entry_calls([0, 5, 0xFF]))
+    assert "void entry(uint8_t a, uint8_t p) {" in c and re.search(r"\bp & 1\b", c)
+    assert info["status"] == ["entry"]
+    src = src.replace("entry:", "entry:  CLC\n")
+    clc, _, info = check(prefix, tmp_path, src, entry_calls([0, 5]))
+    assert "void entry(uint8_t a) {" in clc and info["status"] == []
+
+
+SID_WRITES = """
+entry:  AND #$01
+        TAY
+        LDX offs,Y
+        LDA #$41
+        STA $D404,X
+        LDA #$0F
+        STA $D418
+        STA $D435
+        LDA $D41B
+        STA $C000
+        RTS
+offs:   .byte 0, 7
+end:
+"""
+
+
+def test_device_registers_print_by_their_names(prefix):
+    """An I/O access at a register the device model names prints by its name: a group's
+    item by its index, plus the rest of its address where every address it takes is an item
+    of the group; a mirror, and every access with no model, keeps its address."""
+    img, labels, loaded = assemble(SID_WRITES)
+    vol = [(0xC000, 0xC010), (0xD400, 0xD440)]
+    c, _, _ = cgen.translate(
+        img, [(labels["entry"], "entry")], vol, loaded=loaded, header="t.h", prefix=prefix
+    )
+    assert "#define SID_V_CTRL(k) (0xD404 + 7 * (k))" in c and "#define SID_MODE_VOL 0xD418" in c
+    assert re.search(r"io_write\(SID_V_CTRL\(0\) \+ [^;]*a & 1\)\], 0x41\);", c)
+    assert "io_write(SID_MODE_VOL, 0xF);" in c and "io_write(0xD435, 0xF);" in c
+    assert "io_read(SID_OSC3)" in c and "#define SID_OSC3 0xD41B" in c
+    raw, _, _ = cgen.translate(
+        img,
+        [(labels["entry"], "entry")],
+        vol,
+        loaded=loaded,
+        header="t.h",
+        prefix=prefix,
+        devices=None,
+    )
+    assert "SID_" not in raw and "io_write(0xD418, 0xF);" in raw
+
+
+def test_register_names_need_every_address_in_one_group():
+    """A register name stands for an address and, with an index, an item of its group; the
+    names come from vagrant-moses, a mirror unnamed."""
+    from deity_informant.c64devices import named  # pylint: disable=import-outside-toplevel
+
+    assert named(0xD40C) == ("SID_V_AD", 1, 0xD405, 7) and named(0xD40C).addr == 0xD40C
+    assert named(0xD418).index is None and named(0xD418).addr == 0xD418
+    assert named(0xD438) is None and named(0x1000) is None
+    assert cgen._hw_defines({"SID_V_AD": named(0xD40C), "CIA1_ICR": named(0xDC0D)}) == (
+        "#define CIA1_ICR 0xDC0D\n#define SID_V_AD(k) (0xD405 + 7 * (k))"
+    )
+
+
+def test_constant_byte_pairs_read_as_one_word_are_one_name(prefix):
+    """The low and high bytes init leaves constant at ``a`` and ``a + 1`` that play reads as
+    one word (an operand init relocated, a pointer pair) are one name, ``W_<offset>``, the
+    ``.h`` defining it as the word they hold, low byte first; the ``.c`` builds no word of
+    them."""
+    img, labels, loaded = assemble(FOLDS.format(1, 3, 5, 2))
+    c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0)
+    _, states, _ = starts(img, labels, ("init", "play"), 0)
+    mem = states[0].memory
+    pairs = [labels["o0"] + 1, labels["o1"] + 1, 0xFB]
+    held = {int(mem[a]) | int(mem[a + 1]) << 8 for a in pairs}
+    body = body_of(c, "play")
+    words = set(re.findall(r"\bW_(\w+)\b", body))
+    assert words and not re.search(r"K_\w+ \| \(\(uint16_t\)K_\w+ << 8\)", body)
+    got = {int(re.search(rf"#define W_{w} 0x([0-9A-F]+)", h).group(1), 16) for w in words}
+    assert got == held

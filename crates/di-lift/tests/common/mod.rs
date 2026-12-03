@@ -207,6 +207,7 @@ pub fn facts_in(
         entry_sp: vecs(entry_sp),
         banks: vecs(banks),
         entry_port: vecs(entry_port),
+        loads: Vec::new(),
     }
 }
 

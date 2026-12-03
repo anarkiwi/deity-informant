@@ -29,7 +29,7 @@ python tools/cgenplay.py tune.sid --psid --volatile 0xD400-0xD41D -o out/   # tr
 | Input | Meaning |
 |---|---|
 | `image` | the 64 KiB memory every entry starts from (the load image over power-on RAM) |
-| `entries` | `(pc, name)`: each becomes `void name(uint8_t a)`, `a` the accumulator |
+| `entries` | `(pc, name)`: each becomes `void name(uint8_t a)`, `a` the accumulator, or `void name(uint8_t a, uint8_t p)` where its code reads a flag before writing it (`info["status"]`) |
 | `volatile` | `[(lo, hi)]` I/O ranges (`hi` exclusive): their writes are kept in order |
 | `sensitive_reads` | I/O addresses whose reads are kept, throw-away reads included |
 | `facts` | `trace.Facts`, used only for targets of computed jumps the code does not resolve (below) |
@@ -63,8 +63,12 @@ original instruction and per check (`emission`, *Translation cost*).
 
 The host supplies `uint8_t io_read(uint16_t)`, `void io_write(uint16_t, uint8_t)` and
 `void trap(uint16_t k)`, which must not return (`longjmp`, or abort the call). Each entry
-starts as `wholeprog`'s `Program.call` does: `X = Y = 0`, flags clear, `SP = $FD` below the
-caller's return address. `tools/cgenplay.c` is a host harness.
+starts as `wholeprog`'s `Program.call` does: `X = Y = 0`, `I` and `D` clear, `SP = $FD`
+below the caller's return address. `C`, `Z`, `V` and `N` are what the host's code before the
+call leaves: an entry whose code reads one before writing it takes the status byte `p` (bit
+0 `C`, 1 `Z`, 6 `V`, 7 `N`; `info["status"]` lists those entries), the others take `a`
+alone. `tools/cgenplay.c` is a host harness; it passes `p = 0`, the flags `Program.call`
+starts with.
 
 ## Pipeline
 
@@ -168,7 +172,8 @@ caller's return address. `tools/cgenplay.c` is a host harness.
    `c_ast` nodes, each expression with its exact range so a cast is printed only where C's
    conversions with a 16-bit `int` need it (a conversion another reduces modulo its width
    subsumes, an assignment's to a byte object too but on a constant). Each function goes to
-   wayward-eagle's `reduce_function`, which declares each variable at the innermost scope
+   wayward-eagle's `reduce_function` (given the file-scope state and the host's functions as
+   its `outer`), which declares each variable at the innermost scope
    holding its uses and defines the helpers its rewrites call (`asr8`), each once in the `.c`
    however many functions call it; wayward-eagle's generator and its pinned clang-format
    print the C.
@@ -220,8 +225,10 @@ starts from (`driven`, [wholeprog](wholeprog.md#driver-loop)) and every value in
 The constants' values are data: the other entries' functions read each as `K_<offset>`, the
 `.h`'s `#define`, named by the offset its variable would have (`S_<offset>`, *State*), and the
 `.c` holds no value computed from them. The lift loads a data operand of them from memory as
-it does a cell's (wholeprog `held`), so an operand init relocated is `K_336 | ((uint16_t)K_337
-<< 8)` (the compiler folds it), a pointer pair of them alike, a patched immediate or count
+it does a cell's (wholeprog `held`), so an operand init relocated is the word `W_336` (the
+`.h` defines it as the bytes `K_336` and `K_337` would be, low first: a constant byte pair
+the code reads as `lo | hi << 8` is one word, `MEM_W00FB` and `CODE_W1F` alike), a pointer
+pair of them alike, a patched immediate or count
 `K_15`; the analysis takes their values, so the access through such an address is direct where
 its value lies in one region or span (`R2[(uint16_t)(K_... + y - R2_ORG)]`, `CGEN_IX(C0, K_...
 - C0_ORG, y)`), and an index guard of the instruction reading them (its bounds the lift draws
@@ -256,6 +263,13 @@ both SID models, PAL and NTSC, an access's cycle within its instruction and the 
 `tests/test_devices.py` checks every read of random programs on vagrant-moses' C64 lies in
 them. The static lift takes the lowered model (`Model.lower`, [wholeprog](wholeprog.md),
 *Devices*) with time unknown.
+
+A model's `names(addr)` names the register at an address (`devices.Named`); the C64's are
+vagrant-moses' (`vagrant_moses.regnames`), a mirror unnamed. An I/O access whose constant is
+a named register prints by its name where every address it takes (the run facts', else the
+lift's address set) is that register or another item of its group: `io_write(SID_RES_FILT,
+v)`, `io_write(SID_V_CTRL(1), v)`, and with the rest of its address `io_write(SID_V_AD(0) +
+v2, v)`. The `.c` defines each name it prints (`#define SID_V_AD(k) (0xD405 + 7 * (k))`).
 
 ## Structuring
 
