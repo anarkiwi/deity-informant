@@ -2767,7 +2767,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if p[0] == "s":
             return named(self.mod.var_name(p[1]), mem=True)
         _, s, d, e = p
-        el = lit(e, 8) if isinstance(e, int) else self.ex(e)
+        el = lit(e, 8) if isinstance(e, int) else clean(self.ex(e), 8)
         return E(cn.index(f"V{s}_f{d:02X}", el.node), 0, 255, False, True, el.refs)
 
     def load(self, o):
