@@ -484,6 +484,36 @@ def test_copies_share_what_any_of_them_ran(prefix):
     assert info["class_run"] == [[labels["i1"], 1], [labels["i2"], 2]]
 
 
+def exits(k):
+    """Copy ``k`` of :data:`EXITS` and its exit: the flag's set arm leaves by a store of its
+    own, then runs into the next copy."""
+    store, to = ("STX", "STY", "STA")[k], "done" if k == 2 else f"v{k + 1}"
+    copy = f"v{k}:     LDA f{k}\nb{k}:     BNE x{k}\n        STA $C00{k}\n        JMP {to}\n"
+    return copy, f"x{k}:     {store} $C01{k}\n        JMP {to}\n"
+
+
+#: Three copies whose flag's set arm leaves each by a store of its own; init sets the other
+#: copies' flags from the song, and the first copy's is clear in every run, so only the
+#: other copies leave there.
+EXITS = (
+    "init:   AND #$01\n        STA f1\n        STA f2\n        RTS\nplay:\n"
+    + "".join(exits(k)[0] for k in range(3))
+    + "done:   RTS\n"
+    + "".join(exits(k)[1] for k in range(3))
+    + "f0:     .byte 0\nf1:     .byte 0\nf2:     .byte 0\nend:\n"
+)
+
+
+def test_an_exit_some_copy_takes_is_the_classs(prefix, tmp_path):
+    """Copies folded into one function leave by an exit to each copy's own code: where the
+    first copy's target never ran but the others' did, the exit is the class's, not a trap of
+    the first copy's; that copy's own continuation is the one that traps."""
+    labels, img, _, (c, _, info) = both(prefix, EXITS)
+    assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
+    assert [pc for pc, _ in unrun_traps(info)] == [labels["x0"]]
+    plays(tmp_path, img, labels, c, info, 3)
+
+
 #: Play reads a table through a counter that wraps at 3, inside a region a second read past
 #: it also reaches: the table is a view into a region longer than what its read takes.
 VIEW = """
