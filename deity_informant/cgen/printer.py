@@ -2767,7 +2767,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if p[0] == "s":
             return named(self.mod.var_name(p[1]), mem=True)
         _, s, d, e = p
-        el = lit(e, 8) if isinstance(e, int) else clean(self.ex(e), 8)
+        el = lit(e, 8) if isinstance(e, int) else self.ex(e)
+        el = clean(el, 8) if el.lo < 0 else el
         return E(cn.index(f"V{s}_f{d:02X}", el.node), 0, 255, False, True, el.refs)
 
     def load(self, o):
@@ -3754,9 +3755,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """The C declaration of the function and its parameters' names."""
         f = self.f
         if not f.private:
-            arg = f.blocks[0].args[0][0]
-            self.names[self.classes.get(arg, arg)] = "a"
-            return cn.function(self.name, "void", [("a", "uint8_t")]), ["a"]
+            names = ["a", "p"][: 1 + (1 in f.live_args)]
+            for (arg, _), n in zip(f.blocks[0].args, names):
+                self.names[self.classes.get(arg, arg)] = n
+            return cn.function(self.name, "void", [(n, "uint8_t") for n in names]), names
         params = [f.blocks[0].args[i][0] for i in f.live_args]
         names = [self.var_of(p, f.width(p)) for p in params]
         ps = [(n, self.types.pop(n)) for n in names]

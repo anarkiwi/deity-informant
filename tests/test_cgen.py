@@ -2167,13 +2167,25 @@ def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         h = h[song]
     lib = compiled(tmp_path, c, h)
     pcs = {n: labels[n] for n, _ in calls}
+    status = set(STATUS.findall(c))
     return cgenplay.replay(
-        lib, img, pcs, calls, [W.IO], sensitive, trap=trap, overruns=overruns, noarg=noarg
+        lib,
+        img,
+        pcs,
+        calls,
+        [W.IO],
+        sensitive,
+        trap=trap,
+        overruns=overruns,
+        noarg=noarg,
+        status=status,
     )
 
 
 #: An entry the ``.c`` defines with no argument (a replayed init).
 NOARG = re.compile(r"^void (\w+)\(void\) \{", re.M)
+#: An entry the ``.c`` defines taking the status byte too.
+STATUS = re.compile(r"^void (\w+)\(uint8_t a, uint8_t p\) \{", re.M)
 
 
 def init_lift(img, labels, loaded, songs=None):
@@ -8193,3 +8205,17 @@ def test_a_header_initialises_only_the_regions_the_c_names(prefix):
     assert not re.search(rf"\b{zp}\b", c) and f"{zp}_INIT" not in h
     held = re.search(r"#define CGEN_REGIONS (.*)", h)[1].split(", ")
     assert set(re.findall(r"#define (R\d+)_INIT", h)) <= set(held)
+
+
+def test_flags_read_before_written_at_entry_come_from_the_host(prefix, tmp_path):
+    """An entry whose code reads a flag before writing it takes the status byte ``p`` the
+    host's code before the call leaves (``info["status"]``): a carry an ``ADC`` reads before
+    any ``CLC`` is its bit 0, not a constant the round trip folds; the host harness passes
+    the flags clear, as the reference call starts. An entry reading none takes ``a`` alone."""
+    src = "entry:  ADC #$01\n        STA $C000\n        RTS\nend:\n"
+    c, _, info = check(prefix, tmp_path, src, entry_calls([0, 5, 0xFF]))
+    assert "void entry(uint8_t a, uint8_t p) {" in c and re.search(r"\bp & 1\b", c)
+    assert info["status"] == ["entry"]
+    src = src.replace("entry:", "entry:  CLC\n")
+    clc, _, info = check(prefix, tmp_path, src, entry_calls([0, 5]))
+    assert "void entry(uint8_t a) {" in clc and info["status"] == []

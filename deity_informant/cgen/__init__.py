@@ -1315,6 +1315,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         "code_states": p.observed,
         "tables": [list(t) for t in p.owned],
         "runtime_traps": {OOB_TRAP: "unheld"} if helpers & OOB_HELPERS else {},
+        "status": sorted(c.name for c in mod.entries if 1 in c.f.live_args),
         "emission": emission,
         "unknown_access": mem.unknown,
         "jumps": p.jumps or {},
