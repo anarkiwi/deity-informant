@@ -3020,6 +3020,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             self.mod.helpers.add("codechk")
             node = self.check("codechk", o, cn.call("codechk", a.node, v.node), self.trap_after(o))
             return E(node, 0, 1, **join(a, v))
+        if name == "arith.ori" and w == 16 and (k := self.konst_pair(o)) is not None:
+            return named(k, hi=0xFFFF, uns=True)
         args = [self.ex(a, (o, i)) for i, a in enumerate(o.args)]
         if name in BINOP:
             sym = BINOP[name]
@@ -3057,6 +3059,29 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if name == "arith.select":
             return scaled(*args) or ternary(truth(args[0]), args[1], args[2])
         raise NotImplementedError(name)
+
+    def konst_pair(self, o):
+        """The ``.h`` word (:meth:`Module.konst_word`) the ``|`` ``o`` builds of the named
+        constant bytes at ``a`` and ``a + 1``, ``lo | hi << 8``; else None."""
+        f = self.f
+
+        def byte(v, shifted):
+            d = f.defs.get(v)
+            if shifted:
+                if d is None or d.name != "arith.shli" or f.const_of(d.args[1]) != 8:
+                    return None
+                d = f.defs.get(d.args[0])
+            while d is not None and d.name == "arith.extui":
+                d = f.defs.get(d.args[0])
+            if d is None or d.name != "memref.load" or d.args[0] == f.symbols:
+                return None
+            return f.iv(f.address(d))[0] if f.named(d) is not None else None
+
+        for x, y in (o.args, o.args[::-1]):
+            lo, hi = byte(x, False), byte(y, True)
+            if lo is not None and hi == lo + 1:
+                return self.mod.konst_word(lo)
+        return None
 
     def kfam(self, o):
         """The C expression of an ``arith.kfam``: ``a + k`` or ``a - k`` where its values step
@@ -5257,20 +5282,37 @@ class Module:  # pylint: disable=too-many-instance-attributes
         relative to it, a fixed machine address's ``MEM_K`` and the address; of a byte init
         leaves constant (:attr:`folded`) ``K_`` and the offset its variable would be named by
         (:meth:`var_name`)."""
+        name, v, sym = self.konst_of(addr)
+        self.konsts[name] = v
+        if sym in ("CODE_ORG", "IMG_ORG"):
+            self.used.add(sym)
+        return name
+
+    def konst_of(self, addr, k="K"):
+        """``(name, value, origin)`` :meth:`konst` gives the constant byte at ``addr``, its name
+        marked ``k``; ``origin`` the symbol it is relative to, else None."""
         if self.folded[0][addr]:
-            name = "K_" + self.var_name(addr)[2:]
-            self.konsts[name] = self.folded[1][addr]
-            return name
+            return f"{k}_" + self.var_name(addr)[2:], int(self.folded[1][addr]), None
         sym, off = self.mem.base(addr)
         if sym is None and self.mem.moves(addr):
             sym, off = "IMG_ORG", addr - self.mem.loaded[0]
-        name = f"MEM_K{addr:04X}" if sym is None else f"{sym[:-4]}_K{off:X}"
-        self.konsts[name] = self.mem.image[addr]
-        if sym == "CODE_ORG":
-            self.used.add("CODE_ORG")
-        elif sym == "IMG_ORG":
-            self.used.add("IMG_ORG")
-        return name
+        name = f"MEM_{k}{addr:04X}" if sym is None else f"{sym[:-4]}_{k}{off:X}"
+        return name, int(self.mem.image[addr]), sym
+
+    def konst_word(self, addr):
+        """The ``.h`` name of the constant little-endian word whose bytes :meth:`konst` names at
+        ``addr`` and ``addr + 1`` by one origin, marked ``W``; None where they have none."""
+        if addr >= 0xFFFF:
+            return None
+        lo, hi = self.konst_of(addr, "W"), self.konst_of(addr + 1, "W")
+        if self.folded[0][addr] != self.folded[0][addr + 1] or lo[2] != hi[2]:
+            return None
+        if lo[2] is not None and self.mem.base(addr)[0] != self.mem.base(addr + 1)[0]:
+            return None
+        self.konsts[lo[0]] = lo[1] | hi[1] << 8
+        if lo[2] in ("CODE_ORG", "IMG_ORG"):
+            self.used.add(lo[2])
+        return lo[0]
 
     def base_object(self, k, base, pcs=(), iv=None):
         """``(name, origin, length)`` of the data object at 16-bit address ``base`` in
