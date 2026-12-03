@@ -112,3 +112,13 @@ def test_cgen_var_cases_follow_the_code_span_as_printed():
     mem.code_span = (0x1C10, 0x2000)
     with pytest.raises(ValueError):
         printer.Module.var_lvalues(mod)
+
+
+def test_held_runs_join_consecutive_addresses():
+    assert printer.held_runs([]) == []
+    assert printer.held_runs([5]) == [(5, 5)]
+    assert printer.held_runs([0x11F5, 0x18D3, 0x18D4, 0x18D5, 0x18D7]) == [
+        (0x11F5, 0x11F5),
+        (0x18D3, 0x18D5),
+        (0x18D7, 0x18D7),
+    ]

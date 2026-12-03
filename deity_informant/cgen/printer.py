@@ -324,6 +324,17 @@ def _resolve(sub, v):
     return v
 
 
+def held_runs(addrs):
+    """The runs ``[(lo, hi)]`` (inclusive) of the ascending addresses ``addrs``."""
+    out = []
+    for a in addrs:
+        if out and out[-1][1] + 1 == a:
+            out[-1] = (out[-1][0], a)
+        else:
+            out.append((a, a))
+    return out
+
+
 def is_write(o):
     """Whether ``o`` writes memory: a store or an ``io_write`` call."""
     return o.name == "memref.store" or o.prop("callee") == "@io_write"
@@ -4720,6 +4731,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     lo, hi = max(lo, run[0]), min(hi, run[1])
                 # An access the lift proves inside a hull touches that hull alone.
                 lo, hi = f.proven_iv(o) or (lo, hi)
+                # An address the proven facts give it past that is touched and held too.
+                seen = self.proven_set(f, o)
+                if seen and (seen[0] < lo or seen[-1] > hi):
+                    left = held_runs(seen)
+                    ranges.extend(left)
+                    joined.extend(left)
                 # An access with an address set reaches its addresses (a load's where they lie
                 # in the loaded program or reach code, which no pointer run holds): inside
                 # it, through one span holding them, as the image holds the bytes between; a
@@ -4775,6 +4792,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if sure is not None and self.mem.pointer_run(sure, True) is not None:
                 run = sure[:2]
                 f.sure.add(id(o))
+            seen = self.proven_set(f, o)
+            if run is not None and seen and not run[0] <= seen[0] <= seen[-1] <= run[1]:
+                run = None
+                joined.extend(held_runs(seen))
+                ranges.extend(held_runs(seen))
             if run is None:
                 ranges.append(r)
                 continue

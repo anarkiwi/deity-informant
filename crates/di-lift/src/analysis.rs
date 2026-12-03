@@ -40,8 +40,9 @@ impl Entry {
 /// 1 with the lowest and highest page-1 address each reached, the stack heights each instruction start was seen at
 /// (SP minus SP at its call's entry as integers: pushes negative, an SP set below a wrap far
 /// negative), per entry the SP values (after its return address) it was called at, the bank
-/// configurations each instruction start ran in, and per entry the port registers
-/// `(dir, data)` at its calls.
+/// configurations each instruction start ran in, per entry the port registers
+/// `(dir, data)` at its calls, and per load instruction the addresses it read (sorted by
+/// instruction, ascending).
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub starts: Vec<u16>,
@@ -52,6 +53,7 @@ pub struct Facts {
     pub entry_sp: Vec<(u16, Vec<u8>)>,
     pub banks: Vec<(u16, Vec<u8>)>,
     pub entry_port: Vec<(u16, Vec<(u8, u8)>)>,
+    pub loads: Vec<(u16, Vec<u16>)>,
 }
 
 /// An unsigned interval of a value.
@@ -1091,6 +1093,7 @@ impl Fixpoint<'_> {
             drive: r.driven.filter(|_| !self.once),
             exit: self.once,
             zeroed: self.zeroed,
+            loads: &self.facts.loads,
         };
         let an = crate::vsa::analyze(
             &g.img,
@@ -1251,6 +1254,7 @@ impl Fixpoint<'_> {
                 drive: None,
                 exit: false,
                 zeroed: self.zeroed,
+                loads: &self.facts.loads,
             };
             let an = crate::vsa::analyze(
                 &cimg,

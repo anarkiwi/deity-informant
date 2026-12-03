@@ -241,6 +241,9 @@ pub(crate) struct Objects {
     /// Per table base, the bases the code also reads with the same index value: the columns
     /// of one table.
     columns: FxHashMap<u16, Vec<u16>>,
+    /// Per table base, one past the last address the run facts saw a load from it read: its
+    /// extent holds every such address.
+    pub(crate) reach: FxHashMap<u16, u32>,
 }
 
 impl Objects {
@@ -251,8 +254,10 @@ impl Objects {
         bytes: &FixedBitSet,
         loaded: Option<(u32, u32)>,
         states: &FxHashMap<u16, Vec<&St>>,
+        loads: &[(u16, Vec<u16>)],
     ) -> Objects {
         let mut first: FxHashMap<u16, u32> = FxHashMap::default();
+        let mut reach: FxHashMap<u16, u32> = FxHashMap::default();
         let mut acc = Vec::new();
         let at = |acc: &mut Vec<_>, t: &Template, b, r: Option<usize>, x: u32| {
             *acc = indexed(t, b, r.map(|r| (r, Iv::exact(x))));
@@ -269,6 +274,19 @@ impl Objects {
                     .iter()
                     .map(|a| a.addr.value().filter(|_| !a.dummy))
                     .collect();
+                let seen = (loads.binary_search_by_key(&pc, |e| e.0).ok()).map(|i| &loads[i].1);
+                for bs in base.iter().zip(&acc).filter(|e| !e.1.store).map(|e| e.0) {
+                    let (Some(bs), Some(xs)) = (*bs, seen) else {
+                        continue;
+                    };
+                    let last = (xs.iter().map(|&x| x as u32))
+                        .filter(|&x| bs <= x && x <= bs + 0xff)
+                        .max();
+                    if let Some(x) = last {
+                        let e = reach.entry(bs as u16).or_insert(x + 1);
+                        *e = (*e).max(x + 1);
+                    }
+                }
                 at(&mut acc, t, b, r, lo);
                 for (bs, a) in base.into_iter().zip(&acc) {
                     if let (Some(bs), Some(st)) = (bs, a.addr.value()) {
@@ -318,6 +336,7 @@ impl Objects {
             code: bytes.ones().map(|a| a as u32).collect(),
             end: loaded.map_or(0x10000, |l| l.1),
             columns,
+            reach,
         }
     }
     /// Base `b` and the bases the code reads with the same index value: one table's columns.
@@ -364,8 +383,12 @@ impl Objects {
                 let s = b as u32 + x0 as u32;
                 let stop = stops[stops.partition_point(|&t| t <= s)..].first();
                 let e = self.end(s, &same);
-                match stop {
+                let e = match stop {
                     Some(&t) if t < e.0 => (t, By::Target),
+                    _ => e,
+                };
+                match self.reach.get(&b) {
+                    Some(&r) if r > e.0 => (r, e.1),
                     _ => e,
                 }
             })
@@ -384,9 +407,10 @@ impl Objects {
                 if a >= ends[j].0 {
                     return Some(ext(ends[j].0, ends[j].1));
                 }
+                let seen = self.reach.get(&bases[j]).is_some_and(|&r| a < r);
                 claimed
                     .get(&a)
-                    .filter(|&&c| bases[c] != bases[j])
+                    .filter(|&&c| bases[c] != bases[j] && !seen)
                     .map(|_| ext(a, By::Column))
             });
             if bad.is_some() {
@@ -1001,6 +1025,21 @@ fn bytes(
                 let (n, ext) = objs.valid(&bases, &v, stops);
                 if n == 0 {
                     return None;
+                }
+                // Columns the run facts saw read past the extent they share are no columns:
+                // each is read alone.
+                let past = |b: &u16| {
+                    objs.reach
+                        .get(b)
+                        .is_some_and(|&r| r > *b as u32 + v[n - 1] as u32 + 1)
+                };
+                if g.len() > 1 && bases.iter().any(past) {
+                    for t in g {
+                        let (b, gs) = bytes(code, sets, objs, std::slice::from_ref(t), stops)?;
+                        per.extend(b);
+                        guards.extend(gs);
+                    }
+                    continue;
                 }
                 let ok = Iv {
                     lo: v[0] as u32,

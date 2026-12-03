@@ -3851,6 +3851,9 @@ pub struct Given<'a> {
     /// Instruction starts whose loads may read 0 in place of a byte (the memory map's
     /// accesses outside their objects, [`crate::Opts::overrun_zero`]).
     pub zeroed: &'a FixedBitSet,
+    /// Per load instruction the addresses the run facts saw it read ([`crate::analysis::Facts::loads`]):
+    /// a table it indexes extends over them.
+    pub loads: &'a [(u16, Vec<u16>)],
 }
 
 /// The runs of the loaded program outside page 1 and the volatile ranges ([`Code::ram`]).
@@ -4170,7 +4173,15 @@ pub fn analyze(
             }
         }
         ran.intersect_with(&bytes);
-        let objs = crate::dispatch::Objects::new(&code, vars, &merged, &ran, loaded, &sets.states);
+        let objs = crate::dispatch::Objects::new(
+            &code,
+            vars,
+            &merged,
+            &ran,
+            loaded,
+            &sets.states,
+            given.loads,
+        );
         let mut stores = crate::dispatch::stores(&code, vars, &sets);
         // The pointer pairs the first fixpoint finds stored from tables seed a second one, in
         // which they hold their words.
