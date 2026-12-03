@@ -51,6 +51,8 @@ class Conds:
         #: Per family the condition that none of its atoms holds, and the exclusions of the
         #: atoms declared since :attr:`care` last took them.
         self.none, self.fresh = {}, self.bdd.true
+        #: Per family the exclusions of its own atoms: :attr:`care` is their conjunction.
+        self.own = {}
         self._care = self.bdd.true
         self.memo = {}
 
@@ -72,13 +74,14 @@ class Conds:
                 self.families.setdefault(key[1], []).append(key[2])
                 none = self.none.get(key[1], self.bdd.true)
                 self.fresh &= ~new | none
+                self.own[key[1]] = self.own.get(key[1], self.bdd.true) & (~new | none)
                 self.none[key[1]] = none & ~new
             self.vars[key], self.keys[name] = new, key
         return self.vars[key]
 
     def close(self):
         """Release every BDD so the manager can go."""
-        self.vars, self.memo, self.none = {}, {}, {}
+        self.vars, self.memo, self.none, self.own = {}, {}, {}, {}
         self._care = self.fresh = None
         self.bdd = None
 
@@ -753,13 +756,15 @@ class Structurer:
         if not keys or any(k[0] != "e" for k in keys) or len({k[1] for k in keys}) > 1:
             return None
         fam = next(iter(keys))[1]
+        # The other families' exclusions share no variable with ``f``: its own decide.
+        care = conds.own[fam]
         got, union = [], conds.bdd.false
         for k in [*conds.families[fam], None]:
-            s = conds.sel(fam, k) & conds.care
+            s = conds.sel(fam, k) & care
             if conds.implies(s, f):
                 got.append(k)
                 union |= s
-        return (fam, got) if union == f & conds.care else None
+        return (fam, got) if union == f & care else None
 
     def finish(self, items):
         """The statements of a function: tests its enclosing tests decide dropped, then
