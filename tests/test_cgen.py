@@ -8219,3 +8219,76 @@ def test_flags_read_before_written_at_entry_come_from_the_host(prefix, tmp_path)
     src = src.replace("entry:", "entry:  CLC\n")
     clc, _, info = check(prefix, tmp_path, src, entry_calls([0, 5]))
     assert "void entry(uint8_t a) {" in clc and info["status"] == []
+
+
+SID_WRITES = """
+entry:  AND #$01
+        TAY
+        LDX offs,Y
+        LDA #$41
+        STA $D404,X
+        LDA #$0F
+        STA $D418
+        STA $D435
+        LDA $D41B
+        STA $C000
+        RTS
+offs:   .byte 0, 7
+end:
+"""
+
+
+def test_device_registers_print_by_their_names(prefix):
+    """An I/O access at a register the device model names prints by its name: a group's
+    item by its index, plus the rest of its address where every address it takes is an item
+    of the group; a mirror, and every access with no model, keeps its address."""
+    img, labels, loaded = assemble(SID_WRITES)
+    vol = [(0xC000, 0xC010), (0xD400, 0xD440)]
+    c, _, _ = cgen.translate(
+        img, [(labels["entry"], "entry")], vol, loaded=loaded, header="t.h", prefix=prefix
+    )
+    assert "#define SID_V_CTRL(k) (0xD404 + 7 * (k))" in c and "#define SID_MODE_VOL 0xD418" in c
+    assert re.search(r"io_write\(SID_V_CTRL\(0\) \+ [^;]*a & 1\)\], 0x41\);", c)
+    assert "io_write(SID_MODE_VOL, 0xF);" in c and "io_write(0xD435, 0xF);" in c
+    assert "io_read(SID_OSC3)" in c and "#define SID_OSC3 0xD41B" in c
+    raw, _, _ = cgen.translate(
+        img,
+        [(labels["entry"], "entry")],
+        vol,
+        loaded=loaded,
+        header="t.h",
+        prefix=prefix,
+        devices=None,
+    )
+    assert "SID_" not in raw and "io_write(0xD418, 0xF);" in raw
+
+
+def test_register_names_need_every_address_in_one_group():
+    """A register name stands for an address and, with an index, an item of its group; the
+    names come from vagrant-moses, a mirror unnamed."""
+    from deity_informant.c64devices import named  # pylint: disable=import-outside-toplevel
+
+    assert named(0xD40C) == ("SID_V_AD", 1, 0xD405, 7) and named(0xD40C).addr == 0xD40C
+    assert named(0xD418).index is None and named(0xD418).addr == 0xD418
+    assert named(0xD438) is None and named(0x1000) is None
+    assert cgen._hw_defines({"SID_V_AD": named(0xD40C), "CIA1_ICR": named(0xDC0D)}) == (
+        "#define CIA1_ICR 0xDC0D\n#define SID_V_AD(k) (0xD405 + 7 * (k))"
+    )
+
+
+def test_constant_byte_pairs_read_as_one_word_are_one_name(prefix):
+    """The low and high bytes init leaves constant at ``a`` and ``a + 1`` that play reads as
+    one word (an operand init relocated, a pointer pair) are one name, ``W_<offset>``, the
+    ``.h`` defining it as the word they hold, low byte first; the ``.c`` builds no word of
+    them."""
+    img, labels, loaded = assemble(FOLDS.format(1, 3, 5, 2))
+    c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0)
+    _, states, _ = starts(img, labels, ("init", "play"), 0)
+    mem = states[0].memory
+    pairs = [labels["o0"] + 1, labels["o1"] + 1, 0xFB]
+    held = {int(mem[a]) | int(mem[a + 1]) << 8 for a in pairs}
+    body = body_of(c, "play")
+    words = set(re.findall(r"\bW_(\w+)\b", body))
+    assert words and not re.search(r"K_\w+ \| \(\(uint16_t\)K_\w+ << 8\)", body)
+    got = {int(re.search(rf"#define W_{w} 0x([0-9A-F]+)", h).group(1), 16) for w in words}
+    assert got == held
