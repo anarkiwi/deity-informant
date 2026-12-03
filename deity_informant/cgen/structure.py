@@ -48,6 +48,8 @@ class Conds:
         self.bdd = cudd.BDD()
         self.bdd.configure(reordering=True)
         self.keys, self.vars, self.families = {}, {}, {}
+        #: The declared variables' names.
+        self.names = set()
         #: Per family the condition that none of its atoms holds, and the exclusions of the
         #: atoms declared since :attr:`care` last took them.
         self.none, self.fresh = {}, self.bdd.true
@@ -77,6 +79,7 @@ class Conds:
                 self.own[key[1]] = self.own.get(key[1], self.bdd.true) & (~new | none)
                 self.none[key[1]] = none & ~new
             self.vars[key], self.keys[name] = new, key
+            self.names.add(name)
         return self.vars[key]
 
     def close(self):
@@ -92,8 +95,9 @@ class Conds:
         return self.none.get(fam, self.bdd.true)
 
     def implies(self, f, g):
-        """Whether ``f`` implies ``g``."""
-        return (f & ~g) == self.bdd.false
+        """Whether ``f`` implies ``g``: ``f & ~g`` has no satisfying assignment, found with
+        every variable quantified away (no conjunction is built)."""
+        return cudd.and_exists(f, ~g, self.names) == self.bdd.false
 
     def cover(self, f, ctx):
         """An irredundant sum of products (Minato-Morreale ISOP) equal to ``f`` where ``ctx``
