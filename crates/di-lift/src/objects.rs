@@ -23,7 +23,7 @@
 //!
 //! An object is made when the loads it serves outnumber its checks.
 
-use crate::analysis::{flow_succs, is_stack_op, Flow, Graph, Iv, Var};
+use crate::analysis::{flow_succs, is_stack_op, Flow, Graph, Iv, Var, Vars};
 use crate::bank::BankMap;
 use crate::ptr::{completer, usable, zp_stores, StoreKey};
 use crate::vsa::{hull, Bits};
@@ -137,7 +137,7 @@ impl<'a> Cfg<'a> {
     }
     fn succs(&self, pc: u16) -> Vec<u16> {
         let mut s = Vec::new();
-        for v in self.g.vars.get(&pc).into_iter().flatten() {
+        for v in self.g.vars.at(pc) {
             s.extend(flow_succs(&v.flow));
             if matches!(&v.flow, Flow::Rts(t) | Flow::Rti(t) if t.is_empty()) {
                 s.extend(&self.rets);
@@ -1235,7 +1235,7 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
                 }
                 continue;
             };
-            for v in g.vars.get(&s).into_iter().flatten() {
+            for v in g.vars.at(s) {
                 let cell = |i: u16| cell_at(g, s, i);
                 let ok = match val {
                     Val::Reg(r, _) if writes(v.op, r) => match reg_src(v.op) {
@@ -1366,7 +1366,7 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
                     }
                     continue;
                 };
-                for v in g.vars.get(&s).into_iter().flatten() {
+                for v in g.vars.at(s) {
                     let cell = |i: u16| cell_at(g, s, i);
                     match val {
                         Val::Reg(r, _) if writes(v.op, r) => match reg_src(v.op) {
@@ -1971,7 +1971,7 @@ fn hoist<H: Fn(Iv) -> bool>(g: &Graph, src: &mut Sources<'_, H>, out: &mut Objs)
     // the original reads there whatever the data.
     let inevitable = |gk: StoreKey, q: u32, pc: u16| {
         let leaves = |p: u16| {
-            (g.vars.get(&p).into_iter().flatten()).any(|v| {
+            g.vars.at(p).iter().any(|v| {
                 matches!(
                     v.flow,
                     Flow::Rts(_) | Flow::Rti(_) | Flow::Brk(_) | Flow::Jam | Flow::JmpInd(_)
@@ -1982,7 +1982,9 @@ fn hoist<H: Fn(Iv) -> bool>(g: &Graph, src: &mut Sources<'_, H>, out: &mut Objs)
             })
         };
         let succ = |p: u16| -> Vec<u16> {
-            (g.vars.get(&p).into_iter().flatten())
+            g.vars
+                .at(p)
+                .iter()
                 .flat_map(|v| match &v.flow {
                     Flow::Jsr { ret, .. } => vec![*ret],
                     f => flow_succs(f),

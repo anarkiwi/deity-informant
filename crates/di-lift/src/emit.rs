@@ -4,7 +4,7 @@
 //! deopt when an assumption fails.
 
 use crate::analysis::{
-    is_stack_op, operand_bytes, page1_check, Access, Check, Entry, Graph, Iv, Tg,
+    is_stack_op, operand_bytes, page1_check, Access, Check, Entry, Graph, Iv, Tg, Vars,
 };
 use crate::bank::{Back, BankMap};
 use crate::dispatch::Index;
@@ -1741,7 +1741,12 @@ impl<'a> Em<'a, '_> {
                     for &c in objs.into_iter().flatten().filter(|_| !stack) {
                         let q = c.q as u32;
                         // The pair the store's own byte is in, per copy of an instance.
-                        let own = (self.sh.g.vars.get(&pc).into_iter().flatten())
+                        let own = self
+                            .sh
+                            .g
+                            .vars
+                            .at(pc)
+                            .iter()
                             .find(|v| v.op == opc)
                             .and_then(|v| v.acc[ai - 1].addr.value())
                             .map(|x| x.wrapping_sub(q))

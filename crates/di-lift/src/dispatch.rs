@@ -36,7 +36,7 @@
 //! word is a target taken ([`arm_values`]). A transfer whose target bytes are constants or
 //! tags indexed by one value selects its target by that value ([`Selector`]).
 
-use crate::analysis::{absint, operand_bytes, Access, Flow, Iv, Tg, Var, TOP_ENV};
+use crate::analysis::{absint, operand_bytes, Access, Flow, Iv, Tg, Var, Vars, TOP_ENV};
 use crate::scev::{Induction, Place};
 use crate::vsa::{Code, Ix, Key, St, Tab, NOGRP, NOREG};
 use crate::why::{By, Extent, Of};
@@ -870,7 +870,7 @@ fn resolve(
     s: &Store,
     cv: &FxHashMap<u16, Option<BTreeSet<u8>>>,
 ) -> Option<Store> {
-    let v = vars.get(&s.pc)?.iter().find(|v| v.op == s.op)?;
+    let v = vars.var(s.pc, s.op)?;
     let t = Template::of(v.op);
     let b = operand_bytes(code.img, code.cells, s.pc, t.len);
     let ran = code.ran.get(&s.pc).filter(|o| o[0] == v.op);
