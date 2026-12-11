@@ -3807,6 +3807,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             NORETURN,
             cn.type_decl("uint8_t"),
             outer=self.mod.outer,
+            name=_namer(self.mod.hw_names),
         )
         self.prov["pieces"] = [
             x.decl.name for x in got if x.decl.name != self.name and not is_helper(x)
@@ -3826,6 +3827,41 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         for fd in got:
             cn.prov(fd).rec, cn.prov(fd.body).rec = tag(("tag", "frame")), tag(("tag", "frame"))
         return [*prototypes(got), *got]
+
+
+def _namer(hw):
+    """A namer of the pieces ``reduce_function`` cuts a function into: the function's name
+    and the piece's role (:func:`_role`; ``hw`` the register names), numbered from the second
+    piece of a role on."""
+    seen = Counter()
+
+    def name(parent, fd):
+        base = f"{parent}_{_role(fd, hw)}"
+        seen[base] += 1
+        return base if seen[base] == 1 else f"{base}_{seen[base]}"
+
+    return name
+
+
+def _role(fd, hw):
+    """What piece ``fd`` does: writes or reads its first register of ``hw`` by name, else
+    I/O, else loops, else returns an exit code (``step``), a value, or nothing (``update``)."""
+    nodes = list(cn.walk(fd.body))
+    calls = [n.name for n in nodes if isinstance(n, c_ast.FuncCall)]
+    callees = {c.name for c in calls if isinstance(c, c_ast.ID)}
+    regs = sorted({n.name for n in nodes if isinstance(n, c_ast.ID)} & set(hw))
+    verb = "write" if "io_write" in callees else "read"
+    if regs:
+        return f"{verb}_{regs[0].lower()}"
+    if callees & {"io_write", "io_read"}:
+        return f"{verb}_io"
+    if any(isinstance(n, (c_ast.For, c_ast.While, c_ast.DoWhile)) for n in nodes):
+        return "loop"
+    t = fd.decl.type.type
+    if isinstance(t, c_ast.TypeDecl) and getattr(t.type, "names", None) == ["void"]:
+        return "update"
+    rets = [n.expr for n in nodes if isinstance(n, c_ast.Return) and n.expr is not None]
+    return "step" if all(isinstance(r, c_ast.Constant) for r in rets) else "value"
 
 
 #: The jumps a statement list may end with.

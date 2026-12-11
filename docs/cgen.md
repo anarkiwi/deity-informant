@@ -177,7 +177,10 @@ starts with.
    its `outer`), which declares each variable at the innermost scope
    holding its uses and defines the helpers its rewrites call (`asr8`), each once in the `.c`
    however many functions call it; wayward-eagle's generator and its pinned clang-format
-   print the C.
+   print the C. A piece the reduction cuts a function into is named for the function and its
+   role: `write_<reg>`/`read_<reg>` for the first named device register it writes or reads,
+   `write_io`/`read_io` for other I/O, `loop`, `step` (it returns an exit code), `value` or
+   `update`; the second and later pieces of one role are numbered (`f_update_2`).
    - *Out of SSA*: the variables are congruence classes of SSA values (Boissinot et al., CGO
      2009): a block argument shares the variable of a value its edges pass where their live
      ranges (liveness over the blocks, uses through the values printed inline) do not
