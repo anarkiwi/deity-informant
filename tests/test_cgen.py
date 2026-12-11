@@ -5734,9 +5734,9 @@ def test_init_io_probe_is_settled_by_the_machine(prefix, tmp_path, model):
 @pytest.mark.parametrize(
     "src,polled",
     [
-        (P.RASTER, {0xD012: 0x30}),
+        (P.RASTER, {synthdev.LINE: 0x30}),
         (P.TIMER, {0xC00D: 0x80}),
-        (P.KEPT, {0xD012: 0x30}),
+        (P.KEPT, {synthdev.LINE: 0x30}),
         (P.STATUS, {0xC00D: 0x80}),
         (P.STORING, {0xC00D: 0x80}),
         (P.COUNTING, {0xC00D: 0x80}),

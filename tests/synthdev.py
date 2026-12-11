@@ -22,6 +22,9 @@ CTRL3 = TONE + 0x12
 TEST, PULSE = 0x08, 0x40
 #: Lines of a frame: a compare line below it recurs.
 LINES = 262
+#: The display's line counter, the control register holding its bit 8 as bit 7, and the
+#: cycles a line takes.
+LINE, CTRL, CYCLES_PER_LINE = DISP + 0x12, DISP + 0x11, 65
 
 _FLAGS = frozenset(f | b for f in range(32) for b in (0, 0x80))
 _IRQ = frozenset(0x70 | f | b for f in range(16) for b in (0, 0x80))

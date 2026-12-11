@@ -5,24 +5,28 @@ from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
 import startfacts
+import synthdev as D
 import wholeprog_progs as W
 from deity_informant import NATIVE, cgen
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 
-#: The I/O ranges: the test device and the jennings core's raster device, its line at $D012.
-VOLATILE = [W.IO, (0xD000, 0xD100)]
+#: The I/O ranges: the test device and the synthetic display, its line counter beamed by the
+#: jennings core.
+VOLATILE = [W.IO, (D.DISP, D.DISP + 0x100)]
+#: The 4 KiB I/O block the core maps for both.
+IO_BLOCK = (0xC000, 0xD000)
 
 
 def machine(count=3, flag=0xC1, addr=0xC00D, volatile=VOLATILE):
-    """A ``startruns`` machine on the jennings core with its raster device, ``addr``
+    """A ``startruns`` machine on the jennings core with the display's line counter, ``addr``
     answering 0 to its first ``count`` reads, then ``flag``; ``volatile`` accesses logged
     ``(addr, value, write)``."""
 
     def run(mem, pc, a):
         m = NativeMemory(bytes(mem))
-        m.raster_model(False)
-        m.io = True
+        m.raster_model(D.LINE, D.CTRL, 7, D.CYCLES_PER_LINE, D.LINES)
+        m.io = IO_BLOCK
         seen = [0]
 
         def status(_):
@@ -77,9 +81,9 @@ cnt:    .byte 0
 end:
 """
 
-RASTER = """
+RASTER = f"""
 init:   LDX #$30
-wait:   CPX $D012
+wait:   CPX ${D.LINE:04X}
         BNE wait
         STA choice
         LDA #$11
@@ -98,9 +102,9 @@ wait:   BIT $C00D
 """ + PLAY
 
 #: The polled byte left in ``A`` and stored: the raster line it waits for.
-KEPT = """
+KEPT = f"""
 init:   STA choice
-wait:   LDA $D012
+wait:   LDA ${D.LINE:04X}
         CMP #$30
         BNE wait
         STA cnt
