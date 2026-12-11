@@ -2306,7 +2306,7 @@ mod tests {
         let mut w = FixedBitSet::with_capacity(0x10000);
         w.insert_range(0x3000..0x3100);
         w.insert_range(0xd500..0xd600);
-        let io = [(0xd400, 0xd420)];
+        let io = [(0xd000, 0xd020)];
         assert_eq!(
             held(Some((0x1000, 0x2000)), &w, &[], &io),
             Some((0x1000, 0x3100))

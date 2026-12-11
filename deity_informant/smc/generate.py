@@ -13,14 +13,13 @@ import random
 from tqdm import tqdm
 
 from .asm import assemble
-from .feasible import decide
+from .expect import feasible_sids
+from .machines import MACHINES
 from .oracle import run_cpu
-from .space import cells
 from .synth import witness
-from .machine import core as machine_core
-from .synthm import witnesses as machine_witnesses
+from .witnesses import witnesses as machine_witnesses
 
-__all__ = ["Program", "MachineProgram", "targeted", "fuzz", "generate", "coverage"]
+__all__ = ["Program", "MachineProgram", "targeted", "fuzz", "banked", "generate", "coverage"]
 
 ORG = 0x1000
 
@@ -60,13 +59,13 @@ class Program:
 
 
 class MachineProgram:
-    """A machine witness (vagrant-moses oracle), wrapping a :class:`synthm.MachineWitness`."""
+    """A banked witness (the banked oracle), wrapping a :class:`.witnesses.MachineWitness`."""
 
-    oracle = "machine"
+    oracle = "banked"
 
     def __init__(self, wit):
         self.wit = wit
-        self.name = "machine.%s" % wit.name
+        self.name = "banked.%s" % wit.name
         run = wit.run()
         self.cells = run.cells if run.returned else set()
         self.returned = run.returned
@@ -267,10 +266,8 @@ def fuzz(seed=0, rounds=300, length=6, progress=False):
     )
 
 
-def machine(progress=False):
-    """Machine-level witnesses labelled by the vagrant-moses oracle, if it is available."""
-    if not machine_core():
-        return []
+def banked(progress=False):
+    """The banked witnesses labelled by the banked oracle, those that return."""
     out = []
     for wit in tqdm(machine_witnesses(), disable=not progress, desc="machine"):
         prog = MachineProgram(wit)
@@ -279,25 +276,36 @@ def machine(progress=False):
     return out
 
 
-def coverage(programs):
-    """``(covered_sids, feasible_sids)`` for a program list."""
-    feasible = {c.sid for c in cells() if decide(c).feasible}
-    covered = set()
-    for p in programs:
-        covered |= p.sids
+def applies(prog, machine):
+    """Whether ``prog``'s oracle labels a run of ``machine``: a flat CPU program runs on every
+    machine, a banked witness on the banked one."""
+    return prog.oracle == "cpu" or machine.port is not None
+
+
+def coverage(programs, machine=None):
+    """``(covered_sids, feasible_sids)`` of ``programs`` on ``machine`` (None: every shipped
+    machine)."""
+    machines = list(MACHINES.values()) if machine is None else [machine]
+    feasible, covered = set(), set()
+    for m in machines:
+        feasible |= feasible_sids(m)
+        for p in programs:
+            if applies(p, m):
+                covered |= p.sids
     return covered, feasible
 
 
 def generate(seed=0, fuzz_rounds=400, progress=False):
-    """Synthesis + fuzz + machine witnesses to a coverage fixpoint; kept programs and sids."""
-    feasible = {c.sid for c in cells() if decide(c).feasible}
+    """Synthesis, fuzz and banked witnesses to a coverage fixpoint: the kept programs, the
+    sids they cover and every shipped machine's feasible sids."""
+    feasible = coverage([])[1]
     covered = set()
     kept = []
     pool = (
         synthesized(progress)
         + targeted(progress)
         + fuzz(seed, fuzz_rounds, progress=progress)
-        + machine(progress)
+        + banked(progress)
     )
     for prog in pool:
         gained = prog.sids - covered

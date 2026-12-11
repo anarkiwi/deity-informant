@@ -11,36 +11,12 @@ from dataclasses import dataclass
 
 from ..strided import meet
 
-__all__ = ["Verdict", "decide", "refuted_cells", "ROLE_REGION"]
+__all__ = ["Verdict", "decide", "refuted_cells"]
 
-_ANY = (0x0000, 0xFFFF)
 _ZP = (0x0000, 0x00FF)
 _STACK = (0x0100, 0x01FF)
-_PORT = (0x0000, 0x0001)
-
-#: The fetch region each role's byte lives in.
-ROLE_REGION = {
-    "opcode": _ANY,
-    "operand": _ANY,
-    "ptr_indirect": _ANY,
-    "ret_addr": _STACK,
-    "hw_vector": (0xFFFA, 0xFFFF),
-    "kernal_vector": (0x0314, 0x0319),
-    "bank_reg": _PORT,
-    "reu_reg": (0xDF00, 0xDF1F),
-}
 
 _REACH = {"zp": _ZP, "zp_indexed_wrap": _ZP, "sp_rel": _STACK}
-
-#: The windows a mapping needs the fetched byte in (none: anywhere).
-WINDOWS = {
-    "flat": (_ANY,),
-    "ram_under_rom": ((0xA000, 0xBFFF), (0xE000, 0xFFFF)),
-    "ram_under_io": ((0xD000, 0xDFFF),),
-    "rom_vs_ram": ((0xA000, 0xBFFF), (0xD000, 0xDFFF), (0xE000, 0xFFFF)),
-}
-
-_PUSHERS = {"irq_push", "nmi_push", "brk_push"}
 
 
 @dataclass(frozen=True)
@@ -51,26 +27,26 @@ class Verdict:
     rule: str = ""
 
 
-def _region(cell):
+def _region(machine, cell):
     """The role's fetch region inside the mapping's windows (``None`` if they miss)."""
-    for w in WINDOWS[cell.mapping]:
-        r = meet(ROLE_REGION[cell.role], w)
+    for w in machine.windows[cell.mapping]:
+        r = meet(machine.roles[cell.role], w)
         if r is not None:
             return r
     return None
 
 
-def _reach(cell):
-    if cell.writer in _PUSHERS:
+def _reach(machine, cell):
+    if cell.writer in machine.pushers or cell.writer == "brk_push":
         return _STACK
-    return _REACH.get(cell.channel, _ANY)
+    return _REACH.get(cell.channel, (0x0000, 0xFFFF))
 
 
-def _place(cell):
-    region = _region(cell)
+def _place(machine, cell):
+    region = _region(machine, cell)
     if region is None:
         return "unbankable-role"
-    if cell.role == "reu_reg" and cell.writer != "cpu":
+    if cell.role in machine.device_roles and cell.writer != "cpu":
         return "device-reg-cpu-only"
     if cell.writer == "cpu_port":
         want = "flat" if cell.role == "bank_reg" else "rom_vs_ram"
@@ -81,14 +57,16 @@ def _place(cell):
         return "fetch-not-from-ram"
     if cell.role == "bank_reg":
         return "bank-reg-port-writer"
-    if cell.writer in _PUSHERS and cell.role != "ret_addr":
+    if (cell.writer in machine.pushers or cell.writer == "brk_push") and cell.role != "ret_addr":
         return "push-targets-return"
-    return "" if meet(_reach(cell), region) else "disjoint-address"
+    return "" if meet(_reach(machine, cell), region) else "disjoint-address"
 
 
-def _time(cell):
-    if cell.writer in ("irq_push", "nmi_push"):
+def _time(machine, cell):
+    if cell.writer in machine.pushers:
         return "" if cell.timing == "async" else "interrupt-is-async"
+    if cell.timing == "async" and not machine.interrupts and not machine.devices:
+        return "no-async-source"
     if cell.writer == "brk_push" and cell.timing == "async":
         return "brk-is-sync"
     if cell.channel == "reset" and cell.timing != "pre_lift":
@@ -102,12 +80,12 @@ def _time(cell):
     return ""
 
 
-def decide(cell):
-    """The :class:`Verdict` for ``cell``: feasible, or refuted with its violated rule."""
-    rule = _place(cell) or _time(cell)
+def decide(machine, cell):
+    """The :class:`Verdict` for ``cell`` on ``machine``: feasible, or refuted with its rule."""
+    rule = _place(machine, cell) or _time(machine, cell)
     return Verdict(not rule, rule)
 
 
-def refuted_cells(cells):
-    """``[(cell, rule)]`` for every refuted cell."""
-    return [(c, v.rule) for c in cells for v in (decide(c),) if not v.feasible]
+def refuted_cells(machine, cells):
+    """``[(cell, rule)]`` for every refuted cell of ``machine``."""
+    return [(c, v.rule) for c in cells for v in (decide(machine, c),) if not v.feasible]

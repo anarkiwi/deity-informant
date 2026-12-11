@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Self-contained C64 "HELLO, WORLD!" demo: illegal opcodes + self-modifying code.
+"""Self-contained "HELLO, WORLD!" demo: illegal opcodes + self-modifying code.
 
 Depends only on ``deity_informant``. A 33-byte program at load address ``$1000``
-writes the 13 screen codes for ``HELLO, WORLD!`` into C64 screen RAM
+writes the 13 screen codes (letters at $01-$1A) for ``HELLO, WORLD!`` into
 ``$0400..$040C`` using two load-bearing NMOS illegal opcodes and genuine
 self-modifying code:
 
@@ -51,7 +51,7 @@ STA_PC = 0x1009  # the self-modified store; re-lifts once per distinct operand
 
 
 def screen_text(codes) -> str:
-    """Map C64 screen codes back to ASCII for display."""
+    """Map screen codes (``@`` 0, letters $01-$1A, else ASCII) back to ASCII."""
     out = []
     for c in codes:
         if 1 <= c <= 26:

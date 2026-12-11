@@ -16,6 +16,7 @@ from jennings.memory import NativeMemory
 from jennings.opcodes import OPCODES
 
 from .classify import Classifier, expected_writes, insn_reads
+from .machines import FLAT
 from .space import store_channel
 
 __all__ = ["Run", "run_cpu", "label", "writer_of"]
@@ -95,7 +96,7 @@ def run_cpu(image, entries, calls, init=(), max_cycles=200_000):
     mpu = NativeMPU(memory=mem)
     mpu.sp = 0xFF
     shadow = bytearray(image)
-    cls = Classifier(image)
+    cls = Classifier(image, FLAT)
     writes = []
     proxy = weakref.proxy(mpu)
     mem.subscribe_to_write(range(0x10000), lambda ad, v: writes.append((proxy.steps, ad, v)))

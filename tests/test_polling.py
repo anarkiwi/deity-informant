@@ -10,12 +10,12 @@ from deity_informant import NATIVE, cgen
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 
-#: The I/O ranges: the test device and a VIC whose raster line the machine's beam gives.
-VOLATILE = [W.IO, (0xD000, 0xD400)]
+#: The I/O ranges: the test device and the jennings core's raster device, its line at $D012.
+VOLATILE = [W.IO, (0xD000, 0xD100)]
 
 
 def machine(count=3, flag=0xC1, addr=0xC00D, volatile=VOLATILE):
-    """A ``startruns`` machine on the jennings core: ``$D011``/``$D012`` the beam, ``addr``
+    """A ``startruns`` machine on the jennings core with its raster device, ``addr``
     answering 0 to its first ``count`` reads, then ``flag``; ``volatile`` accesses logged
     ``(addr, value, write)``."""
 

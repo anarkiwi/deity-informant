@@ -49,7 +49,6 @@ def observed(name, regs, mem, m):
 def python_run(name, a, c, d, ms, mem, cache):
     for m in ms:
         vm = PcodeVM(bytearray(mem))
-        vm.volatile = False
         vm.reg[0], vm.reg[8], vm.reg[11] = a, c, d
         vm.step(ORG + STEP * m, cache, lift)
         yield m, vm.reg, vm.mem

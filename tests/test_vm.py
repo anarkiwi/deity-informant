@@ -13,23 +13,23 @@ def _vm(prog, org=0x1000):
 
 
 def test_jsr_rts_roundtrip():
-    # JSR $1010 ; (sub: LDA #$07; STA $D400; RTS) ; then STA $D401
+    # JSR $1010 ; (sub: LDA #$07; STA $C400; RTS) ; then STA $C401
     mem = bytearray(0x10000)
-    mem[0x1000:0x1006] = bytes([0x20, 0x10, 0x10, 0x8D, 0x01, 0xD4])
-    mem[0x1010:0x1016] = bytes([0xA9, 0x07, 0x8D, 0x00, 0xD4, 0x60])
+    mem[0x1000:0x1006] = bytes([0x20, 0x10, 0x10, 0x8D, 0x01, 0xC4])
+    mem[0x1010:0x1016] = bytes([0xA9, 0x07, 0x8D, 0x00, 0xC4, 0x60])
     vm = PcodeVM(mem)
     run_sub(vm, 0x1000, {}, lift)
-    assert vm.mem[0xD400] == 0x07
+    assert vm.mem[0xC400] == 0x07
 
 
 def test_jmp_indirect():
-    # JMP ($00F0) with pointer -> $1020 (LDA #$01; STA $D400; RTS)
+    # JMP ($00F0) with pointer -> $1020 (LDA #$01; STA $C400; RTS)
     vm = _vm(bytes([0x6C, 0xF0, 0x00]))
     vm.mem[0x00F0] = 0x20
     vm.mem[0x00F1] = 0x10
-    vm.mem[0x1020:0x1026] = bytes([0xA9, 0x01, 0x8D, 0x00, 0xD4, 0x60])
+    vm.mem[0x1020:0x1026] = bytes([0xA9, 0x01, 0x8D, 0x00, 0xC4, 0x60])
     run_sub(vm, 0x1000, {}, lift)
-    assert vm.mem[0xD400] == 0x01
+    assert vm.mem[0xC400] == 0x01
 
 
 def test_brk_vectors_and_pushes_frame():
@@ -77,25 +77,25 @@ def test_self_modifying_code_relifts():
 
 
 def test_run_irq_handler_unwinds_on_rti():
-    # handler: LDA #$05; STA $D404; RTI  -- run_irq must return after the RTI
-    vm = _vm(bytes([0xA9, 0x05, 0x8D, 0x04, 0xD4, 0x40]), org=0x2000)
+    # handler: LDA #$05; STA $C404; RTI  -- run_irq must return after the RTI
+    vm = _vm(bytes([0xA9, 0x05, 0x8D, 0x04, 0xC4, 0x40]), org=0x2000)
     run_irq(vm, 0x2000, {}, lift)
-    assert vm.mem[0xD404] == 0x05  # handler ran and stored to SID
+    assert vm.mem[0xC404] == 0x05  # handler ran and stored
 
 
 def test_run_irq_driven_fires_source():
-    # one CIA-like source; handler acks $DC0D (read-clear) and stores, then RTI.
+    # one source raising its flag at $C00D; the handler reads it and stores it, then RTI.
     handler = 0x3000
     vm = _vm(
-        bytes([0xAD, 0x0D, 0xDC, 0x8D, 0x05, 0xD4, 0x40]), org=handler
-    )  # LDA $DC0D;STA $D405;RTI
+        bytes([0xAD, 0x0D, 0xC0, 0x8D, 0x05, 0xC4, 0x40]), org=handler
+    )  # LDA $C00D;STA $C405;RTI
 
     def enter(machine):
-        machine.ciaicr = 0x81  # raise CIA interrupt-source flag
+        machine.mem[0xC00D] = 0x81
 
     sources = [{"period": 20000, "next": 100, "enter": enter}]
     run_irq_driven(vm, handler, 5000_0, sources, {}, lift)
-    assert vm.mem[0xD405] == 0x81  # handler observed the raised source
+    assert vm.mem[0xC405] == 0x81  # handler observed the raised source
 
 
 def _chain_vm():
@@ -155,7 +155,6 @@ def test_sha_abs_y_and_indirect_y():
     assert vm.mem[base + y] == (a & x & (((base >> 8) + 1) & 0xFF))
     # SHA (zp),y ($93): pointer from zero page
     vm2 = _vm(bytes([0x93, 0x80]))
-    vm2.volatile = False
     vm2.mem[0x80] = 0x00
     vm2.mem[0x81] = 0x62  # pointer -> $6200
     vm2.reg[0], vm2.reg[1], vm2.reg[2] = 0xFF, 0xFF, 0x04
@@ -234,7 +233,7 @@ BUS = {
 def test_dummy_accesses_are_the_vms_to_make(name, dummies):
     code, x, y, with_dummies, without = BUS[name]
     vm = _Bus(H.image(bytes(code)))
-    vm.volatile, vm.dummies, vm.log = False, dummies, []
+    vm.dummies, vm.log = dummies, []
     vm.reg[1], vm.reg[2] = x, y
     vm.step(0x1000, {}, lift)
     assert vm.log == (with_dummies if dummies else without)

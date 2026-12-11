@@ -20,7 +20,7 @@ from jennings.opcodes import MODE_LEN, OPCODES
 from pycparser import c_ast
 from wayward_eagle.c import format_c
 
-from .. import c64devices, masks, wholeprog
+from .. import masks, wholeprog
 from ..trace import Facts
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
@@ -908,7 +908,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     sensitive=(),
     states=(),
     prologue=None,
-    devices=c64devices.MODEL,
+    devices=None,
     overrun="trap",
     proof=None,
     code_states=(),
@@ -1398,7 +1398,7 @@ def translate(  # pylint: disable=too-many-arguments
     prefix=None,
     states=(),
     prologue=None,
-    devices=c64devices.MODEL,
+    devices=None,
     lines=False,
     split=False,
     overrun="trap",

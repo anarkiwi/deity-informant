@@ -64,14 +64,13 @@ The full suite (`pytest tests/ -n auto`) is for before a push.
 
 ## Generated-output identity
 
-`tools/cgenref.py` checks a change preserves the generated C: for a wheel it translates
-gravity-inversion's tunes and fuzz players, and with `--tests` every `cgen.translate` the cgen
-tests make (named by a digest of its arguments), and diffs the `.c`, `.h` and `info` against a
-reference made from another wheel:
+`tools/cgenref.py` checks a change preserves the generated C: for a wheel it records every
+`cgen.translate` the cgen tests make (named by a digest of its arguments; `--tests` names the
+test files) and diffs the `.c`, `.h` and `info` against a reference made from another wheel:
 
 ```bash
-python tools/cgenref.py check main.whl out/ref --gi GI --tests
-python tools/cgenref.py check new.whl out/new --gi GI --tests --ref out/ref
+python tools/cgenref.py check main.whl out/ref
+python tools/cgenref.py check new.whl out/new --ref out/ref
 ```
 
 `tools/liftref.py` checks a change preserves the lift itself: run under pytest as a plugin, it

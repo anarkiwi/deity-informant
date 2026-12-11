@@ -44,7 +44,6 @@ def hex_image(path):
 
 def pair(mem, pc, reg=None, cycles=0):
     vm = PcodeVM(mem)
-    vm.volatile = False
     if reg is not None:
         vm.reg = list(reg)
     vm.cycles = cycles

@@ -606,93 +606,79 @@ done:   STX $C0E4
 ptr:    .byte lo(done),hi(done)
 """
 
-# Banked (C64 map, ROM-less image of the tests' bank map): RAM under KERNAL, BASIC and I/O
-# read with $01 switched mid-call, a ROM byte and the port read back, the SID written with
-# I/O in.
+# Banked (the synthetic banked machine, ``deity_informant.smc.machines.BANKED``): the RAM under
+# both ROMs and the I/O window read with $01 switched mid-call, then a ROM byte, a device written
+# with I/O in and the port read back.
 BANKRD = """
-entry:  LDA #$34
+entry:  LDA #$00
         STA $01
-        LDA $E000
-        STA $C000
-        LDA $A000
-        STA $C001
-        LDA $D400
-        STA $C002
-        LDA #$37
+        LDA $F000
+        STA $0300
+        LDA $8000
+        STA $0301
+        LDA $C400
+        STA $0302
+        LDA #$07
         STA $01
-        LDA $E000
-        STA $D400
+        LDA $F000
+        STA $C400
         LDA $01
-        STA $C003
+        STA $0303
         RTS
-.org $A000
-        .byte $A5
-.org $D400
-        .byte $D4
-.org $E000
-        .byte $E7
+.org $8000
+        .byte $85
+.org $C400
+        .byte $C4
+.org $F000
+        .byte $F7
 """
 
-# Code written into RAM under the KERNAL (ROM in), run with it banked out; a store into the
-# ROM window lands in that RAM.
+# Code written into RAM under the high ROM (ROM in), run with it banked out.
 ROMRAM = """
 entry:  LDA #$A9
-        STA $E100
-        LDA $C010
-        STA $E101
+        STA $F100
+        LDA $0310
+        STA $F101
         LDA #$60
-        STA $E102
-        LDA #$35
+        STA $F102
+        LDA #$05
         STA $01
-        JSR $E100
-        STA $C011
-        LDA #$37
+        JSR $F100
+        STA $0311
+        LDA #$07
         STA $01
         RTS
 """
 
-# ROM code called from RAM code: the bank map's ROM routine at $E000 (`LDA #$42; RTS`).
+# ROM code called from RAM code (the bank map's ``LDA #$5A; RTS`` at $F001), then the RAM under
+# it read with the high ROM out.
 ROMCALL = """
-entry:  JSR $E000
-        STA $C020
-        LDA #$36
+entry:  JSR $F001
+        STA $0320
+        LDA #$05
         STA $01
-        LDA $E000
-        STA $C021
-        LDA #$37
+        LDA $F001
+        STA $0321
+        LDA #$07
         STA $01
         RTS
+.org $F001
+        .byte $3C
 """
 
-# A configuration the facts never saw at `skip` (input 1) deopts there.
+# The high ROM banked out only on calls with A = 1.
 BANKSEEN = """
 entry:  CMP #$01
         BNE skip
-        LDA #$35
+        LDA #$05
         STA $01
-skip:   LDA $E000
-        STA $C030
-        LDA #$37
+skip:   LDA $F000
+        STA $0330
+        LDA #$07
         STA $01
         RTS
-.org $E000
+.org $F000
         .byte $E5
-"""
-
-# ROM code (a ROM-less KERNAL stub's NOPs and RTS) called from RAM code, then the RAM under it
-# read with BASIC/KERNAL out.
-ROMCALLK = """
-entry:  JSR $E4F0
-        STA $C020
-        LDA #$36
-        STA $01
-        LDA $E4F0
-        STA $C021
-        LDA #$37
-        STA $01
-        RTS
-.org $E4F0
-        .byte $5A
 """
 
 # Throw-away reads reaching IO: indexed accesses across its pages, a pulled RTS address in it,

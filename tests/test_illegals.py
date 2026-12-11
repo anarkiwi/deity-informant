@@ -55,7 +55,7 @@ _RMW_DECOMP = {
 
 @pytest.mark.parametrize("ill,legal", sorted(_RMW_DECOMP.items()))
 def test_rmw_matches_legal_decomposition(ill, legal):
-    rng = np.random.default_rng(0xC64 ^ ill)
+    rng = np.random.default_rng(0x6510 ^ ill)
     for _ in range(300):
         mem = bytearray(bytes(rng.integers(0, 256, 0x10000, dtype=np.uint8)))
         a, x, y, sp = (int(v) for v in rng.integers(0, 256, 4))
@@ -197,7 +197,6 @@ def test_shx_stores_x_and_high_plus_one():
 def test_sha_indy_high_byte_follows_pointer_under_cache():
     # SHA $93 (zp),Y: H+1 is the run-time pointer high byte, not a lifted constant.
     vm = P.PcodeVM(bytearray(0x10000))
-    vm.volatile = False
     mem = vm.mem
     mem[PC], mem[PC + 1] = 0x93, ZP
     H.load_regs(vm, 0xFF, 0xFF, 0x03)

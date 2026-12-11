@@ -7,7 +7,7 @@ from deity_informant import cgen
 
 pytestmark = T.pytestmark
 
-#: Two pointers set from two tables at an index play reads from the SID, each read after a
+#: Two pointers set from two tables at an index play reads from a device, each read after a
 #: call of `sub`, which never writes them.
 CALLS = """
 init:   RTS

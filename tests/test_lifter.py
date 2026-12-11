@@ -4,7 +4,7 @@ For each opcode py65 implements, randomise A/X/Y/SP/P (D forced 0) and the full
 64 KiB, single-step both cores from a fixed PC, and compare A,X,Y,SP, flags
 C,Z,I,D,V,N, all 64 KiB of memory, the next PC, and the cycle delta. The RMW
 illegals are excluded here (py65 stubs them) and are covered by
-``test_illegals.py`` (NMS legal-decomposition) and the sidplayfp oracle.
+``test_illegals.py`` (NMS legal-decomposition).
 """
 
 import numpy as np
@@ -42,7 +42,6 @@ def _run_ref(mpu, mem, a, x, y, sp, p):
 
 def _run_vm(mem, a, x, y, sp, p):
     vm = P.PcodeVM(mem)
-    vm.volatile = False
     H.load_regs(vm, a, x, y, sp, p)
     npc = vm.step(H.PC, {}, P.lift)
     return H.arch_state(vm) + (npc & 0xFFFF,), vm.cycles, bytes(vm.mem)
@@ -52,7 +51,7 @@ def _run_vm(mem, a, x, y, sp, p):
 def test_legal_opcodes_match_py65():
     mpu = py65.MPU(memory=bytearray(0x10000))
     ops = _legal_ops()
-    rng = np.random.default_rng(0xC64)
+    rng = np.random.default_rng(0x6510)
     bad = {}
     names = ("A", "X", "Y", "SP", "C", "Z", "I", "D", "V", "N", "PC")
     for op in ops:

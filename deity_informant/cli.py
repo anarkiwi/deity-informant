@@ -3,7 +3,6 @@
 Subcommands:
   disasm       linear-lift a code region and print mnemonics (illegals included)
   pcode        dump the raw P-Code op list for one instruction
-  run          drive a playroutine through PcodeVM and print the $D400.. grid
   emit-sleigh  build the 6510 Ghidra/pypcode SLEIGH module (deity_informant.sleigh.build)
 """
 
@@ -18,7 +17,6 @@ from jennings.opcodes import ILLEGAL_OPCODES, MODE_LEN, OPCODES as OPS
 
 from .sleigh import build
 from .lifter import lift
-from .vm import PcodeVM, run_sub
 
 
 def format_insn(mem, pc):
@@ -59,25 +57,12 @@ def cmd_pcode(args):
     return 0
 
 
-def cmd_run(args):
-    mem, _ = _load(args.file, args.org)
-    vm = PcodeVM(mem)
-    vm.mem[0xD418] = 0x0F
-    cache = {}
-    run_sub(vm, args.init, cache, lift)
-    if args.play is None:
-        print("init done; $D400.. = " + " ".join("%02X" % vm.mem[0xD400 + i] for i in range(25)))
-        return 0
-    for f in range(args.frames):
-        run_sub(vm, args.play, cache, lift)
-        row = " ".join("%02X" % vm.mem[0xD400 + i] for i in range(25))
-        print("frame %4d: %s" % (f, row))
-    return 0
-
-
 def cmd_emit_sleigh(args):
     argv = ["--install", args.out] if args.out else []
-    return build.main(argv + (["--magic", args.magic] if args.magic else []))
+    argv += ["--magic", args.magic] if args.magic else []
+    for lo, hi in args.volatile:
+        argv += ["--volatile", "0x%04X-0x%04X" % (lo, hi)]
+    return build.main(argv)
 
 
 def main(argv=None):
@@ -108,16 +93,17 @@ def main(argv=None):
     p.add_argument("--at", type=lambda x: int(x, 0), required=True)
     p.set_defaults(fn=cmd_pcode)
 
-    p = sub.add_parser("run", help="drive a playroutine through PcodeVM")
-    org(p)
-    p.add_argument("--init", type=lambda x: int(x, 0), required=True)
-    p.add_argument("--play", type=lambda x: int(x, 0), default=None)
-    p.add_argument("--frames", type=int, default=1)
-    p.set_defaults(fn=cmd_run)
-
     p = sub.add_parser("emit-sleigh", help="build the 6510 SLEIGH module")
     p.add_argument("-o", "--out", help="languages dir to install the built module into")
     p.add_argument("--magic", help="override the ANE/LXA magic constant, e.g. 0x00")
+    p.add_argument(
+        "--volatile",
+        type=build.volatile_range,
+        action="append",
+        default=[],
+        metavar="START-END",
+        help="an inclusive address range whose reads must not fold (repeatable; default none)",
+    )
     p.set_defaults(fn=cmd_emit_sleigh)
 
     args = ap.parse_args(argv)

@@ -11,7 +11,7 @@ stack bytes below SP. A read-modify-write writes its operand back unchanged befo
 result, as the NMOS bus does, so a device sees both writes, and the 6502's throw-away reads
 are bus reads (below). Nothing in it knows a host.
 
-**Throw-away reads.** As libsidplayfp's `MOS6510` and the vagrant-moses machine make them:
+**Throw-away reads.** As the NMOS 6502 bus makes them:
 the byte after a one-byte opcode (implied, accumulator, push, pull, `RTS`, `RTI`, `BRK`'s
 signature byte), the unfixed address of an `abs,X`/`abs,Y`/`(zp),Y` access (the base's page
 with the indexed low byte: on a page cross for reads, always for stores and read-modify-writes),
@@ -77,7 +77,7 @@ Inputs:
 | `entries` | `pc` or `(pc, {"a": [values], ...})`; a single value is assumed (guarded) at entry. |
 | `volatile` | `[(lo, hi)]` address ranges whose accesses are kept verbatim, in order, at their cycle. |
 | `facts` | `trace.Facts` (or its dict): executed `starts`, `(pc, next)` `edges`, stored values `writes` per address, `page1` sites with the `[lo, hi]` page-1 addresses each reached, stack `heights` per start, `entry_sp` values per entry, with a bank map the configurations (`banks`) each start ran in and the port registers (`entry_port`) each entry was called with. The effective-address evidence `ea` ([layout](layout.md#effective-address-evidence)) is ignored. |
-| `bank` | A bank map memory is seen through (default flat): the port's direction and data cells, `mask` and `pull` bits, `lut` (configuration per effective port value, undriven bits high) and per configuration each 256-byte page as RAM, a constant ROM image or I/O. `deity_informant.c64.bank_map()` is the C64's (ROM-less ROMs, or `c64.real_roms()`). |
+| `bank` | A bank map memory is seen through (default flat): the port's direction and data cells, `mask` and `pull` bits, `lut` (configuration per effective port value, undriven bits high) and per configuration each 256-byte page as RAM, a constant ROM image or I/O. `deity_informant.smc.machines.banked_map()` is the synthetic banked machine's. |
 | `cycles` | Count cycles (default off): `CY`, cycle-budget checks, volatile accesses at their cycle. |
 | `optimize` | Optimize (default on); off keeps the emitted P-Code. |
 | `entry_sp` | The SP every entry is called at (after its return address), declared rather than observed: outermost plans are specialized to it and page-1 checks guard the *Stack extent* only. |
@@ -92,43 +92,25 @@ Inputs:
 copy of `image`: `session.call(pc, a)` is `run_to_rts`; `session.mem`/`session.mpu` are the
 core. The traced pass gives starts and transfers, the observed pass the values stored to each
 address (the lift uses those of reached code bytes) and the instructions whose accesses other than pushes and pulls reached
-page 1 (`page1`). `Facts.dumps()`/`loads()` serialize them as JSON. For banked programs
-`c64.machine_facts(image, calls, init, ports)` records the same facts plus `banks` and
-`entry_port` on vagrant-moses' native C64 machine; `c64.machine_session` records each call's
-halt, registers, I/O accesses (`c64.DEVICES`, $D000-$DFFF, as the machine performed them) and RAM there, and `tools/wpbank.py` checks bank-aware lifts of
-HVSC tunes against it. Both collect through vagrant-moses' native trace beside its SMC recorder
-(`c64.TRACE_NATIVE`; opcode table `c64.trace_table()`), else, and as the reference, a Python
-decode hook and the machine's I/O hook; `tools/traceequiv.py ROWS --hvsc ROOT` checks the two agree on
-banked HVSC songs (facts, every record, `c64.check`, cells) and reports each one's cost per call.
-Natively the calls run from vagrant-moses' call queue (`smc.Calls`) with no Python per call,
-a run of one call queued once with its count (`smc.machine.Queue`). The machine runs
-`smc.machine.WINDOW` cycles at a time; after each window the records taken so far (packed:
-`c64.CallRecords`, RAM as per-call changes) join a `c64.CallStream` and the SID writes logged
-so far join the chip's pending writes, each a `c64.Spill` holding `c64.SPILL` bytes in memory
-and the rest zstd-compressed in an unlinked temporary file, so a song's memory does not grow
-with its length. The chip is clocked through its pending writes only when the program reads
-it, `c64.SPAN` cycles of its (dropped) audio at a time. `c64.check` hands each window's records
-to `Program.check`, the same comparison in one native loop, carrying the lift's registers and
-memory across windows; the machine's RAM is each window's `origin` plus its records' changes.
-Machines, their chips and their views take part in Python's cyclic GC (vagrant-moses
-0.12.0); the hooks a `MachineOracle` gives its machine hold it weakly (`smc.machine.weak`),
-since its numpy view of the machine's RAM would close a cycle the GC cannot see. A banked `Program.call`/`reference_call` sends non-volatile device accesses to a copy of
-`mem`, RAM accesses to `mem`; `reads=` (bytes, or `(address, value)` pairs) replays its volatile reads in order (0 past the
-end). `c64.check` lifts with `c64.DEVICES` volatile and replays each call's machine reads
-(`c64.read_entries(record)`), so a lift is exact against the machine's devices by construction: one
-reading another address, or more or fewer times, differs in the log. Each call pushes the
+page 1 (`page1`). `Facts.dumps()`/`loads()` serialize them as JSON. A host's machine records the same facts for a banked program, plus `banks` and `entry_port`
+(`deity_informant.smc.banked.BankedOracle.facts()` for the synthetic banked machine), and
+records each call's halt, registers, I/O accesses and RAM ([records](records.md)).
+`Program.check` replays those records against a lift in one native loop, carrying the lift's
+registers and memory across calls. A banked `Program.call`/`reference_call` sends
+non-volatile device accesses to a copy of `mem`, RAM accesses to `mem`; `reads=` (bytes, or
+`(address, value)` pairs) replays its volatile reads in order (0 past the end), so a lift
+checked against a machine's records is exact against the machine's devices by construction:
+one reading another address, or more or fewer times, differs in the log. Each call pushes the
 machine's return address (`ret=`, its sentinel - 1), so the frame and the return match the
-machine's. `c64.check` reports the first mismatch, or the agreement
-(`c64.outcome`) `halted` when the run's last record stopped without returning and the lift
-reaches that halt (a `jam` with the same log, registers and memory; for the machine's
-`cycles` cap, every logged access in order with the lift still running at the end of the
-shorter record). The interrupts the machine took inside a call are events of its record and
-are taken at the same instruction boundary (below). The machine's SID is
-vagrant-moses' bus model (unreadable registers read the decaying data-bus latch).
+machine's. The check reports the first mismatch, or `halted` when the run's last record
+stopped without returning and the lift reaches that halt (a `jam` with the same log, registers
+and memory; for the machine's `cycles` cap, every logged access in order with the lift still
+running at the end of the shorter record). The interrupts the machine took inside a call are
+events of its record and are taken at the same instruction boundary (below).
 
 `call(..., irq=True)` (with `ret`, the interrupted PC less one) enters as an interrupt: it
 pushes the PC, the status (B clear) and sets I, and the entry returns by `RTI` to the PC; the
-lifted code assumes the exit at SP + 3 (`deity_informant.frames`).
+lifted code assumes the exit at SP + 3.
 
 `nested=[(icount, pos, entry, a, reg, depth)]` takes the interrupts the machine took inside the
 call, in its order: `entry` runs as an interrupt with registers `reg` and `A = a` at the
@@ -146,7 +128,7 @@ such calls (7 bytes per record: entry u16, a, x, y, sp, p; 20 per interrupt: rec
 u32, pos u32, entry u16, a, x, y, sp, p, depth).
 
 **Code fetched from I/O.** The reference interpreter makes the instruction fetches of code in a
-device page (a handler vectored to a CIA register, say) as the machine logs them: replayed
+device page (a handler vectored to a device register, say) as the machine logs them: replayed
 reads (`reads=` pairs with addresses) place the opcode fetch after the byte after a one-byte
 opcode, which the machine reads first, and a `BRK` has no opcode fetch. The lift never plans
 code in I/O: an edge to it deopts to the reference interpreter.
@@ -168,13 +150,7 @@ lifted code is known to have covered.
 `tools/wplift.py IMAGE --org A --entry PC ... --calls PC:A*N,... --volatile LO-HI --check`
 lifts an image file (`--init PC:A` runs an init routine on the reference first, so the entries
 are lifted from its result; `--cycles` to count cycles), optionally saves or reuses facts and dumps
-the program, and checks it against the reference. `tools/wpsurvey.py` lifts the play
-routines of a directory of PSID tunes and tabulates stack privacy, its blockers and
-(optionally) exactness.
-
-`deity_informant/c64.py` is the C64 host of bank-aware lifting: the 6510 port/PLA bank map
-(ROM-less, or verified real ROMs), and facts and per-call reference records from
-vagrant-moses' cycle-exact machine (`c64.machine_facts`, `c64.machine_session`).
+the program, and checks it against the reference.
 
 ## Pipeline
 
@@ -435,10 +411,10 @@ a set read from the song's tables never crosses a store. A tracked byte with a v
 the set's hull as its interval, so widening never loses it; a flag an instruction sets from
 a tracked byte it reads (`DEC speed`) narrows the byte's set on each branch on it.
 
-The head's entries are the declared ones (`for (;;) play();`, a PSID's play address). Entries
-reached through the interrupt vectors init installs (`$0314/5`, `$0318/9`, `$FFFE/F`,
-`$FFFA/B` by the bank configuration, live as the CIA and VIC interrupt registers init writes
-allow) are a follow-up: the head would jump through the vector's bytes as tracked state, one
+The head's entries are the declared ones (`for (;;) play();`, the host's periodic entry).
+Entries reached through the interrupt vectors init installs (RAM vectors or `$FFFA-$FFFF` by
+the bank configuration, live as the interrupt sources' registers init writes allow) are a
+follow-up: the head would jump through the vector's bytes as tracked state, one
 entry per value they may hold, joined with discovery's rounds.
 
 ## Guards
@@ -1290,9 +1266,6 @@ and the code using it deopts or traps.
   of the pair restarts it.
 
 `tests/test_termination.py` lifts such programs under a wall-clock limit and replays them.
-`tools/liftsweep.py` translates PSID files to C, each under a limit, and replays the C: per file
-the time, whether it replays exactly, deopts or differs, and the calls the reference returns
-from.
 
 ## Limitations
 

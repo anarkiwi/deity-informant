@@ -112,7 +112,7 @@ def test_runs_skip_the_values_init_never_returns_with():
     here, the byte it stores the same on each."""
     img, lab = W.assemble("init:   CMP #$02\nhang:   BCS hang\n        STA $FB\n        RTS\n")
     st = startruns.run(img, lab["init"], range(4), [W.IO], skip=True)
-    assert st.songs == [0, 1] and st.free.tolist() == [0xFB] and not st.same().size
+    assert st.accs == [0, 1] and st.free.tolist() == [0xFB] and not st.same().size
     with pytest.raises(RuntimeError, match="init at"):
         startruns.run(img, lab["init"], range(4), [W.IO])
 

@@ -1,7 +1,7 @@
 """NMOS dummy reads at interrupt-acknowledge registers: di-pcode's reference vs jennings.
 
-Each case reads ``$DC0D`` (CIA 1 ICR) or ``$D019`` (VIC IRQ status), where a read has a side
-effect. Both make the instructions' loads; jennings' ``cpu_gen`` makes none of di-pcode's dummy
+Each case reads an interrupt-acknowledge register of the synthetic device model (``$CA0D``,
+``$C819``), where a read has a side effect. Both make the instructions' loads; jennings' ``cpu_gen`` makes none of di-pcode's dummy
 reads (indexed page-cross, implied operand, taken-branch next and fixup, ``RTS`` pulled address).
 """
 
@@ -14,7 +14,7 @@ from deity_informant.smc.asm import assemble
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 
-ACK = (0xDC0D, 0xD019)
+ACK = (0xCA0D, 0xC819)
 
 
 def _case(kind, t):

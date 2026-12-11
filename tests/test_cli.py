@@ -1,13 +1,16 @@
-"""CLI smoke tests: disasm / pcode / run over a hand-assembled illegal snippet."""
+"""CLI smoke tests: disasm / pcode over a hand-assembled illegal snippet, emit-sleigh."""
+
+import argparse
 
 import pytest
 
 from deity_informant import cli
+from deity_informant.sleigh import build
 
 
 def _prg(tmp_path):
-    # LDA #$0F ; STA $D418 ; SRE $4F ; LAX $2000,Y ; RTS
-    prog = bytes([0xA9, 0x0F, 0x8D, 0x18, 0xD4, 0x47, 0x4F, 0xBF, 0x00, 0x20, 0x60])
+    # LDA #$0F ; STA $C018 ; SRE $4F ; LAX $2000,Y ; RTS
+    prog = bytes([0xA9, 0x0F, 0x8D, 0x18, 0xC0, 0x47, 0x4F, 0xBF, 0x00, 0x20, 0x60])
     p = tmp_path / "demo.prg"
     p.write_bytes(prog)
     return str(p)
@@ -30,21 +33,6 @@ def test_pcode_dump(tmp_path, capsys):
     assert "SRE" in out and "STORE" in out and "ctrl=('next',)" in out
 
 
-@pytest.mark.parametrize(
-    "extra,check",
-    [
-        ([], lambda out: "D418" not in out and "0F" in out),
-        (["--play", "0x1000", "--frames", "3"], lambda out: out.count("frame") == 3),
-    ],
-    ids=["grid", "frames"],
-)
-def test_run(tmp_path, capsys, extra, check):
-    """``run`` prints the SID grid after init as hex values ($D418's volume nibble ``0F``, no
-    register names), or one block per frame of play with ``--frames``."""
-    rc = cli.main(["run", _prg(tmp_path), "--org", "0x1000", "--init", "0x1000", *extra])
-    assert rc == 0 and check(capsys.readouterr().out)
-
-
 def test_emit_sleigh_installs_the_module(tmp_path):
     pytest.importorskip("pypcode")
     dst = tmp_path / "6510" / "data" / "languages"
@@ -52,3 +40,34 @@ def test_emit_sleigh_installs_the_module(tmp_path):
     assert (dst / "6510.sla").stat().st_size > 0
     assert {"6510.ldefs", "6510_smc.sinc", "6502.slaspec"} <= {p.name for p in dst.iterdir()}
     assert (tmp_path / "6510" / "Module.manifest").is_file()
+
+
+def test_emit_sleigh_volatile_ranges(tmp_path):
+    """The installed processor spec has no ``<volatile>`` element by default, and one range per
+    ``--volatile`` given."""
+    pytest.importorskip("pypcode")
+    plain = tmp_path / "plain" / "6510" / "data" / "languages"
+    assert cli.main(["emit-sleigh", "-o", str(plain)]) == 0
+    assert "<volatile" not in (plain / "6510.pspec").read_text()
+    dst = tmp_path / "io" / "6510" / "data" / "languages"
+    argv = [
+        "emit-sleigh",
+        "-o",
+        str(dst),
+        "--volatile",
+        "0xC000-0xC0FF",
+        "--volatile",
+        "53248-53311",
+    ]
+    assert cli.main(argv) == 0
+    spec = (dst / "6510.pspec").read_text()
+    assert spec.count("<volatile ") == 1
+    assert '<range space="RAM" first="0xc000" last="0xc0ff"/>' in spec
+    assert '<range space="RAM" first="0xd000" last="0xd03f"/>' in spec
+    assert spec.index("</volatile>") < spec.index("<default_memory_blocks>")
+
+
+@pytest.mark.parametrize("text", ["0xC000", "x-y", "0x200-0x100", "0-0x10000"])
+def test_volatile_range_rejects_what_is_not_a_range(text):
+    with pytest.raises(argparse.ArgumentTypeError):
+        build.volatile_range(text)

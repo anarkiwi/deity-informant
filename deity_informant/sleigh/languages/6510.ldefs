@@ -10,7 +10,7 @@
             slafile="6510.sla"
             processorspec="6510.pspec"
             id="6510:LE:16:default">
-    <description>MOS 6510 (6502 + undocumented NMOS opcodes; Commodore 64)</description>
+    <description>MOS 6510 (6502 + undocumented NMOS opcodes)</description>
     <compiler name="default" spec="6510.cspec" id="default"/>
     <external_name tool="IDA-PRO" name="m6502"/>
   </language>

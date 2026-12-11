@@ -15,11 +15,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from vagrant_moses.c64 import poweron_ram
 from wayward_eagle.c import text
 
 import wholeprog_progs as W
-from _common import locked
+import synthdev
+from _common import locked, striped_ram
 from deity_informant import NATIVE, cgen, trace, wholeprog
 from deity_informant.cgen import mlir, printer, regions, structure
 from deity_informant.lifter import OPS as OPCODES
@@ -1922,7 +1922,7 @@ state:  .byte 0
 end:
 """
 #: A relocator patching play's operands from song header words through a table of
-#: (site, header word, offset) entries, as SID-Wizard's does: o0 and o1 from one word.
+#: (site, header word, offset) entries: o0 and o1 from one word.
 WORDREL = """
 init:   LDX #$00
 r:      LDA sites,X
@@ -4239,7 +4239,7 @@ def test_mos_build(prefix, tmp_path_factory):
         "-w",
         "/w",
         MOS,
-        "mos-c64-clang",
+        "mos-common-clang",
         "-std=c99",
         "-Os",
         "-Wall",
@@ -5109,7 +5109,7 @@ def test_condition_literals_keep_their_evaluation_order():
 
 
 def test_clone_metrics():
-    body = "  v1 = R0[3];\n  io_write(0xD400, v1);\n  v2 = v1 + 1;\n  R0[4] = v2;\n"
+    body = "  v1 = R0[3];\n  io_write(0xC400, v1);\n  v2 = v1 + 1;\n  R0[4] = v2;\n"
     text = (
         f"static void f1(void) {{\n{body}}}\nstatic void f2(void) {{\n{body.replace('3', '7')}}}\n"
     )
@@ -5776,20 +5776,20 @@ def test_polling_init_replays_its_writes(prefix, tmp_path, src, polled):
         play(tmp_path / str(song), c, info["headers"], img, labels, calls)
 
 
-#: Init starting CIA 1's timer A with its interrupt masked off and waiting for its flag,
+#: Init starting the device model's timer with its interrupt masked off and waiting for its flag,
 #: play acknowledging the flag twice, the reads' values unused.
 TIMERFLAG = """
 init:   STA song
         LDA #$7F
-        STA $DC0D
+        STA $CA0D
         LDA #$01
-        STA $DC0E
-wait:   LDA $DC0D
+        STA $CA0E
+wait:   LDA $CA0D
         AND #$01
         BEQ wait
         RTS
-play:   BIT $DC0D
-        BIT $DC0D
+play:   BIT $CA0D
+        BIT $CA0D
         LDA song
         STA $C000
         RTS
@@ -5803,9 +5803,9 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
     reads that acknowledge the flag are made in order, the C init reading the device only
     there; play's reads that acknowledge it are each made though their values are not
     used."""
-    volatile = [W.IO, (0xDC00, 0xDD00)]
+    volatile = [W.IO, (0xCA00, 0xCB00)]
     img, labels = W.assemble(TIMERFLAG, 0x1000)
-    run = P.machine(count=0, flag=0x01, addr=0xDC0D, volatile=volatile)
+    run = P.machine(count=0, flag=0x01, addr=0xCA0D, volatile=volatile)
     kw = {"machine": run, "volatile": volatile}
     ents, states, name = starts(img, labels, ("init", "play"), 0, **kw)
     c, h, info = cgen.translate(
@@ -5817,16 +5817,17 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
         prefix=prefix,
         states=states,
         prologue=name,
+        devices=synthdev.MODEL,
     )
     assert info["prologue"] == "replayed" and "(void)io_read(IO_AT[i]);" in body_of(c, "init")
     at = re.search(r"#define CGEN_IO_AT (.*)\n", h).group(1).split(", ")
     w = re.search(r"#define CGEN_IO_W (.*)\n", h).group(1).split(", ")
-    assert ("0xDC0D", "0") in zip(at, w)
-    assert body_of(c, "play").count("io_read(CIA1_ICR)") == 2
-    img[0xDC0D] = 0x01
+    assert ("0xCA0D", "0") in zip(at, w)
+    assert body_of(c, "play").count("io_read(TIMER_ICR)") == 2
+    img[0xCA0D] = 0x01
     lib = compiled(tmp_path, c, h)
     calls = [("init", 0)] + [("play", k) for k in range(4)]
-    cgenplay.replay(lib, img, {n: labels[n] for n, _ in calls}, calls, volatile, (0xDC0D,))
+    cgenplay.replay(lib, img, {n: labels[n] for n, _ in calls}, calls, volatile, (0xCA0D,))
 
 
 #: Init running a routine, then copying a block from word tables an index derived from ``A``
@@ -7463,9 +7464,9 @@ end:
 
 
 def poweron(src, org=0x1000):
-    """:func:`assemble` of ``src`` loaded over the C64's power-on RAM."""
+    """:func:`assemble` of ``src`` loaded over a never-written RAM fill."""
     img, labels, (lo, hi) = assemble(src, org)
-    ram = bytearray(poweron_ram())
+    ram = bytearray(striped_ram())
     ram[lo:hi] = img[lo:hi]
     return ram, labels, (lo, hi)
 
@@ -7572,7 +7573,7 @@ def test_background_table_is_exact_and_small():
     got = np.frombuffer(pool, np.uint8)[(at + (np.arange(0x10000) & mask)) & 0xFFFF]
     assert org[0] == 0 and (got[care] == values[care]).all()
     assert len(entries) * regions.ENTRY + len(pool) < 0x8000
-    entries, pool = regions.background(poweron_ram(), np.ones(0x10000, dtype=bool))
+    entries, pool = regions.background(striped_ram(), np.ones(0x10000, dtype=bool))
     assert [(o, m) for o, _, m in entries] == [(q << 14, 7) for q in range(4)] and len(pool) == 16
 
 
@@ -8206,16 +8207,16 @@ def test_flags_read_before_written_at_entry_come_from_the_host(prefix, tmp_path)
     assert "void entry(uint8_t a) {" in clc and info["status"] == []
 
 
-SID_WRITES = """
+TONE_WRITES = """
 entry:  AND #$01
         TAY
         LDX offs,Y
         LDA #$41
-        STA $D404,X
+        STA $C904,X
         LDA #$0F
-        STA $D418
-        STA $D435
-        LDA $D41B
+        STA $C918
+        STA $C935
+        LDA $C91B
         STA $C000
         RTS
 offs:   .byte 0, 7
@@ -8227,37 +8228,29 @@ def test_device_registers_print_by_their_names(prefix):
     """An I/O access at a register the device model names prints by its name: a group's
     item by its index, plus the rest of its address where every address it takes is an item
     of the group; a mirror, and every access with no model, keeps its address."""
-    img, labels, loaded = assemble(SID_WRITES)
-    vol = [(0xC000, 0xC010), (0xD400, 0xD440)]
-    c, _, _ = cgen.translate(
-        img, [(labels["entry"], "entry")], vol, loaded=loaded, header="t.h", prefix=prefix
-    )
-    assert "#define SID_V_CTRL(k) (0xD404 + 7 * (k))" in c and "#define SID_MODE_VOL 0xD418" in c
-    assert re.search(r"io_write\(SID_V_CTRL\(0\) \+ [^;]*a & 1\)\], 0x41\);", c)
-    assert "io_write(SID_MODE_VOL, 0xF);" in c and "io_write(0xD435, 0xF);" in c
-    assert "io_read(SID_OSC3)" in c and "#define SID_OSC3 0xD41B" in c
-    raw, _, _ = cgen.translate(
-        img,
-        [(labels["entry"], "entry")],
-        vol,
-        loaded=loaded,
-        header="t.h",
-        prefix=prefix,
-        devices=None,
-    )
-    assert "SID_" not in raw and "io_write(0xD418, 0xF);" in raw
+    img, labels, loaded = assemble(TONE_WRITES)
+    vol = [(0xC000, 0xC010), (0xC900, 0xC940)]
+    entries = [(labels["entry"], "entry")]
+    kw = {"loaded": loaded, "header": "t.h", "prefix": prefix}
+    c, _, _ = cgen.translate(img, entries, vol, devices=synthdev.MODEL, **kw)
+    assert "#define TONE_V_CTRL(k) (0xC904 + 7 * (k))" in c
+    assert "#define TONE_MODE_VOL 0xC918" in c
+    assert re.search(r"io_write\(TONE_V_CTRL\(0\) \+ [^;]*a & 1\)\], 0x41\);", c)
+    assert "io_write(TONE_MODE_VOL, 0xF);" in c and "io_write(0xC935, 0xF);" in c
+    assert "io_read(TONE_OSC3)" in c and "#define TONE_OSC3 0xC91B" in c
+    raw, _, _ = cgen.translate(img, entries, vol, **kw)
+    assert "TONE_" not in raw and "io_write(0xC918, 0xF);" in raw
 
 
 def test_register_names_need_every_address_in_one_group():
-    """A register name stands for an address and, with an index, an item of its group; the
-    names come from vagrant-moses, a mirror unnamed."""
-    from deity_informant.c64devices import named  # pylint: disable=import-outside-toplevel
-
-    assert named(0xD40C) == ("SID_V_AD", 1, 0xD405, 7) and named(0xD40C).addr == 0xD40C
-    assert named(0xD418).index is None and named(0xD418).addr == 0xD418
-    assert named(0xD438) is None and named(0x1000) is None
-    assert cgen._hw_defines({"SID_V_AD": named(0xD40C), "CIA1_ICR": named(0xDC0D)}) == (
-        "#define CIA1_ICR 0xDC0D\n#define SID_V_AD(k) (0xD405 + 7 * (k))"
+    """A register name stands for an address and, with an index, an item of its group; a
+    mirror is unnamed."""
+    named = synthdev.named
+    assert named(0xC90C) == ("TONE_V_AD", 1, 0xC905, 7) and named(0xC90C).addr == 0xC90C
+    assert named(0xC918).index is None and named(0xC918).addr == 0xC918
+    assert named(0xC938) is None and named(0x1000) is None
+    assert cgen._hw_defines({"TONE_V_AD": named(0xC90C), "TIMER_ICR": named(0xCA0D)}) == (
+        "#define TIMER_ICR 0xCA0D\n#define TONE_V_AD(k) (0xC905 + 7 * (k))"
     )
 
 

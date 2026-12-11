@@ -9,8 +9,6 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    env:
-      VAGRANT_MOSES_ROMCACHE: ${{ github.workspace }}/.romcache
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -22,26 +20,13 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y --no-install-recommends clang-format
           pip install -e ".[dev]"
-      # The coverage gate measures the native lifter and the machine-driven code, so the
-      # extension is built into the source tree beside the editable install.
+      # The coverage gate measures the native lifter, so the extension is built into the
+      # source tree beside the editable install.
       - name: Build native extension
         run: |
           maturin build --release --locked -i python -o wheels
           unzip -j wheels/*.whl 'deity_informant/_native*' -d deity_informant
           python -c "import deity_informant as d; assert d.NATIVE"
-      - name: C64 ROM cache key
-        id: roms
-        run: >-
-          python -c "from vagrant_moses.roms import ASSETS, ROMS;
-          print('key=c64-roms-' + '-'.join(r.sha256 for r in {**ROMS, **ASSETS}.values()))"
-          >> "$GITHUB_OUTPUT"
-      - name: C64 ROM cache
-        uses: actions/cache@v6
-        with:
-          path: ${{ env.VAGRANT_MOSES_ROMCACHE }}
-          key: ${{ steps.roms.outputs.key }}
-      - name: Fetch and verify C64 ROMs
-        run: python -c "from vagrant_moses.roms import ASSETS, ROMS, fetch_rom; [fetch_rom(n) for n in {**ROMS, **ASSETS}]"
       - name: Format
         run: black --check deity_informant/ tests/ tools/
       - name: Lint
@@ -53,7 +38,7 @@ jobs:
       # The duplication gate runs alone: its own processes take the machine's cores and
       # memory, which it would otherwise share with the test workers.
       - name: Duplication
-        run: pytest tests/ --pysayme -k pysayme -p no:xdist -q
+        run: pytest tests/ --pysayme --pysayme-behaviour --timeout=0 -k pysayme -p no:xdist -q
       - name: Test
         run: pytest tests/ -n auto --cov=deity_informant --cov-fail-under=85
 
@@ -84,28 +69,8 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.12", "3.13"]
-    env:
-      VAGRANT_MOSES_ROMCACHE: ${{ github.workspace }}/.romcache
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Install vagrant-moses
-        run: pip install "vagrant-moses>=0.20.0"
-      - name: C64 ROM cache key
-        id: roms
-        run: >-
-          python -c "from vagrant_moses.roms import ASSETS, ROMS;
-          print('key=c64-roms-' + '-'.join(r.sha256 for r in {**ROMS, **ASSETS}.values()))"
-          >> "$GITHUB_OUTPUT"
-      - name: C64 ROM cache
-        uses: actions/cache@v6
-        with:
-          path: ${{ env.VAGRANT_MOSES_ROMCACHE }}
-          key: ${{ steps.roms.outputs.key }}
-      - name: Fetch and verify C64 ROMs
-        run: python -c "from vagrant_moses.roms import ASSETS, ROMS, fetch_rom; [fetch_rom(n) for n in {**ROMS, **ASSETS}]"
       - uses: docker/setup-buildx-action@v4
       - name: Build
         uses: docker/build-push-action@v7
@@ -117,12 +82,8 @@ jobs:
           load: true
           cache-from: type=gha,scope=native-${{ matrix.python }}
           cache-to: type=gha,scope=native-${{ matrix.python }},mode=max
-      # The ROMs are copied into the container, never into an image layer or the build cache.
       - name: Test
-        run: |
-          docker create --name di-native -e C64_ROMS=/roms di-native:${{ matrix.python }}
-          docker cp "$VAGRANT_MOSES_ROMCACHE" di-native:/roms
-          docker start -a di-native
+        run: docker run --rm di-native:${{ matrix.python }}
 
   sdist:
     runs-on: ubuntu-latest
@@ -165,27 +126,3 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Run Ghidra headless integration test
         run: docker run --rm di-ghidra:ci
-
-  vtools-integration:
-    # SIDId, sidreloc and GoatTracker 2's gt2reloc (docker/vtools.Dockerfile, one cached stage per
-    # tool) against each other on GoatTracker ground truth, tests/test_vtools_docker.py.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - uses: docker/setup-buildx-action@v4
-      - name: Build validation tools image
-        uses: docker/build-push-action@v7
-        with:
-          context: docker/vtools
-          file: docker/vtools.Dockerfile
-          tags: di-vtools
-          load: true
-          cache-from: type=gha,scope=vtools
-          cache-to: type=gha,scope=vtools,mode=max
-      - name: Install
-        run: pip install -e . pytest "pysidtracker>=0.64.0"
-      - name: Test
-        run: pytest -q tests/test_vtools.py tests/test_vtools_docker.py

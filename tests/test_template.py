@@ -78,7 +78,6 @@ def test_iy_base_holds_the_loaded_pointer():
     assert t.pen[0] == "iy"
     mem = H.image([0xB1, 0x50], PC, {0x50: 0x34, 0x51: 0x12})
     vm = PcodeVM(mem)
-    vm.volatile = False
     vm.reg[2] = 0x07
     vm.step(PC, {}, lift)
     assert vm.uniq[t.pen[1]] == 0x1234
@@ -150,7 +149,6 @@ def test_sh_family_matches_nms(code, zp, a, x, y, sp, want):
     expect = bytearray(mem)
     expect[addr] = val
     vm = PcodeVM(mem)
-    vm.volatile = False
     H.load_regs(vm, a, x, y, sp, 0xA5)
     before = list(vm.reg)
     vm.step(PC, {}, lift)

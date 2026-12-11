@@ -1,8 +1,8 @@
-"""The SMC feature space, derived mechanically from the lifter templates and the machine.
+"""The SMC feature space, derived mechanically from the lifter templates and a machine.
 
-The writer x channel and target-role axes are read off the P-Code templates of all 256
-opcodes (each STORE/LOAD address dataflow), the machine's device write/fetch ports and the
-REU command-register axes; timing and mapping are the lifter's own assumptions.
+The writer x channel axis is read off the P-Code templates of all 256 opcodes (each STORE/LOAD
+address dataflow) and the machine description's own writers; its roles and mappings are the
+description's; timing is the lifter's own assumption set.
 """
 
 from __future__ import annotations
@@ -11,18 +11,14 @@ from dataclasses import dataclass
 from functools import lru_cache
 from itertools import product
 
+from jennings.isa import is_rmw
 from jennings.opcodes import OPCODES as OPS
-from vagrant_moses.machine import SOURCES, opcode_layout
 
 from ..lifter import sentinel_lift
 
 __all__ = [
     "CHANNELS",
-    "ROLES",
     "TIMINGS",
-    "MAPPINGS",
-    "MACHINE_WRITERS",
-    "REU_AXES",
     "Cell",
     "store_channel",
     "load_class",
@@ -175,7 +171,7 @@ def store_channel(op):
     channel = (
         "unstable_high" if _value_uses_hi1(rec, si) else _classify_addr(_addr_features(rec, si))
     )
-    return (channel, opcode_layout(op)[2] == "rmw")
+    return (channel, is_rmw(op))
 
 
 def load_class(op):
@@ -206,26 +202,8 @@ def _feeds_addr(ops, loaded):
     )
 
 
-#: The machine's interrupt entry pushes per source (vagrant-moses ``SOURCES``) and BRK's.
-MACHINE_WRITERS = {
-    **{("nmi_push" if s == "nmi" else "irq_push"): "sp_rel" for s in SOURCES},
-    "brk_push": "sp_rel",
-    "reu_dma": "dma",
-}
-#: Channels that cannot reach the CPU port at $00/$01.
+#: Channels that cannot reach a bank port in page 0.
 _NO_PORT = ("sp_rel",)
-
-#: Target roles a fetch or control read can play.
-ROLES = (
-    "opcode",
-    "operand",
-    "ptr_indirect",
-    "ret_addr",
-    "hw_vector",
-    "kernal_vector",
-    "bank_reg",
-    "reu_reg",
-)
 
 #: The lifter's timing assumptions: when the violating write happened.
 TIMINGS = (
@@ -236,33 +214,23 @@ TIMINGS = (
     "async",
 )
 
-#: The lifter's flat-memory assumption: the bank config a byte is written vs fetched through.
-MAPPINGS = ("flat", "ram_under_rom", "ram_under_io", "rom_vs_ram")
 
-#: The REU command-register axes (VICE reu.h): transfer type x address controls x options.
-REU_AXES = {
-    "transfer": ("to_reu", "from_reu", "swap", "verify"),
-    "c64_addr": ("increment", "fixed"),
-    "reu_addr": ("increment", "fixed"),
-    "autoload": (False, True),
-    "ff00_trigger": (False, True),
-}
+def writer_channels(machine):
+    """Every ``(writer, channel, rmw)`` the templates and ``machine`` produce.
 
-
-def writer_channels():
-    """Every ``(writer, channel, rmw)`` the templates and the machine produce.
-
-    ``cpu_port`` takes each CPU channel that reaches $00/$01 and the machine reset's port write.
+    On a banked machine ``cpu_port`` takes each CPU channel that reaches the port and the
+    reset's port value.
     """
     out = set()
     for op in OPS:
         sc = store_channel(op)
         if sc is not None:
             out.add(("cpu", sc[0], sc[1]))
-            if sc[0] not in _NO_PORT:
+            if machine.port is not None and sc[0] not in _NO_PORT:
                 out.add(("cpu_port", sc[0], sc[1]))
-    out.add(("cpu_port", "reset", False))
-    for writer, channel in MACHINE_WRITERS.items():
+    if machine.port is not None:
+        out.add(("cpu_port", "reset", False))
+    for writer, channel in machine.writers.items():
         out.add((writer, channel, False))
     return sorted(out)
 
@@ -290,11 +258,11 @@ class Cell:
         )
 
 
-def cells():
-    """The full scenario product as :class:`Cell` tuples."""
+def cells(machine):
+    """``machine``'s full scenario product as :class:`Cell` tuples."""
     return [
         Cell(w, ch, rmw, role, timing, mapping)
         for (w, ch, rmw), role, timing, mapping in product(
-            writer_channels(), ROLES, TIMINGS, MAPPINGS
+            writer_channels(machine), machine.roles, TIMINGS, machine.mappings
         )
     ]
