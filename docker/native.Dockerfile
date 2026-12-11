@@ -45,4 +45,5 @@ COPY docs docs
 COPY tests tests
 COPY tools tools
 COPY crates/di-pcode/src/templates_gen.rs crates/di-pcode/src/templates_gen.rs
+COPY crates/di-lift/tests/progs.rs crates/di-lift/tests/progs.rs
 CMD ["sh", "-c", "pytest tests -n auto -q && python tools/gen_pcode.py --check"]
