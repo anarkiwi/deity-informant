@@ -50,8 +50,12 @@ jobs:
         run: deity-informant emit-sleigh
       - name: Test images
         run: python tools/testimages.py
+      # The duplication gate runs alone: its own processes take the machine's cores and
+      # memory, which it would otherwise share with the test workers.
+      - name: Duplication
+        run: pytest tests/ --pysayme -k pysayme -p no:xdist -q
       - name: Test
-        run: pytest tests/ --pysayme -n auto --cov=deity_informant --cov-fail-under=85
+        run: pytest tests/ -n auto --cov=deity_informant --cov-fail-under=85
 
   rust:
     runs-on: ubuntu-latest
