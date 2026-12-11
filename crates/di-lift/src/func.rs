@@ -531,116 +531,125 @@ fn saved_sp(g: &Graph, pc: u16, nodes: &BTreeSet<Key>) -> Option<H> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn step(
-    v: &Var,
-    h: H,
-    c: u8,
+/// What a function's walk steps through: whether it is outermost, the `JSR` targets lifted as
+/// calls, and the return sites the inline `JSR`s seen so far pushed, per height and in all.
+struct Walk<'a> {
     top: bool,
-    calls: &FxHashSet<u16>,
-    rets: &FxHashMap<i32, BTreeSet<u16>>,
-    all_rets: &BTreeSet<u16>,
-) -> Step {
-    let at = |ts: &[u16], h: H| ts.iter().map(|&t| (t, h)).collect::<Vec<_>>();
-    let mut s = Step {
-        ctl: Ctl::Jam,
-        exit: Exit::No,
-        succ: Vec::new(),
-        ret: None,
-        unbalanced: false,
-    };
-    // An `RTS`/`RTI` pulling `n` bytes at `h`: an exit, a return, or a jump to its facts plus
-    // the return sites inline `JSR`s pushed at the height it lands on.
-    let pull = |s: &mut Step, n: i32, facts: &[u16]| -> Vec<u16> {
-        let h2 = h.add(n);
-        s.exit = exit_of(top, h2, true);
-        s.unbalanced = !top && !matches!(h2, H::Known(x) if x <= 0);
-        if s.exit == Exit::Static {
-            return Vec::new();
-        }
-        let mut t: BTreeSet<u16> = facts.iter().copied().collect();
-        match h2 {
-            H::Known(x) => t.extend(rets.get(&x).into_iter().flatten()),
-            H::Unknown => t.extend(all_rets),
-        }
-        let t: Vec<u16> = t.into_iter().collect();
-        s.succ = at(&t, h2);
-        t
-    };
-    match &v.flow {
-        Flow::Next(n) => {
-            let d = stack_delta(v.op);
-            let h2 = d.map_or(H::Unknown, |d| h.add(d));
-            s.ctl = Ctl::Next(*n);
-            s.exit = exit_of(top, h2, d != Some(0) && d != Some(-1));
-            s.unbalanced = !top && matches!(h2, H::Unknown | H::Known(1..));
-            if s.exit != Exit::Static {
-                s.succ = vec![(*n, h2)];
+    calls: &'a FxHashSet<u16>,
+    rets: FxHashMap<i32, BTreeSet<u16>>,
+    all_rets: BTreeSet<u16>,
+}
+
+impl Walk<'_> {
+    /// The step of variant `v` at height `h` in configuration `c`.
+    fn step(&self, v: &Var, h: H, c: u8) -> Step {
+        let Walk {
+            top,
+            calls,
+            ref rets,
+            ref all_rets,
+        } = *self;
+        let at = |ts: &[u16], h: H| ts.iter().map(|&t| (t, h)).collect::<Vec<_>>();
+        let mut s = Step {
+            ctl: Ctl::Jam,
+            exit: Exit::No,
+            succ: Vec::new(),
+            ret: None,
+            unbalanced: false,
+        };
+        // An `RTS`/`RTI` pulling `n` bytes at `h`: an exit, a return, or a jump to its facts plus
+        // the return sites inline `JSR`s pushed at the height it lands on.
+        let pull = |s: &mut Step, n: i32, facts: &[u16]| -> Vec<u16> {
+            let h2 = h.add(n);
+            s.exit = exit_of(top, h2, true);
+            s.unbalanced = !top && !matches!(h2, H::Known(x) if x <= 0);
+            if s.exit == Exit::Static {
+                return Vec::new();
             }
-        }
-        Flow::Br { t, f } => {
-            s.succ = at(t.all(), h);
-            s.succ.push((*f, h));
-            s.ctl = Ctl::Br {
-                t: t.clone(),
-                f: *f,
-            };
-        }
-        Flow::Jmp(t) => {
-            s.succ = at(t.all(), h);
-            s.ctl = Ctl::Jmp(t.clone());
-        }
-        Flow::JmpInd(ts) => {
-            s.succ = at(ts, h);
-            s.ctl = Ctl::JmpInd(ts.clone());
-        }
-        Flow::Jsr { t: Tg::At(f), ret } if calls.contains(f) => {
-            s.succ = vec![(*ret, h)];
-            s.ctl = Ctl::Call {
-                f: *f,
-                ret: *ret,
-                to: *ret,
-                c,
-            };
-        }
-        Flow::Jsr {
-            t: Tg::Calc(fs),
-            ret,
-        } if !fs.is_empty() && fs.iter().all(|f| calls.contains(f)) => {
-            s.succ = vec![(*ret, h)];
-            s.ctl = Ctl::CallInd {
-                fs: fs.clone(),
-                ret: *ret,
-                c,
-            };
-        }
-        Flow::Jsr { t, ret } => {
-            s.succ = at(t.all(), h.add(-2));
-            s.ret = Some((h, *ret));
-            s.ctl = Ctl::PushJmp {
-                t: t.clone(),
-                ret: *ret,
-            };
-        }
-        Flow::Rts(f) => {
-            if !top && h == H::Known(0) {
-                s.ctl = Ctl::Return;
-            } else {
-                let t = pull(&mut s, 2, f);
-                s.ctl = Ctl::Rts(t);
+            let mut t: BTreeSet<u16> = facts.iter().copied().collect();
+            match h2 {
+                H::Known(x) => t.extend(rets.get(&x).into_iter().flatten()),
+                H::Unknown => t.extend(all_rets),
             }
+            let t: Vec<u16> = t.into_iter().collect();
+            s.succ = at(&t, h2);
+            t
+        };
+        match &v.flow {
+            Flow::Next(n) => {
+                let d = stack_delta(v.op);
+                let h2 = d.map_or(H::Unknown, |d| h.add(d));
+                s.ctl = Ctl::Next(*n);
+                s.exit = exit_of(top, h2, d != Some(0) && d != Some(-1));
+                s.unbalanced = !top && matches!(h2, H::Unknown | H::Known(1..));
+                if s.exit != Exit::Static {
+                    s.succ = vec![(*n, h2)];
+                }
+            }
+            Flow::Br { t, f } => {
+                s.succ = at(t.all(), h);
+                s.succ.push((*f, h));
+                s.ctl = Ctl::Br {
+                    t: t.clone(),
+                    f: *f,
+                };
+            }
+            Flow::Jmp(t) => {
+                s.succ = at(t.all(), h);
+                s.ctl = Ctl::Jmp(t.clone());
+            }
+            Flow::JmpInd(ts) => {
+                s.succ = at(ts, h);
+                s.ctl = Ctl::JmpInd(ts.clone());
+            }
+            Flow::Jsr { t: Tg::At(f), ret } if calls.contains(f) => {
+                s.succ = vec![(*ret, h)];
+                s.ctl = Ctl::Call {
+                    f: *f,
+                    ret: *ret,
+                    to: *ret,
+                    c,
+                };
+            }
+            Flow::Jsr {
+                t: Tg::Calc(fs),
+                ret,
+            } if !fs.is_empty() && fs.iter().all(|f| calls.contains(f)) => {
+                s.succ = vec![(*ret, h)];
+                s.ctl = Ctl::CallInd {
+                    fs: fs.clone(),
+                    ret: *ret,
+                    c,
+                };
+            }
+            Flow::Jsr { t, ret } => {
+                s.succ = at(t.all(), h.add(-2));
+                s.ret = Some((h, *ret));
+                s.ctl = Ctl::PushJmp {
+                    t: t.clone(),
+                    ret: *ret,
+                };
+            }
+            Flow::Rts(f) => {
+                if !top && h == H::Known(0) {
+                    s.ctl = Ctl::Return;
+                } else {
+                    let t = pull(&mut s, 2, f);
+                    s.ctl = Ctl::Rts(t);
+                }
+            }
+            Flow::Rti(f) => {
+                let t = pull(&mut s, 3, f);
+                s.ctl = Ctl::Rti(t);
+            }
+            Flow::Brk(ts) => {
+                s.succ = at(ts, h.add(-3));
+                s.ctl = Ctl::Brk(ts.clone());
+            }
+            Flow::Jam => {}
         }
-        Flow::Rti(f) => {
-            let t = pull(&mut s, 3, f);
-            s.ctl = Ctl::Rti(t);
-        }
-        Flow::Brk(ts) => {
-            s.succ = at(ts, h.add(-3));
-            s.ctl = Ctl::Brk(ts.clone());
-        }
-        Flow::Jam => {}
+        s
     }
-    s
 }
 
 /// What the facts say about instruction starts: the heights each was executed at relative to
@@ -816,8 +825,12 @@ pub fn plan(
         first: FxHashMap::default(),
         first_c: FxHashMap::default(),
     };
-    let mut rets: FxHashMap<i32, BTreeSet<u16>> = FxHashMap::default();
-    let mut all_rets: BTreeSet<u16> = BTreeSet::new();
+    let mut w = Walk {
+        top,
+        calls,
+        rets: FxHashMap::default(),
+        all_rets: BTreeSet::new(),
+    };
     let mut pulls: FxHashSet<Key> = FxHashSet::default();
     let mut tails: BTreeSet<Key> = BTreeSet::new();
     let mut icalls: BTreeMap<Key, (u32, u8)> = BTreeMap::new();
@@ -953,18 +966,12 @@ pub fn plan(
             if matches!(v.flow, Flow::Rts(_) | Flow::Rti(_)) {
                 pulls.insert((p, h, c));
             }
-            let s = restore(
-                step(v, h, c, top, calls, &rets, &all_rets),
-                v,
-                p,
-                c,
-                &pl.nodes,
-            );
+            let s = restore(w.step(v, h, c), v, p, c, &pl.nodes);
             if let Some((hr, r)) = s.ret {
                 let new = match hr {
-                    H::Known(x) => rets.entry(x).or_default().insert(r),
+                    H::Known(x) => w.rets.entry(x).or_default().insert(r),
                     H::Unknown => false,
-                } | all_rets.insert(r);
+                } | w.all_rets.insert(r);
                 if new {
                     work.extend(pulls.iter().copied());
                 }
@@ -1000,13 +1007,7 @@ pub fn plan(
             let arms = g.vars[&p]
                 .iter()
                 .map(|v| {
-                    let s = restore(
-                        step(v, h, c, top, calls, &rets, &all_rets),
-                        v,
-                        p,
-                        c,
-                        &pl.nodes,
-                    );
+                    let s = restore(w.step(v, h, c), v, p, c, &pl.nodes);
                     balanced &= !s.unbalanced;
                     let port = port_arm(v, &s.ctl, bank);
                     let tc = (!port).then_some(c);

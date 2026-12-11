@@ -63,7 +63,7 @@ pub struct Objs {
     pub pre: FxHashMap<u16, Vec<ObjChk>>,
     /// Per instruction start, the checks after it of the walks it anchors ([`crate::walks`]).
     pub post: FxHashMap<u16, Vec<ObjChk>>,
-    /// Per access the memory map bounds ([`machine`]), the object its address is checked to
+    /// Per access the memory map bounds ([`Machine`]), the object its address is checked to
     /// lie in before it, and the object's bytes.
     pub machine: FxHashMap<StoreKey, (u16, Iv)>,
     /// Per access of `machine`, the addresses it may take on any run ([`taken`]).
@@ -71,7 +71,7 @@ pub struct Objs {
     /// Per object of several runs, its runs `[lo, hi)`: a pointer lies in one of them.
     pub parts: FxHashMap<u16, Vec<(u32, u32)>>,
     /// The accesses through pointers from the program's data, each checked into its part of
-    /// the data block ([`machine`]), the runs `[lo, hi)`: a plain access into them.
+    /// the data block ([`Machine`]), the runs `[lo, hi)`: a plain access into them.
     pub data: FxHashMap<StoreKey, Vec<(u32, u32)>>,
     /// The objects of the memory map's checks of a pointer after its definition ([`hoist`]).
     pub defined: FxHashSet<u16>,
@@ -229,29 +229,53 @@ pub fn held(
     Some((lo, past.fold(hi, u32::max)))
 }
 
+/// What [`objects`] serves the loads of a program with.
+pub struct Ask<'a> {
+    /// The program's entries.
+    pub roots: &'a [u16],
+    /// The address ranges whose bytes may change outside the program.
+    pub volatile: &'a [(u32, u32)],
+    /// The bank map.
+    pub bank: Option<&'a BankMap>,
+    /// The bytes the host holds of the program ([`held`]).
+    pub held: Option<(u32, u32)>,
+    /// The pairs whose loads read their words plus `Y` unchecked.
+    pub seeds: &'a Seeds,
+    /// The variables the host's init leaves, by address: their values over its runs.
+    pub free: &'a FxHashMap<u16, Vec<u8>>,
+    /// Bytes the host's init stored that the entries read as its data.
+    pub init: &'a FixedBitSet,
+    /// For a closed program over a fixed memory map, whether its entries are lifted from start
+    /// states ([`Machine`]).
+    pub machine: Option<bool>,
+    /// Per byte of a list, the starts it may hold init's value at ([`Unread`]).
+    pub unread: Unread<'a>,
+    /// Whether each access keeps its own check ([`crate::Opts::overrun_zero`]).
+    pub zero: bool,
+}
+
 /// The objects of `g` with entries `roots`, and the proven hulls of the loads they serve. A
 /// load is served where its proven hull lies in the bytes `held` ([`held`]) and meets no
 /// volatile range. A pair of `seeds` needs no check: its loads read its words plus `Y`; the
 /// loads of others an object leaves are served by walks ([`walked`]), whose data bytes are
 /// those of the image, or of each of init's runs for the variables `free` it leaves. With
 /// `machine` (a closed program over a fixed memory map) the accesses whose bases lie in the
-/// held bytes stay in them ([`machine`]); with `zero` each keeps its own check ([`hoist`] and
+/// held bytes stay in them ([`Machine`]); with `zero` each keeps its own check ([`hoist`] and
 /// [`crate::cover`] stand for none: [`crate::Opts::overrun_zero`]).
-#[allow(clippy::too_many_arguments)]
-pub fn objects(
-    g: &Graph,
-    roots: &[u16],
-    volatile: &[(u32, u32)],
-    bank: Option<&BankMap>,
-    held: Option<(u32, u32)>,
-    seeds: &Seeds,
-    free: &FxHashMap<u16, Vec<u8>>,
-    init: &FixedBitSet,
-    machine: Option<bool>,
-    unread: Unread,
-    zero: bool,
-) -> (Objs, Proven) {
+pub fn objects(g: &Graph, ask: &Ask) -> (Objs, Proven) {
     let _span = crate::prof::span("objects");
+    let Ask {
+        roots,
+        volatile,
+        bank,
+        held,
+        seeds,
+        free,
+        init,
+        machine,
+        unread,
+        zero,
+    } = *ask;
     let mut out = Objs::default();
     let mut proven = Vec::new();
     let Some((lo0, end)) = held.filter(|_| !g.runs.is_empty() && !roots.is_empty()) else {
@@ -260,10 +284,7 @@ pub fn objects(
     let held = |h: Iv| serves((lo0, end), volatile, h);
     let mut loads = loads(g, volatile, bank);
     for (key, ws) in indexed_x(g, seeds) {
-        let h = Iv {
-            lo: *ws.first().unwrap() as u32,
-            hi: *ws.last().unwrap() as u32,
-        };
+        let h = words(&ws);
         if held(h) {
             proven.push((key, (h, h)));
         }
@@ -438,7 +459,13 @@ pub fn objects(
             lo: lo0,
             hi: end - 1,
         };
-        self::machine(g, &cx, run, started, unread, zero, &mut out, &mut proven);
+        let m = Machine {
+            cx: &cx,
+            run,
+            started,
+            zero,
+        };
+        m.machine(unread, &mut out, &mut proven);
         for o in &mut out.objects {
             o.2.sort_unstable();
             o.2.dedup();
@@ -450,6 +477,14 @@ pub fn objects(
 /// Per pointer pair no lifted store may write, by its low byte, the words it holds at every
 /// entry, ascending: of the image's bytes, or of each of init's runs for its variables.
 pub type Seeds = FxHashMap<u8, Vec<u16>>;
+
+/// The bytes from the least to the greatest of the ascending words `ws`.
+fn words(ws: &[u16]) -> Iv {
+    Iv {
+        lo: ws[0] as u32,
+        hi: *ws.last().unwrap() as u32,
+    }
+}
 
 /// The pairs a pointer access `a` of variant `v` at `pc` reads through: a `(zp),Y` access's,
 /// or a `(zp,X)` access's for each value `X` holds there; None for another access.
@@ -727,6 +762,16 @@ struct Step<'l> {
     w: crate::walks::Walk,
 }
 
+/// An anchor `at` of pair `q`, after which `Y` holds `yv`, and the pair's words `ws` where
+/// they are known.
+#[derive(Clone, Copy)]
+struct Anchor<'s> {
+    q: u8,
+    at: u16,
+    yv: &'s [u32],
+    ws: Option<&'s [u16]>,
+}
+
 /// What the loads of an anchor's walks read from starts `[lo, hi]`: per load its hull, and
 /// the least and greatest offset from the starts.
 struct Reads {
@@ -780,7 +825,13 @@ impl<H: Fn(Iv) -> bool> Walked<'_, H> {
                             })
                             .map(|u| u.into_iter().collect()),
                     };
-                    self.anchor(q, at, &yv, &steps, held.as_ref(), out, proven);
+                    let a = Anchor {
+                        q,
+                        at,
+                        yv: &yv,
+                        ws: held.as_deref(),
+                    };
+                    self.anchor(&a, &steps, out, proven);
                 }
             }
         }
@@ -789,10 +840,7 @@ impl<H: Fn(Iv) -> bool> Walked<'_, H> {
             return;
         };
         let done: FxHashSet<StoreKey> = proven.iter().map(|p| p.0).collect();
-        let b = Iv {
-            lo: ws[0] as u32,
-            hi: *ws.last().unwrap() as u32,
-        };
+        let b = words(ws);
         for l in ls.iter().filter(|l| !done.contains(&l.key)) {
             let h = Iv {
                 lo: b.lo + l.y.lo,
@@ -864,17 +912,8 @@ impl<H: Fn(Iv) -> bool> Walked<'_, H> {
     /// of its pointer plus `Y` (and of `Y`, where an offset may carry it past `$FF`) against
     /// an object of the data bytes the walks start in, where it serves more than one load or
     /// a walk.
-    #[allow(clippy::too_many_arguments)]
-    fn anchor(
-        &self,
-        q: u8,
-        at: u16,
-        yv: &[u32],
-        steps: &[Step],
-        ws: Option<&Vec<u16>>,
-        out: &mut Objs,
-        proven: &mut Proven,
-    ) {
+    fn anchor(&self, a: &Anchor, steps: &[Step], out: &mut Objs, proven: &mut Proven) {
+        let Anchor { q, at, yv, ws } = *a;
         let (Some(&ylo), Some(&yhi)) = (yv.first(), yv.last()) else {
             return;
         };
@@ -898,10 +937,7 @@ impl<H: Fn(Iv) -> bool> Walked<'_, H> {
                 })
             });
             if fits && hulls.iter().all(|h| h.is_some_and(self.held)) {
-                let b = Iv {
-                    lo: ws[0] as u32,
-                    hi: *ws.last().unwrap() as u32,
-                };
+                let b = words(ws);
                 for (s, h) in steps.iter().zip(hulls) {
                     proven.push((s.l.key, (h.unwrap(), b)));
                 }
@@ -912,10 +948,7 @@ impl<H: Fn(Iv) -> bool> Walked<'_, H> {
             return;
         }
         let base = match ws {
-            Some(ws) => Some(Some(Iv {
-                lo: ws[0] as u32,
-                hi: *ws.last().unwrap() as u32,
-            })),
+            Some(ws) => Some(Some(words(ws))),
             None => steps.iter().try_fold(None, |h: Option<Iv>, s| {
                 let b = s.l.base?;
                 Some(Some(h.map_or(b, |h| hull(h, b))))
@@ -1502,6 +1535,9 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
     }
 }
 
+/// Per byte of a list, the starts it may hold init's value at ([`crate::vsa::unread`]).
+pub type Unread<'a> = &'a dyn Fn(&[u16]) -> FxHashMap<u16, FixedBitSet>;
+
 /// The machine model: the memory map is fixed (the program, other RAM, the I/O pages, the
 /// ROMs), so an access whose every base lies in the bytes `run` the host holds of the program
 /// (its image and the bytes past it it writes) stays in them on every valid run of a closed
@@ -1527,249 +1563,254 @@ impl<'a, H: Fn(Iv) -> bool> Sources<'a, H> {
 /// A byte's value at an entry is what init left it only where a path from init's exit
 /// reaches the access with no store into it since (`unread`, per byte the starts it may hold
 /// init's value at, [`crate::vsa::unread`]); elsewhere it is what the entries stored.
-#[allow(clippy::too_many_arguments)]
-fn machine<H: Fn(Iv) -> bool>(
-    g: &Graph,
-    cx: &Walked<'_, H>,
+struct Machine<'a, H: Fn(Iv) -> bool> {
+    cx: &'a Walked<'a, H>,
+    /// The bytes the host holds of the program.
     run: Iv,
+    /// Whether the entries are lifted from start states.
     started: bool,
-    unread: Unread,
+    /// Whether each access keeps its own check.
     zero: bool,
-    out: &mut Objs,
-    proven: &mut Proven,
-) {
-    let mut fresh = FxHashMap::default();
-    loop {
-        let (mut o, mut p) = (out.clone(), proven.clone());
-        let asked = machine_pass(g, cx, run, started, zero, &fresh, &mut o, &mut p);
-        if asked.is_empty() {
-            (*out, *proven) = (o, p);
-            return;
-        }
-        let mut xs: Vec<u16> = asked.into_iter().collect();
-        xs.sort_unstable();
-        fresh.extend(unread(&xs));
-    }
 }
 
-/// Per byte of a list, the starts it may hold init's value at ([`crate::vsa::unread`]).
-pub type Unread<'a> = &'a dyn Fn(&[u16]) -> FxHashMap<u16, FixedBitSet>;
+impl<H: Fn(Iv) -> bool> Machine<'_, H> {
+    /// The machine model over `out` and `proven`, asking `unread` for the bytes it needs.
+    fn machine(&self, unread: Unread, out: &mut Objs, proven: &mut Proven) {
+        let mut fresh = FxHashMap::default();
+        loop {
+            let (mut o, mut p) = (out.clone(), proven.clone());
+            let asked = self.pass(&fresh, &mut o, &mut p);
+            if asked.is_empty() {
+                (*out, *proven) = (o, p);
+                return;
+            }
+            let mut xs: Vec<u16> = asked.into_iter().collect();
+            xs.sort_unstable();
+            fresh.extend(unread(&xs));
+        }
+    }
 
-/// One pass of [`machine`] with what `fresh` holds; the bytes it asked of it that it lacks.
-#[allow(clippy::too_many_arguments)]
-fn machine_pass<H: Fn(Iv) -> bool>(
-    g: &Graph,
-    cx: &Walked<'_, H>,
-    run: Iv,
-    started: bool,
-    zero: bool,
-    fresh: &FxHashMap<u16, FixedBitSet>,
-    out: &mut Objs,
-    proven: &mut Proven,
-) -> FxHashSet<u16> {
-    let done: FxHashSet<StoreKey> = (proven.iter().map(|p| p.0))
-        .chain(g.proven.iter().filter(|e| (cx.held)(e.1 .0)).map(|e| *e.0))
-        .collect();
-    // The data block of entries lifted from start states: the data bytes of the held run,
-    // none an instruction's, a cell, or a variable among the code (a byte a store writes
-    // between its first instruction and its last). Entries not so lifted have none.
-    let mut code = g.cells.clone();
-    code.grow(0x10000);
-    code.union_with(&g.code);
-    code.union_with(&g.unran);
-    for (&pc, vs) in &g.vars {
-        let n = vs
-            .iter()
-            .map(|v| di_pcode::Template::of(v.op).len)
-            .max()
-            .unwrap_or(1);
-        code.insert_range(pc as usize..(pc as usize + n as usize).min(0x10000));
-    }
-    let span = code.minimum().zip(code.maximum());
-    let mut state = g.written.clone();
-    state.grow(0x10000);
-    for a in g.vars.values().flatten().flat_map(|v| &v.acc) {
-        if let Some(x) = a.addr.value().filter(|_| a.store && !a.dummy) {
-            state.insert(x as usize);
+    /// One pass of [`Machine::machine`] with what `fresh` holds; the bytes it asked of it that
+    /// it lacks.
+    fn pass(
+        &self,
+        fresh: &FxHashMap<u16, FixedBitSet>,
+        out: &mut Objs,
+        proven: &mut Proven,
+    ) -> FxHashSet<u16> {
+        let Machine {
+            cx,
+            run,
+            started,
+            zero,
+        } = *self;
+        let g = cx.g;
+        let done: FxHashSet<StoreKey> = (proven.iter().map(|p| p.0))
+            .chain(g.proven.iter().filter(|e| (cx.held)(e.1 .0)).map(|e| *e.0))
+            .collect();
+        // The data block of entries lifted from start states: the data bytes of the held run,
+        // none an instruction's, a cell, or a variable among the code (a byte a store writes
+        // between its first instruction and its last). Entries not so lifted have none.
+        let mut code = g.cells.clone();
+        code.grow(0x10000);
+        code.union_with(&g.code);
+        code.union_with(&g.unran);
+        for (&pc, vs) in &g.vars {
+            let n = vs
+                .iter()
+                .map(|v| di_pcode::Template::of(v.op).len)
+                .max()
+                .unwrap_or(1);
+            code.insert_range(pc as usize..(pc as usize + n as usize).min(0x10000));
         }
-    }
-    let data_block: Vec<(u32, u32)> = crate::runs(
-        (g.runs.iter().filter(|_| started))
-            .flat_map(|&(a, b)| a.max(run.lo)..b.min(run.hi + 1))
-            .filter(|&x| {
-                let inside = span.is_some_and(|(lo, hi)| lo <= x as usize && x as usize <= hi);
-                !code.contains(x as usize) && !(inside && state.contains(x as usize))
-            }),
-    );
-    let mut src = Sources {
-        cx,
-        run,
-        defs: FxHashMap::default(),
-        addr: FxHashMap::default(),
-        of_data: FxHashMap::default(),
-        trial: None,
-        block: &data_block,
-        fresh,
-        asked: FxHashSet::default(),
-    };
-    let mut keys: Vec<&StoreKey> = g.bases.keys().collect();
-    keys.sort_unstable();
-    for &key in keys {
-        let (pc, op, ai) = key;
-        let base = g.bases[&key].1;
-        let Some(v) = g
-            .vars
-            .get(&pc)
-            .and_then(|vs| vs.iter().find(|v| v.op == op))
-        else {
-            continue;
+        let span = code.minimum().zip(code.maximum());
+        let mut state = g.written.clone();
+        state.grow(0x10000);
+        for a in g.vars.values().flatten().flat_map(|v| &v.acc) {
+            if let Some(x) = a.addr.value().filter(|_| a.store && !a.dummy) {
+                state.insert(x as usize);
+            }
+        }
+        let data_block: Vec<(u32, u32)> = crate::runs(
+            (g.runs.iter().filter(|_| started))
+                .flat_map(|&(a, b)| a.max(run.lo)..b.min(run.hi + 1))
+                .filter(|&x| {
+                    let inside = span.is_some_and(|(lo, hi)| lo <= x as usize && x as usize <= hi);
+                    !code.contains(x as usize) && !(inside && state.contains(x as usize))
+                }),
+        );
+        let mut src = Sources {
+            cx,
+            run,
+            defs: FxHashMap::default(),
+            addr: FxHashMap::default(),
+            of_data: FxHashMap::default(),
+            trial: None,
+            block: &data_block,
+            fresh,
+            asked: FxHashSet::default(),
         };
-        let a = v.acc[ai];
-        if is_stack_op(op) || a.dummy || a.addr.value().is_some() {
-            continue;
-        }
-        // A table load past its table's extent reads its last entry there (the last-entry
-        // rule, [`crate::tables`]): its table is its object.
-        if let Some(t) = g.owned.get(&key) {
-            let run = Iv { lo: t.lo, hi: t.hi };
-            if !t.holds(a.addr) {
-                let obj = object_id(out, run.lo as u16, run.hi as u16, [pc].into_iter());
-                out.stride.insert(obj, t.stride);
-                out.machine.insert(key, (obj, run));
-                out.taken.insert(key, a.addr);
-            }
-            proven.push((key, (crate::vsa::meet(a.addr, run).unwrap_or(run), base)));
-            continue;
-        }
-        // An access proven already is a plain access into the state's data block where its
-        // pointer is the state's and its proven hull lies in the held bytes.
-        if done.contains(&key) {
-            let hull = (proven.iter().find(|p| p.0 == key).map(|p| p.1 .0))
-                .or_else(|| g.proven.get(&key).map(|e| e.0));
-            let rs: Vec<(u32, u32)> = match hull {
-                Some(h) if !data_block.is_empty() && src.data_access(pc, v, ai) => (data_block
-                    .iter())
-                .map(|&(x, y)| (x.max(h.lo), y.min(h.hi + 1)))
-                .filter(|&(x, y)| x < y)
-                .collect(),
-                _ => Vec::new(),
+        let mut keys: Vec<&StoreKey> = g.bases.keys().collect();
+        keys.sort_unstable();
+        for &key in keys {
+            let (pc, op, ai) = key;
+            let base = g.bases[&key].1;
+            let Some(v) = g
+                .vars
+                .get(&pc)
+                .and_then(|vs| vs.iter().find(|v| v.op == op))
+            else {
+                continue;
             };
-            let span = |r: &[(u32, u32)]| r.iter().map(|r| r.1 - r.0).sum::<u32>();
-            if hull.is_some_and(|h| span(&rs) == h.hi + 1 - h.lo) {
-                out.data.insert(key, rs);
-            }
-            continue;
-        }
-        // A store the lift bounds to the run of data bytes holding its base, taking it to
-        // change no constant code ([`Graph::bounded`]), stays in that run; any other store's
-        // code checks keep the code it may write.
-        let bounded = (g.bounded.get(&key)).filter(|_| a.store);
-        let mut block = bounded.map_or(run, |r| Iv {
-            lo: r.0,
-            hi: r.1 - 1,
-        });
-        // Where the code alone selects a block (`old`): a load from an address the program's
-        // bytes form, whatever they hold, reads the run of data bytes holding every table its
-        // high byte is copied from; one copied from no table, the held bytes where no cell (a
-        // scalar in the C) lies in them. A store so formed is bounded by `run` alone, its
-        // stores' checks keeping the code it may write.
-        let old = src.access(pc, v, ai).and_then(|(hi, lo)| {
-            let code = Sources::<H>::selects(&hi, &lo, block, &g.cells)?;
-            if code || a.store {
-                return Some((code, if code { block } else { run }));
-            }
-            let ts: Option<Vec<u32>> = (hi.iter())
-                .filter_map(|s| match s {
-                    Src::Prog(t) => Some(t.map(u32::from)),
-                    _ => None,
-                })
-                .collect();
-            let celled = g.cells.count_ones(run.lo as usize..run.hi as usize + 1) > 0;
-            let of = |t: u32| g.runs.iter().find(|r| r.0 <= t && t < r.1);
-            let one = ts.as_ref().and_then(|ts| {
-                let r = of(*ts.first()?)?;
-                ts.iter().all(|&t| of(t) == Some(r)).then_some(Iv {
-                    lo: r.0,
-                    hi: r.1 - 1,
-                })
-            });
-            match one {
-                Some(r) if Sources::<H>::selects(&hi, &lo, r, &g.cells).is_some() => {
-                    Some((false, r))
-                }
-                None if ts.as_ref().is_none_or(Vec::is_empty) && !celled => Some((false, run)),
-                _ => None,
-            }
-        });
-        // An address from the program's data stays in the data block: outside it the program
-        // would take its own code for its data, and would not play as it does. A load the code
-        // keeps to one run of data bytes stays in that run's part of the block.
-        let rs: Vec<(u32, u32)> = match old {
-            Some((false, r)) if r != run && !data_block.is_empty() => (data_block.iter())
-                .map(|&(x, y)| (x.max(r.lo), y.min(r.hi + 1)))
-                .filter(|&(x, y)| x < y)
-                .collect(),
-            _ if !data_block.is_empty() && src.data_access(pc, v, ai) => data_block.clone(),
-            _ => Vec::new(),
-        };
-        if !rs.is_empty() {
-            let hull = Iv {
-                lo: rs[0].0,
-                hi: rs[rs.len() - 1].1 - 1,
-            };
-            let obj = block_id(out, &rs);
-            out.objects[obj as usize].2.push(pc);
-            out.machine.insert(key, (obj, hull));
-            out.taken.insert(key, taken(g, key, a.addr));
-            out.data.insert(key, rs.clone());
-            proven.push((key, (hull, hull)));
-            continue;
-        }
-        let Some((code, b)) = old else {
-            continue;
-        };
-        block = b;
-        if code {
-            // A store bounded so is taken to stay in its run, which a run past it does not but
-            // where an index guard keeps its base plus the index there.
-            let kept = |&(_, ok): &(u8, Iv)| base.hi + ok.hi <= block.hi;
-            let sure = bounded.is_none() || g.guards.get(&pc).is_some_and(kept);
-            let ix = crate::dispatch::index_reg(di_pcode::Template::of(op));
-            // An index whose values come from the program's bytes takes any value its index
-            // guard, if any, lets pass.
-            let fixed = ix.is_none_or(|r| {
-                let s = src.leaves(vec![Val::Reg(r, pc)], true);
-                s.iter().all(|s| matches!(s, Src::Imm(_) | Src::Entry))
-            });
-            let ok = g.guards.get(&pc).map_or(Iv { lo: 0, hi: 0xff }, |e| e.1);
-            let addr = match fixed {
-                true => a.addr,
-                false => Iv {
-                    lo: base.lo + ok.lo,
-                    hi: base.hi + ok.hi,
-                },
-            };
-            if sure && block.lo <= addr.lo && addr.hi <= block.hi {
-                proven.push((key, (addr, base)));
+            let a = v.acc[ai];
+            if is_stack_op(op) || a.dummy || a.addr.value().is_some() {
                 continue;
             }
+            // A table load past its table's extent reads its last entry there (the last-entry
+            // rule, [`crate::tables`]): its table is its object.
+            if let Some(t) = g.owned.get(&key) {
+                let run = Iv { lo: t.lo, hi: t.hi };
+                if !t.holds(a.addr) {
+                    let obj = object_id(out, run.lo as u16, run.hi as u16, [pc].into_iter());
+                    out.stride.insert(obj, t.stride);
+                    out.machine.insert(key, (obj, run));
+                    out.taken.insert(key, a.addr);
+                }
+                proven.push((key, (crate::vsa::meet(a.addr, run).unwrap_or(run), base)));
+                continue;
+            }
+            // An access proven already is a plain access into the state's data block where its
+            // pointer is the state's and its proven hull lies in the held bytes.
+            if done.contains(&key) {
+                let hull = (proven.iter().find(|p| p.0 == key).map(|p| p.1 .0))
+                    .or_else(|| g.proven.get(&key).map(|e| e.0));
+                let rs: Vec<(u32, u32)> = match hull {
+                    Some(h) if !data_block.is_empty() && src.data_access(pc, v, ai) => (data_block
+                        .iter())
+                    .map(|&(x, y)| (x.max(h.lo), y.min(h.hi + 1)))
+                    .filter(|&(x, y)| x < y)
+                    .collect(),
+                    _ => Vec::new(),
+                };
+                let span = |r: &[(u32, u32)]| r.iter().map(|r| r.1 - r.0).sum::<u32>();
+                if hull.is_some_and(|h| span(&rs) == h.hi + 1 - h.lo) {
+                    out.data.insert(key, rs);
+                }
+                continue;
+            }
+            // A store the lift bounds to the run of data bytes holding its base, taking it to
+            // change no constant code ([`Graph::bounded`]), stays in that run; any other store's
+            // code checks keep the code it may write.
+            let bounded = (g.bounded.get(&key)).filter(|_| a.store);
+            let mut block = bounded.map_or(run, |r| Iv {
+                lo: r.0,
+                hi: r.1 - 1,
+            });
+            // Where the code alone selects a block (`old`): a load from an address the program's
+            // bytes form, whatever they hold, reads the run of data bytes holding every table its
+            // high byte is copied from; one copied from no table, the held bytes where no cell (a
+            // scalar in the C) lies in them. A store so formed is bounded by `run` alone, its
+            // stores' checks keeping the code it may write.
+            let old = src.access(pc, v, ai).and_then(|(hi, lo)| {
+                let code = Sources::<H>::selects(&hi, &lo, block, &g.cells)?;
+                if code || a.store {
+                    return Some((code, if code { block } else { run }));
+                }
+                let ts: Option<Vec<u32>> = (hi.iter())
+                    .filter_map(|s| match s {
+                        Src::Prog(t) => Some(t.map(u32::from)),
+                        _ => None,
+                    })
+                    .collect();
+                let celled = g.cells.count_ones(run.lo as usize..run.hi as usize + 1) > 0;
+                let of = |t: u32| g.runs.iter().find(|r| r.0 <= t && t < r.1);
+                let one = ts.as_ref().and_then(|ts| {
+                    let r = of(*ts.first()?)?;
+                    ts.iter().all(|&t| of(t) == Some(r)).then_some(Iv {
+                        lo: r.0,
+                        hi: r.1 - 1,
+                    })
+                });
+                match one {
+                    Some(r) if Sources::<H>::selects(&hi, &lo, r, &g.cells).is_some() => {
+                        Some((false, r))
+                    }
+                    None if ts.as_ref().is_none_or(Vec::is_empty) && !celled => Some((false, run)),
+                    _ => None,
+                }
+            });
+            // An address from the program's data stays in the data block: outside it the program
+            // would take its own code for its data, and would not play as it does. A load the code
+            // keeps to one run of data bytes stays in that run's part of the block.
+            let rs: Vec<(u32, u32)> = match old {
+                Some((false, r)) if r != run && !data_block.is_empty() => (data_block.iter())
+                    .map(|&(x, y)| (x.max(r.lo), y.min(r.hi + 1)))
+                    .filter(|&(x, y)| x < y)
+                    .collect(),
+                _ if !data_block.is_empty() && src.data_access(pc, v, ai) => data_block.clone(),
+                _ => Vec::new(),
+            };
+            if !rs.is_empty() {
+                let hull = Iv {
+                    lo: rs[0].0,
+                    hi: rs[rs.len() - 1].1 - 1,
+                };
+                let obj = block_id(out, &rs);
+                out.objects[obj as usize].2.push(pc);
+                out.machine.insert(key, (obj, hull));
+                out.taken.insert(key, taken(g, key, a.addr));
+                out.data.insert(key, rs.clone());
+                proven.push((key, (hull, hull)));
+                continue;
+            }
+            let Some((code, b)) = old else {
+                continue;
+            };
+            block = b;
+            if code {
+                // A store bounded so is taken to stay in its run, which a run past it does not but
+                // where an index guard keeps its base plus the index there.
+                let kept = |&(_, ok): &(u8, Iv)| base.hi + ok.hi <= block.hi;
+                let sure = bounded.is_none() || g.guards.get(&pc).is_some_and(kept);
+                let ix = crate::dispatch::index_reg(di_pcode::Template::of(op));
+                // An index whose values come from the program's bytes takes any value its index
+                // guard, if any, lets pass.
+                let fixed = ix.is_none_or(|r| {
+                    let s = src.leaves(vec![Val::Reg(r, pc)], true);
+                    s.iter().all(|s| matches!(s, Src::Imm(_) | Src::Entry))
+                });
+                let ok = g.guards.get(&pc).map_or(Iv { lo: 0, hi: 0xff }, |e| e.1);
+                let addr = match fixed {
+                    true => a.addr,
+                    false => Iv {
+                        lo: base.lo + ok.lo,
+                        hi: base.hi + ok.hi,
+                    },
+                };
+                if sure && block.lo <= addr.lo && addr.hi <= block.hi {
+                    proven.push((key, (addr, base)));
+                    continue;
+                }
+            }
+            let obj = object_id(out, block.lo as u16, block.hi as u16, [pc].into_iter());
+            out.machine.insert(key, (obj, block));
+            out.taken.insert(key, taken(g, key, a.addr));
+            // The block bounds a load from an address the program's bytes form, none of their
+            // values; a store so formed is left its stores' checks.
+            match (code, a.store) {
+                (true, _) => {
+                    proven.extend(crate::vsa::meet(a.addr, block).map(|m| (key, (m, base))))
+                }
+                (false, false) => proven.push((key, (block, block))),
+                (false, true) => {}
+            }
         }
-        let obj = object_id(out, block.lo as u16, block.hi as u16, [pc].into_iter());
-        out.machine.insert(key, (obj, block));
-        out.taken.insert(key, taken(g, key, a.addr));
-        // The block bounds a load from an address the program's bytes form, none of their
-        // values; a store so formed is left its stores' checks.
-        match (code, a.store) {
-            (true, _) => proven.extend(crate::vsa::meet(a.addr, block).map(|m| (key, (m, base)))),
-            (false, false) => proven.push((key, (block, block))),
-            (false, true) => {}
+        if !zero {
+            hoist(g, &mut src, out);
+            crate::cover::cover(g, cx.init, out);
         }
+        src.asked
     }
-    if !zero {
-        hoist(g, &mut src, out);
-        crate::cover::cover(g, cx.init, out);
-    }
-    src.asked
 }
 
 /// The addresses access `key` of interval `addr` may take on any run: `addr`, or for a store

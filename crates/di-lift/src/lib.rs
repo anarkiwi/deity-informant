@@ -1017,19 +1017,19 @@ impl<'a> Cx<'a> {
             }
         }
         let unread = |xs: &[u16]| self.unread(g, matched, zeroed, xs);
-        let (mut objs, mut proven) = objects::objects(
-            g,
-            &self.roots,
+        let ask = objects::Ask {
+            roots: &self.roots,
             volatile,
-            self.inp.bank,
-            hr,
-            &seeds,
+            bank: self.inp.bank,
+            held: hr,
+            seeds: &seeds,
             free,
-            &self.held,
-            (static_sp && !o.once && self.inp.bank.is_none()).then_some(o.started),
-            &unread,
-            o.overrun_zero,
-        );
+            init: &self.held,
+            machine: (static_sp && !o.once && self.inp.bank.is_none()).then_some(o.started),
+            unread: &unread,
+            zero: o.overrun_zero,
+        };
+        let (mut objs, mut proven) = objects::objects(g, &ask);
         if runs.is_some() {
             refute(&g.vars, &mut objs, &mut proven, &o.ran_accesses);
         }
