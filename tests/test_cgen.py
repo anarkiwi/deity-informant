@@ -8238,6 +8238,21 @@ def test_device_registers_print_by_their_names(prefix):
     assert "TONE_" not in raw and "io_write(0xC918, 0xF);" in raw
 
 
+def test_harness_translates_with_the_device_model(tmp_path):
+    """The device model :func:`harness.translate_and_replay` is given reaches the C: its
+    registers print by their names, and the C replays as the reference."""
+    img, labels, loaded = assemble(TONE_WRITES)
+    vol = [(0xC000, 0xC010), (0xC900, 0xC940)]
+    entries, calls = [(labels["entry"], "entry")], [("entry", 0), ("entry", 1)]
+    kw = {"loaded": loaded, "progress": False}
+    r = harness.translate_and_replay(img, entries, vol, calls, tmp_path / "t", **kw)
+    assert "TONE_" not in r.c and r.calls == 2
+    r = harness.translate_and_replay(
+        img, entries, vol, calls, tmp_path / "named", devices=synthdev.MODEL, **kw
+    )
+    assert "io_write(TONE_MODE_VOL, 0xF);" in r.c and "io_read(TONE_OSC3)" in r.c and r.calls == 2
+
+
 def test_register_names_need_every_address_in_one_group():
     """A register name stands for an address and, with an index, an item of its group; a
     mirror is unnamed."""
