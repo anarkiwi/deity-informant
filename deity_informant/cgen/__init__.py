@@ -761,7 +761,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
     init: tuple | None = None
     #: The bytes init leaves constant for the other entries (*Init*), ascending.
     fixed: np.ndarray | None = None
-    #: The stores of the entries' lift (``"play"``: :func:`traps.stores`).
+    #: The stores of the entries' lift (``"entries"``: :func:`traps.stores`).
     stores: dict | None = None
     #: The bytes init stores in some state it leaves, or a code state differs in.
     init_stored: np.ndarray | None = None
@@ -994,7 +994,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.class_arms = list(prog.class_arms)
     if given is not None:
         p.proof, p.observed = given
-    p.stores = {"play": trapinfo.stores(prog)}
+    p.stores = {"entries": trapinfo.stores(prog)}
     p.names = None if devices is None else devices.names
     if state is not None:
         p.init, p.fixed = (prologue, state), np.array(sorted(fixed), dtype=np.int64)

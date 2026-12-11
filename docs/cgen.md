@@ -11,20 +11,20 @@ from deity_informant import cgen
 from deity_informant.cgen.starts import State
 
 states = [State(k, memory, io, stored) for k, (memory, io, stored) in enumerate(runs)]
-c, h, info = cgen.translate(image, [(0x1003, "play")],
+c, h, info = cgen.translate(image, [(0x1003, "tick")],
                             volatile=[(0xC000, 0xC020)], sensitive_reads=(),
-                            facts=None, loaded=(0x1000, 0x1B5F), header="tune.h",
+                            facts=None, loaded=(0x1000, 0x1B5F), header="prog.h",
                             states=states, prologue="init")
 ```
 
 ```bash
-python tools/startfacts.py tune.bin --org 0x1000 --init 0x1000 --states 0,1,2 \
+python tools/startfacts.py prog.bin --org 0x1000 --init 0x1000 --states 0,1,2 \
     --volatile 0xC000-0xC020 --write-states out/states          # init's runs as state files
-python -m deity_informant.cgen tune.bin --org 0x1000 --entry 0x1003:play \
+python -m deity_informant.cgen prog.bin --org 0x1000 --entry 0x1003:tick \
     --state out/states/0.json --state out/states/1.json --state out/states/2.json \
-    --prologue init --volatile 0xC000-0xC020 -o tune.c --header tune.h
-python tools/cgenplay.py tune.bin --org 0x1000 --entry 0x1000:init --entry 0x1003:play \
-    --init init --calls init:0,play:0*3000 --volatile 0xC000-0xC020 -o out/   # translate + check
+    --prologue init --volatile 0xC000-0xC020 -o prog.c --header prog.h
+python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x1003:tick \
+    --init init --calls init:0,tick:0*3000 --volatile 0xC000-0xC020 -o out/   # translate + check
 ```
 
 | Input | Meaning |
@@ -37,7 +37,7 @@ python tools/cgenplay.py tune.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `loaded` | the `[lo, hi)` bytes the program was loaded to (default: its code span) |
 | `header` | the name the `.c` includes |
 | `states` | `cgen.starts.State`s (a label, the 64 KiB memory, the volatile accesses `(addr, value, write)` to replay first, the addresses written to leave it): the entries are lifted from every one, one `.h` each by its label (*Init*; none: from `image`) |
-| `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the start states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what play does from them ([certified](certified.md)) (*Init*) |
+| `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the start states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what the entries do from them ([certified](certified.md)) (*Init*) |
 | `prologue` | the name of the `void` function replaying a state's volatile accesses (none: no such function) |
 | `devices` | what the volatile addresses answer (*Devices*; default `None`: any byte) |
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
@@ -221,7 +221,7 @@ write, stays a variable: state data, read from the `.h` like any other byte, nev
 values the code switches over. `info["fixed"]` lists the constant bytes. A byte init stores
 that the entries write too, holding one value in every state, is the value the driver head
 starts from (`driven`, [wholeprog](wholeprog.md#driver-loop)) and every value init leaves it
-(`known`), so a cursor init zeroes and play wraps is bounded at every call.
+(`known`), so a cursor init zeroes and the entries wrap is bounded at every call.
 
 The constants' values are data: the other entries' functions read each as `K_<offset>`, the
 `.h`'s `#define`, named by the offset its variable would have (`S_<offset>`, *State*), and the
@@ -461,7 +461,7 @@ own control (an `RTS` state returns). `info["state"]["opcodes"]` lists each opco
 whose values the lift bounds: `{address: {"values", "name", "enum"}}`, its values ascending,
 its variable (None when not promoted) and its enumerators by value (empty when it has none).
 
-`info["state"]` gives per tune `{"cells": counts, "span": counts, "vars": at}`, each
+`info["state"]` gives per state `{"cells": counts, "span": counts, "vars": at}`, each
 count `{"scalars", "fields", "unread", "bytes": {reason: n}}`, over the cells and the other
 bytes of the span, and `at` each promoted byte's lvalue and original address (`{"S_23": 0x1023,
 "V0_f0A[1]": 0x1129}`), by which a tool maps the variables back to the original's memory.
@@ -681,7 +681,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   program (`def` `"machine"`, always for an address the program's bytes form: the check's
   bounds are the `.h`'s, so the `.c` is the same whatever the state data holds); the lift's
   proven hull decides it (`Program.proven`), cgen reads it. The machine's memory map is fixed: outside the program the access would take I/O,
-  ROM or RAM the program never loaded for its own, and play after init is a closed program
+  ROM or RAM the program never loaded for its own, and the entries after init are a closed program
   that works, so a valid run stays inside and the trap stops invalid input. Bases unknown,
   or reaching I/O (a device read through a pointer) or unloaded RAM, keep the bounds-checked
   reader.
@@ -740,7 +740,7 @@ addresses.
 ### Data objects
 
 Where a state's data lies, and how long it is, is in the header and never changes the `.c`.
-An access with a constant base into a region play never stores to (an `abs,X`/`abs,Y` operand,
+An access with a constant base into a region the entries never store to (an `abs,X`/`abs,Y` operand,
 a constant address) reads the object at that base, `table<n>` (numbered by first use), indexed by
 the index the code computes: `table3[v]`, not `R7[0x7E + v]`. The header defines `table<n>_ORG` (the
 base), `table<n>_LEN` and `table<n>` as a constant pointer into its storage, so a read costs what the
@@ -923,7 +923,7 @@ traps whose guards already keep the register inside `ok` (`[]`: constants alone)
 path is not emitted (wholeprog *Implied guards*), nor an index guard whose register holds only
 values inside `ok` on every run (`proven`), so neither has a trap. `opcode`, `codechk` and `cell` guards list their
 `writers`, `{pc, entry, exact}`: the stores that may write the byte, from the entries' lift
-(`"play"`) or the prologue's (`"init"`), `exact` for a store with one address or an address set.
+(`"entries"`), `exact` for a store with one address or an address set.
 
 ## Translation cost
 
@@ -1001,7 +1001,7 @@ selects, an index past a split table's extent trapping, a split table at the end
 at an unbounded data byte held in arrays ending with the program and trapping past it, a cell reload forwarded from the register stored to it past such a guarded store, that store and a load of its index past it untested (one around the guard or
 past the table tested), an opcode restored through
 the stack, a pointer into zero page with no stack check, a jump's or-ed high byte under
-relocation, determinism (repeated, with the blocks shuffled and under other hash seeds), play
+relocation, determinism (repeated, with the blocks shuffled and under other hash seeds), the entries
 lifted from the states init leaves, init replayed (a table-driven block copy with a
 self-modified length overwriting a routine init ran, with no copy tables; an init polling or
 reading the device, its writes replayed in order; a relocator's operands constants of the

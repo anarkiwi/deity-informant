@@ -6,10 +6,10 @@ mod common;
 use common::{entries, image};
 use di_lift::{lift_with, Facts, Opts, Program};
 
-/// The state's data: bytes at `$1100` past the play routine at `$1000`.
+/// The state's data: bytes at `$1100` past the periodic routine at `$1000`.
 const DATA: u16 = 0x1100;
 
-/// The lift from a start state of play routine `code` at `$1000` and the data, the state
+/// The lift from a start state of periodic routine `code` at `$1000` and the data, the state
 /// leaving `free` and holding `held`.
 fn play(code: &[u8], free: Vec<(u16, Vec<u8>)>, held: Vec<u16>) -> Program {
     let data: Vec<u8> = (0..0x80).collect();

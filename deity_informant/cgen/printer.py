@@ -5411,7 +5411,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def base_object(self, k, base, pcs=(), iv=None):
         """``(name, origin, length)`` of the data object at 16-bit address ``base`` in
         region ``k`` (``table<n>``, numbered by first use; ``pcs`` the sites reading it) where the
-        base lies in it and moves with it and play stores to no byte the access (``iv``) reaches."""
+        base lies in it and moves with it and the entries store to no byte the access (``iv``)
+        reaches."""
         org, n = self.mem.regions[k]
         if not 0 <= base - org < n:
             return None

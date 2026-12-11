@@ -216,7 +216,7 @@ def read(v, fn):
 
 
 def build(funcs, entry):
-    """The ``Fn`` list of ``funcs`` (``entry``: the play address)."""
+    """The ``Fn`` list of ``funcs`` (``entry``: the periodic entry's address)."""
     out = []
     for f in funcs:
         fn = Fn(f["pc"], bool(f["entry"] and f["pc"] == entry))
@@ -725,7 +725,7 @@ def fixpoint(fns, idx):
 
 
 def optimize(funcs, entry):
-    """Optimized ``Fn`` list for ``funcs`` with play address ``entry``, and an info dict.
+    """Optimized ``Fn`` list for ``funcs`` with periodic entry address ``entry``, and an info dict.
 
     ``info``: ``unobserved`` (zero-page cells held as variables: no later call reads them),
     ``reads`` (variables a call reads before writing, other than the host's ``A`` and ``SP``)."""

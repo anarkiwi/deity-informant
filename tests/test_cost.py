@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(
     reason="needs the native extension, gcc and clang-format",
 )
 
-#: A cursor init leaves and play advances, read at three offsets of ``Y``.
+#: A cursor init leaves and the entry advances, read at three offsets of ``Y``.
 CURSOR = """
 init:   AND #$01
         ASL A
@@ -55,7 +55,7 @@ end:
 def lift(prefix, src, entries=("entry",), lines=False, **kw):
     """``(c, h, info, labels)`` of ``src`` translated with ``entries``."""
     img, labels, loaded = assemble(src)
-    ents, states, name = starts(img, labels, entries, kw.pop("init", None), kw.pop("songs", None))
+    ents, states, name = starts(img, labels, entries, kw.pop("init", None), kw.pop("accs", None))
     out = cgen.translate(
         img,
         ents,
@@ -96,7 +96,7 @@ def test_checks_past_one_per_pointer_definition(prefix):
     """A pointer the entry starts with, read at three offsets, each read checked: every read
     has its bytes' entry definitions alone, so every check past the first is redundant, each
     with at most one trap path of its own."""
-    c, _, info, _ = lift(prefix, CURSOR, ("init", "play"), init=0, songs=range(2))
+    c, _, info, _ = lift(prefix, CURSOR, ("init", "play"), init=0, accs=range(2))
     e = info["emission"]
     checks = [x for x in e["checks"] if x["kind"] == "objchk"]
     printed = len(re.findall(r"\bB\d+c\d+\((?!uint)|cgen_out\d+\(v|CGEN_OBJ\d+_ORG\) >", c))
@@ -142,8 +142,8 @@ end:
 def test_lines_own_every_byte(prefix, tmp_path):
     """With ``lines`` every compiled byte of the ``.c`` is an original instruction's or an
     artifact's, named by its ``#line`` file; without them the ``.c`` has none."""
-    c, h, info, labels = lift(prefix, CURSOR, ("init", "play"), True, init=0, songs=range(2))
-    plain = lift(prefix, CURSOR, ("init", "play"), init=0, songs=range(2))[0]
+    c, h, info, labels = lift(prefix, CURSOR, ("init", "play"), True, init=0, accs=range(2))
+    plain = lift(prefix, CURSOR, ("init", "play"), init=0, accs=range(2))[0]
     assert "#line" in c and "#line" not in plain
     (tmp_path / "t.c").write_text(c)
     (tmp_path / "t.h").write_text(h)

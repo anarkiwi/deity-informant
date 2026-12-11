@@ -1427,7 +1427,7 @@ fn bare(img: &[u8; 0x10000], pcs: &[u16], opts: Opts) -> Program {
     )
 }
 
-/// A pointer play sets from I/O into the middle of a page of records and advances with
+/// A pointer the entry sets from I/O into the middle of a page of records and advances with
 /// `INC; BNE; INC` reads its three fields unchecked: checks after its definition (the pair's two
 /// stores) and after the advance (the pointer plus the zero flag times 256, so the low byte's
 /// wrap is no transient leaving the object) keep it in the records, past whose end its fields
@@ -1572,7 +1572,7 @@ fn once_run_an_input_decides_gives_no_address() {
     diff(&static_image(&prog), &p, &calls(1, |_| 0x14), IO);
 }
 
-/// `tests/test_objects.py`'s `CURSOR` play at `$1022`, as init leaves it for `A = 0`: three
+/// `tests/test_objects.py`'s `CURSOR` entry at `$1022`, as init leaves it for `A = 0`: three
 /// objects, each with a record selector, a cursor into the record its pointer names (`$104E`
 /// reads through it) and an offset into one array of segments (`$1027` reads at it), kept
 /// between calls and reset at their data's sign-bit markers.

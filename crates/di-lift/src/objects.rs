@@ -1740,7 +1740,7 @@ impl<H: Fn(Iv) -> bool> Machine<'_, H> {
                 }
             });
             // An address from the program's data stays in the data block: outside it the program
-            // would take its own code for its data, and would not play as it does. A load the code
+            // would take its own code for its data, and would not run as it does. A load the code
             // keeps to one run of data bytes stays in that run's part of the block.
             let rs: Vec<(u32, u32)> = match old {
                 Some((false, r)) if r != run && !data_block.is_empty() => (data_block.iter())

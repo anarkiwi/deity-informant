@@ -1,4 +1,4 @@
-"""Device polling loops: play's lifted as loops, and the inits a machine runs that poll."""
+"""Device polling loops: entries' polls lifted as loops, and the inits a machine runs that poll."""
 
 import pytest
 from jennings.devices.mpu6502 import NativeMPU
@@ -69,10 +69,10 @@ def lifted(src, **kw):
 
 
 PLAY = """
-play:   LDA song
+play:   LDA choice
         STA $C000
         RTS
-song:   .byte 0
+choice: .byte 0
 cnt:    .byte 0
 end:
 """
@@ -81,7 +81,7 @@ RASTER = """
 init:   LDX #$30
 wait:   CPX $D012
         BNE wait
-        STA song
+        STA choice
         LDA #$11
         STA $C020
         RTS
@@ -89,7 +89,7 @@ wait:   CPX $D012
 
 #: Waits on bit 7 of ``$C00D``; ``V`` differs between the bytes it leaves on, unread after.
 TIMER = """
-init:   STA song
+init:   STA choice
 wait:   BIT $C00D
         BPL wait
         LDA #$11
@@ -99,7 +99,7 @@ wait:   BIT $C00D
 
 #: The polled byte left in ``A`` and stored: the raster line it waits for.
 KEPT = """
-init:   STA song
+init:   STA choice
 wait:   LDA $D012
         CMP #$30
         BNE wait
@@ -109,7 +109,7 @@ wait:   LDA $D012
 
 #: The polled byte left in ``A`` and stored: any with bit 7 set.
 STATUS = """
-init:   STA song
+init:   STA choice
 wait:   LDA $C00D
         BPL wait
         STA cnt
@@ -118,7 +118,7 @@ wait:   LDA $C00D
 
 #: A loop that stores while it polls: no polling loop.
 STORING = """
-init:   STA song
+init:   STA choice
 wait:   INC cnt
         LDA $C00D
         BPL wait
@@ -127,7 +127,7 @@ wait:   INC cnt
 
 #: A loop counting its passes in a register init stores after it.
 COUNTING = """
-init:   STA song
+init:   STA choice
         LDX #0
 wait:   INX
         LDA $C00D
@@ -137,16 +137,16 @@ wait:   INX
 """ + PLAY
 
 
-#: Play waiting on bit 7 of ``$C00D``.
+#: The entry waiting on bit 7 of ``$C00D``.
 PLAYWAIT = """
-init:   STA song
+init:   STA choice
         RTS
-play:   LDA song
+play:   LDA choice
 wait:   BIT $C00D
         BPL wait
         STA $C000
         RTS
-song:   .byte 0
+choice: .byte 0
 end:
 """
 

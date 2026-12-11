@@ -31,7 +31,7 @@ SYM = {
 }
 TINY = 4
 JUMPS = ("return;", "break;", "continue;")
-ASSUMPTIONS = """Assumptions, each a fact about the tune checked by the replay against the reference:
+ASSUMPTIONS = """Assumptions, each a fact about the program the replay checks against the reference:
  - the decimal flag is clear on entry and no entry check fails (no deopt is reached);
  - no code-cell check (codechk) reports a store into executing code;
  - every computed jump lands on one of its recorded targets;
@@ -448,7 +448,7 @@ def indent(lines):
 
 
 def compact_c(funcs, entry, regions=()):
-    """``(C text, info)`` for ``funcs`` with play address ``entry``."""
+    """``(C text, info)`` for ``funcs`` with periodic entry address ``entry``."""
     fns, _, _, info = O.optimize(funcs, entry)
     names = Names(regions)
     pr = Printer(names)

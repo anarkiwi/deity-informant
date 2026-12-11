@@ -18,7 +18,7 @@ native = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 IO = [(0xC000, 0xC100)]
 
 # Counters, a voice record and its device registers, channel arrays, split tables, a pointer.
-PLAYER = """
+PROGRAM = """
 play:
   INC $40
   BNE nc
@@ -242,7 +242,7 @@ def test_accesses_per_instruction():
 
 
 def test_ea_facts():
-    _, lab, facts, _ = _run(PLAYER, init=CHANNELS)
+    _, lab, facts, _ = _run(PROGRAM, init=CHANNELS)
     ea = facts.ea
     (rec,) = ea[lab["voice"]].values()
     assert rec["mode"] == "absx" and rec["n"] == 40 * 3
@@ -276,8 +276,8 @@ def test_ea_bounded(monkeypatch):
 
 
 @native
-def test_player_layout():
-    img, lab, _, m = _run(PLAYER, init=CHANNELS)
+def test_program_layout():
+    img, lab, _, m = _run(PROGRAM, init=CHANNELS)
     flo, fhi, ptab = lab["flo"], lab["fhi"], lab["ptab"]
     want = {
         ("word", 0x40, None, ((0, 2),)),

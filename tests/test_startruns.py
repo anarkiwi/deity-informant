@@ -1,5 +1,5 @@
-"""startruns (tools/startruns.py): the state init leaves per song, the copies putting it in place,
-and init's run with each byte's provenance and the pointer variables it leaves."""
+"""startruns (tools/startruns.py): the state init leaves per value of ``A``, the copies putting it
+in place, and init's run with each byte's provenance and the pointer variables it leaves."""
 
 import pytest
 
@@ -117,7 +117,7 @@ def test_runs_skip_the_values_init_never_returns_with():
         startruns.run(img, lab["init"], range(4), [W.IO])
 
 
-SONGS = """
+STATES_SRC = """
 init:   TAX
         LDA plo,X
         STA $FB
@@ -128,7 +128,7 @@ copy:   LDA ($FB),Y
         STA buf,Y
         DEY
         BPL copy
-        STX song
+        STX choice
         LDA #$0F
         STA $C018
         CPX #$01
@@ -140,24 +140,24 @@ phi:    .byte hi(s0), hi(s1), hi(s2)
 s0:     .byte 1, 2, 3, 4, 5, 6, 7, 8
 s1:     .byte 9, 10, 11, 12, 13, 14, 15, 16
 s2:     .byte 1, 2, 3, 4, 5, 6, 7, 99
-song:   .byte 0
+choice: .byte 0
 buf:    .byte 0, 0, 0, 0, 0, 0, 0, 0
 """
 
 
-def test_runs_leave_each_songs_state():
-    """Each song's run leaves its state (a block copied from the song's data, the song
-    number, a pointer) over the bytes init stores outside the stack page and I/O, and the
-    volatile writes are each song's, in order."""
-    img, lab = W.assemble(SONGS)
+def test_runs_leave_each_start_state():
+    """Each run of init leaves its state (a block copied from its data, the value of ``A``, a
+    pointer) over the bytes init stores outside the stack page and I/O, and the volatile
+    writes are each run's, in order."""
+    img, lab = W.assemble(STATES_SRC)
     st = startruns.run(img, lab["init"], range(3), [W.IO])
     free = set(st.free.tolist())
-    assert free == {0xFB, 0xFC, lab["song"], *range(lab["buf"], lab["buf"] + 8)}
+    assert free == {0xFB, 0xFC, lab["choice"], *range(lab["buf"], lab["buf"] + 8)}
     assert st.writes[0] == [(0xC018, 0x0F)] and st.writes[1] == [(0xC018, 0x0F), (0xC017, 0x0F)]
     assert st.same().tolist() == [0xFC]
     byk = [(k, img[lab[f"s{k}"] : lab[f"s{k}"] + 8]) for k in range(3)]
     assert all((st.states[k][lab["buf"] : lab["buf"] + 8] == want).all() for k, want in byk)
-    assert [st.states[k][lab["song"]] for k in range(3)] == [0, 1, 2]
+    assert [st.states[k][lab["choice"]] for k in range(3)] == [0, 1, 2]
 
 
 def test_runs_give_the_reads_with_the_writes():

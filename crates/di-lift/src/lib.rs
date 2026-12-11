@@ -75,7 +75,7 @@ pub struct Opts {
     /// take (*Init*).
     pub free: Vec<(u16, Vec<u8>)>,
     /// Operand pairs of `free` one pointer variable holds: `(lo, g, delta)`, the pair at `lo`
-    /// holding the pair at `g` plus `delta` (`deity_informant.postinit`). Play reads `g`.
+    /// holding the pair at `g` plus `delta` (`deity_informant.postinit`). The entries read `g`.
     pub alias: Vec<(u16, u16, u16)>,
     /// Bytes the host's init stored that hold one value after it on every run, the image's:
     /// data the program has past its image, as the bytes of `free` are (*Init*).

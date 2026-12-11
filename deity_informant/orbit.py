@@ -1,4 +1,4 @@
-"""The orbit of an entry called with no input (the lifter brief's play-entry invariant): from a
+"""The orbit of an entry called with no input (the lifter brief's periodic-entry invariant): from a
 state the host leaves, repeated calls are a deterministic map on memory, so the states up to
 the first repeat (by digest) are every state the calls reach, and the addresses each
 instruction's data accesses take over them are exact. Where memory as a whole does not repeat

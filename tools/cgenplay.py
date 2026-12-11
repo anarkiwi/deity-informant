@@ -1,4 +1,4 @@
-"""Translate a program with ``deity_informant.cgen`` and play the C against the reference.
+"""Translate a program with ``deity_informant.cgen`` and run the C against the reference.
 
 ``python tools/cgenplay.py FILE --org ORG --entry PC:NAME ... --volatile LO-HI
 [--calls NAME:A*N,...] [--overrun zero|last] [--proof] [-o DIR]`` compiles the ``.c`` with
@@ -129,7 +129,7 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     noarg=(),
     status=(),
 ):
-    """Play ``calls`` ``[(name, a)]`` of the library on its own memory and the reference at
+    """Make ``calls`` ``[(name, a)]`` of the library on its own memory and the reference at
     ``pcs[name]`` from ``image``; AssertionError at the first call whose log differs. With
     ``trap`` ``(n, k)`` call ``n`` traps with ``k`` and the replay ends there; with
     ``overruns`` (``info["overruns"]``) the reference is :class:`Overruns`; the entries

@@ -43,7 +43,7 @@ def stream_src(advance="LDA #3", tail=""):
     """The pair ``$FB`` set by ``init`` to one of the streams by ``A`` and read by ``play``
     one record per call, its fields at constant offsets, then advanced past the record by
     ``CLC; ADC; STA; BCC; INC``. ``advance`` loads the record's length for a record of
-    three bytes, the data follow init and precede play, and ``tail`` follows play."""
+    three bytes, the data follow init and precede the entry, and ``tail`` follows the entry."""
     data = streams()
     rows = byte_rows("s", data)
     return f"""
@@ -94,7 +94,7 @@ ALIAS = stream_src(
     "        LDY #0\n        LDA $C006\n        STA ($F0),Y\n        RTS\n"
 )
 
-# The streams' table also names a word in play's own code.
+# The streams' table also names a word in the entry's own code.
 CODE = STREAM.replace("slo:    .byte lo(s0)", "slo:    .byte lo(init)").replace(
     "shi:    .byte hi(s0)", "shi:    .byte hi(init)"
 )
@@ -112,15 +112,15 @@ def lift(src, entries=("init", "play")):
     return img, labels, prog
 
 
-def plan(song, n):
-    """``init`` with ``A = song``, then ``n`` calls of ``play``."""
-    return [(0, song)] + [(1, 0)] * n
+def plan(acc, n):
+    """``init`` with ``A = acc``, then ``n`` calls of ``play``."""
+    return [(0, acc)] + [(1, 0)] * n
 
 
-def replay(img, prog, labels, songs, n):
-    """``init`` then ``n`` calls of ``play`` replayed for each of ``songs``."""
-    for song in songs:
-        differential(img, prog, [labels["init"], labels["play"]], plan(song, n))
+def replay(img, prog, labels, accs, n):
+    """``init`` then ``n`` calls of ``play`` replayed for each of ``accs``."""
+    for acc in accs:
+        differential(img, prog, [labels["init"], labels["play"]], plan(acc, n))
 
 
 def loads(img, labels):
@@ -128,7 +128,7 @@ def loads(img, labels):
     return [a for a in range(labels["play"], labels["stop"]) if img[a] == 0xB1]
 
 
-@pytest.mark.timeout(120)  # replays every song through each executor
+@pytest.mark.timeout(120)  # replays every state through each executor
 def test_records_read_inside_their_object():
     """One check, before the first load of each call, keeps the pointer in the streams: every
     load of a field reads proven inside them, and the lift replays every stream."""
@@ -213,7 +213,7 @@ def runs(marker, lens, slot=16, fill=0x11):
 def walk_src(data, test="BMI done", step="", tail="", setter=None):
     """Pair ``$FB`` set to one of the runs ``data`` by ``A`` (by ``init``, or by ``setter``
     run at ``play``'s start), read by ``play`` from its start until ``test`` finds a marker,
-    ``step`` before each ``INY``; ``tail`` follows play."""
+    ``step`` before each ``INY``; ``tail`` follows the entry."""
     rows = byte_rows("r", data)
     n = len(data)
     sets = """        AND #$03
@@ -242,16 +242,16 @@ done:   RTS
 
 SIGN = walk_src(runs(0x80, [5, 9, 3, 12]))
 
-# The records are written by play.
+# The records are written by the entry.
 WRITTEN = walk_src(runs(0x80, [5, 9, 3, 12]), step="        STA r1+2\n")
 
 # A path increments `Y` past a byte it did not test.
 UNTESTED = walk_src(runs(0x80, [6, 8, 4, 12]), step="        INY\n        LDA ($FB),Y\n")
 
-# The last run has no marker before play's code.
+# The last run has no marker before the entry's code.
 OPEN = walk_src(runs(0x80, [5, 9, 3, None]))
 
-# Play sets the pointer itself, from A, a byte past the run's start by I/O.
+# The entry sets the pointer itself, from A, a byte past the run's start by I/O.
 SET = walk_src(runs(0, [5, 9, 3, 12]), test="BEQ done", setter=True).replace(
     "        LDA tlo,X\n        STA $FB\n        LDA thi,X\n",
     "        LDA $C000\n        AND #$01\n        CLC\n        ADC tlo,X\n        STA $FB\n"
@@ -311,7 +311,7 @@ def test_walk_with_no_marker_deopts_when_run_off():
 
 
 def test_seeded_pairs_need_no_check():
-    """Init's per-argument pointers, which play never stores, seed the pair: the walk from
+    """Init's per-argument pointers, which the entry never stores, seed the pair: the walk from
     each to its zero marker reads proven inside its run with no check."""
     src = walk_src(runs(0, [5, 9, 3, 12]), test="BEQ done")
     img, labels = W.assemble(src)
@@ -329,8 +329,8 @@ def test_seeded_pairs_need_no_check():
     assert not prog.stats["obj_guards"]
     a, b = dict(prog.proven)[labels["loop"]][:2]
     assert labels["r0"] <= a and b < labels["play"]
-    for song in range(4):
-        mem = bytearray(init.states[song].tobytes())
+    for acc in range(4):
+        mem = bytearray(init.states[acc].tobytes())
         differential(image, prog, [labels["play"]], [(0, 0)] * 5, mem=mem)
 
 
@@ -363,7 +363,7 @@ def cursor_src(gate="", step="INC cur,X", tail=""):
     (the record cursor) or ``INC`` (the offset), and at a record's sign-bit marker resets the
     cursor and selects the next record by a table; at a segment's marker the offset restarts at
     its selector's segment. Init sets the selectors from ``A``; ``gate`` starts each object's
-    turn and ``tail`` follows play."""
+    turn and ``tail`` follows the entry."""
     recs = [[(5 * i + j) % 0x70 + 1 for j in range(3 + 2 * i)] + [0x80] for i in range(4)]
     rows = byte_rows("r", recs)
     segs = [[(7 * i + j) % 0x70 + 1 for j in range(2 + 3 * i)] + [0x80] for i in range(4)]
@@ -484,6 +484,6 @@ def test_cursors_read_inside_the_program(src, model):
         lo, hi = proven[pc][:2]
         assert 0x1000 <= lo and hi < labels["end"]
     assert prog.stats["obj_guards"]
-    for song in range(4):
-        mem = bytearray(init.states[song].tobytes())
+    for acc in range(4):
+        mem = bytearray(init.states[acc].tobytes())
         differential(img, prog, [labels["play"]], [(0, 0)] * 200, synth=False, mem=mem)

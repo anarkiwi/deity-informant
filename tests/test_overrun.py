@@ -1,5 +1,5 @@
 """Overrun-zero (``docs/cgen.md``, *Memory*): an access the memory map bounds reads 0 or stores
-nothing where its address leaves its object, never trapping; the C plays the reference that
+nothing where its address leaves its object, never trapping; the C matches the reference that
 follows the same rule (``tools/cgenplay.py``'s ``Overruns``)."""
 
 import re
@@ -56,7 +56,7 @@ def pushread():
 
 def rule(prefix, img, labels, loaded, mode, entries=("entry",), **kw):
     """``(c, h, info)`` of the program translated with ``overrun=mode``."""
-    ents, states, name = T.starts(img, labels, entries, kw.pop("init", None), kw.pop("songs", None))
+    ents, states, name = T.starts(img, labels, entries, kw.pop("init", None), kw.pop("accs", None))
     kw.update(states=states, prologue=name)
     return cgen.translate(
         img, ents, [T.W.IO], (), loaded=loaded, header="t.h", prefix=prefix, overrun=mode, **kw
@@ -131,9 +131,9 @@ def test_trap_mode_keeps_its_guards(prefix):
 
 
 @pytest.mark.parametrize("mode", [*T.MODES, "zpx"])
-def test_pointer_from_song_data_reads_zero_past_the_program(prefix, tmp_path, mode):
-    """A pointer from the song's data whose pattern runs off the program: where the trap mode
-    stops at the memory map's check, every play reads 0 past the program, as the rule's
+def test_pointer_from_data_reads_zero_past_the_program(prefix, tmp_path, mode):
+    """A pointer from the state's data whose pattern runs off the program: where the trap mode
+    stops at the memory map's check, every call reads 0 past the program, as the rule's
     reference does; the site's runs end inside the program, its addresses past it."""
     img, labels, loaded = T.assemble(T.machine_src(mode, p2="6, 7, 8, 9"))
     img[labels["end"] : labels["end"] + 0x400] = b"\x05" * 0x400
@@ -256,11 +256,11 @@ def test_volatile_skipped_access_branches_on_its_object(prefix):
 
 @pytest.mark.parametrize("aim", [None, "play"])
 def test_block_reader_and_element_writer_helpers(prefix, tmp_path, aim):
-    """A song pointer's read through the data block's reader is that reader's helper, taking
+    """A data pointer's read through the data block's reader is that reader's helper, taking
     the base and index the trap mode's checked reader takes, and its store back the block
-    array's element writer taking the address; aimed into play's code, the reads past the
+    array's element writer taking the address; aimed into the entry's code, the reads past the
     pattern read 0 and the stores there do nothing, as the rule's reference does."""
-    src = T.SONGBLOCK.replace("note:   STA add+1", "note:   STA ($FB),Y\n        STA add+1")
+    src = T.DATABLOCK.replace("note:   STA add+1", "note:   STA ($FB),Y\n        STA add+1")
     img, labels, loaded = T.assemble(src)
     if aim:
         off = (labels[aim] - labels["pats"]) & 0xFFFF
@@ -402,9 +402,9 @@ def proven(prefix, src):
 
 
 def test_proven_addresses_inside_their_objects_need_no_check(prefix, tmp_path):
-    """With every run's addresses certified (play called with ``A`` 0), the table read's all
+    """With every run's addresses certified (the entry called with ``A`` 0), the table read's all
     lie inside its object: the read has no object check and is no unbounded access; the C
-    still plays the reference."""
+    still matches the reference."""
     c, h, img, labels, loaded, gone = proven(prefix, PUSHFIXED)
     c0, _, plain = rule(prefix, img, labels, loaded, "trap")
     assert gone and "CGEN_OBJ" not in T.body_of(c, "entry")
@@ -425,6 +425,6 @@ def unchecked_replays(prefix, tmp_path, src, n):
 
 def test_proven_addresses_outside_a_narrow_object_widen_it(prefix, tmp_path):
     """A read whose certified addresses leave the object its operand names reads an object
-    holding them all, so it needs no check; the C still plays the reference over every
+    holding them all, so it needs no check; the C still matches the reference over every
     index."""
     assert unchecked_replays(prefix, tmp_path, WRAPREAD, 12)

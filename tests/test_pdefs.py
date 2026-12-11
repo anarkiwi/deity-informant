@@ -7,7 +7,7 @@ from deity_informant import cgen
 
 pytestmark = T.pytestmark
 
-#: Two pointers set from two tables at an index play reads from a device, each read after a
+#: Two pointers set from two tables at an index the entry reads from a device, each read after a
 #: call of `sub`, which never writes them.
 CALLS = """
 init:   RTS
@@ -53,12 +53,12 @@ end:
 """
 
 
-def lifted(src, songs=1):
-    """``(program, labels)`` of init and play of ``src`` under the last-entry rule with
-    ``songs`` songs, the bytes past the program none of its own."""
+def lifted(src, accs=1):
+    """``(program, labels)`` of ``init`` and ``play`` of ``src`` under the last-entry rule with
+    init run for ``accs`` values of ``A``, the bytes past the program none of its own."""
     img, labels, loaded = T.assemble(src)
     img[labels["end"] : labels["end"] + 0x200] = bytes(range(0x80, 0x100)) * 4
-    ents, states, name = T.starts(img, labels, ("init", "play"), 0, range(songs))
+    ents, states, name = T.starts(img, labels, ("init", "play"), 0, range(accs))
     kw = {"loaded": loaded, "states": states, "prologue": name, "overrun": "last"}
     p, _ = cgen.lift(img, ents, [T.W.IO], **kw)
     return p, labels

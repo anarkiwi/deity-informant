@@ -282,7 +282,7 @@ def run_irq_driven(vm, handler, total, sources, cache, lifter, idle_pc=0):
     handler that clears I mid-way is interrupted as on hardware. Advances until ``total``
     cycles.
     ``handler`` is an address, or a resolver such as :func:`vector` called at each
-    entry (after ``enter``), so a playroutine that chains handlers is followed.
+    entry (after ``enter``), so a program that chains handlers is followed.
     """
     reg = vm.reg
     while True:

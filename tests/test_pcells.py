@@ -1,5 +1,5 @@
-"""Pointer cells and their regions (``docs/wholeprog.md``, *Pointer regions*): a player's
-pointer is bounded by the block of song data its bases lie in, under the last-entry rule: the
+"""Pointer cells and their regions (``docs/wholeprog.md``, *Pointer regions*): a program's
+pointer is bounded by the block of data its bases lie in, under the last-entry rule: the
 lift's ``regions``, ``exact``, ``region_notes`` and ``ptr_cells`` facts.
 """
 
@@ -92,7 +92,7 @@ r2:     .byte 7, 8, 9, 10, 11, 12
 end:
 """
 
-#: A song pointer reloaded from its data at a `$FF` jump, else stepped by `INC lo; BNE; INC hi`.
+#: A data pointer reloaded from its data at a `$FF` jump, else stepped by `INC lo; BNE; INC hi`.
 JUMP = """
 init:   TAX
         LDA slo,X
@@ -156,7 +156,7 @@ a2:     .byte 4, 5, 6
 end:
 """
 
-#: A pair zipped from the rows at the song, read at a `Y` each call steps past its row's end.
+#: A pair zipped from the rows at the data, read at a `Y` each call steps past its row's end.
 EXACT = """
 init:   TAX
         LDA rlo,X
@@ -201,7 +201,7 @@ end:
 """
 
 
-#: A pair chosen from a table of pointers by a position play steps, read at `Y` and `Y + 1`.
+#: A pair chosen from a table of pointers by a position the entry steps, read at `Y` and `Y + 1`.
 TABLE = """
 init:   LDA #0
         STA pos
@@ -236,7 +236,7 @@ r1:     .byte 6, 7, 8, 9, 10
 end:
 """
 
-#: A pair play stores, read by the subroutine it calls with `Y` set.
+#: A pair the entry stores, read by the subroutine it calls with `Y` set.
 CALL = """
 init:   LDA #0
         STA pos
@@ -267,7 +267,7 @@ end:
 """
 
 #: One pair in two webs: zipped words read at a constant `Y` (exact), then a table holding a
-#: word naming no data (`$0400`, the entry a song's init never selects) read at a position.
+#: word naming no data (`$0400`, the entry a state's init never selects) read at a position.
 MIXED = """
 init:   CMP #7
         BNE keep
@@ -310,7 +310,7 @@ end:
 """
 
 
-#: A pair play stores one of two constant words into, by a flag it toggles.
+#: A pair the entry stores one of two constant words into, by a flag it toggles.
 CONST = """
 init:   LDA #0
         STA pos
@@ -357,8 +357,8 @@ def regions(p):
 )
 def test_pointer_reads_the_block_its_bases_lie_in(src, reads, first):
     """A pointer stepped in an operand, by an add whose carry reaches its high byte, reloaded
-    from the song's own bytes or stored per voice reads the block holding the words zipped
-    from the tables (or the song) it takes its bases from."""
+    from the state's own bytes or stored per voice reads the block holding the words zipped
+    from the tables (or the data) it takes its bases from."""
     p, labels = lifted(src)
     got = regions(p)
     assert {got[labels[r]] for r in reads} == {(labels[first], labels["end"] - 1)}
@@ -375,7 +375,7 @@ def test_exact_pointers_hold_their_bases():
     """A pair only ever holding the zipped rows' words is exact at its read, whose bases are
     the least and greatest row; a pair adding to itself may hold any word past its bases, so
     its accesses are not exact."""
-    p, labels = lifted(EXACT, songs=2)
+    p, labels = lifted(EXACT, accs=2)
     assert regions(p)[labels["rd"]] == (labels["rlo"], labels["end"] - 1)
     got = {pc: (lo, hi) for pc, lo, hi in p.exact}
     assert got[labels["rd"]] == (labels["r0"], labels["r1"])
@@ -384,7 +384,7 @@ def test_exact_pointers_hold_their_bases():
 
 
 def test_pointer_cells_list_their_stores_and_accesses():
-    """The pair play stores from zipped tables is one cell: its low byte, its region, the
+    """The pair the entry stores from zipped tables is one cell: its low byte, its region, the
     store of its high byte (a zip of the two tables, mated with the low byte's) and the two
     reads through it, each exact with the stores' definitions."""
     p, labels = lifted(TABLE)

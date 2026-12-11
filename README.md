@@ -15,13 +15,13 @@ pip install -e ".[dev]" && maturin develop --profile dev-release   # from a chec
 
 ```bash
 deity-informant disasm IMAGE --org 0x1000    # illegal-aware disassembly; see docs/lifter.md
-python -m deity_informant.cgen prog.bin --org 0x1000 --entry 0x1003:play --volatile 0xC000-0xC020 -o prog.c
+python -m deity_informant.cgen prog.bin --org 0x1000 --entry 0x1003:tick --volatile 0xC000-0xC020 -o prog.c
 ```
 
 ```python
 from deity_informant import cgen
 
-c, h, info = cgen.translate(image, [(0x1003, "play")], volatile=[(0xC000, 0xC020)])
+c, h, info = cgen.translate(image, [(0x1003, "tick")], volatile=[(0xC000, 0xC020)])
 ```
 
 ## Components

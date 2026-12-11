@@ -1,4 +1,4 @@
-"""The orbit (``deity_informant.orbit``): play called with no input from init's state repeats,
+"""The orbit (``deity_informant.orbit``): the entry called with no input from init's state repeats,
 so the addresses its accesses take and the branch arms it runs over the states up to the repeat
 are every run's, the check of a lift's bounds and decisions (no part of the lift)."""
 
