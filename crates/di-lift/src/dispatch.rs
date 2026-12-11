@@ -45,6 +45,7 @@ use fixedbitset::FixedBitSet;
 use petgraph::algo::dominators::{simple_fast, Dominators};
 use petgraph::graphmap::DiGraphMap;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 /// A store of the template op `ai` (its access index) of opcode `op` at `pc`: its interval,
@@ -1555,65 +1556,124 @@ pub(crate) fn jumps(
     (jumps, sels)
 }
 
-/// Address sets for the stores through a `(zp),Y` pointer whose two bytes hold, on every
-/// path, table bytes or constants ([`bytes`], inside the tables' extent: the guards that keeps
-/// are appended to `guards`, the bytes read to `reads`): each word whose bytes lie in the
-/// pointer bytes' intervals plus each value of `Y`; where a loop advances a pointer byte,
-/// the sets [`advanced`] gives (`konst` the bytes taken as constant). The tables read must
-/// stay unwritten with the new address sets, else the stores stay of unknown address.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn pointer_stores(
-    code: &Code,
-    vars: &FxHashMap<u16, Vec<Var>>,
-    sets: &Sets,
-    objs: &Objects,
-    stores: &mut [Store],
-    guards: &mut Vec<Guard>,
-    reads: &mut BTreeSet<u16>,
-    konst: &dyn Fn(u32) -> Option<u8>,
-) -> Vec<usize> {
-    let w = written(code, stores);
-    // Per store: its index, addresses, the table bytes read and the guards they need.
-    type Hit = (usize, Vec<u16>, BTreeSet<u16>, Vec<Guard>);
-    let mut found: Vec<Hit> = Vec::new();
-    let mut lp: Option<Loop> = None;
-    for (i, s) in stores.iter().enumerate().filter(|(_, s)| s.addrs.is_none()) {
-        let Some(var) = vars[&s.pc].iter().find(|v| v.op == s.op) else {
-            continue;
-        };
-        let g = lp.get_or_insert_with(|| Loop::new(code, vars, sets, objs, konst));
-        let Some(p) = var.acc.get(s.ai).and_then(|a| a.ptr) else {
-            if let Some((a, r, gs)) = operand_set(g, &w, s.pc, var.op) {
+/// What the address sets of accesses through `(zp),Y` pointers read: the program, its
+/// analysis states and objects, the bytes `konst` gives as constant, and the [`Graph`] built
+/// on first use.
+pub(crate) struct Pointers<'a> {
+    code: &'a Code<'a>,
+    vars: &'a FxHashMap<u16, Vec<Var>>,
+    sets: &'a Sets<'a>,
+    objs: &'a Objects,
+    konst: &'a dyn Fn(u32) -> Option<u8>,
+    graph: OnceCell<Graph>,
+}
+
+impl<'a> Pointers<'a> {
+    pub(crate) fn new(
+        code: &'a Code<'a>,
+        vars: &'a FxHashMap<u16, Vec<Var>>,
+        sets: &'a Sets<'a>,
+        objs: &'a Objects,
+        konst: &'a dyn Fn(u32) -> Option<u8>,
+    ) -> Self {
+        Pointers {
+            code,
+            vars,
+            sets,
+            objs,
+            konst,
+            graph: OnceCell::new(),
+        }
+    }
+
+    fn graph(&self) -> &Graph {
+        self.graph.get_or_init(|| Graph::new(self.sets))
+    }
+
+    /// Address sets for the stores through a `(zp),Y` pointer whose two bytes hold, on every
+    /// path, table bytes or constants ([`bytes`], inside the tables' extent: the guards that
+    /// keeps are appended to `guards`, the bytes read to `reads`): each word whose bytes lie in
+    /// the pointer bytes' intervals plus each value of `Y`; where a loop advances a pointer
+    /// byte, the sets [`advanced`] gives. The tables read must stay unwritten with the new
+    /// address sets, else the stores stay of unknown address.
+    pub(crate) fn stores(
+        &self,
+        stores: &mut [Store],
+        guards: &mut Vec<Guard>,
+        reads: &mut BTreeSet<u16>,
+    ) -> Vec<usize> {
+        let w = written(self.code, stores);
+        // Per store: its index, addresses, the table bytes read and the guards they need.
+        type Hit = (usize, Vec<u16>, BTreeSet<u16>, Vec<Guard>);
+        let mut found: Vec<Hit> = Vec::new();
+        for (i, s) in stores.iter().enumerate().filter(|(_, s)| s.addrs.is_none()) {
+            let Some(var) = self.vars[&s.pc].iter().find(|v| v.op == s.op) else {
+                continue;
+            };
+            let set = match var.acc.get(s.ai).and_then(|a| a.ptr) {
+                Some(p) => pointer_set(self, &w, s.pc, p),
+                None => operand_set(self, &w, s.pc, var.op),
+            };
+            if let Some((a, r, gs)) = set {
                 found.push((i, a, r, gs));
             }
-            continue;
-        };
-        if let Some((a, r, gs)) = pointer_set(g, &w, s.pc, p) {
-            found.push((i, a, r, gs));
         }
-    }
-    let mut trial: Vec<Store> = stores.to_vec();
-    for (i, a, _, _) in &found {
-        trial[*i].addrs = Some(a.clone());
-    }
-    let w = written(code, &trial);
-    let mut done = Vec::new();
-    for (i, a, r, g) in found {
-        if r.iter().all(|&x| !w.contains(x as usize)) {
-            stores[i].addrs = Some(a);
-            reads.extend(r);
-            guards.extend(g);
-            done.push(i);
+        let mut trial: Vec<Store> = stores.to_vec();
+        for (i, a, _, _) in &found {
+            trial[*i].addrs = Some(a.clone());
         }
+        let w = written(self.code, &trial);
+        let mut done = Vec::new();
+        for (i, a, r, g) in found {
+            if r.iter().all(|&x| !w.contains(x as usize)) {
+                stores[i].addrs = Some(a);
+                reads.extend(r);
+                guards.extend(g);
+                done.push(i);
+            }
+        }
+        done
     }
-    done
+
+    /// Address sets of the loads through `(zp),Y` pointers ([`pointer_set`]) whose tables no
+    /// store writes and that need no index guard beyond `guards`, by `(pc, opcode, access
+    /// index)`; the tables join `reads`.
+    pub(crate) fn loads(
+        &self,
+        stores: &[Store],
+        guards: &[Guard],
+        reads: &mut BTreeSet<u16>,
+    ) -> FxHashMap<(u16, u8, usize), Vec<u16>> {
+        let w = written(self.code, stores);
+        let mut out = FxHashMap::default();
+        for (&pc, vs) in self.vars {
+            for v in vs {
+                for (ai, a) in v.acc.iter().enumerate() {
+                    let Some(p) = a.ptr.filter(|_| !a.store && !a.dummy) else {
+                        continue;
+                    };
+                    // A load's set needs no guard of its own: one needing an index guard the
+                    // stores' sets do not already take (a table read past its extent) is not
+                    // taken.
+                    if let Some((s, r, gs)) = pointer_set(self, &w, pc, p) {
+                        let guarded = gs.iter().all(|x| guards.contains(x));
+                        if !s.is_empty() && guarded && r.iter().all(|&x| !w.contains(x as usize)) {
+                            reads.extend(r);
+                            out.insert((pc, v.op, ai), s);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The address set of an access at `pc` through the `(zp),Y` pointer `p`, the table bytes it
 /// was read from and the guards they need: words of the pointer bytes' tagged table bytes
 /// on every path, else the words a loop advancing them gives ([`advanced`]), plus each `Y`.
 fn pointer_set(
-    g: &Loop,
+    g: &Pointers,
     w: &FixedBitSet,
     pc: u16,
     p: crate::analysis::Ptr,
@@ -1632,7 +1692,7 @@ fn pointer_set(
 /// they hold tagged table bytes (a byte that is not a cell, its constant) on every path into
 /// it ([`tagged_in`]), plus each value of its index register.
 fn operand_set(
-    g: &Loop,
+    g: &Pointers,
     w: &FixedBitSet,
     pc: u16,
     op: u8,
@@ -1659,7 +1719,7 @@ fn read_only(code: &Code, bytes: &BTreeSet<u16>) -> bool {
 /// (the bytes `fixed` gives constant), plus each of `ys`; the table bytes read and the guards
 /// they need.
 fn tagged_in(
-    g: &Loop,
+    g: &Pointers,
     w: &FixedBitSet,
     pc: u16,
     (q, h): (u32, u32),
@@ -1780,45 +1840,6 @@ pub(crate) fn pointer_seeds(
     (seeds, reads)
 }
 
-/// Address sets of the loads through `(zp),Y` pointers ([`pointer_set`]) whose tables no
-/// store writes and that need no index guard beyond `guards`, by `(pc, opcode, access
-/// index)`; the tables join `reads`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn pointer_loads(
-    code: &Code,
-    vars: &FxHashMap<u16, Vec<Var>>,
-    sets: &Sets,
-    objs: &Objects,
-    stores: &[Store],
-    guards: &[Guard],
-    reads: &mut BTreeSet<u16>,
-    konst: &dyn Fn(u32) -> Option<u8>,
-) -> FxHashMap<(u16, u8, usize), Vec<u16>> {
-    let w = written(code, stores);
-    let g = Loop::new(code, vars, sets, objs, konst);
-    let mut out = FxHashMap::default();
-    for (&pc, vs) in vars {
-        for v in vs {
-            for (ai, a) in v.acc.iter().enumerate() {
-                let Some(p) = a.ptr.filter(|_| !a.store && !a.dummy) else {
-                    continue;
-                };
-                // A load's set needs no guard of its own: one needing an index guard the
-                // stores' sets do not already take (a table read past its extent) is not
-                // taken.
-                if let Some((s, r, gs)) = pointer_set(&g, &w, pc, p) {
-                    let guarded = gs.iter().all(|x| guards.contains(x));
-                    if !s.is_empty() && guarded && r.iter().all(|&x| !w.contains(x as usize)) {
-                        reads.extend(r);
-                        out.insert((pc, v.op, ai), s);
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Bytes known exactly while evaluating a straight chain of instructions, by address.
 type Known = FxHashMap<u16, u8>;
 
@@ -1870,39 +1891,29 @@ fn run(
 /// advances, evaluated per value of the index its tables are read with ([`advanced_at`]):
 /// the first loop (by head) whose head dominates `pc` that gives one.
 fn advanced(
-    g: &Loop,
+    g: &Pointers,
     pc: u16,
     ptr: [u16; 2],
     ys: &[u8],
 ) -> Option<(BTreeSet<u16>, BTreeSet<u16>, Vec<Guard>)> {
-    let doms: FxHashSet<u32> = g.dom.dominators(pc as u32)?.collect();
-    g.heads
+    let gr = g.graph();
+    let doms: FxHashSet<u32> = gr.dom.dominators(pc as u32)?.collect();
+    gr.heads
         .iter()
         .filter(|&&h| doms.contains(&(h as u32)))
         .find_map(|&h| advanced_at(g, h, pc, ptr, ys))
 }
 
-/// What [`advanced_at`] reads: the program, its successors, dominators (from a root above the
-/// entries) and loop heads.
-struct Loop<'a> {
-    code: &'a Code<'a>,
-    vars: &'a FxHashMap<u16, Vec<Var>>,
-    sets: &'a Sets<'a>,
-    objs: &'a Objects,
-    konst: &'a dyn Fn(u32) -> Option<u8>,
+/// What [`advanced_at`] reads of the program's flow: its successors, dominators (from a root
+/// above the entries) and loop heads.
+struct Graph {
     succs: FxHashMap<u16, Vec<u16>>,
     dom: Dominators<u32>,
     heads: Vec<u16>,
 }
 
-impl<'a> Loop<'a> {
-    fn new(
-        code: &'a Code<'a>,
-        vars: &'a FxHashMap<u16, Vec<Var>>,
-        sets: &'a Sets<'a>,
-        objs: &'a Objects,
-        konst: &'a dyn Fn(u32) -> Option<u8>,
-    ) -> Self {
+impl Graph {
+    fn new(sets: &Sets) -> Self {
         const ROOT: u32 = 0x10000;
         let mut succs: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
         let mut graph: DiGraphMap<u32, ()> = DiGraphMap::new();
@@ -1918,12 +1929,7 @@ impl<'a> Loop<'a> {
         let mut heads: Vec<u16> = sets.ind.iter().map(|i| i.head).collect();
         heads.sort_unstable();
         heads.dedup();
-        Loop {
-            code,
-            vars,
-            sets,
-            objs,
-            konst,
+        Graph {
             succs,
             dom: simple_fast(&graph, ROOT),
             heads,
@@ -1955,13 +1961,13 @@ fn reach(from: &[u16], next: &FxHashMap<u16, Vec<u16>>, avoid: u16) -> FxHashSet
 /// it over the trips, the others their value at the head. Stores through the pointer are taken
 /// not to write its bytes, as the set found misses zero page and the stack.
 fn advanced_at(
-    g: &Loop,
+    g: &Pointers,
     h: u16,
     pc: u16,
     ptr: [u16; 2],
     ys: &[u8],
 ) -> Option<(BTreeSet<u16>, BTreeSet<u16>, Vec<Guard>)> {
-    let (sets, succs) = (g.sets, &g.succs);
+    let (sets, succs) = (g.sets, &g.graph().succs);
     let through = |a: &crate::analysis::Access| {
         a.store
             && a.ptr.is_some_and(|p| {
@@ -2082,16 +2088,8 @@ fn advanced_at(
             st2.insert(p, entry);
             run(g.code, g.vars, p, &mut env, &mut mem, g.konst, &mut read);
             let heads = [h].into_iter().collect();
-            let ivs = crate::scev::find(
-                g.code,
-                &vars,
-                &heads,
-                &local,
-                &st2,
-                &[p],
-                g.konst,
-                &mut read,
-            );
+            let ivs = crate::scev::Loops::new(g.code, &vars, &heads, &local, &st2, &[p], g.konst)
+                .find(&mut read);
             let exact = ivs
                 .iter()
                 .all(|i| matches!(i.var, Place::Mem(_)) || i.start.value().is_some());

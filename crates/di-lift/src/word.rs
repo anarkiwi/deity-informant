@@ -488,10 +488,11 @@ fn load_half(st: &St, m: u16) -> Half {
     hi.or_else(|| sum(m, Part::Lo)).unwrap_or(Half::Byte(m))
 }
 
-/// What the byte the instruction at `pc` (opcode `op`, operand bytes `b`) reads through a
-/// pointer pair or its cell operand holds: a byte of a pointer into what the pair points
-/// into, the run of data bytes its values lie in, else its values.
-fn data(code: &Code, st: &St, pc: u16, op: u8, b: [Option<u8>; 2], acc: &[Access]) -> Option<Half> {
+/// What the byte instruction `i` reads through a pointer pair or its cell operand holds: a
+/// byte of a pointer into what the pair points into, the run of data bytes its values lie in,
+/// else its values.
+fn data(code: &Code, st: &St, i: &Ins) -> Option<Half> {
+    let Ins { pc, op, b, acc, .. } = *i;
     let a = acc.iter().rfind(|a| !a.store && !a.dummy)?;
     let q = match a.ptr {
         Some(p) => {
@@ -586,22 +587,36 @@ fn sum(code: &Code, st: &St, pc: u16, q: u16, v: Iv) -> Option<Half> {
     })
 }
 
-/// The pair updates of the instruction `op` at `pc` (template `ops`, operand bytes `b`, its
-/// accesses `acc` and the symbols and written mask of its registers) from `st` to `s`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn step(
-    code: &Code,
-    pc: u16,
-    op: u8,
-    ops: &[di_pcode::Op],
-    b: [Option<u8>; 2],
-    st: &St,
-    s: &mut St,
-    acc: &[Access],
-    sym: &[Option<Sym>; 16],
-    written: u32,
-    vacant: bool,
-) {
+/// One instruction as [`step`] reads it.
+#[derive(Clone, Copy)]
+pub(crate) struct Ins<'a> {
+    pub(crate) pc: u16,
+    pub(crate) op: u8,
+    /// Its template's ops.
+    pub(crate) ops: &'a [di_pcode::Op],
+    /// Its operand bytes.
+    pub(crate) b: [Option<u8>; 2],
+    pub(crate) acc: &'a [Access],
+    /// The symbols of its registers.
+    pub(crate) sym: &'a [Option<Sym>; 16],
+    /// The registers it writes.
+    pub(crate) written: u32,
+    /// Its store through a cell operand pair reaches nothing: the pair holds no value.
+    pub(crate) vacant: bool,
+}
+
+/// The pair updates of instruction `i` from `st` to `s`.
+pub(crate) fn step(code: &Code, i: &Ins, st: &St, s: &mut St) {
+    let Ins {
+        pc,
+        op,
+        ops,
+        b,
+        acc,
+        sym,
+        written,
+        vacant,
+    } = *i;
     if written >> reg::Z & 1 == 1 {
         for w in s.wide.iter_mut().flat_map(|e| e.1.as_mut()) {
             if w.owe == Owe::Z {
@@ -683,7 +698,7 @@ pub(crate) fn step(
                     ) => h,
                     _ => load_half(st, m),
                 })
-                .or_else(|| data(code, st, pc, op, b, acc).filter(|_| !code.zeroed(pc))),
+                .or_else(|| data(code, st, i).filter(|_| !code.zeroed(pc))),
             _ => None,
         };
     }
@@ -735,7 +750,7 @@ pub(crate) fn step(
     {
         let aimed = code.aimed.get(&(pc, op, ai)).map(Vec::as_slice);
         match a.addr.value() {
-            Some(x) => store(code, st, s, ops, b, x as u16),
+            Some(x) => store(code, st, s, i, x as u16),
             None => {
                 // A pointer store whose sum may wrap reaches the low addresses it wraps to; one
                 // with an address set, those.
@@ -787,8 +802,9 @@ pub(crate) fn step(
     }
 }
 
-/// A store to byte `x`.
-fn store(code: &Code, st: &St, s: &mut St, ops: &[di_pcode::Op], b: [Option<u8>; 2], x: u16) {
+/// A store of instruction `i` to byte `x`.
+fn store(code: &Code, st: &St, s: &mut St, i: &Ins, x: u16) {
+    let (ops, b) = (i.ops, i.b);
     let (_, _, held) = crate::vsa::symbolic_in(ops, b, (None, None, [None; DATA]), Some(x as u32));
     let (h, rmw) = match held {
         Some(Some(Sym::Lin(r, 0))) if (r as usize) < DATA => (st.half[r as usize], None),

@@ -1792,9 +1792,17 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
         }
     }
     if code.reach_pass() {
-        crate::word::step(
-            code, pc, v.op, ops, b, st, &mut s, acc, &sym, written, vacant,
-        );
+        let i = crate::word::Ins {
+            pc,
+            op: v.op,
+            ops,
+            b,
+            acc,
+            sym: &sym,
+            written,
+            vacant,
+        };
+        crate::word::step(code, &i, st, &mut s);
     }
     // A load of a tracked byte stored since the entry, its one read, reads what was stored: a
     // return address pulled into a pointer and loaded back is the address, not the image's.
@@ -4111,16 +4119,8 @@ pub fn analyze(
                 .then(|| img[a as usize])
         };
         let mut kreads = Vec::new();
-        let ind = crate::scev::find(
-            &code,
-            vars,
-            heads,
-            succs,
-            &merged,
-            roots,
-            &konst,
-            &mut kreads,
-        );
+        let ind = crate::scev::Loops::new(&code, vars, heads, succs, &merged, roots, &konst)
+            .find(&mut kreads);
         let (xb, yb) = (
             crate::scev::bounds(&ind, di_pcode::reg::X),
             crate::scev::bounds(&ind, di_pcode::reg::Y),
@@ -4280,15 +4280,10 @@ pub fn analyze(
             .filter(|&i| ptr_addrs.contains_key(&(stores[i].pc, stores[i].op, stores[i].ai)))
             .filter(|&i| stores[i].addrs.is_some())
             .collect();
-        let mut through = crate::dispatch::pointer_stores(
-            &code,
-            vars,
-            &sets,
-            &objs,
+        let mut through = crate::dispatch::Pointers::new(&code, vars, &sets, &objs, &konst).stores(
             &mut stores,
             &mut guards,
             &mut reads,
-            &konst,
         );
         crate::dispatch::tag_values(
             &code,
@@ -4332,9 +4327,8 @@ pub fn analyze(
                 }
             }
         }
-        let mut loads = crate::dispatch::pointer_loads(
-            &code, vars, &sets, &objs, &stores, &guards, &mut reads, &konst,
-        );
+        let mut loads = crate::dispatch::Pointers::new(&code, vars, &sets, &objs, &konst)
+            .loads(&stores, &guards, &mut reads);
         for (k, a) in ptr_addrs.iter().filter(|(k, _)| !stores_at(&stores, k)) {
             loads.entry(*k).or_insert_with(|| a.clone());
         }
