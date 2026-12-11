@@ -8,26 +8,17 @@ with ``tools/cplay.c`` and runs it from ``A = X = Y = 0``, ``SP = $FD`` per call
 import argparse
 import ctypes
 import json
-import os
 import subprocess
-import sys
 import tempfile
+import sys
 from pathlib import Path
 
 from tqdm import tqdm
 
 from deity_informant import wholeprog
+from deity_informant.cgen.harness import fresh
 
 HARNESS = Path(__file__).with_name("cplay.c")
-
-
-def fresh(out):
-    """A new file named after ``out`` in its directory: the dynamic loader hands back the
-    library it already loaded from a path, whatever the file there holds now."""
-    out = Path(out)
-    fd, path = tempfile.mkstemp(prefix=f"{out.stem}-", suffix=out.suffix, dir=out.parent)
-    os.close(fd)
-    return Path(path)
 
 
 def build(src, out):

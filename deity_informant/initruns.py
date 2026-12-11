@@ -1,5 +1,5 @@
-"""Start states for the C generator: what a prologue entry (init) leaves per value of ``A``,
-and its provenance (``docs/cgen.md``, *Start states*).
+"""Runs of a prologue entry (init): the start states it leaves per value of ``A`` for the C
+generator, and the provenance of the bytes it writes (``docs/cgen.md``, *Init*).
 
 Tags (:class:`Run`): ``None`` a constant of init's code, ``("L", key)`` a byte loaded at ``key``,
 ``("W", keys, 0, n)``/``("W", key, 1, n)`` the low/high byte of chain ``n`` on a word, ``"X"``
@@ -22,7 +22,7 @@ from jennings.opcodes import OPCODES
 from deity_informant import masks, wholeprog
 from deity_informant.cgen.starts import Starts, State
 
-__all__ = ["Init", "reference", "run", "Run", "states"]
+__all__ = ["Init", "reference", "run", "Run", "states", "X"]
 
 
 def reference(volatile):
@@ -63,7 +63,7 @@ def run(image, pc, accs, volatile, machine=None, skip=False):
     value it returns with (the others left out of ``accs``)."""
     machine = machine or reference(volatile)
     vol = masks.mask([(0x100, 0x200), *volatile])
-    states, writes, kept, each, io = [], [], [], [], []
+    mems, writes, kept, each, io = [], [], [], [], []
     stored = np.zeros(0x10000, dtype=bool)
     for a in tqdm(accs, desc="init runs", unit="run", leave=False, disable=None):
         mem = bytearray(image)
@@ -74,13 +74,13 @@ def run(image, pc, accs, volatile, machine=None, skip=False):
                 raise
             continue
         kept.append(a)
-        states.append(np.frombuffer(bytes(mem), dtype=np.uint8))
+        mems.append(np.frombuffer(bytes(mem), dtype=np.uint8))
         io.append([(int(e[0]), int(e[1]), bool(e[2]) if len(e) > 2 else True) for e in w])
         writes.append([(x, v) for x, v, wr in io[-1] if wr])
         each.append(np.asarray(sorted(s), dtype=np.int64))
         stored[each[-1]] = True
     img = np.frombuffer(bytes(image), dtype=np.uint8)
-    held = np.stack(states) if states else np.zeros((0, 0x10000), np.uint8)
+    held = np.stack(mems) if mems else np.zeros((0, 0x10000), np.uint8)
     free = np.flatnonzero(stored & ~vol)
     return Init(kept, held, io, free, ~vol, image=img, writes=writes, stored=each)
 
@@ -93,6 +93,7 @@ def states(init):
     ]
 
 
+#: The tag of a byte whose value no constant or load explains.
 X = "X"
 _COPY = {"TAX": ("a", "x"), "TAY": ("a", "y"), "TXA": ("x", "a"), "TYA": ("y", "a")}
 _LOAD = {"LDA": "a", "LDX": "x", "LDY": "y", "LAX": "ax", "LAS": "ax"}
@@ -183,7 +184,7 @@ class Run:  # pylint: disable=too-many-instance-attributes
         return ("W", keys, 0, self.chain), ("C", keys, self.chain)
 
     def _vol(self, x):
-        return any(lo <= x < hi for lo, hi in self.volatile)
+        return masks.within(x, self.volatile)
 
     def _wrote(self, x, v):
         self.acc.append((x, True))

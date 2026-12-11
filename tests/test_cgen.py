@@ -20,17 +20,14 @@ from wayward_eagle.c import text
 import wholeprog_progs as W
 import synthdev
 from _common import locked, striped_ram
-from deity_informant import NATIVE, cgen, trace, wholeprog
-from deity_informant.cgen import mlir, printer, regions, structure
+from deity_informant import NATIVE, cgen, initruns, runfacts, trace, wholeprog
+from deity_informant.cgen import harness, mlir, printer, regions, structure
 from deity_informant.lifter import OPS as OPCODES
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import cclones  # noqa: E402  pylint: disable=wrong-import-position
-import cgenplay  # noqa: E402  pylint: disable=wrong-import-position
 import cmetrics  # noqa: E402  pylint: disable=wrong-import-position
 from testimages import MOS  # noqa: E402  pylint: disable=wrong-import-position
-import startfacts  # noqa: E402
-import startruns  # noqa: E402
 from test_pcode2mlir import OPS, UNARY, VALUES, op_function  # noqa: E402
 import test_polling as P  # noqa: E402  pylint: disable=wrong-import-position
 import test_valuesets as VS  # noqa: E402  pylint: disable=wrong-import-position
@@ -2141,7 +2138,7 @@ def starts(img, labels, entries, init=None, accs=None, **run):
         return ents, (), None
     pc, name = ents.pop(init)
     volatile = list(run.get("volatile", [W.IO]))
-    return ents, startfacts.starts(img, pc, volatile, accs, run.get("machine")), name
+    return ents, runfacts.starts(img, pc, volatile, accs, run.get("machine")), name
 
 
 def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -2159,7 +2156,7 @@ def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     lib = compiled(tmp_path, c, h)
     pcs = {n: labels[n] for n, _ in calls}
     status = set(STATUS.findall(c))
-    return cgenplay.replay(
+    return harness.replay(
         lib,
         img,
         pcs,
@@ -3994,8 +3991,8 @@ def test_read_outside_the_program_traps_by_default(prefix, tmp_path):
     assert info["runtime_traps"] == {cgen.OOB_TRAP: "unheld"}
     (tmp_path / "t.c").write_text(c)
     (tmp_path / "t.h").write_text(h)
-    flags = [f for f in cgenplay.CFLAGS if f != "-DCGEN_OOB_EXACT"]
-    lib = cgenplay.build(tmp_path / "t.c", tmp_path / "t.so", flags)
+    flags = [f for f in harness.CFLAGS if f != "-DCGEN_OOB_EXACT"]
+    lib = harness.build(tmp_path / "t.c", tmp_path / "t.so", flags)
     lib.call.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
     fn = {n: ctypes.cast(getattr(lib, n), ctypes.c_void_p) for n in ("init", "play")}
     got = [lib.call(fn[n], a) for n, a in [("init", 0), ("play", 0), ("play", 1)]]
@@ -4258,7 +4255,7 @@ def compiled(tmp_path, c, h):
     """The library of ``c``/``h`` with the harness."""
     (tmp_path / "t.c").write_text(c)
     (tmp_path / "t.h").write_text(h)
-    return cgenplay.build(tmp_path / "t.c", tmp_path / "t.so")
+    return harness.build(tmp_path / "t.c", tmp_path / "t.so")
 
 
 READBACK = [
@@ -5624,9 +5621,9 @@ def test_split_units_replay_each_state(prefix, tmp_path):
         (d / "t.h").write_text(h)
         for name, text in files.items():
             (d / name).write_text(text)
-        lib = cgenplay.build(sorted(d.glob("t_*.c")), d / "t.so")
+        lib = harness.build(sorted(d.glob("t_*.c")), d / "t.so")
         pcs = {n: labels[n] for n in ("init", "play", "poke")}
-        got = cgenplay.replay(lib, img, pcs, [("init", acc)] + calls, [W.IO], noarg={"init"})
+        got = harness.replay(lib, img, pcs, [("init", acc)] + calls, [W.IO], noarg={"init"})
         assert got == 1 + len(calls)
 
 
@@ -5827,7 +5824,7 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
     img[0xCA0D] = 0x01
     lib = compiled(tmp_path, c, h)
     calls = [("init", 0)] + [("play", k) for k in range(4)]
-    cgenplay.replay(lib, img, {n: labels[n] for n, _ in calls}, calls, volatile, (0xCA0D,))
+    harness.replay(lib, img, {n: labels[n] for n, _ in calls}, calls, volatile, (0xCA0D,))
 
 
 #: Init running a routine, then copying a block from word tables an index derived from ``A``
@@ -6122,14 +6119,14 @@ def test_program_lifted_from_init_state_matches_the_reference():
     """The entry lifted from the state init leaves, every byte it stored a variable (``free``),
     makes the reference's accesses and leaves its memory (but the dead stack below SP)."""
     img, labels, loaded = assemble(INITREL)
-    state = startruns.run(img, labels["init"], [3], [W.IO])
+    state = initruns.run(img, labels["init"], [3], [W.IO])
     mem = bytearray(state.states[0].tobytes())
     prog = wholeprog.lift(
         mem, [labels["play"]], [W.IO], entry_sp=0xFD, loaded=loaded, free=state.values()
     )
     ref = bytearray(mem)
     for a in range(8):
-        reg = cgenplay.entry_regs(a)
+        reg = harness.entry_regs(a)
         got = prog.call(mem, 0, a=a, reg=reg, log=True)["log"]
         want = wholeprog.reference_call(
             ref, labels["play"], a=a, reg=reg, volatile=[W.IO], log=True, clocked=False
@@ -6144,8 +6141,8 @@ def test_cli_replays_the_given_prologue(prefix, tmp_path):
 
     img, labels, loaded = assemble(INITREL)
     (tmp_path / "prog.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
-    states = startfacts.starts(img, labels["init"], [W.IO])
-    [path] = startfacts.write_states(states, tmp_path / "states")
+    states = runfacts.starts(img, labels["init"], [W.IO])
+    [path] = runfacts.write_states(states, tmp_path / "states")
     out = tmp_path / "prog.c"
     assert prefix is not None
     ents = ["--entry", f"{labels['play']}:play", "--state", str(path), "--prologue", "init"]
@@ -6834,12 +6831,12 @@ def test_size_attribution(prefix, tmp_path):
     subprocess.run(
         [
             "gcc",
-            *cgenplay.CFLAGS,
+            *harness.CFLAGS,
             "-g",
             "-o",
             str(so),
             str(tmp_path / "t.c"),
-            str(cgenplay.HARNESS),
+            str(harness.HARNESS),
         ],
         check=True,
     )
@@ -7508,7 +7505,7 @@ def test_unknown_read_of_unheld_byte(prefix, tmp_path):
     pages = [0x00, 0x31, 0x50, 0x90, 0xE5]
     assert {img[p << 8] for p in pages} == {0x00, 0xFF}
     play(tmp_path, c, h, img, labels, entry_calls(pages))
-    lib = cgenplay.build(tmp_path / "t.c", tmp_path / "t.so")
+    lib = harness.build(tmp_path / "t.c", tmp_path / "t.so")
     k = lib.call(ctypes.cast(lib.entry, ctypes.c_void_p), labels["entry"] >> 8)
     assert k == cgen.OOB_TRAP
 
@@ -7551,7 +7548,7 @@ def test_dispatch_compiles_for_every_host(prefix, tmp_path, src):
     c, h, _ = translate(prefix, img, labels, loaded, **kw)
     (tmp_path / "t.c").write_text(c)
     (tmp_path / "t.h").write_text(h)
-    base = [f for f in cgenplay.CFLAGS if f not in ("-DCGEN_OOB_EXACT", "-shared")]
+    base = [f for f in harness.CFLAGS if f not in ("-DCGEN_OOB_EXACT", "-shared")]
     for k, extra in enumerate(([], ["-DCGEN_OOB_EXACT"], ["-DCGEN_OOB"])):
         out = str(tmp_path / f"t{k}.o")
         subprocess.run(["gcc", *base, *extra, "-c", "-o", out, str(tmp_path / "t.c")], check=True)

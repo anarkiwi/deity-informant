@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import defaultdict
 from math import gcd
 
+from .masks import within
 from .trace import EA, Facts
 
 __all__ = ["UnionFind", "address_bytes", "build", "elements", "pointer_uses", "table_entries"]
@@ -441,7 +442,7 @@ def build(prog, facts, image, volatile=()):
             words.add((lo, hi))
 
     def io(a):
-        return any(lo <= a < hi for lo, hi in volatile)
+        return within(a, volatile)
 
     regs, par, bad, info = _arrays(pats, widths, io)
     pairs = {tuple(sorted(t)) for t in tables}

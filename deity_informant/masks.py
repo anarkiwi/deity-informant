@@ -21,6 +21,11 @@ def hull(bits):
     return (int(at[0]), int(at[-1]) + 1) if len(at) else (0, 0)
 
 
+def within(addr, spans):
+    """Whether ``addr`` lies in one of ``spans`` (``[(lo, hi)]``, ``hi`` exclusive)."""
+    return any(lo <= addr < hi for lo, hi in spans)
+
+
 def mask(spans=(), closed=False, at=(), out=None):
     """``out`` (a new mask when None) with the bytes of ``spans`` (``[(lo, hi)]``, ``hi``
     exclusive, inclusive when ``closed``) and the addresses ``at`` set."""

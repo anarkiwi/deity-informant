@@ -1,5 +1,5 @@
 """Run facts (``docs/certified.md``): the entry certified and verified by the producer
-(``tools/startfacts.py``) from each state init leaves and each code state, anything unproven
+(``tools/runfacts.py``) from each state init leaves and each code state, anything unproven
 refused, and the C generator lifting with the facts it is given."""
 
 import re
@@ -9,9 +9,8 @@ import numpy as np
 import pytest
 
 import test_cgen as T
-import startfacts
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant import cgen, wholeprog
+from deity_informant import cgen, runfacts, wholeprog
 from deity_informant.cgen import facts as cfacts, printer, traps
 
 pytestmark = T.pytestmark
@@ -68,7 +67,7 @@ def proof(img, labels, entries, code_states=(), **init):
     """``(facts, code_states)`` the producer certifies for the entries but init."""
     ents, states, _ = started(img, labels, entries, init.get("accs"))
     played = [pc for pc, _ in ents]
-    return startfacts.proven(img, played, [T.W.IO], code_states=code_states, states=states)
+    return runfacts.proven(img, played, [T.W.IO], code_states=code_states, states=states)
 
 
 def lifted(src, entries=("init", "play"), code_states=(), **kw):
@@ -110,15 +109,15 @@ def test_no_init_certifies_play_from_the_image():
 @pytest.mark.parametrize("src", [VOLATILE, JAM])
 def test_unprovable_play_is_refused(src):
     """An entry reading an input or not returning has no certificate: the lift refuses it."""
-    with pytest.raises(startfacts.Unproven):
+    with pytest.raises(runfacts.Unproven):
         lifted(src, entries=("play",))
 
 
 def test_play_with_no_cover_point_is_refused():
     """An entry whose state does not repeat within the limit is unproven."""
     img, labels, _ = T.assemble(COUNTER)
-    with pytest.raises(startfacts.Unproven, match="no cover point"):
-        startfacts.certify([bytes(img)], labels["play"], [T.W.IO], limit=100)
+    with pytest.raises(runfacts.Unproven, match="no cover point"):
+        runfacts.certify([bytes(img)], labels["play"], [T.W.IO], limit=100)
 
 
 def test_certified_facts_need_the_trap_rule():
@@ -135,7 +134,7 @@ def test_translate_reports_its_facts(prefix):
     kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
     _, _, info = cgen.translate(img, ents, [T.W.IO], (), proof=facts, **kw)
     assert info["certified"]["entries"] == {f"{labels['play']:04x}": "certificate"}
-    assert info["certified"]["assumed"] == list(startfacts.ASSUMED)
+    assert info["certified"]["assumed"] == list(runfacts.ASSUMED)
 
 
 #: The entry counting in a 16-bit counter only where ``on`` is set, which init clears: the states'
@@ -204,7 +203,7 @@ def test_a_code_state_that_fails_is_named(op):
     at = labels["count"]
     word = at if op == "jmp" else 0xC000
     bad[at : at + 3] = [0x4C if op == "jmp" else 0xAD, word & 0xFF, word >> 8]
-    with pytest.raises(startfacts.Unproven, match="code state 0: .*(return|volatile)"):
+    with pytest.raises(runfacts.Unproven, match="code state 0: .*(return|volatile)"):
         lifted(GATED, code_states=[bad])
 
 

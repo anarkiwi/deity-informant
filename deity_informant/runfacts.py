@@ -15,9 +15,20 @@ from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
-import startruns
-from deity_informant import masks
-from deity_informant.cgen.facts import Facts
+from . import initruns, masks
+from .cgen.facts import Facts
+
+__all__ = [
+    "ASSUMED",
+    "CODE_CALLS",
+    "Unproven",
+    "certify",
+    "main",
+    "observe",
+    "proven",
+    "starts",
+    "write_states",
+]
 
 #: Calls observed from a code state given no count of its own.
 CODE_CALLS = 256
@@ -30,9 +41,10 @@ ASSUMED = (
     "each start state is the one init leaves on the machine for its A",
 )
 USAGE = """
-  startfacts.py IMAGE --org 0x1000 --entry 0x1003 --init 0x1000 --states 0,1 \\
-      --volatile 0xC000-0xC020                       # the facts' summary
-  startfacts.py IMAGE --org 0x1000 --init 0x1000 --states 0,1 --write-states out/states
+  python -m deity_informant.runfacts IMAGE --org 0x1000 --entry 0x1003 --init 0x1000 \\
+      --states 0,1 --volatile 0xC000-0xC020          # the facts' summary
+  python -m deity_informant.runfacts IMAGE --org 0x1000 --init 0x1000 --states 0,1 \\
+      --write-states out/states
 """
 
 
@@ -110,7 +122,7 @@ def starts(image, init, volatile, accs=None, machine=None):
     vals = sorted(set(range(1) if accs is None else accs))
     if not vals:
         raise ValueError("accs must name at least one value of A")
-    return startruns.states(startruns.run(image, init, vals, volatile, machine))
+    return initruns.states(initruns.run(image, init, vals, volatile, machine))
 
 
 def proven(image, played, volatile, init=None, **kw):
@@ -183,7 +195,7 @@ def main(argv=None):
         for path in write_states(states, args.write_states):
             print(path)
     if args.entry:
-        facts, _ = proven(image, args.entry, vol, states)
+        facts, _ = proven(image, args.entry, vol, states=states or None)
         print(facts.summary())
     return 0
 
