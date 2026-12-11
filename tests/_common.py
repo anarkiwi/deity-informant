@@ -6,9 +6,8 @@ Not collected by pytest (no ``test_`` prefix); imported as ``import _common as H
 
 import contextlib
 import fcntl
-import gc
-import json
-from collections import Counter
+
+import numpy as np
 
 from deity_informant import PcodeVM, lift
 from deity_informant.lifter import STATUS_BITS, pack_status, unpack_status
@@ -31,7 +30,7 @@ def flags(p):
 
 
 def mk_p(rng):
-    """Random P byte with D forced 0 (no decimal on the C64) and bit 5 set."""
+    """Random P byte with D forced 0 (decimal mode is the decimal tests') and bit 5 set."""
     reg = dict(zip((i for i, _ in STATUS_BITS), rng.integers(0, 2, 6).tolist()))
     return pack_status(reg | {11: 0}, 0x20)
 
@@ -46,7 +45,6 @@ def load_regs(vm, a=0, x=0, y=0, sp=0xFF, p=0x20):
 def step(mem, pc, **regs):
     """A non-volatile ``PcodeVM`` over ``mem`` after one instruction at ``pc`` from ``regs``."""
     vm = PcodeVM(mem)
-    vm.volatile = False
     load_regs(vm, **regs)
     vm.step(pc, {}, lift)
     return vm
@@ -58,29 +56,11 @@ def arch_state(vm):
     return (r[0], r[1], r[2], r[3], r[8], r[9], r[10], r[11], r[13], r[14])
 
 
-def basic_program(*lines, org=0x0801):
-    """A tokenised C64 BASIC program at ``org`` from ``(number, tokenised text)`` lines."""
-    out = bytearray()
-    for number, text in lines:
-        body = number.to_bytes(2, "little") + text + b"\0"
-        out += (org + len(out) + 2 + len(body)).to_bytes(2, "little") + body
-    return bytes(out + b"\0\0")
-
-
-# 10 POKE 4096,PEEK(780)+1: POKE 54296,15 / 20 GOTO 20: tokens POKE $97, PEEK $C2, + $AA, GOTO $89
-SONG_POKE = basic_program((10, b"\x974096,\xc2(780)\xaa1:\x9754296,15"), (20, b"\x8920"))
-
-
-def live(names):
-    """Counts of the live objects whose type is named in ``names``, after a collection."""
-    gc.collect()
-    return Counter(t for o in gc.get_objects() if (t := type(o).__name__) in names)
-
-
-def write_rows(path, rows):
-    """``rows`` written to ``path`` as JSON lines; the path as a string."""
-    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-    return str(path)
+def striped_ram():
+    """A RAM fill as hardware leaves it never written: each 16 KiB quarter alternately 0x00 and
+    0xFF, striped with four opposite bytes every eight from offset 2."""
+    x = np.arange(0x10000)
+    return (((((x + 2) >> 2) ^ (x >> 14)) & 1) * 0xFF).astype(np.uint8).tobytes()
 
 
 @contextlib.contextmanager

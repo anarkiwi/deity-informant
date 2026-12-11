@@ -1020,7 +1020,7 @@ pub fn regions(
                 // A base outside the held bytes would leave the program (the machine model: a
                 // table entry naming no data is never followed), and a word init leaves outside
                 // every block is no pointer read through (an idle voice's, or the operand the
-                // code holds before play first sets it).
+                // code holds before an entry first sets it).
                 let inside = |w: u32| held.0 <= w && w < held.1;
                 let n = found.words.len();
                 found

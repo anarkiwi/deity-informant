@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.63.1"
+version = "0.64.0"
 description = "NMOS 6510 illegal-opcode toolkit: a standalone 6510 -> raw-P-Code lifter + pure-Python P-Code VM, and a 6510 Ghidra/pypcode SLEIGH processor module."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -20,11 +20,11 @@ classifiers = [
     "Topic :: Software Development :: Disassemblers",
     "Topic :: System :: Emulators",
 ]
-dependencies = ["jennings>=0.28.0", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.5.17", "vagrant-moses>=0.23.0"]
+dependencies = ["jennings>=0.34.0", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.5.17"]
 
 [project.optional-dependencies]
 ghidra = ["pypcode"]
-dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "vagrant-moses[cpu]>=0.23.0", "pysidtracker>=0.65.0", "pylibresidfp>=0.6.1", "zstandard", "pyelftools", "pysayme>=0.2.0"]
+dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.2.0"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/deity-informant"
@@ -100,12 +100,23 @@ disable = [
 # `allow` is a deliberate duplicate; its value says why.
 [tool.pysayme]
 roots = ["deity_informant", "tests", "tools"]
-ignore-dists = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "maturin", "pysayme"]
+behaviour = true
+
+[tool.pysayme.ignore-dists]
+pytest = "test runner: tests call it, they do not reimplement it"
+pytest-xdist = "test runner plugin"
+pytest-cov = "test runner plugin"
+pytest-timeout = "test runner plugin"
+build = "packaging tool, never imported"
+black = "formatter, never imported"
+pylint = "linter, never imported"
+maturin = "native build tool, never imported"
+pysayme = "the gate itself"
 
 [tool.pysayme.allow]
-"deity_informant/vm.py:vector.resolve -> vagrant_moses:read_vector" = "the VM core runs without vagrant-moses, a downstream dev extra"
 "deity_informant/lifter.py:_adc_decimal -> deity_informant/lifter.py:_sbc_decimal" = "different NMOS BCD algorithms: ADC adds nibbles with a >9 adjust and derives carry/N/V from the intermediate; SBC subtracts with two borrow masks and returns only the accumulator"
 "deity_informant/lifter.py:_adc -> deity_informant/lifter.py:_sbc" = "different p-code: ADC's carry is the OR of two INT_CARRYs and overflow uses ~(A^v); SBC's carry is a 16-bit compare and overflow uses (A^v); ADC also takes carry and N/V from the decimal path"
 "deity_informant/vm.py:_run_out -> deity_informant/vm.py:run_irq_driven" = "run_irq_driven's step loop takes nested interrupts between instructions while I is clear; delegating to _run_out would lose that or add a per-instruction callback on the hot path"
+"deity_informant/cgen/printer.py:_merge_tails -> wayward_eagle.c:unique_helpers" = "agree only on inputs neither transforms: _merge_tails folds an if's branch into the jumping statements after it, unique_helpers drops repeated helper definitions"
+"tools/pcodec.py:core -> wayward_eagle.c:unique_helpers" = "agree only on inputs neither transforms: core drops label markers from emitted lines, unique_helpers drops repeated helper definitions from c_ast nodes"
 "deity_informant/hello_world.py:_run_vm -> tools/cgenplay.py:main" = "only the 64K image placement idiom is shared: _run_vm runs the hello-world program in PcodeVM, cgenplay.main translates a program with cgen, compiles and replays it"
-"tools/wpcorpus.py:_scan_table -> deity_informant/c64.py:trace_table" = "different native tables: Tracer's encodes the stored register, push count and any writer, excluding RMW from plain stores; Scan's marks only CPU stores"

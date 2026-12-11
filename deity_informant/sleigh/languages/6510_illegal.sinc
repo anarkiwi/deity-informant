@@ -9,7 +9,7 @@
 # Semantics follow "No More Secrets - NMOS 6510 Unintended Opcodes" (v0.91).
 # This spec targets readable decompilation and consistency with the base 6502
 # spec's idioms; byte/cycle-exact *execution* is owned by the deity_informant Python
-# VM (validated against the sidplayfp oracle). RRA and ISC share the NMOS
+# VM. RRA and ISC share the NMOS
 # ADC/SBC paths of 6510_alu.sinc; ARR carries its own binary and decimal flag rules.
 #
 # The "magic constant" for the unstable ANE/LXA group is chip-/temperature-

@@ -11,19 +11,20 @@ from deity_informant import cgen
 from deity_informant.cgen.starts import State
 
 states = [State(k, memory, io, stored) for k, (memory, io, stored) in enumerate(runs)]
-c, h, info = cgen.translate(image, [(0x1003, "play")],
-                            volatile=[(0xD400, 0xD41D)], sensitive_reads=(),
-                            facts=None, loaded=(0x1000, 0x1B5F), header="tune.h",
+c, h, info = cgen.translate(image, [(0x1003, "tick")],
+                            volatile=[(0xC000, 0xC020)], sensitive_reads=(),
+                            facts=None, loaded=(0x1000, 0x1B5F), header="prog.h",
                             states=states, prologue="init")
 ```
 
 ```bash
-python tools/startfacts.py tune.bin --org 0x1000 --init 0x1000 --states 0,1,2 \
-    --volatile 0xD400-0xD41D --write-states out/states          # init's runs as state files
-python -m deity_informant.cgen tune.bin --org 0x1000 --entry 0x1003:play \
+python tools/startfacts.py prog.bin --org 0x1000 --init 0x1000 --states 0,1,2 \
+    --volatile 0xC000-0xC020 --write-states out/states          # init's runs as state files
+python -m deity_informant.cgen prog.bin --org 0x1000 --entry 0x1003:tick \
     --state out/states/0.json --state out/states/1.json --state out/states/2.json \
-    --prologue init --volatile 0xD400-0xD41D -o tune.c --header tune.h
-python tools/cgenplay.py tune.sid --psid --volatile 0xD400-0xD41D -o out/   # translate + check
+    --prologue init --volatile 0xC000-0xC020 -o prog.c --header prog.h
+python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x1003:tick \
+    --init init --calls init:0,tick:0*3000 --volatile 0xC000-0xC020 -o out/   # translate + check
 ```
 
 | Input | Meaning |
@@ -36,9 +37,9 @@ python tools/cgenplay.py tune.sid --psid --volatile 0xD400-0xD41D -o out/   # tr
 | `loaded` | the `[lo, hi)` bytes the program was loaded to (default: its code span) |
 | `header` | the name the `.c` includes |
 | `states` | `cgen.starts.State`s (a label, the 64 KiB memory, the volatile accesses `(addr, value, write)` to replay first, the addresses written to leave it): the entries are lifted from every one, one `.h` each by its label (*Init*; none: from `image`) |
-| `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the start states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what play does from them ([certified](certified.md)) (*Init*) |
+| `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the start states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what the entries do from them ([certified](certified.md)) (*Init*) |
 | `prologue` | the name of the `void` function replaying a state's volatile accesses (none: no such function) |
-| `devices` | what the volatile addresses answer (*Devices*; default the C64's, `c64devices.MODEL`; `None`: any byte) |
+| `devices` | what the volatile addresses answer (*Devices*; default `None`: any byte) |
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
 | `proof` | the run facts of every start state (`cgen.facts.Facts`; default none), checked against the code ([certified](certified.md)) |
 | `overrun` | `"trap"` (the default), `"zero"` or `"last"`: an access the memory map bounds outside its object traps, or reads 0 (or with `"last"` the last entry of the run below it, each indexed table its own object) and stores nothing (*Memory*; CLI `--overrun`) |
@@ -220,7 +221,7 @@ write, stays a variable: state data, read from the `.h` like any other byte, nev
 values the code switches over. `info["fixed"]` lists the constant bytes. A byte init stores
 that the entries write too, holding one value in every state, is the value the driver head
 starts from (`driven`, [wholeprog](wholeprog.md#driver-loop)) and every value init leaves it
-(`known`), so a cursor init zeroes and play wraps is bounded at every call.
+(`known`), so a cursor init zeroes and the entries wrap is bounded at every call.
 
 The constants' values are data: the other entries' functions read each as `K_<offset>`, the
 `.h`'s `#define`, named by the offset its variable would have (`S_<offset>`, *State*), and the
@@ -249,27 +250,26 @@ prologue once, first.
 
 ### Devices
 
-A device model (`devices.Model`; the C64's `c64devices.MODEL`: VIC-II, SID, colour RAM, CIA 1
-and 2, 6510 port) describes registers by address, mirrors as one register. A read answers a
+A device model (`devices.Model`, a machine's; `tests/synthdev.py` is a synthetic one) describes
+registers by address, mirrors as one register. A read answers a
 value set over the abstract device state (`devices.State`): the value each register's writes
 hold and when. Kinds: a *latch* reads its bits `latch` as written, `ones` as 1, `live` any; a
 *write-only* register its `live` bits any; a *counter* recurs at every value of its live
 bits; a *status* register answers a set per state, may be acknowledged by a read (`ack`:
 such reads are sensitive, never merged, dropped or duplicated) and says which sets a read
 eventually hits (`recur`); a *derived* register's set is computed from the registers it
-depends on (voice 3's output from its waveform, test bit, frequency and the cycles since its
-release). An address the model does not describe answers any byte. The sets over-approximate
-both SID models, PAL and NTSC, an access's cycle within its instruction and the VIC-II's DMA;
-`tests/test_devices.py` checks every read of random programs on vagrant-moses' C64 lies in
-them. The static lift takes the lowered model (`Model.lower`, [wholeprog](wholeprog.md),
+depends on (a waveform output from its control register). An address the model does not
+describe answers any byte. A machine's sets over-approximate every chip revision and timing it
+covers, an access's cycle within its instruction and any DMA stalls (`Model.elapsed`). The
+static lift takes the lowered model (`Model.lower`, [wholeprog](wholeprog.md),
 *Devices*) with time unknown.
 
-A model's `names(addr)` names the register at an address (`devices.Named`); the C64's are
-vagrant-moses' (`vagrant_moses.regnames`), a mirror unnamed. An I/O access whose constant is
-a named register prints by its name where every address it takes (the run facts', else the
-lift's address set) is that register or another item of its group: `io_write(SID_RES_FILT,
-v)`, `io_write(SID_V_CTRL(1), v)`, and with the rest of its address `io_write(SID_V_AD(0) +
-v2, v)`. The `.c` defines each name it prints (`#define SID_V_AD(k) (0xD405 + 7 * (k))`).
+A model's `names(addr)` names the register at an address (`devices.Named`), a mirror unnamed.
+An I/O access whose constant is a named register prints by its name where every address it
+takes (the run facts', else the lift's address set) is that register or another item of its
+group: `io_write(TONE_MODE_VOL, v)`, `io_write(TONE_V_CTRL(1), v)`, and with the rest of its
+address `io_write(TONE_V_AD(0) + v2, v)`. The `.c` defines each name it prints
+(`#define TONE_V_AD(k) (0xC905 + 7 * (k))`).
 
 ## Structuring
 
@@ -461,7 +461,7 @@ own control (an `RTS` state returns). `info["state"]["opcodes"]` lists each opco
 whose values the lift bounds: `{address: {"values", "name", "enum"}}`, its values ascending,
 its variable (None when not promoted) and its enumerators by value (empty when it has none).
 
-`info["state"]` gives per tune `{"cells": counts, "span": counts, "vars": at}`, each
+`info["state"]` gives per state `{"cells": counts, "span": counts, "vars": at}`, each
 count `{"scalars", "fields", "unread", "bytes": {reason: n}}`, over the cells and the other
 bytes of the span, and `at` each promoted byte's lvalue and original address (`{"S_23": 0x1023,
 "V0_f0A[1]": 0x1129}`), by which a tool maps the variables back to the original's memory.
@@ -680,8 +680,8 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   holding it unchecked, after `objchk` of its address where its interval may leave the
   program (`def` `"machine"`, always for an address the program's bytes form: the check's
   bounds are the `.h`'s, so the `.c` is the same whatever the state data holds); the lift's
-  proven hull decides it (`Program.proven`), cgen reads it. The C64's memory map is fixed: outside the program the access would take I/O,
-  ROM or RAM the program never loaded for its own, and play after init is a closed program
+  proven hull decides it (`Program.proven`), cgen reads it. The machine's memory map is fixed: outside the program the access would take I/O,
+  ROM or RAM the program never loaded for its own, and the entries after init are a closed program
   that works, so a valid run stays inside and the trap stops invalid input. Bases unknown,
   or reaching I/O (a device read through a pointer) or unloaded RAM, keep the bounds-checked
   reader.
@@ -711,8 +711,8 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   index may pass its table's extent is such an access, its helper reading the last entry
   there (`cgen_lastj(a)` where the object has several runs or entries of several bytes).
   Each `info["overruns"]` site then has `last`, per run of `ok` the first byte of its last
-  entry and the entry size, as `tools/cgenplay.py` and gravity-inversion's `sidtrace
-  --overruns` apply them; `info["tables"]` lists `[pc, lo, hi, size]` per indexed load.
+  entry and the entry size, as `tools/cgenplay.py` applies them; `info["tables"]` lists
+  `[pc, lo, hi, size]` per indexed load.
   `info["unbounded"]` lists `[pc, why, object]` for each pointer or memory-map access no address
   set bounds (`Program.unbounded`): `"checked"` where the memory map checks it, else `"no set"`,
   with the index of the object serving it or None.
@@ -740,7 +740,7 @@ addresses.
 ### Data objects
 
 Where a state's data lies, and how long it is, is in the header and never changes the `.c`.
-An access with a constant base into a region play never stores to (an `abs,X`/`abs,Y` operand,
+An access with a constant base into a region the entries never store to (an `abs,X`/`abs,Y` operand,
 a constant address) reads the object at that base, `table<n>` (numbered by first use), indexed by
 the index the code computes: `table3[v]`, not `R7[0x7E + v]`. The header defines `table<n>_ORG` (the
 base), `table<n>_LEN` and `table<n>` as a constant pointer into its storage, so a read costs what the
@@ -923,7 +923,7 @@ traps whose guards already keep the register inside `ok` (`[]`: constants alone)
 path is not emitted (wholeprog *Implied guards*), nor an index guard whose register holds only
 values inside `ok` on every run (`proven`), so neither has a trap. `opcode`, `codechk` and `cell` guards list their
 `writers`, `{pc, entry, exact}`: the stores that may write the byte, from the entries' lift
-(`"play"`) or the prologue's (`"init"`), `exact` for a store with one address or an address set.
+(`"entries"`), `exact` for a store with one address or an address set.
 
 ## Translation cost
 
@@ -1001,7 +1001,7 @@ selects, an index past a split table's extent trapping, a split table at the end
 at an unbounded data byte held in arrays ending with the program and trapping past it, a cell reload forwarded from the register stored to it past such a guarded store, that store and a load of its index past it untested (one around the guard or
 past the table tested), an opcode restored through
 the stack, a pointer into zero page with no stack check, a jump's or-ed high byte under
-relocation, determinism (repeated, with the blocks shuffled and under other hash seeds), play
+relocation, determinism (repeated, with the blocks shuffled and under other hash seeds), the entries
 lifted from the states init leaves, init replayed (a table-driven block copy with a
 self-modified length overwriting a routine init ran, with no copy tables; an init polling or
 reading the device, its writes replayed in order; a relocator's operands constants of the
@@ -1011,7 +1011,7 @@ an opcode init leaves per state a dispatch over the states' opcodes; code states
 code with no `.h`; a probe patching an opcode settled at the machine's value), each state from
 a fresh image, each state's header packing only the block bytes its run facts read
 (`tests/test_certified.py`, `tests/test_facts.py`, `tests/test_packing.py`), and an llvm-mos build. `tools/cgenplay.py` does the
-same for a PSID (its init called once, first, for the one song its calls give: `--init`) or raw image (`--loaded LO-HI`
+same for an image (its init called once, first, for the one value of `A` its calls give: `--init`; `--loaded LO-HI`
 names the program's bytes in a raw 64 KiB state, as a memory dump after an init routine) and
 prints `tools/cmetrics.py`'s table, the sizes, the computed jumps resolved from the code, the
 traps and the stage times. It also checks the lift's tail calls (a routine fallen into for its
@@ -1034,10 +1034,6 @@ an amount the code does not decide trapping; one a store writes a variable; `PHA
 to a constant; a `BRK` handler reading its signature byte through the pushed address; a
 `BRK` through a constant vector; an `RTI` through a table frame choosing on its index; stores
 no load reads dropped).
-
-`tools/cgengraph.py TUNE.sid --pc ADDR` prints the structuring graph of the functions holding
-an instruction (nodes by instruction address, back edges, copies, `--ops` the operations) and
-the printed gotos and loop heads.
 
 `tools/csize.py OUT.c OUT.elf --info info.json --image IMAGE --org ADDR [--header OUT.h]`
 attributes a compiled translation's code (an ELF built with `-g`): per C function its bytes

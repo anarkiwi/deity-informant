@@ -3,9 +3,8 @@
 The instruction-level core: a 6510 to raw-P-Code lifter with all 105 documented illegal
 opcodes first-class, a pure-Python P-Code VM, and a `6510` SLEIGH processor module for
 Ghidra and pypcode. The `jennings` package supplies the opcode table, assembler and
-disassembler, and its py65-compatible `MPU` executes on this lifter and VM. The C64 machine
-model (power-on RAM, interrupt-vector discovery, ROM-free IRQ dispatch) is
-[anarkiwi/vagrant-moses](https://github.com/anarkiwi/vagrant-moses).
+disassembler, and its py65-compatible `MPU` executes on this lifter and VM. Machine models
+(memory maps, devices, interrupt sources) live in the packages that use this one.
 
 ## Lifter
 
@@ -22,13 +21,14 @@ The cycle tables are `jennings.opcodes.CYCLES`/`EXTRA`. The Rust build of the te
 
 ## VM
 
-`deity_informant/vm.py`: `PcodeVM` interprets P-Code over a flat 64 KiB image, with SID, VIC
-and CIA volatile I/O modelled. The drivers are `run_sub`, `run_irq` and `run_irq_driven`; the
-handler is fixed, or resolved per entry through `vector(addr)`.
+`deity_informant/vm.py`: `PcodeVM` interprets P-Code over a flat 64 KiB image: every access
+goes to `mem` through `_rd`/`_wr`, which a subclass (or a `mem` object with its own
+`__getitem__`/`__setitem__`) turns into a machine's memory map and devices. The drivers are
+`run_sub`, `run_irq` and `run_irq_driven`; the handler is fixed, or resolved per entry through
+`vector(addr)`.
 
 `PcodeVM.dummies` (default set) makes the throw-away reads and a read-modify-write's dummy
-write. A machine that places them on its own cycles (the jennings MPU under vagrant-moses'
-Python backend) clears it, so the bus sees each once.
+write. A machine that places them on its own cycles clears it, so the bus sees each once.
 
 ```python
 from deity_informant import lift, PcodeVM, run_sub
@@ -37,7 +37,7 @@ vm = PcodeVM(mem)
 run_sub(vm, entry, {}, lift)   # execute a subroutine to its RTS
 ```
 
-`deity_informant/hello_world.py` is a 33-byte C64 program using `LAX`/`ISC` and
+`deity_informant/hello_world.py` is a 33-byte program using `LAX`/`ISC` and
 self-modifying code: the fixture of the VM and Ghidra tests.
 
 ## Command line
@@ -47,8 +47,7 @@ self-modifying code: the fixture of the VM and Ghidra tests.
 ```bash
 deity-informant disasm IMAGE [--org ADDR] [--start ADDR] [--count N]   # illegal-aware disassembly
 deity-informant pcode  IMAGE --at ADDR [--org ADDR]                    # raw P-Code for one instruction
-deity-informant run    IMAGE --init ADDR [--play ADDR --frames N]      # execute in PcodeVM, dump $D400..
-deity-informant emit-sleigh [-o DIR] [--magic 0xEE]                    # build/install the SLEIGH module
+deity-informant emit-sleigh [-o DIR] [--magic 0xEE] [--volatile START-END]  # build/install the SLEIGH module
 ```
 
 ## SLEIGH and Ghidra
@@ -66,10 +65,12 @@ deity-informant emit-sleigh -o "$GHIDRA_INSTALL_DIR/Ghidra/Processors/6510/data/
 
 This resolves the stock `6502.slaspec` and SLEIGH compiler from `$GHIDRA_INSTALL_DIR` or a
 `pypcode` install. The stock spec's `JSR`/`RTS` return address and `SBC` borrow are patched to
-the hardware's. Import a C64 image as Raw Binary, language `6510:LE:16:default`.
+the hardware's. The module's processor spec declares no volatile memory: each `--volatile
+START-END` (inclusive, repeatable) adds a `<volatile>` range, a machine's I/O, to the installed
+`6510.pspec`. Import an image as Raw Binary, language `6510:LE:16:default`.
 
-`ghidra/6510/headless/` holds the headless Ghidra integration tests (LAX/ISC decode, layout
-export, [layout](layout.md#ghidra-export)). Run them with:
+`ghidra/6510/headless/` holds the headless Ghidra integration test (LAX/ISC decode). Run it
+with:
 
 ```bash
 docker build -f Dockerfile.ghidra -t di-ghidra . && docker run --rm di-ghidra

@@ -15,11 +15,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from vagrant_moses.c64 import poweron_ram
 from wayward_eagle.c import text
 
 import wholeprog_progs as W
-from _common import locked
+import synthdev
+from _common import locked, striped_ram
 from deity_informant import NATIVE, cgen, trace, wholeprog
 from deity_informant.cgen import mlir, printer, regions, structure
 from deity_informant.lifter import OPS as OPCODES
@@ -99,7 +99,7 @@ s0:     .byte 1,2,3,0
 s1:     .byte 9,8,0
 end:
 """
-SONGPTR = """
+DATAPTR = """
 entry:  TAY
         LDA plo,Y
         STA $FB
@@ -477,17 +477,17 @@ entry:  TAX
         RTS
 end:
 """
-SONGTAB = """
-entry:  LDY song
+DATATAB = """
+entry:  LDY choice
         LDA tlo,Y
         STA $C000
         LDA thi,Y
         STA $C001
-        INC song
+        INC choice
         TYA
         STA thi,Y
         RTS
-song:   .byte 0
+choice: .byte 0
 tlo:    .byte $10,$20,$30,$40
 thi:    .byte $11,$21,$31,$41
 end:
@@ -1274,7 +1274,7 @@ brk2:   BRK
         RTS
 handler:""",
 )
-SONGINIT = """
+DATAINIT = """
 init:   TAY
         LDA plo,Y
         STA $FB
@@ -1313,7 +1313,7 @@ play:   LDA cell
 cell:   .byte 0, 0
 end:
 """
-SONGDATA = """
+DATAREAD = """
 init:   LDA #$00
         LDX #$02
 clear:  STA pos,X
@@ -1348,7 +1348,7 @@ pat:    .byte 9,9,9
 order:  .byte 1,2,3,4,5,6,7,8
 end:
 """
-SONGIO = """
+DATAIO = """
 init:   LDY #$00
         LDA #$0F
         STA $C018
@@ -1882,7 +1882,7 @@ state:  .byte 0
 end:
 """
 INITREL = """
-init:   STA song
+init:   STA choice
         LDX #$00
 r:      LDA ptrs,X
         STA $FB
@@ -1901,7 +1901,7 @@ r:      LDA ptrs,X
         INX
         CPX #$04
         BNE r
-done:   LDA song
+done:   LDA choice
         STA $C002
         RTS
 play:   AND #$03
@@ -1910,10 +1910,10 @@ o0:     LDA $FFFF,Y
         STA $C000
         INC rel
 o1:     STA $FFFF
-        LDA song
+        LDA choice
         STA $C001
         RTS
-song:   .byte 0
+choice: .byte 0
 base:   .byte lo(tab), hi(tab)
 ptrs:   .byte lo(o0), hi(o0), lo(o1), hi(o1)
 rel:    .byte 0, 0, 4, 0
@@ -1921,8 +1921,8 @@ tab:    .byte 1,2,3,4
 state:  .byte 0
 end:
 """
-#: A relocator patching play's operands from song header words through a table of
-#: (site, header word, offset) entries, as SID-Wizard's does: o0 and o1 from one word.
+#: A relocator patching the entry's operands from header words through a table of
+#: (site, header word, offset) entries: o0 and o1 from one word.
 WORDREL = """
 init:   LDX #$00
 r:      LDA sites,X
@@ -2110,12 +2110,12 @@ def translate(  # pylint: disable=too-many-arguments,too-many-positional-argumen
     facts=None,
     sensitive=(),
     init=None,
-    songs=None,
-    song=None,
+    accs=None,
+    acc=None,
 ):
-    """``(c, h, info)`` of the program (``song``: that song's ``.h``), ``entries[init]`` run
+    """``(c, h, info)`` of the program (``acc``: that value's ``.h``), ``entries[init]`` run
     for the start states (:func:`starts`); every ``goto`` names a label of its function."""
-    ents, states, prologue = starts(img, labels, entries, init, songs)
+    ents, states, prologue = starts(img, labels, entries, init, accs)
     out = cgen.translate(
         img,
         ents,
@@ -2129,33 +2129,33 @@ def translate(  # pylint: disable=too-many-arguments,too-many-positional-argumen
         prologue=prologue,
     )
     assert not cmetrics.unlabeled(out[0])
-    return out if song is None else (out[0], out[2]["headers"][song], out[2])
+    return out if acc is None else (out[0], out[2]["headers"][acc], out[2])
 
 
-def starts(img, labels, entries, init=None, songs=None, **run):
+def starts(img, labels, entries, init=None, accs=None, **run):
     """``(entries, states, prologue)``: the ``(pc, name)`` of ``entries`` but ``init``'s, the
-    start states the producer runs ``entries[init]`` for (each of ``songs``, default ``[0]``,
+    start states the producer runs ``entries[init]`` for (each of ``accs``, default ``[0]``,
     on ``run``'s ``machine`` over its ``volatile``; none without ``init``) and their replay."""
     ents = [(labels[n], n) for n in entries]
     if init is None:
         return ents, (), None
     pc, name = ents.pop(init)
     volatile = list(run.get("volatile", [W.IO]))
-    return ents, startfacts.starts(img, pc, volatile, songs, run.get("machine")), name
+    return ents, startfacts.starts(img, pc, volatile, accs, run.get("machine")), name
 
 
 def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     tmp_path, c, h, img, labels, calls, sensitive=(), trap=None, overruns=None
 ):
-    """Compile ``c``/``h`` (or ``{song: h}``, the init call's song's) in ``tmp_path`` (made if
+    """Compile ``c``/``h`` (or ``{acc: h}``, the init call's value's) in ``tmp_path`` (made if
     missing) and replay ``calls`` ``[(name, a)]`` against the reference; with ``trap``
     ``(n, k)`` exactly up to call ``n``, which traps with ``k``; with ``overruns`` against the
     overrun-zero reference."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     noarg = set(NOARG.findall(c))
     if isinstance(h, dict):
-        [song] = {a for n, a in calls if n in noarg}
-        h = h[song]
+        [acc] = {a for n, a in calls if n in noarg}
+        h = h[acc]
     lib = compiled(tmp_path, c, h)
     pcs = {n: labels[n] for n, _ in calls}
     status = set(STATUS.findall(c))
@@ -2179,20 +2179,20 @@ NOARG = re.compile(r"^void (\w+)\(void\) \{", re.M)
 STATUS = re.compile(r"^void (\w+)\(uint8_t a, uint8_t p\) \{", re.M)
 
 
-def init_lift(img, labels, loaded, songs=None):
-    """The :class:`cgen.Program` of ``play`` lifted from what ``init`` leaves per song."""
-    ents, states, name = starts(img, labels, ("init", "play"), 0, songs)
+def init_lift(img, labels, loaded, accs=None):
+    """The :class:`cgen.Program` of ``play`` lifted from what ``init`` leaves per state."""
+    ents, states, name = starts(img, labels, ("init", "play"), 0, accs)
     return cgen.lift(img, ents, [W.IO], loaded=loaded, states=states, prologue=name)[0]
 
 
-def per_song(prefix, img, labels, loaded, values, **kw):
-    """``(c, {song: h}, {song: info})`` of the program translated once per song of ``values``
-    (``songs``, default those, the code's), each with its own ``.h``: the ``.c`` the same
-    text for every song."""
-    kw.setdefault("songs", values)
-    outs = {a: translate(prefix, img, labels, loaded, song=a, **kw) for a in values}
+def per_acc(prefix, img, labels, loaded, values, **kw):
+    """``(c, {acc: h}, {acc: info})`` of the program translated once per value of ``values``
+    (``accs``, default those, the code's), each with its own ``.h``: the ``.c`` the same
+    text for every state."""
+    kw.setdefault("accs", values)
+    outs = {a: translate(prefix, img, labels, loaded, acc=a, **kw) for a in values}
     texts = {c for c, _, _ in outs.values()}
-    assert len(texts) == 1, "the .c differs between songs"
+    assert len(texts) == 1, "the .c differs between states"
     return (
         texts.pop(),
         {a: h for a, (_, h, _) in outs.items()},
@@ -2201,7 +2201,7 @@ def per_song(prefix, img, labels, loaded, values, **kw):
 
 
 #: Keywords of :func:`translate` for an ``init`` run with ``A`` 0 and a ``play``.
-PLAYER = {"entries": ("init", "play"), "init": 0}
+WITH_INIT = {"entries": ("init", "play"), "init": 0}
 
 
 def placed(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -2237,18 +2237,18 @@ def trapped(prefix, tmp_path, src, calls, n, at, **kw):
 
 
 def played(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    prefix, tmp_path, src, plays, songs=None, song=0, trap_at=None
+    prefix, tmp_path, src, plays, accs=None, acc=0, trap_at=None
 ):
     """``(c, info, labels)`` of ``src``'s ``init`` and ``play`` translated (init run for
-    ``songs``, default ``A`` 0) and replayed from song ``song``'s ``.h`` for init and
-    ``plays`` plays; with ``trap_at`` the first play traps at its label's deopt."""
+    ``accs``, default ``A`` 0) and replayed from ``acc``'s ``.h`` for init and
+    ``plays`` calls of ``play``; with ``trap_at`` the first call traps at its label's deopt."""
     img, labels, loaded = assemble(src)
-    c, _, info = translate(prefix, img, labels, loaded, songs=songs, **PLAYER)
+    c, _, info = translate(prefix, img, labels, loaded, accs=accs, **WITH_INIT)
     trap = None
     if trap_at is not None:
         [k] = [k for k, key in info["traps"].items() if key == ("deopt", labels[trap_at])]
         trap = (1, k)
-    calls = [("init", song)] + [("play", 0)] * plays
+    calls = [("init", acc)] + [("play", 0)] * plays
     play(tmp_path, c, info["headers"], img, labels, calls, trap=trap)
     return c, info, labels
 
@@ -2279,7 +2279,7 @@ def body_of(c, name):
 
 
 def check(prefix, tmp_path, src, calls, gotos=0, **kw):
-    """Translate, play and return ``(c, h, info)``; the ``.c`` has ``gotos`` gotos."""
+    """Translate, run and return ``(c, h, info)``; the ``.c`` has ``gotos`` gotos."""
     return placed(prefix, tmp_path, calls, [src], gotos=gotos, **kw)[0][1:]
 
 
@@ -2347,10 +2347,10 @@ def test_pointer_from_split_tables_reads_one_span(prefix, tmp_path):
     # their extent) and the offset grows by each record's length: every read is a plain read
     # of the span holding the records, checked by the memory map, with no dispatch over the
     # regions.
-    c, _, info = check(prefix, tmp_path, SONGPTR, entry_calls([0, 1, 2, 1, 0]))
+    c, _, info = check(prefix, tmp_path, DATAPTR, entry_calls([0, 1, 2, 1, 0]))
     assert not re.search(r"\b(?:rd|rdC\d+)\(", c) and not info["unknown_access"]
     assert "CGEN_IX(C0," in c
-    labels = assemble(SONGPTR)[1]
+    labels = assemble(DATAPTR)[1]
     [(lo, hi)] = info["code_held"]
     assert lo <= labels["p0"] and labels["end"] <= hi
 
@@ -2369,21 +2369,21 @@ def test_pointer_pair_reused_as_scratch(prefix, tmp_path):
     "src", [STEP, CELLS, STEPBACK, UNSET], ids=["zero-page", "cells", "backward", "unset"]
 )
 def test_pointer_advanced_by_record_lengths(prefix, tmp_path, src):
-    # Init points the pair at a song's records; play reads one and advances the pair by its
+    # Init points the pair at a state's records; the entry reads one and advances the pair by its
     # length (`ADC lo; BCC; INC hi`, or into a copy's operand cells), or steps it back with a
-    # borrow: the pair is the song's, so every read is a plain read of the song's data block,
-    # the memory map checking it there. Stepped back from the second song's start, read from
+    # borrow: the pair is the state's, so every read is a plain read of the state's data block,
+    # the memory map checking it there. Stepped back from the second state's start, read from
     # its tables, it leaves the block and traps at that check. Never set from the image's
-    # zeros, it is no song's: its reads keep the span's reader, ``oob_rd`` below the program.
-    song = src is not UNSET
-    c, info, labels = songs(prefix, tmp_path, src, (0,) if src is STEPBACK else (0, 1), 0, range(2))
-    assert not re.search(r"\brd\(", c) and ("rdC0(" in c) != song
-    assert bool(machine_guards(info)) == song and not info["unknown_access"]
+    # zeros, it is no state's: its reads keep the span's reader, ``oob_rd`` below the program.
+    owned = src is not UNSET
+    c, info, labels = each_state(
+        prefix, tmp_path, src, (0,) if src is STEPBACK else (0, 1), 0, range(2)
+    )
+    assert not re.search(r"\brd\(", c) and ("rdC0(" in c) != owned
+    assert bool(machine_guards(info)) == owned and not info["unknown_access"]
     if src is STEPBACK:
         img, _, loaded = assemble(src)
-        c, _, info = translate(
-            prefix, img, labels, loaded, ("init", "play"), init=0, songs=range(2)
-        )
+        c, _, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=range(2))
         h = info["headers"]
         k = machine_guard(info, labels["play"] + 2)
         calls = [("init", 1)] + [("play", a) for a in range(4)] * 2
@@ -2394,20 +2394,20 @@ def test_pointer_advanced_by_record_lengths(prefix, tmp_path, src):
 def test_end_marker_tested_before_its_pointer(prefix, tmp_path):
     """The pointer's high byte comes from a table whose zero marks the end of the order: the
     branch on it leaves only indices of nonzero bytes, and the restart index the marker's
-    entry gives names a nonzero byte, so at the order positions play reaches the pointer
+    entry gives names a nonzero byte, so at the order positions the entry reaches the pointer
     never names zero page and its read is plain, checked by the memory map."""
-    c, _, _ = songs(prefix, tmp_path, ORDER, (0,))
+    c, _, _ = each_state(prefix, tmp_path, ORDER, (0,))
     assert not re.search(r"\brd\(", c) and "rdC0(" not in c
 
 
 def test_end_marker_restart_past_the_order(prefix, tmp_path):
-    """When a restart play reaches names another marker, the pointer the order's tables make
+    """When a restart the entry reaches names another marker, the pointer the order's tables make
     names zero page, outside the program: invalid input, whatever the tables hold. The calls
     replay exactly until the pointer is made, which traps at the memory map's check of it
     after the store completing it, as does the order position run on past the order's
     tables."""
     img, labels, loaded = assemble(ORDERBAD)
-    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=[0])
+    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
     assert not re.search(r"\brd\(", c) and machine_guard(info, labels["play"] + 3) is not None
     assert machine_guard(info, labels["ok"] + 13) is None
     k = machine_guard(info, labels["ok"] + 5)
@@ -2417,17 +2417,17 @@ def test_end_marker_restart_past_the_order(prefix, tmp_path):
 
 def test_init_exit_holds_its_constants_only():
     """Init's exit whatever the data: the cursor it zeroes from an immediate, not the byte it
-    copies from the song's table."""
+    copies from the state's table."""
     img, labels, loaded = assemble(CURSOR)
     p = wholeprog.lift(img, [labels["init"]], [W.IO], once=True, entry_sp=0xFD, loaded=loaded)
     assert p.exit == {labels["cur"]: b"\x00"}
 
 
 def test_cursor_bounded_across_calls(prefix, tmp_path):
-    """Play steps a cursor init zeroes and wraps it at 3: the driver head holds it in 0-2 at
+    """The entry steps a cursor init zeroes and wraps it at 3: the driver head holds it in 0-2 at
     every call, so its table read is plain and the branch on it reaching 5 is folded."""
     calls = [("init", 0)] + [("play", 0)] * 8
-    c, _, info = check(prefix, tmp_path, CURSOR, calls, entries=("init", "play"), init=0, songs=[0])
+    c, _, info = check(prefix, tmp_path, CURSOR, calls, entries=("init", "play"), init=0, accs=[0])
     assert "0xC011" not in body_of(c, "play") and not info["traps"]
 
 
@@ -2451,7 +2451,7 @@ SIGNED = """
 def test_functions_share_one_arithmetic_shift_helper(prefix, tmp_path):
     """Two functions each shifting a byte right by its sign (``(v >> 3) ^ 0xE0`` when it is
     negative, ``v >> 3`` otherwise) call the one ``asr8`` the ``.c`` defines, which no
-    function's provenance counts as a piece of it; the ``.c`` compiles and plays."""
+    function's provenance counts as a piece of it; the ``.c`` compiles and calls."""
     src = SIGNED.format(e="ent0", io=0xC010, out=0xC000) + SIGNED.format(
         e="ent1", io=0xC011, out=0xC001
     )
@@ -2477,7 +2477,7 @@ def test_countdown_reloaded_with_zero_wraps(prefix, tmp_path):
     """Reloaded with 0, the counter wraps to $FF on the next call: the branch on its sign
     stays."""
     calls = [("init", 0)] + [("play", 0)] * 40
-    c, _, _ = check(prefix, tmp_path, COUNTWRAP, calls, entries=("init", "play"), init=0, songs=[0])
+    c, _, _ = check(prefix, tmp_path, COUNTWRAP, calls, entries=("init", "play"), init=0, accs=[0])
     assert "0xC018" in body_of(c, "play")
 
 
@@ -2485,15 +2485,15 @@ def test_cursor_past_its_table_keeps_its_guard(prefix, tmp_path):
     """Reset at 17 over a 16-byte table, the position reaches the byte past it: the read keeps
     its check, which traps on the reload reaching it."""
     calls = [("init", 0)] + [("play", 0)] * 60
-    trapped(prefix, tmp_path, COUNTPAST, calls, 1 + 3 * 17 - 1, ("play", 13), songs=[0], **PLAYER)
+    trapped(prefix, tmp_path, COUNTPAST, calls, 1 + 3 * 17 - 1, ("play", 13), accs=[0], **WITH_INIT)
 
 
 def test_countdown_reloaded_across_calls(prefix, tmp_path):
-    """A speed counter play decrements and reloads with 3 at zero holds 1-3 at every call: the
+    """A speed counter the entry decrements and reloads with 3 at zero holds 1-3 at every call: the
     branch on its sign folds. The position it steps on each reload stays in its table."""
     calls = [("init", 0)] + [("play", 0)] * 40
     c, _, info = check(
-        prefix, tmp_path, COUNTDOWN, calls, entries=("init", "play"), init=0, songs=[0]
+        prefix, tmp_path, COUNTDOWN, calls, entries=("init", "play"), init=0, accs=[0]
     )
     assert "0xC018" not in body_of(c, "play") and not info["traps"]
 
@@ -2559,9 +2559,9 @@ CALLRET = """
 stlo:   .byte 0,0
 sthi:   .byte 0,0
 depth:  .byte 0
-init:   LDA #lo(song)
+init:   LDA #lo(stream)
         STA $FB
-        LDA #hi(song)
+        LDA #hi(stream)
         STA $FC
         LDA #$00
         STA depth
@@ -2607,7 +2607,7 @@ ret:    DEC depth
         LDA sthi,X
         STA $FC
         JMP play
-song:   .byte 1,2,$81,lo(sub),hi(sub),3,$80,lo(song),hi(song)
+stream: .byte 1,2,$81,lo(sub),hi(sub),3,$80,lo(stream),hi(stream)
 sub:    .byte 4,5,$82
 end:
 """
@@ -2622,11 +2622,11 @@ IOJUMP = CALLRET.replace(
 )
 
 
-@pytest.mark.parametrize("src,bounded", [(CALLRET, True), (IOJUMP, False)], ids=["song", "io"])
-def test_pointer_loaded_from_song_data_and_its_stack(prefix, tmp_path, src, bounded):
-    # A jump loads the song pointer from two song bytes, a call pushes it (advanced past the
+@pytest.mark.parametrize("src,bounded", [(CALLRET, True), (IOJUMP, False)], ids=["stream", "io"])
+def test_pointer_loaded_from_data_and_its_stack(prefix, tmp_path, src, bounded):
+    # A jump loads the data pointer from two data bytes, a call pushes it (advanced past the
     # command) on a stack whose depth nothing bounds and a return pops it: the pointer's
-    # words, popped past the stack's bytes as the depth runs on, come from the song's data
+    # words, popped past the stack's bytes as the depth runs on, come from the state's data
     # whatever they hold, so its reads are plain reads of the data block, the memory map
     # checking them against it; the push is checked by the memory map against the stack's
     # bytes. Loaded from I/O instead, it may point anywhere: the span's reader reads
@@ -2639,7 +2639,7 @@ def test_pointer_loaded_from_song_data_and_its_stack(prefix, tmp_path, src, boun
     if bounded:
         assert machine_guard(info, labels["play"] + 2) is not None
         [(lo, hi)] = info["code_held"]
-        assert lo <= labels["song"] and labels["end"] <= hi
+        assert lo <= labels["stream"] and labels["end"] <= hi
         calls = [("init", 0)] + [("play", 0)] * 12
         play(tmp_path, c, h, img, labels, calls)
 
@@ -2712,11 +2712,11 @@ read:   LDY #$00
 
 @pytest.mark.parametrize("at", ["read", "p1"], ids=["code", "data"])
 def test_pointer_init_leaves_bounds_its_reads(at):
-    # The pair init leaves is a variable: pointing into the records' run of data bytes, play's
+    # The pair init leaves is a variable: pointing into the records' run of data bytes, the entry's
     # reads through it are bounded to that run in the pass that bounds pointers into the
     # program's data; pointing at an instruction, it is taken not to be read through, and the
-    # reads are bounded by what play stores. Either value is the song's, init's or its
-    # table's, so the reads hold to the song's data block (init's code, which play never
+    # reads are bounded by what the entry stores. Either value is the state's, init's or its
+    # table's, so the reads hold to the state's data block (init's code, which the entry never
     # runs, among it) on every valid run, the memory map checking them.
     src = LEFT.replace("lo(read)", f"lo({at})").replace("hi(read)", f"hi({at})")
     img, labels, loaded = assemble(src)
@@ -2890,7 +2890,7 @@ gate:   LDA #$07
 val:    .byte 0
 end:
 """
-SONGOP = """
+DATAOP = """
 init:   TAY
         LDA plo,Y
         STA $FB
@@ -2916,7 +2916,7 @@ end:
 def test_opcode_cells_are_states(prefix, tmp_path):
     """Opcode cells the program uses as flags (``gate`` toggled between ``LDA #imm`` and
     ``RTS`` by ``EOR``, ``dir`` turned between ``ADC #imm`` and ``SBC #imm``) are states named
-    by their instructions: play tests and assigns the names, the toggle maps state to state,
+    by their instructions: the entry tests and assigns the names, the toggle maps state to state,
     the ``RTS`` state returns, and it replays exactly."""
     c, info, labels = played(prefix, tmp_path, OPFLAGS, 200)
     body = body_of(c, "play")
@@ -2952,14 +2952,14 @@ def test_opcode_cell_of_another_length_keeps_its_check(prefix, tmp_path):
     assert labels["gate"] not in info["state"]["opcodes"] and "_LDA" not in c
 
 
-def test_opcode_cell_from_song_data_is_a_byte(prefix, tmp_path):
-    """Written from the song's data through a pointer, the cell's values are unknown: no
+def test_opcode_cell_from_data_is_a_byte(prefix, tmp_path):
+    """Written from the state's data through a pointer, the cell's values are unknown: no
     state, the variant the lift takes is checked, and the ``.c`` is the same whatever the
-    songs hold."""
-    c, info, labels = played(prefix, tmp_path / "0", SONGOP, 4, songs=[0, 1])
-    assert played(prefix, tmp_path / "1", SONGOP, 4, [0, 1], 1, "dir")[0] == c
-    other = SONGOP.replace("$E9\n", "$29\n")
-    assert played(prefix, tmp_path / "2", other, 4, songs=[0, 1])[0] == c
+    states hold."""
+    c, info, labels = played(prefix, tmp_path / "0", DATAOP, 4, accs=[0, 1])
+    assert played(prefix, tmp_path / "1", DATAOP, 4, [0, 1], 1, "dir")[0] == c
+    other = DATAOP.replace("$E9\n", "$29\n")
+    assert played(prefix, tmp_path / "2", other, 4, accs=[0, 1])[0] == c
     assert not info["state"]["opcodes"] and "enum" not in c
 
 
@@ -3115,7 +3115,7 @@ def warmed(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     prefix, tmp_path, monkeypatch, src, name, warm
 ):
     """``(c, info)`` of ``src`` translated with ``printer.Module``'s ``name`` replaced by
-    ``warm(mod, original)``: the ``.c`` is the one translated without, and plays."""
+    ``warm(mod, original)``: the ``.c`` is the one translated without, and calls."""
     img, labels, loaded = assemble(src)
     cold = translate(prefix, img, labels, loaded)[0]
     original = getattr(printer.Module, name)
@@ -3277,10 +3277,10 @@ def regions_of(h):
 
 
 def test_unbounded_table_store_ends_with_the_program(prefix, tmp_path):
-    """A split table at the end of the program stored at a song byte the code does not bound:
+    """A split table at the end of the program stored at a data byte the code does not bound:
     its arrays end with the program, and a store past it traps (the loads at the byte are
     checked by the memory map)."""
-    img, labels, loaded = assemble(SONGTAB)
+    img, labels, loaded = assemble(DATATAB)
     c, h, info = translate(prefix, img, labels, loaded)
     assert arrays_end(h) == labels["end"]
     [k] = [k for k, key in info["traps"].items() if info["trap_info"][k]["kind"] == "index"]
@@ -3309,7 +3309,7 @@ def test_reload_forwarded_past_a_guarded_store(prefix, tmp_path):
 
 def test_unbounded_table_store_inside_the_program_is_unguarded(prefix, tmp_path):
     """The same table followed by data the whole index range stays inside has no guard."""
-    src = SONGTAB.replace("end:\n", "        .byte 0\n" * 0x100 + "end:\n")
+    src = DATATAB.replace("end:\n", "        .byte 0\n" * 0x100 + "end:\n")
     img, labels, loaded = assemble(src)
     c, h, info = translate(prefix, img, labels, loaded)
     assert not info["traps"] and arrays_end(h) > labels["thi"] + 4
@@ -3317,8 +3317,8 @@ def test_unbounded_table_store_inside_the_program_is_unguarded(prefix, tmp_path)
 
 
 GUARDLD = """
-entry:  LDY song
-        INC song
+entry:  LDY choice
+        INC choice
         TYA
         STA thi,Y
         LDA tlo,Y
@@ -3327,7 +3327,7 @@ entry:  LDY song
         LDA thi,Y
         STA $C001
         RTS
-song:   .byte 0
+choice: .byte 0
 tlo:    .byte $10,$20,$30,$40
 thi:    .byte $11,$21,$31,$41
 end:
@@ -3441,8 +3441,8 @@ BRTAB_FREE = BRTAB.replace("entry:  AND #$03\n", "entry:  ")
             ],
             [("chan", 6)],
         ),
-        (SONGPTR, ("entry", 1), 2, [("data", "plo", "phi", "column", None)], None),
-        (SONGTAB, ("entry", 19), 3, [("store", "thi", "end", "loaded", ("entry", 19))], None),
+        (DATAPTR, ("entry", 1), 2, [("data", "plo", "phi", "column", None)], None),
+        (DATATAB, ("entry", 19), 3, [("store", "thi", "end", "loaded", ("entry", 19))], None),
     ],
     ids=["jump", "branch", "cell", "data", "store"],
 )
@@ -3456,12 +3456,12 @@ def test_index_trap_names_its_table(prefix, src, at, ok, spec, writers):
     assert (t["kind"], t["pc"], t["fn"], t["copies"]) == ("index", pc, None, [])
     assert (g["kind"], g["at"], g["reg"], as_runs(g["ok"])) == ("index", pc, "y", [(0, ok)])
     assert g["tables"] == tables_at(labels, spec) and as_runs(g["seen"]) == [(0, 0xFF)]
-    want = [{"pc": labels[a] + o, "entry": "play", "exact": True} for a, o in writers or ()]
+    want = [{"pc": labels[a] + o, "entry": "entries", "exact": True} for a, o in writers or ()]
     assert g["writers"] == (want or None) and t["implied_by"] is None
 
 
-#: Init storing at its song into a table ending the program; play reads the table.
-SONGSTORE = """
+#: Init storing at the byte ``A`` indexes into a table ending the program, which the entry reads.
+DATASTORE = """
 init:   TAY
         LDA #$01
         STA tab,Y
@@ -3474,15 +3474,15 @@ end:
 """
 
 
-#: Two stores at an unbounded song byte into a table ending the program, the tighter first.
+#: Two stores at an unbounded data byte into a table ending the program, the tighter first.
 TWOSTORES = """
-entry:  LDY song
-        INC song
+entry:  LDY choice
+        INC choice
         TYA
         STA thi+1,Y
         STA thi,Y
         RTS
-song:   .byte 0
+choice: .byte 0
 thi:    .byte 0,0,0,0
 end:
 """
@@ -3502,9 +3502,9 @@ def test_index_guard_implied_by_a_dominating_one(prefix, tmp_path):
     play(tmp_path, c, h, img, labels, [("entry", 0)] * 3)
 
 
-#: Init narrowing its song by a compare, offsetting it and keeping it on the stack across
+#: Init narrowing ``A`` by a compare, offsetting it and keeping it on the stack across
 #: device writes before it indexes the word columns of a pointer it reads through.
-SONGSTACK = (
+DATASTACK = (
     """
 init:   CMP #$0B
         BPL far
@@ -3688,7 +3688,7 @@ def test_switch_arm_stores_its_case_value(prefix, tmp_path, arms):
         play(tmp_path, c, h, img, labels, [("entry", 0)] * 4)
 
 
-#: Init writing play's opcode by its song.
+#: Init writing the entry's opcode by ``A``.
 INITCELL = """
 init:   AND #$01
         BEQ nop
@@ -3707,17 +3707,17 @@ end:
 
 
 @pytest.mark.parametrize("wild", [False, True])
-def test_init_writing_a_cell_per_song_dispatches_on_the_songs(prefix, tmp_path, wild):
-    """Init leaving play's opcode cell a different opcode per song: the cell is song data,
-    play's dispatch has a case per song's opcode and its default traps; a store of play
+def test_init_writing_a_cell_per_value_dispatches_on_the_values(prefix, tmp_path, wild):
+    """Init leaving the entry's opcode cell a different opcode per state: the cell is data,
+    the entry's dispatch has a case per state's opcode and its default traps; a store of the entry
     writing it from data traps there too."""
     if wild:
         src = INITCELL.replace(
             "play:   LDA $C000", "play:   LDA $C002\n        STA op\n        LDA $C000"
         )
-        labels, info = trap_meta(prefix, src, ("init", "play"), init=0, songs=range(2))
+        labels, info = trap_meta(prefix, src, ("init", "play"), init=0, accs=range(2))
     else:
-        c, info, labels = songs(prefix, tmp_path, INITCELL, (0, 1))
+        c, info, labels = each_state(prefix, tmp_path, INITCELL, (0, 1))
         meta_keyed(info)
         assert all(f"case 0x{v:X}:" in body_of(c, "play") for v in (0x0A, 0xEA))
     assert info["prologue"] == "replayed"
@@ -3731,8 +3731,8 @@ def test_code_traps_name_their_writers(prefix):
     labels, info = trap_meta(prefix, TABLECOPY, ("init", "play"))
     pre, copy = labels["pre"], labels["copy"]
     writers = [
-        {"pc": copy + 2, "entry": "play", "exact": True},
-        {"pc": pre + 2, "entry": "play", "exact": False},
+        {"pc": copy + 2, "entry": "entries", "exact": True},
+        {"pc": pre + 2, "entry": "entries", "exact": False},
     ]
     ops = {}
     for t in info["trap_info"].values():
@@ -3761,7 +3761,7 @@ def test_code_check_names_its_store(prefix):
     store = labels["entry"] + 14
     assert info["traps"][k] == ("deopt", store + 2) and t["kind"] == "codechk"
     assert (g["at"], tuple(g["addr"]), g["fn"]) == (store, (0x1000, 0x10FF), labels["entry"])
-    assert g["writers"] == [{"pc": store, "entry": "play", "exact": False}]
+    assert g["writers"] == [{"pc": store, "entry": "entries", "exact": False}]
 
 
 def test_zone_trap_names_the_pages_a_pointer_store_may_not_reach(prefix):
@@ -3774,7 +3774,7 @@ def test_zone_trap_names_the_pages_a_pointer_store_may_not_reach(prefix):
     zone = by["zone"]
     assert (zone["at"], tuple(zone["addr"]), zone["fn"]) == (store, (0, 0xFFFF), labels["play"])
     assert as_runs(zone["ok"]) == [(0, 0xFF), (0x200, 0xBFFF), (0xC100, 0xFFFF)]
-    assert by["codechk"]["writers"] == [{"pc": store, "entry": "play", "exact": False}]
+    assert by["codechk"]["writers"] == [{"pc": store, "entry": "entries", "exact": False}]
 
 
 def test_window_trap_names_its_pair(prefix):
@@ -3803,7 +3803,7 @@ def test_entry_window_trap_is_at_the_entry(prefix):
 def test_object_check_names_its_pair_and_object(prefix):
     """Records read through a pair advanced by I/O past its object trap at the load checking
     the pointer is inside it."""
-    labels, info = trap_meta(prefix, TO.FAR, ("init", "play"), init=0, songs=range(4))
+    labels, info = trap_meta(prefix, TO.FAR, ("init", "play"), init=0, accs=range(4))
     [t] = [t for t in info["trap_info"].values() if t["kind"] == "objchk"]
     [g] = t["guards"]
     load = labels["play"] + 2
@@ -3945,9 +3945,9 @@ def test_indexed_stores_clear_operand_cells(prefix, tmp_path):
 
 
 ZPPTR = """
-init:   LDA #lo(song)
+init:   LDA #lo(stream)
         STA $FB
-        LDA #hi(song)
+        LDA #hi(stream)
         STA $FC
         RTS
 play:   INC $FD
@@ -3961,20 +3961,20 @@ read:   LDY #$00
         LDA ($FB),Y
         STA $C010
         RTS
-song:   .byte 1,2,3
+stream: .byte 1,2,3
 end:
 """
 
 
 @pytest.mark.parametrize(
     "src,org,span",
-    [(ZPPTR, 0x1000, True), (ZPPTR.replace("song:", ".org $C100\nsong:"), 0xBF00, False)],
+    [(ZPPTR, 0x1000, True), (ZPPTR.replace("stream:", ".org $C100\nstream:"), 0xBF00, False)],
     ids=["program", "io"],
 )
 def test_pointer_read_reaching_zero_page_reads_its_live_state(
     prefix, tmp_path, src, org, span
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    """A pointer into the song or at a zero-page byte play increments reads through the song
+    """A pointer into the data or at a zero-page byte the entry increments reads through the data
     span's reader: the zero-page byte, outside it, is ``oob_rd``'s, the byte's value now. A
     pointer whose bytes in the program meet the I/O pages has no span and reads ``rd``."""
     img, labels, loaded = assemble(src, org)
@@ -4239,7 +4239,7 @@ def test_mos_build(prefix, tmp_path_factory):
         "-w",
         "/w",
         MOS,
-        "mos-c64-clang",
+        "mos-common-clang",
         "-std=c99",
         "-Os",
         "-Wall",
@@ -5109,7 +5109,7 @@ def test_condition_literals_keep_their_evaluation_order():
 
 
 def test_clone_metrics():
-    body = "  v1 = R0[3];\n  io_write(0xD400, v1);\n  v2 = v1 + 1;\n  R0[4] = v2;\n"
+    body = "  v1 = R0[3];\n  io_write(0xC400, v1);\n  v2 = v1 + 1;\n  R0[4] = v2;\n"
     text = (
         f"static void f1(void) {{\n{body}}}\nstatic void f2(void) {{\n{body.replace('3', '7')}}}\n"
     )
@@ -5327,17 +5327,17 @@ def probed(src):
     return src.replace("init:", head, 1).replace("end:", "probe:  .byte 0\nend:")
 
 
-def songs(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+def each_state(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     prefix, tmp_path, src, values, init=0, declared=None
 ):
     """``(c, info, labels)`` of ``src``'s ``init`` and ``play`` translated with ``init``
-    (run for the ``declared`` songs, default the range of ``values``), replayed from a fresh
-    image per song ``a`` of ``values`` from its own ``.h``: ``init(a)``, then plays; ``info``
-    the first song's."""
+    (run for the ``declared`` states, default the range of ``values``), replayed from a fresh
+    image per state ``a`` of ``values`` from its own ``.h``: ``init(a)``, then calls; ``info``
+    the first state's."""
     img, labels, loaded = assemble(src)
     declared = range(min(values), max(values) + 1) if declared is None else declared
-    c, hs, infos = per_song(
-        prefix, img, labels, loaded, values, entries=("init", "play"), init=init, songs=declared
+    c, hs, infos = per_acc(
+        prefix, img, labels, loaded, values, entries=("init", "play"), init=init, accs=declared
     )
     for a in values:
         (tmp_path / str(a)).mkdir(parents=True)
@@ -5353,16 +5353,16 @@ def songs(  # pylint: disable=too-many-arguments,too-many-positional-arguments
 
 
 @pytest.mark.parametrize("probe", [False, True])
-def test_play_is_lifted_from_each_songs_state(prefix, tmp_path, probe):
+def test_entry_is_lifted_from_each_start_state(prefix, tmp_path, probe):
     """Init relocating the other entry's operands by a constant word and storing ``A`` is
     run for every value: the operands are constants, the entry's accesses through them
     direct, and the byte holding ``A`` a variable. Init is replayed whether or not its run
     reads the device: the init function replays init's I/O writes and copies nothing, each
-    song's state the header's."""
+    start state the header's."""
     src = probed(INITREL) if probe else INITREL
-    c, info, labels = songs(prefix, tmp_path, src, (0, 1, 5))
+    c, info, labels = each_state(prefix, tmp_path, src, (0, 1, 5))
     ops = {labels[o] + k for o in ("o0", "o1") for k in (1, 2)}
-    assert ops <= set(info["fixed"]) and labels["song"] not in info["fixed"]
+    assert ops <= set(info["fixed"]) and labels["choice"] not in info["fixed"]
     assert "codechk(" not in c
     init = body_of(c, "init")
     assert "io_write(IO_AT[i], IO_VAL[i]);" in init and "CP_" not in init
@@ -5407,7 +5407,7 @@ def test_bytes_init_leaves_constant(prefix, tmp_path, w, held):
     write are constants of its lift: a pointer pair a constant address (its read through it
     direct), a count a constant it reads by name. A byte the entry writes, and every byte
     where a store of the entry of unknown address may reach it, stays a variable."""
-    c, info, labels = songs(prefix, tmp_path, PTRSET.format(w=w), (0, 1))
+    c, info, labels = each_state(prefix, tmp_path, PTRSET.format(w=w), (0, 1))
     assert set(info["fixed"]) == {int(x[1:], 16) if x[0] == "$" else labels[x] for x in held}
     body = body_of(c, "play")
     assert bool(re.search(r"\bS_FB\b|rdC", body)) == (not held)
@@ -5519,13 +5519,13 @@ def test_bytes_init_leaves_constant_are_held_where_read(prefix, tmp_path, indexe
     assert (a in held_bytes(h)) == indexed
 
 
-def test_init_relocating_by_the_song_leaves_pointer_cells(prefix, tmp_path):
+def test_init_relocating_by_the_value_leaves_pointer_cells(prefix, tmp_path):
     """Init computing an operand from ``A`` writes both its bytes: the low byte's value
     differs between values of ``A``, so the operand is a variable the other entry reads
     through as a pointer, its high byte too though init leaves it one value. Its words are
-    init's, the song's: its read is a plain read of the song's data block, the memory map
+    init's, the state's: its read is a plain read of the state's data block, the memory map
     checking it there; the flag init leaves one value for every ``A`` is a constant."""
-    c, info, labels = songs(prefix, tmp_path, INITA, range(4))
+    c, info, labels = each_state(prefix, tmp_path, INITA, range(4))
     assert {labels["o0"] + 1, labels["o0"] + 2} <= set(info["provenance"]["cells"])
     assert info["fixed"] == [labels["flag"]]
     body = body_of(c, "play")
@@ -5535,11 +5535,11 @@ def test_init_relocating_by_the_song_leaves_pointer_cells(prefix, tmp_path):
 
 
 def test_code_states_shape_the_code_and_have_no_header(prefix, tmp_path):
-    """A code state is lifted from with the songs: the opcode init leaves one song a constant
+    """A code state is lifted from with the states: the opcode init leaves one state a constant
     is, with a code state holding another, a dispatch over both with a trapping default; the
-    code state has no ``.h``, and the song replays from its own; without init, an error."""
+    code state has no ``.h``, and the state replays from its own; without init, an error."""
     img, labels, loaded = assemble(INITCELL)
-    one, _, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=[0])
+    one, _, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
     assert "switch" not in body_of(one, "play") and labels["op"] in info["fixed"]
     other = bytearray(img)
     other[labels["op"]] = 0x0A
@@ -5582,7 +5582,7 @@ end:
 
 def test_copies_in_a_cycle_save_one_destination(prefix, tmp_path):
     """The parallel copies of a loop exchanging two registers are sequenced by saving one
-    destination in a temporary the other copy reads, inside its expression; the C plays as
+    destination in a temporary the other copy reads, inside its expression; the C runs as
     the reference."""
     c, _, _ = check(prefix, tmp_path, SWAPLOOP, entry_calls(range(4), 2))
     body = body_of(c, "entry")
@@ -5590,26 +5590,26 @@ def test_copies_in_a_cycle_save_one_destination(prefix, tmp_path):
     assert m and body.count(f"{m.group(1)} = ") == 1
 
 
-#: Two entries sharing a routine after a replayed init storing the song.
+#: Two entries sharing a routine after a replayed init storing the state.
 SHAREDOUT = """
-init:   STA song
+init:   STA choice
         RTS
 play:   JSR out
         RTS
-poke:   INC song
+poke:   INC choice
         JSR out
         RTS
-out:    LDA song
+out:    LDA choice
         STA $C000
         RTS
-song:   .byte 0
+choice: .byte 0
 end:
 """
 
 
-def test_split_units_play_each_song(prefix, tmp_path):
+def test_split_units_replay_each_state(prefix, tmp_path):
     """Split into units, a replayed init's ``.c`` is its entries' units, the shared routine's
-    and the state's, each defined once; the units built together play each song from its
+    and the state's, each defined once; the units built together replay each state from its
     own ``.h`` as the one ``.c`` does."""
     img, labels, loaded = assemble(SHAREDOUT)
     ents, states, name = starts(img, labels, ("init", "play", "poke"), 0, range(2))
@@ -5618,30 +5618,30 @@ def test_split_units_play_each_song(prefix, tmp_path):
     assert sorted(files) == ["t_init.c", "t_play.c", "t_poke.c", "t_shared.c", "t_state.c"]
     assert sum(t.count("void out(") for t in files.values()) <= 1
     calls = [("play", 0), ("poke", 0)] * 3
-    for song, h in info["headers"].items():
-        d = tmp_path / str(song)
+    for acc, h in info["headers"].items():
+        d = tmp_path / str(acc)
         d.mkdir()
         (d / "t.h").write_text(h)
         for name, text in files.items():
             (d / name).write_text(text)
         lib = cgenplay.build(sorted(d.glob("t_*.c")), d / "t.so")
         pcs = {n: labels[n] for n in ("init", "play", "poke")}
-        got = cgenplay.replay(lib, img, pcs, [("init", song)] + calls, [W.IO], noarg={"init"})
+        got = cgenplay.replay(lib, img, pcs, [("init", acc)] + calls, [W.IO], noarg={"init"})
         assert got == 1 + len(calls)
 
 
-def test_songs_are_any_values(prefix):
-    """The songs init is run with are any values, a ``.h`` each; none is an error, and so
+def test_init_values_are_any_values(prefix):
+    """The values of ``A`` init is run with are any values, a ``.h`` each; none is an error, and so
     are start states whose labels repeat."""
-    img, labels, loaded = assemble(SONGINIT)
-    _, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=(0, 2))
+    img, labels, loaded = assemble(DATAINIT)
+    _, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=(0, 2))
     assert sorted(info["headers"]) == [0, 2] and h == info["headers"][0]
     assert "CGEN_SONG" not in h
     ents, states, _ = starts(img, labels, ("init", "play"), 0, (0, 2))
     with pytest.raises(ValueError, match="labels repeat"):
         cgen.translate(img, ents, [W.IO], states=[states[0], states[0]], prefix=prefix)
     with pytest.raises(ValueError):
-        translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=())
+        translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=())
 
 
 @pytest.mark.parametrize(
@@ -5649,31 +5649,31 @@ def test_songs_are_any_values(prefix):
     [[1, 2, 3, 4, 5, 6, 7, 8], [0x81, 2, 0x90, 0xA0, 5, 6, 7, 8], [0x81] * 7 + [3]],
     ids=["plain", "commands", "skips"],
 )
-def test_init_reading_song_data_leaves_variables(prefix, tmp_path, order):
-    """Init reads each voice's first order byte with the routine play reads them with (song
-    data), skipping commands: the positions and patterns it leaves are variables, so play's
-    function is the same for every order list and the ``.c`` for every song count, the header
+def test_init_reading_data_leaves_variables(prefix, tmp_path, order):
+    """Init reads each voice's first order byte with the routine the entry reads them with (the
+    data), skipping commands: the positions and patterns it leaves are variables, so the entry's
+    function is the same for every order list and the ``.c`` for every count of values, the header
     holding their values (init's own bounds follow the data it is lifted from)."""
-    img, labels, loaded = assemble(SONGDATA, patch={"order": order})
+    img, labels, loaded = assemble(DATAREAD, patch={"order": order})
     texts = set()
     for count in (1, 2):
         c, h, _ = translate(
-            prefix, img, labels, loaded, ("init", "play"), init=0, songs=range(count)
+            prefix, img, labels, loaded, ("init", "play"), init=0, accs=range(count)
         )
         (tmp_path / str(count)).mkdir()
         play(tmp_path / str(count), c, h, img, labels, [("init", 0)] + [("play", 0)] * 9)
         texts.add(c)
-    base = translate(prefix, *assemble(SONGDATA), ("init", "play"), init=0, songs=range(1))[0]
+    base = translate(prefix, *assemble(DATAREAD), ("init", "play"), init=0, accs=range(1))[0]
     assert len(texts) == 1 and {body_of(c, "play") for c in texts} == {body_of(base, "play")}
 
 
-def test_init_io_writes_song_data_decides_are_replayed(prefix, tmp_path):
+def test_init_io_writes_data_decides_are_replayed(prefix, tmp_path):
     """An I/O write the data makes conditional is one of the writes the header replays in
     order of an init that is replayed: the same ``.c`` for either data."""
     texts = set()
     for first, writes in ((1, "0xC018"), (0x81, "0xC018, 0xC010")):
-        img, labels, loaded = assemble(probed(SONGIO), patch={"order": [first]})
-        c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=[0])
+        img, labels, loaded = assemble(probed(DATAIO), patch={"order": [first]})
+        c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
         assert f"#define CGEN_IO_AT {writes}\n" in h
         (tmp_path / str(first)).mkdir()
         calls = [("init", 0)] + [("play", k) for k in range(4)]
@@ -5685,10 +5685,10 @@ def test_init_io_writes_song_data_decides_are_replayed(prefix, tmp_path):
 def test_init_io_writes_are_replayed_in_order(prefix, tmp_path):
     """Init's I/O writes are replayed in their order (a clearing loop's one by one), the
     header's rows, and init makes no other; the bytes it stores, which the other entry never
-    writes, are constants play reads by name, their values in the header. A probing init's
+    writes, are constants the entry reads by name, their values in the header. A probing init's
     are the same rows."""
     for k, src in enumerate((IOCLEAR, probed(IOCLEAR))):
-        c, info, _ = songs(prefix, tmp_path / str(k), src, (0,), declared=(0,))
+        c, info, _ = each_state(prefix, tmp_path / str(k), src, (0,), declared=(0,))
         h = (tmp_path / str(k) / "0" / "t.h").read_text()
         assert info["prologue"] == "replayed" and "#define CGEN_IO_N 5\n" in h
         assert "#define CGEN_IO_AT 0xC013, 0xC012, 0xC011, 0xC010, 0xC020\n" in h
@@ -5715,7 +5715,7 @@ end:
 
 @pytest.mark.parametrize("model", [0, 1])
 def test_init_io_probe_is_settled_by_the_machine(prefix, tmp_path, model):
-    """Init probing the hardware (an I/O read) and patching play's opcode by what it reads
+    """Init probing the hardware (an I/O read) and patching the entry's opcode by what it reads
     is settled at the machine's value: no ``io_read``, and the opcode init stores, the same
     for every ``A``, a constant of the other entry's code: it runs the value the machine's
     run left."""
@@ -5734,9 +5734,9 @@ def test_init_io_probe_is_settled_by_the_machine(prefix, tmp_path, model):
 @pytest.mark.parametrize(
     "src,polled",
     [
-        (P.RASTER, {0xD012: 0x30}),
+        (P.RASTER, {synthdev.LINE: 0x30}),
         (P.TIMER, {0xC00D: 0x80}),
-        (P.KEPT, {0xD012: 0x30}),
+        (P.KEPT, {synthdev.LINE: 0x30}),
         (P.STATUS, {0xC00D: 0x80}),
         (P.STORING, {0xC00D: 0x80}),
         (P.COUNTING, {0xC00D: 0x80}),
@@ -5746,7 +5746,7 @@ def test_init_io_probe_is_settled_by_the_machine(prefix, tmp_path, model):
 def test_polling_init_replays_its_writes(prefix, tmp_path, src, polled):
     """Init waiting on the device is run on the machine, never translated: its ``.h`` rows
     are the machine's run's volatile writes in order, no poll a row, and each
-    song's play replays as the reference's with the device holding a byte the wait leaves
+    state's entry replays as the reference's with the device holding a byte the wait leaves
     on."""
     img, labels = W.assemble(src, 0x1000)
     run = P.machine()
@@ -5763,37 +5763,37 @@ def test_polling_init_replays_its_writes(prefix, tmp_path, src, polled):
         prologue=name,
     )
     assert info["prologue"] == "replayed" and "io_read(0x" not in body_of(c, "init")
-    for song, h in info["headers"].items():
-        writes = [(x, v) for x, v, w in run(bytearray(img), labels["init"], song)[0] if w]
+    for acc, h in info["headers"].items():
+        writes = [(x, v) for x, v, w in run(bytearray(img), labels["init"], acc)[0] if w]
         rows = [f"0x{x:04X}" for x, _ in writes]
         assert f"#define CGEN_IO_N {len(writes)}\n" in h
         assert not writes or f"#define CGEN_IO_AT {', '.join(rows)}\n" in h
         assert not writes or f"#define CGEN_IO_W {', '.join(['1'] * len(writes))}\n" in h
     for a, v in polled.items():
         img[a] = v
-    for song in range(2):
-        calls = [("init", song)] + [("play", k) for k in range(4)]
-        play(tmp_path / str(song), c, info["headers"], img, labels, calls)
+    for acc in range(2):
+        calls = [("init", acc)] + [("play", k) for k in range(4)]
+        play(tmp_path / str(acc), c, info["headers"], img, labels, calls)
 
 
-#: Init starting CIA 1's timer A with its interrupt masked off and waiting for its flag,
-#: play acknowledging the flag twice, the reads' values unused.
+#: Init starting the device model's timer with its interrupt masked off and waiting for its flag,
+#: the entry acknowledging the flag twice, the reads' values unused.
 TIMERFLAG = """
-init:   STA song
+init:   STA choice
         LDA #$7F
-        STA $DC0D
+        STA $CA0D
         LDA #$01
-        STA $DC0E
-wait:   LDA $DC0D
+        STA $CA0E
+wait:   LDA $CA0D
         AND #$01
         BEQ wait
         RTS
-play:   BIT $DC0D
-        BIT $DC0D
-        LDA song
+play:   BIT $CA0D
+        BIT $CA0D
+        LDA choice
         STA $C000
         RTS
-song:   .byte 0
+choice: .byte 0
 end:
 """
 
@@ -5801,11 +5801,11 @@ end:
 def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
     """Init waiting on a timer's flag the model says recurs is replayed: its writes and its
     reads that acknowledge the flag are made in order, the C init reading the device only
-    there; play's reads that acknowledge it are each made though their values are not
+    there; the entry's reads that acknowledge it are each made though their values are not
     used."""
-    volatile = [W.IO, (0xDC00, 0xDD00)]
+    volatile = [W.IO, (0xCA00, 0xCB00)]
     img, labels = W.assemble(TIMERFLAG, 0x1000)
-    run = P.machine(count=0, flag=0x01, addr=0xDC0D, volatile=volatile)
+    run = P.machine(count=0, flag=0x01, addr=0xCA0D, volatile=volatile)
     kw = {"machine": run, "volatile": volatile}
     ents, states, name = starts(img, labels, ("init", "play"), 0, **kw)
     c, h, info = cgen.translate(
@@ -5817,16 +5817,17 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
         prefix=prefix,
         states=states,
         prologue=name,
+        devices=synthdev.MODEL,
     )
     assert info["prologue"] == "replayed" and "(void)io_read(IO_AT[i]);" in body_of(c, "init")
     at = re.search(r"#define CGEN_IO_AT (.*)\n", h).group(1).split(", ")
     w = re.search(r"#define CGEN_IO_W (.*)\n", h).group(1).split(", ")
-    assert ("0xDC0D", "0") in zip(at, w)
-    assert body_of(c, "play").count("io_read(CIA1_ICR)") == 2
-    img[0xDC0D] = 0x01
+    assert ("0xCA0D", "0") in zip(at, w)
+    assert body_of(c, "play").count("io_read(TIMER_ICR)") == 2
+    img[0xCA0D] = 0x01
     lib = compiled(tmp_path, c, h)
     calls = [("init", 0)] + [("play", k) for k in range(4)]
-    cgenplay.replay(lib, img, {n: labels[n] for n, _ in calls}, calls, volatile, (0xDC0D,))
+    cgenplay.replay(lib, img, {n: labels[n] for n, _ in calls}, calls, volatile, (0xCA0D,))
 
 
 #: Init running a routine, then copying a block from word tables an index derived from ``A``
@@ -5884,7 +5885,7 @@ def test_init_table_block_copy_is_translated(prefix, tmp_path):
     texts = set()
     for data in (list(range(1, 9)), list(range(9, 1, -1))):
         src = TABLECOPY.replace("1, 2, 3, 4, 5, 6, 7, 8", ", ".join(map(str, data)))
-        c, info, labels = songs(prefix, tmp_path / str(data[0]), src, (0, 1, 2))
+        c, info, labels = each_state(prefix, tmp_path / str(data[0]), src, (0, 1, 2))
         assert info["prologue"] == "replayed" and "CP_" not in c
         cells = set(info["provenance"]["cells"])
         assert not cells & set(range(labels["pre"], labels["end"]))
@@ -5935,21 +5936,21 @@ end:
 
 
 def test_code_init_overwrites_is_data(prefix, tmp_path):
-    """Init's code a copy overwrites (play never runs it) is data play reads: no code check or
-    opcode dispatch, the copied bytes the songs' values."""
+    """Init's code a copy overwrites (the entry never runs it) is data the entry reads: no code
+    check or opcode dispatch, the copied bytes the states' values."""
     img, labels, loaded = assemble(OVERCOPY)
-    c, _, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=range(4))
-    for song in (0, 3):
-        (tmp_path / str(song)).mkdir()
-        calls = [("init", song)] + [("play", k) for k in range(4)]
-        play(tmp_path / str(song), c, info["headers"], img, labels, calls)
+    c, _, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=range(4))
+    for acc in (0, 3):
+        (tmp_path / str(acc)).mkdir()
+        calls = [("init", acc)] + [("play", k) for k in range(4)]
+        play(tmp_path / str(acc), c, info["headers"], img, labels, calls)
     assert labels["init"] not in set(info["provenance"]["cells"]) and "codechk(" not in c
 
 
 SWPREL = """
-init:   LDA #lo(song)
+init:   LDA #lo(stream)
         STA $FD
-        LDA #hi(song)
+        LDA #hi(stream)
         STA $FE
         LDX #$00
 r:      LDA sites+1,X
@@ -5982,19 +5983,19 @@ o1:     LDA $0000,Y
         RTS
 sites:  .byte lo(o0), hi(o0), lo(o1), hi(o1), 0, 0
 offs:   .byte 0, 0, 2, 0
-song:   .byte 4, 0, 8, 0
+stream: .byte 4, 0, 8, 0
         .byte 1, 2, 3, 4, 5, 6, 7, 8
 end:
 """
 
 
 @pytest.mark.parametrize("plain", [False, True])
-def test_relocated_operands_point_into_the_song(prefix, tmp_path, plain):
-    """Init relocating play's operands from the song's header words plus the song's base, through
-    a table of patch sites, leaves them one value for every ``A``: constants, the other
+def test_relocated_operands_point_into_the_data(prefix, tmp_path, plain):
+    """Init relocating the entry's operands from the state's header words plus the state's base,
+    through a table of patch sites, leaves them one value for every ``A``: constants, the other
     entry's accesses direct. An operand the entry also advances stays a pointer variable, the
-    song's: its reads are plain reads of the song's data block, checked there by the memory
-    map, and it traps there once it runs past the song; the other operand is a constant."""
+    state's: its reads are plain reads of the state's data block, checked there by the memory
+    map, and it traps there once it runs past the data; the other operand is a constant."""
     src = (
         SWPREL.replace("        STA $C001\n", "        STA $C001\n        INC o1+1\n")
         if plain
@@ -6016,14 +6017,14 @@ def test_relocated_operands_point_into_the_song(prefix, tmp_path, plain):
 
 @pytest.mark.parametrize("bounded", [True, False])
 def test_index_bound_through_a_call_keeps_a_read_inside(prefix, tmp_path, bounded):
-    """A song byte stored as a pattern number only below $80 (the branch on the flags the
+    """A data byte stored as a pattern number only below $80 (the branch on the flags the
     callee's load left) indexes a table whose first 128 bytes lie in the image: the read is
     proved inside and reads it unchecked. Stored whatever its sign, the index may reach past
     the image: the read is plain, checked by the memory map, and the pattern $FF, past the
     program, traps there, every call before it exact."""
     src = PATNUM if bounded else PATNUM.replace("        BMI keep\n", "")
     img, labels, loaded = assemble(src)
-    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=[0])
+    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
     body = body_of(c, "play")
     assert not re.search(r"\b(?:oob_rd|rdC\d+)\(", body)
     k = machine_guard(info, labels["keep"] + 3)
@@ -6058,7 +6059,7 @@ def test_flag_narrows_every_register_holding_its_value(prefix, tmp_path, test):
     on it the index is $80-$FE, as past the equivalent compare of the index itself, and the
     table read is held as constant from its byte $80 only."""
     img, labels, loaded = assemble(SIGNIDX.replace("TEST", test))
-    c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=[0])
+    c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
     play(
         tmp_path,
         c,
@@ -6077,13 +6078,13 @@ def test_regions_stop_at_the_loaded_image(prefix, tmp_path):
     image a store writes is held, and ``oob_rd`` reads it as stored; the byte past it is
     again invalid input."""
     img, labels, loaded = assemble(PAST)
-    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=[0])
+    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
     play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", a) for a in range(4)])
     assert "oob_rd(" not in body_of(c, "play") and machine_guard(info, labels["play"] + 1)
     assert re.search(r"#define R\d+_LEN 4\b", h)
     src = PAST.replace("init:   RTS", "init:   LDA #$07\n        STA end+2\n        RTS")
     img, labels, loaded = assemble(src)
-    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=[0])
+    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
     (tmp_path / "w").mkdir()
     calls = [("init", 0)] + [("play", a) for a in (0, 6, 7)]
     play(
@@ -6108,7 +6109,7 @@ def test_constant_bytes_are_names_in_the_header(prefix, tmp_path):
     texts = set()
     for org in (0x1000, 0x2345):
         img, labels, loaded = assemble(KONST, org)
-        c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, songs=[0])
+        c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
         assert re.search(r"io_write\(0xC000, CODE_K[0-9A-F]+\)", c)
         assert re.search(r"#define CODE_K[0-9A-F]+ 0x11", h)
         (tmp_path / str(org)).mkdir()
@@ -6118,7 +6119,7 @@ def test_constant_bytes_are_names_in_the_header(prefix, tmp_path):
 
 
 def test_program_lifted_from_init_state_matches_the_reference():
-    """Play lifted from the state init leaves, every byte it stored a variable (``free``),
+    """The entry lifted from the state init leaves, every byte it stored a variable (``free``),
     makes the reference's accesses and leaves its memory (but the dead stack below SP)."""
     img, labels, loaded = assemble(INITREL)
     state = startruns.run(img, labels["init"], [3], [W.IO])
@@ -6903,19 +6904,19 @@ WORDROW = (
 
 
 @pytest.mark.parametrize(
-    "src,songs,song,pairs",
+    "src,accs,acc,pairs",
     [("WORDREL", range(2), 1, None), ("WORDROW", range(1), 0, 3)],
     ids=["words", "row"],
 )
 def test_operands_set_from_one_word_are_constants(  # pylint: disable=too-many-arguments
-    prefix, tmp_path, src, songs, song, pairs
+    prefix, tmp_path, src, accs, acc, pairs
 ):  # pylint: disable=too-many-positional-arguments
-    """Operands init sets from header words, or from the one song's header row ``A``
+    """Operands init sets from header words, or from the one state's header row ``A``
     chooses, equal in every state given, are constants the ``.h`` names and no cell: the
     other entry's accesses through them direct reads of the span (one per pair from the
     row), the ``.c`` the same wherever its tables lie."""
-    calls = [("init", song)] + [("play", a) for a in range(4)] * 2
-    kw = {"entries": ("init", "play"), "init": 0, "songs": songs}
+    calls = [("init", acc)] + [("play", a) for a in range(4)] * 2
+    kw = {"entries": ("init", "play"), "init": 0, "accs": accs}
     for labels, c, _, info in placed(prefix, tmp_path, calls, padded(globals()[src]), **kw):
         ops = {labels[o] + k for o in ("o0", "o1", "o2") for k in (1, 2)}
         assert ops <= set(info["fixed"]) and not ops & set(info["provenance"]["cells"])
@@ -6925,9 +6926,9 @@ def test_operands_set_from_one_word_are_constants(  # pylint: disable=too-many-a
         assert pairs is None or len(direct) == pairs
 
 
-def test_song_table_offsets_are_named_in_the_header(prefix, tmp_path):
-    """A table of song data inside a held span is indexed at an offset the ``.h`` names by the
-    instruction reading it, so moving the song's tables leaves the ``.c`` unchanged."""
+def test_data_table_offsets_are_named_in_the_header(prefix, tmp_path):
+    """A table of data inside a held span is indexed at an offset the ``.h`` names by the
+    instruction reading it, so moving the data's tables leaves the ``.c`` unchanged."""
     texts = set()
     for pad in ("", ".byte 0,0,0,0,0\n"):
         src = TABLES.replace("lo:     .byte", f"        {pad}lo:     .byte") if pad else TABLES
@@ -6960,8 +6961,8 @@ end:
 
 
 def test_play_stores_an_opcode_into_a_cell_init_sets(prefix, tmp_path):
-    """Init sets an opcode cell, so its entry byte is the host's; the opcode play stores
-    there is still lifted as a variant: after it play returns at the cell."""
+    """Init sets an opcode cell, so its entry byte is the host's; the opcode the entry stores
+    there is still lifted as a variant: after it the entry returns at the cell."""
     _, info, labels = played(prefix, tmp_path, STOPPER, 6)
     assert labels["op"] in info["provenance"]["cells"]
 
@@ -7001,7 +7002,7 @@ end:
 )
 def test_relocated_program_translates_to_the_same_c(prefix, tmp_path, src, orgs, a):
     """The program assembled at another origin translates to the same ``.c``: a vector init
-    stores outside the program is a variable the header holds, so play's ``BRK`` through it
+    stores outside the program is a variable the header holds, so the entry's ``BRK`` through it
     goes where the header says; state at fixed addresses past the image, in a region that
     starts where the image ends (a pointer init sets may write any byte up to it), is offset
     by the region's origin."""
@@ -7016,7 +7017,7 @@ def test_relocated_program_translates_to_the_same_c(prefix, tmp_path, src, orgs,
 
 
 #: Init unpacking its records past the image and leaving a voice pointer into them, or null
-#: for a song whose voice is idle; play reads through the pointer while the voice is on and
+#: for a state whose voice is idle; the entry reads through the pointer while the voice is on and
 #: patches an immediate with what it read.
 UNPACK = """
 init:   TAX
@@ -7053,19 +7054,19 @@ end:
 
 
 def test_null_voice_pointer_into_unpacked_records_is_bounded(prefix, tmp_path):
-    """The words init leaves in a pointer pair over its songs bound play's reads through it
-    to the records it unpacked past the image, the null of an idle voice's song taken not to
-    be read through: the read reaches no code, and the immediate play patches is a scalar."""
+    """The words init leaves in a pointer pair over its states bound the entry's reads through it
+    to the records it unpacked past the image, the null of an idle voice's state taken not to
+    be read through: the read reaches no code, and the immediate the entry patches is a scalar."""
     img, labels, loaded = assemble(UNPACK)
     p = init_lift(img, labels, loaded, range(2))
     lo, hi = p.reach[labels["read"]][:2]
     assert labels["vlo"] <= lo < labels["end"] and 0x3007 <= hi < 0x3100
-    c, info, _ = songs(prefix, tmp_path, UNPACK, (0, 1))
+    c, info, _ = each_state(prefix, tmp_path, UNPACK, (0, 1))
     assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in plain(c)
 
 
-#: Play forming its pointer from a table of offsets plus the origin init leaves (a
-#: relocating player's song data base), then patching an immediate with the byte it reads.
+#: The entry forming its pointer from a table of offsets plus the origin init leaves (a
+#: relocating program's data base), then patching an immediate with the byte it reads.
 ORIGIN = """
 init:   LDA #lo(recs)
         STA $FD
@@ -7099,25 +7100,25 @@ def test_offsets_plus_init_origin_point_into_its_run(prefix, tmp_path):
     """A pair stored from the two parts of a table byte plus the origin init leaves (added
     with carry) points into the run of data bytes the origin points into: the read reaches
     no code, so the patched immediate is a scalar. The origin is one value for every ``A``,
-    a constant. The read stays in that run's part of the song's data block, the records."""
+    a constant. The read stays in that run's part of the state's data block, the records."""
     img, labels, loaded = assemble(ORIGIN)
     p = init_lift(img, labels, loaded)
     lo, hi = p.reach[labels["read"]][:2]
     assert labels["offlo"] <= lo and hi < labels["end"] + 0x100
     assert p.proven[labels["read"]][:2] == (labels["recs"], labels["end"] - 1)
     assert p.fixed.tolist() == [0xFD, 0xFE]
-    c, info, _ = songs(prefix, tmp_path, ORIGIN, (0,))
+    c, info, _ = each_state(prefix, tmp_path, ORIGIN, (0,))
     assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in plain(c)
 
 
 #: :data:`INITREL` then adding ``A``'s low bit to the operands' low bytes.
 INITBIT = INITREL.replace(
-    "done:   LDA song\n",
+    "done:   LDA choice\n",
     "".join(
-        f"        LDA song\n        AND #$01\n        CLC\n        ADC {o}+1\n        STA {o}+1\n"
+        f"        LDA choice\n        AND #$01\n        CLC\n        ADC {o}+1\n        STA {o}+1\n"
         for o in ("o0", "o1")
     )
-    + "done:   LDA song\n",
+    + "done:   LDA choice\n",
 ).replace("rel:    .byte 0, 0, 4, 0", "rel:    .byte 0, 0, 3, 0")
 
 
@@ -7128,14 +7129,14 @@ def test_bounded_store_leaves_cells_to_promotion(prefix, tmp_path):
     access finds them by address (``cgen_var``)."""
     for probe in (False, True):
         src = probed(INITBIT) if probe else INITBIT
-        c, info, labels = songs(prefix, tmp_path / str(probe), src, (0, 1, 5))
+        c, info, labels = each_state(prefix, tmp_path / str(probe), src, (0, 1, 5))
         cells = info["state"]["cells"]
         assert {labels["o0"] + 1, labels["o1"] + 1}.isdisjoint(info["fixed"])
         assert "unknown" not in cells["bytes"] and "cgen_var" not in plain(c)
         assert cells["scalars"] >= 2 and not DISPATCH.search(plain(c))
 
 
-#: A pointer whose high byte is the argument reads, and writes, the immediate play patches.
+#: A pointer whose high byte is the argument reads, and writes, the immediate the entry patches.
 VARPTR = """
 entry:  STA $FC
         LDA #lo(lv+1)
@@ -7166,7 +7167,7 @@ def test_unbounded_pointer_finds_the_promoted_cell(prefix, tmp_path):
     assert "cgen_var_at(a)" in reader[: reader.index("}")] and re.search(r"\bwr\(", c)
 
 
-#: Init leaving its pointer at the immediate play patches; play reads through it until it
+#: Init leaving its pointer at the immediate the entry patches; the entry reads through it until it
 #: points it into its records.
 STRAY = """
 init:   LDA #lo(lv+1)
@@ -7193,9 +7194,9 @@ lv:     LDA #$00
 
 
 def test_read_past_the_assumed_hull_reads_the_promoted_cell(prefix, tmp_path):
-    """The word init leaves pointing at code is the song's: play's reads are bounded to the
-    song's data block and the patched immediate is a scalar no read finds by address. A read
-    through it anyway would take the code for the song's data: it traps at the memory map's
+    """The word init leaves pointing at code is the state's: the entry's reads are bounded to the
+    state's data block and the patched immediate is a scalar no read finds by address. A read
+    through it anyway would take the code for the state's data: it traps at the memory map's
     check, the calls before it exact."""
     img, labels, loaded = assemble(STRAY)
     c, h, info = translate(prefix, img, labels, loaded, entries=("init", "play"), init=0)
@@ -7205,7 +7206,7 @@ def test_read_past_the_assumed_hull_reads_the_promoted_cell(prefix, tmp_path):
     play(tmp_path, c, h, img, labels, calls, trap=(1, k))
 
 
-#: An index kept in a compare's operand, which init and play patch with bytes they bound.
+#: An index kept in a compare's operand, which init and the entry patch with bytes they bound.
 CELLIDX = """
 init:   LDA #$03
         STA lim+1
@@ -7225,8 +7226,8 @@ pad:    .byte """ + ",".join(["0"] * 40) + "\nend:\n"
 
 
 def test_patched_index_cell_bounded_by_its_stores(prefix, tmp_path):
-    """A code cell init and play patch is an index bounded by the values init leaves and the
-    values play stores: the table it indexes is held as its four bytes, not the bytes past it a
+    """A code cell init and the entry patch is an index bounded by the values init leaves and the
+    values the entry stores: the table it indexes is held as its four bytes, not the bytes past it a
     whole byte of index would reach."""
     img, labels, loaded = assemble(CELLIDX)
     c, h, _ = translate(prefix, img, labels, loaded, entries=("init", "play"), init=0)
@@ -7298,24 +7299,22 @@ def test_records_read_their_object_unchecked(prefix, tmp_path):
     assert not {int(x, 16) for x in re.findall(r"0x([0-9A-F]{3,4})\b", c)} & words
 
 
-def walk_c(prefix, src, songs=range(4)):
-    """``(c, {song: h}, image, labels)`` of ``src``'s ``init`` and ``play`` translated, init
-    run with ``A`` each of ``songs``."""
+def walk_c(prefix, src, accs=range(4)):
+    """``(c, {acc: h}, image, labels)`` of ``src``'s ``init`` and ``play`` translated, init
+    run with ``A`` each of ``accs``."""
     img, labels, loaded = assemble(src)
-    c, _, info = translate(
-        prefix, img, labels, loaded, entries=("init", "play"), init=0, songs=songs
-    )
+    c, _, info = translate(prefix, img, labels, loaded, entries=("init", "play"), init=0, accs=accs)
     return c, info["headers"], img, labels
 
 
 def walked_plain(prefix, tmp_path, src, plays):
-    """``(c, {song: h}, labels)`` of :func:`walk_c` of ``src``, its ``.c`` reading the walk
-    plain (no bounds-checked reader, a ``CGEN_IX`` read in play), each song replayed for
-    ``plays`` plays."""
+    """``(c, {acc: h}, labels)`` of :func:`walk_c` of ``src``, its ``.c`` reading the walk
+    plain (no bounds-checked reader, a ``CGEN_IX`` read in the entry), each state replayed for
+    ``calls`` calls."""
     c, h, img, labels = walk_c(prefix, src)
     assert "rdC" not in c and "CGEN_IX(" in body_of(c, "play")
-    for song in range(4):
-        play(tmp_path, c, h, img, labels, [("init", song)] + [("play", 0)] * plays)
+    for acc in range(4):
+        play(tmp_path, c, h, img, labels, [("init", acc)] + [("play", 0)] * plays)
     return c, h, labels
 
 
@@ -7326,14 +7325,14 @@ def test_walks_read_their_runs_unchecked(prefix, tmp_path):
 
 
 def test_walk_anchor_checks_pointer_plus_y(prefix, tmp_path):
-    """A walk from a pointer play sets reads plain after one test of the pointer plus ``Y``
+    """A walk from a pointer the entry sets reads plain after one test of the pointer plus ``Y``
     against its object, whose bounds the ``.h`` names."""
     c, h, img, labels = walk_c(prefix, TO.SET)
     body = body_of(c, "play")
     assert "rdC" not in body and "CGEN_OBJ0_ORG" in body
     assert all("#define CGEN_OBJ0_LIM" in t for t in h.values())
-    for song in range(4):
-        play(tmp_path, c, h, img, labels, [("init", song)] + [("play", song)] * 20)
+    for acc in range(4):
+        play(tmp_path, c, h, img, labels, [("init", acc)] + [("play", acc)] * 20)
 
 
 def test_seeded_walks_c_is_the_same_across_runs(prefix, tmp_path):
@@ -7345,8 +7344,8 @@ def test_seeded_walks_c_is_the_same_across_runs(prefix, tmp_path):
         c, h, img, labels = walk_c(prefix, src)
         assert "rdC" not in c
         (tmp_path / str(i)).mkdir()
-        for song in range(4):
-            calls = [("init", song)] + [("play", 0)] * 20
+        for acc in range(4):
+            calls = [("init", acc)] + [("play", 0)] * 20
             play(tmp_path / str(i), c, h, img, labels, calls)
         out.append((c, h))
     assert out[0][0] == out[1][0] and out[0][1] != out[1][1]
@@ -7354,8 +7353,8 @@ def test_seeded_walks_c_is_the_same_across_runs(prefix, tmp_path):
 
 @pytest.mark.parametrize("src", [TO.CURSOR, TO.COUNTED], ids=["plain", "counted"])
 def test_cursors_read_plain(prefix, tmp_path, src):
-    """Cursors play keeps between calls, reset at their data's markers, read the records and
-    segments with no bounds-checked reader: the states play reaches from each of init's runs
+    """Cursors the entry keeps between calls, reset at their data's markers, read the records and
+    segments with no bounds-checked reader: the states the entry reaches from each of init's runs
     bound them; every argument replays past many resets."""
     walked_plain(prefix, tmp_path, src, 150)
 
@@ -7370,19 +7369,19 @@ def test_cursor_stepped_by_a_modelled_read_reads_plain(prefix, tmp_path):
     c, _, info = cgen.translate(img, ents, [W.IO], devices=TO.STEP, **kw)
     h = info["headers"]
     assert "rdC" not in c
-    for song in range(4):
-        play(tmp_path, c, h, img, labels, [("init", song)] + [("play", 0)] * 150)
+    for acc in range(4):
+        play(tmp_path, c, h, img, labels, [("init", acc)] + [("play", 0)] * 150)
     assert "rdC" not in cgen.translate(img, ents, [W.IO], devices=None, **kw)[0]
 
 
 def test_cursor_a_store_may_write_keeps_its_check(prefix, tmp_path):
     """A cursor another entry's store of unknown address may write bounds nothing, but the
-    record pointer's words, which play stores just before its load, lie in the program: the
+    record pointer's words, which the entry stores just before its load, lie in the program: the
     load reads plain, the memory map checking the pointer plus the cursor, and the program
     replays."""
     img, labels, loaded = assemble(TO.POKED)
     c, _, info = translate(
-        prefix, img, labels, loaded, entries=("init", "play", "poke"), init=0, songs=range(4)
+        prefix, img, labels, loaded, entries=("init", "play", "poke"), init=0, accs=range(4)
     )
     assert "rdC" not in body_of(c, "play") and "CGEN_OBJ" in body_of(c, "play")
     play(tmp_path, c, info["headers"], img, labels, [("init", 1)] + [("play", 0), ("poke", 0)] * 40)
@@ -7432,16 +7431,16 @@ end:
 
 
 def test_indexed_pointers_init_fills_are_plain(prefix, tmp_path):
-    """``(zp,X)`` pointers init fills per argument, which play never stores, read and write
+    """``(zp,X)`` pointers init fills per argument, which the entry never stores, read and write
     their words: no dispatch, no bounds-checked reader and no code check."""
     img, labels, loaded = assemble(INDX)
     c, h, _ = translate(
-        prefix, img, labels, loaded, entries=("init", "play"), init=0, songs=range(4)
+        prefix, img, labels, loaded, entries=("init", "play"), init=0, accs=range(4)
     )
     body = body_of(c, "play")
     assert not any(f in body for f in ("rdC", "rd(", "wr(", "codechk"))
-    for song in range(4):
-        play(tmp_path, c, h, img, labels, [("init", song)] + [("play", 0)] * 20)
+    for acc in range(4):
+        play(tmp_path, c, h, img, labels, [("init", acc)] + [("play", 0)] * 20)
 
 
 UNHELD = """
@@ -7463,9 +7462,9 @@ end:
 
 
 def poweron(src, org=0x1000):
-    """:func:`assemble` of ``src`` loaded over the C64's power-on RAM."""
+    """:func:`assemble` of ``src`` loaded over a never-written RAM fill."""
     img, labels, (lo, hi) = assemble(src, org)
-    ram = bytearray(poweron_ram())
+    ram = bytearray(striped_ram())
     ram[lo:hi] = img[lo:hi]
     return ram, labels, (lo, hi)
 
@@ -7572,7 +7571,7 @@ def test_background_table_is_exact_and_small():
     got = np.frombuffer(pool, np.uint8)[(at + (np.arange(0x10000) & mask)) & 0xFFFF]
     assert org[0] == 0 and (got[care] == values[care]).all()
     assert len(entries) * regions.ENTRY + len(pool) < 0x8000
-    entries, pool = regions.background(poweron_ram(), np.ones(0x10000, dtype=bool))
+    entries, pool = regions.background(striped_ram(), np.ones(0x10000, dtype=bool))
     assert [(o, m) for o, _, m in entries] == [(q << 14, 7) for q in range(4)] and len(pool) == 16
 
 
@@ -7643,7 +7642,7 @@ def test_zero_page_pairs_init_leaves_index_their_records(prefix, tmp_path, src):
     for org in (0x1000, 0x2345):
         img, labels, loaded = assemble(globals()[src], org)
         c, h, info = translate(
-            prefix, img, labels, loaded, entries=("init", "play"), init=0, songs=range(2)
+            prefix, img, labels, loaded, entries=("init", "play"), init=0, accs=range(2)
         )
         assert not [
             r
@@ -7700,9 +7699,9 @@ def test_table_walk_stores_into_its_records_directly(prefix, tmp_path):
     assert not DISPATCH.search(c)
 
 
-#: Init storing its song's step from a table of 32 at the song into a table of 32 ending the
-#: program, and into play's immediate.
-SONGTABLES = (
+#: Init storing the step for ``A`` from a table of 32 in the data into a table of 32 ending the
+#: program, and into the entry's immediate.
+DATATABLES = (
     """
 init:   TAY
         LDA step,Y
@@ -7725,14 +7724,14 @@ end:
 )
 
 
-def test_c_holds_for_any_count_of_declared_songs(prefix, tmp_path):
-    """Songs whose states differ only in song data give one ``.c`` for three or 32 declared
-    songs, each song's ``.h`` its own state, and each declared song replays; one song's
-    byte, equal in every state given, is a constant instead."""
+def test_c_holds_for_any_count_of_declared_values(prefix, tmp_path):
+    """Values of ``A`` whose states differ only in data give one ``.c`` for three or 32
+    declared values, each value's ``.h`` its own state, and each declared value replays; one
+    state's byte, equal in every state given, is a constant instead."""
     out = {}
     for n in (1, 3, 32):
         values = sorted({0, n // 2, n - 1})
-        c, info, _ = songs(prefix, tmp_path / str(n), SONGTABLES, values, declared=range(n))
+        c, info, _ = each_state(prefix, tmp_path / str(n), DATATABLES, values, declared=range(n))
         assert info["prologue"] == "replayed"
         out[n] = (c, (tmp_path / str(n) / str(n - 1) / "t.h").read_text())
     assert out[3][0] == out[32][0] != out[1][0]
@@ -7853,12 +7852,12 @@ def test_machine_model_bounds_every_mode(prefix, tmp_path, mode):
     # page outside the program.
     n = 1 + 4 if mode == "zpx" else 1 + 4 + 3 + 4
     src = machine_src(mode, p2="6, 7, 8, 9")
-    trapped(prefix, tmp_path, src, calls, n, ("rd", 0), **PLAYER)
+    trapped(prefix, tmp_path, src, calls, n, ("rd", 0), **WITH_INIT)
 
 
 @pytest.mark.parametrize("mode", list(MODES))
 def test_machine_model_is_independent_of_the_data(prefix, tmp_path, mode):
-    """Song data reaches only the .h: whatever words the pointer table holds, the read through
+    """Data reaches only the .h: whatever words the pointer table holds, the read through
     the pointer they make is checked by the memory map, the .c the same. A word naming bytes
     outside the program (RAM it never loaded) is invalid input: the calls
     replay exactly up to the read through it, which traps at that check."""
@@ -7866,7 +7865,7 @@ def test_machine_model_is_independent_of_the_data(prefix, tmp_path, mode):
     c = translate(prefix, img, labels, loaded, ("init", "play"), init=0)[0]
     src = machine_src(mode, lo2="$00", hi2="$40")
     calls = [("init", 0)] + [("play", 0)] * 20
-    assert trapped(prefix, tmp_path, src, calls, 1 + 4 + 3, ("rd", 0), **PLAYER)[0] == c
+    assert trapped(prefix, tmp_path, src, calls, 1 + 4 + 3, ("rd", 0), **WITH_INIT)[0] == c
 
 
 @pytest.mark.parametrize(
@@ -7940,12 +7939,12 @@ end:
     ],
     ids=["play", "play-aimed", "init"],
 )
-def test_cell_from_song_data_before_its_first_read(prefix, tmp_path, init, aim):
-    """An operand cell holding a pattern pointer, stored from the song's tables before any
-    read of it: by play's first call, which init's exit sends down the path storing it, or
-    by init. Its image bytes never reach the read, so the pointer is the song's and its read
+def test_cell_from_data_before_its_first_read(prefix, tmp_path, init, aim):
+    """An operand cell holding a pattern pointer, stored from the data's tables before any
+    read of it: by the entry's first call, which init's exit sends down the path storing it, or
+    by init. Its image bytes never reach the read, so the pointer is the state's and its read
     a plain read checked into the data block (``objchk``, ``def`` "machine"), with no cell
-    found by address. A song pointer aimed into play's code traps at that check."""
+    found by address. A data pointer aimed into the entry's code traps at that check."""
     img, labels, loaded = assemble(CELLHEAD.format(init=init))
     if aim:
         img[labels["ptlo"] + 1] = labels[aim] & 0xFF
@@ -7991,7 +7990,7 @@ end:
 
 
 def test_operand_cell_pointer_checked_at_its_definition(prefix, tmp_path):
-    """A song pointer play stores into an access's operand cells is checked once, after the
+    """A data pointer the entry stores into an access's operand cells is checked once, after the
     store completing it, with the ``Y`` the access adds (``objchk``, ``def`` "machine"): the
     read through it is plain."""
     c, info, labels = played(prefix, tmp_path, CELLSUM, 8)
@@ -8039,7 +8038,7 @@ def test_machine_model_bounds_a_jump_tables_command_stream(prefix, tmp_path):
     assert not re.search(r"\b(?:rd|oob_rd|rdC\d+)\(", body_of(c, "play"))
     calls = [("init", 0)] + [("play", 0)] * 24
     trapped(
-        prefix, tmp_path, JUMPS.format(cmds="1, 2, 1, 1, 2"), calls, 1 + 5, ("play", 3), **PLAYER
+        prefix, tmp_path, JUMPS.format(cmds="1, 2, 1, 1, 2"), calls, 1 + 5, ("play", 3), **WITH_INIT
     )
 
 
@@ -8070,7 +8069,7 @@ def test_zero_page_index_wraps_inside_zero_page(prefix, tmp_path):
     play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", 0)] * 600)
 
 
-SONGBLOCK = """
+DATABLOCK = """
 init:   LDX #2
         LDA #0
 iloop:  STA cur,X
@@ -8112,14 +8111,15 @@ end:
 
 
 @pytest.mark.parametrize("aim", [None, "play"])
-def test_pointer_from_song_data_stays_in_the_data_block(prefix, tmp_path, aim):
+def test_pointer_from_state_data_stays_in_the_data_block(prefix, tmp_path, aim):
     """A pattern pointer formed from the program's data (a table's offset plus a base word the
     program holds) stays in the data block, the program's data bytes, none of its code or
-    cells: reaching the code, the player would read its own instructions as song data. Its
+    cells: reaching the code, the program would read its own instructions as data. Its
     reads are plain reads of the data, checked against the block first (``objchk``, ``def``
-    "machine"), with no cell found by address and no code held; init's code, which play never
-    runs, is bytes play may read. A song pointer aimed into play's code traps at that check."""
-    img, labels, loaded = assemble(SONGBLOCK)
+    "machine"), with no cell found by address and no code held; init's code, which the entry
+    never runs, is bytes the entry may read. A data pointer aimed into the entry's code traps at
+    that check."""
+    img, labels, loaded = assemble(DATABLOCK)
     if aim:
         off = (labels[aim] - labels["pats"]) & 0xFFFF
         img[labels["ordlo"] + 1], img[labels["ordhi"] + 1] = off & 0xFF, off >> 8
@@ -8180,11 +8180,11 @@ end:
 
 
 def test_a_header_initialises_only_the_regions_the_c_names(prefix):
-    """A region the ``.c`` never names (the pattern pointer's zero-page bytes, which play
+    """A region the ``.c`` never names (the pattern pointer's zero-page bytes, which the entry
     stores before it reads them) has an origin and a length in the header but no bytes; each
     region with bytes is one the ``.c`` holds."""
-    img, labels, loaded = assemble(SONGBLOCK)
-    c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, song=0)
+    img, labels, loaded = assemble(DATABLOCK)
+    c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, acc=0)
     orgs = {int(org, 16): r for r, org in re.findall(r"#define (R\d+)_ORG 0x(\w+)", h)}
     zp = orgs[0xFB]
     assert not re.search(rf"\b{zp}\b", c) and f"{zp}_INIT" not in h
@@ -8206,16 +8206,16 @@ def test_flags_read_before_written_at_entry_come_from_the_host(prefix, tmp_path)
     assert "void entry(uint8_t a) {" in clc and info["status"] == []
 
 
-SID_WRITES = """
+TONE_WRITES = """
 entry:  AND #$01
         TAY
         LDX offs,Y
         LDA #$41
-        STA $D404,X
+        STA $C904,X
         LDA #$0F
-        STA $D418
-        STA $D435
-        LDA $D41B
+        STA $C918
+        STA $C935
+        LDA $C91B
         STA $C000
         RTS
 offs:   .byte 0, 7
@@ -8227,42 +8227,34 @@ def test_device_registers_print_by_their_names(prefix):
     """An I/O access at a register the device model names prints by its name: a group's
     item by its index, plus the rest of its address where every address it takes is an item
     of the group; a mirror, and every access with no model, keeps its address."""
-    img, labels, loaded = assemble(SID_WRITES)
-    vol = [(0xC000, 0xC010), (0xD400, 0xD440)]
-    c, _, _ = cgen.translate(
-        img, [(labels["entry"], "entry")], vol, loaded=loaded, header="t.h", prefix=prefix
-    )
-    assert "#define SID_V_CTRL(k) (0xD404 + 7 * (k))" in c and "#define SID_MODE_VOL 0xD418" in c
-    assert re.search(r"io_write\(SID_V_CTRL\(0\) \+ [^;]*a & 1\)\], 0x41\);", c)
-    assert "io_write(SID_MODE_VOL, 0xF);" in c and "io_write(0xD435, 0xF);" in c
-    assert "io_read(SID_OSC3)" in c and "#define SID_OSC3 0xD41B" in c
-    raw, _, _ = cgen.translate(
-        img,
-        [(labels["entry"], "entry")],
-        vol,
-        loaded=loaded,
-        header="t.h",
-        prefix=prefix,
-        devices=None,
-    )
-    assert "SID_" not in raw and "io_write(0xD418, 0xF);" in raw
+    img, labels, loaded = assemble(TONE_WRITES)
+    vol = [(0xC000, 0xC010), (0xC900, 0xC940)]
+    entries = [(labels["entry"], "entry")]
+    kw = {"loaded": loaded, "header": "t.h", "prefix": prefix}
+    c, _, _ = cgen.translate(img, entries, vol, devices=synthdev.MODEL, **kw)
+    assert "#define TONE_V_CTRL(k) (0xC904 + 7 * (k))" in c
+    assert "#define TONE_MODE_VOL 0xC918" in c
+    assert re.search(r"io_write\(TONE_V_CTRL\(0\) \+ [^;]*a & 1\)\], 0x41\);", c)
+    assert "io_write(TONE_MODE_VOL, 0xF);" in c and "io_write(0xC935, 0xF);" in c
+    assert "io_read(TONE_OSC3)" in c and "#define TONE_OSC3 0xC91B" in c
+    raw, _, _ = cgen.translate(img, entries, vol, **kw)
+    assert "TONE_" not in raw and "io_write(0xC918, 0xF);" in raw
 
 
 def test_register_names_need_every_address_in_one_group():
-    """A register name stands for an address and, with an index, an item of its group; the
-    names come from vagrant-moses, a mirror unnamed."""
-    from deity_informant.c64devices import named  # pylint: disable=import-outside-toplevel
-
-    assert named(0xD40C) == ("SID_V_AD", 1, 0xD405, 7) and named(0xD40C).addr == 0xD40C
-    assert named(0xD418).index is None and named(0xD418).addr == 0xD418
-    assert named(0xD438) is None and named(0x1000) is None
-    assert cgen._hw_defines({"SID_V_AD": named(0xD40C), "CIA1_ICR": named(0xDC0D)}) == (
-        "#define CIA1_ICR 0xDC0D\n#define SID_V_AD(k) (0xD405 + 7 * (k))"
+    """A register name stands for an address and, with an index, an item of its group; a
+    mirror is unnamed."""
+    named = synthdev.named
+    assert named(0xC90C) == ("TONE_V_AD", 1, 0xC905, 7) and named(0xC90C).addr == 0xC90C
+    assert named(0xC918).index is None and named(0xC918).addr == 0xC918
+    assert named(0xC938) is None and named(0x1000) is None
+    assert cgen._hw_defines({"TONE_V_AD": named(0xC90C), "TIMER_ICR": named(0xCA0D)}) == (
+        "#define TIMER_ICR 0xCA0D\n#define TONE_V_AD(k) (0xC905 + 7 * (k))"
     )
 
 
 def test_constant_byte_pairs_read_as_one_word_are_one_name(prefix):
-    """The low and high bytes init leaves constant at ``a`` and ``a + 1`` that play reads as
+    """The low and high bytes init leaves constant at ``a`` and ``a + 1`` that the entry reads as
     one word (an operand init relocated, a pointer pair) are one name, ``W_<offset>``, the
     ``.h`` defining it as the word they hold, low byte first; the ``.c`` builds no word of
     them."""

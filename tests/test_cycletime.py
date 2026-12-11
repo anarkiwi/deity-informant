@@ -95,7 +95,6 @@ def test_rmw_indexed_absolute_is_a_fixed_seven():
 def _cycles(prog, a=0, x=0, y=0, sp=0xFF, p=0x20):
     """Cycles the VM charges for a single step of ``prog`` placed at ``H.PC``."""
     vm = P.PcodeVM(H.image(prog, H.PC))
-    vm.volatile = False
     H.load_regs(vm, a, x, y, sp, p)
     vm.step(H.PC, {}, P.lift)
     return vm.cycles

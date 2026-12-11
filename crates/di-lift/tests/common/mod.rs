@@ -361,43 +361,43 @@ pub fn image(parts: &[(u16, &[u8])]) -> Box<[u8; 0x10000]> {
     m
 }
 
-/// A C64-like bank map: port at `$00`/`$01`, configuration = the port's low three bits;
-/// BASIC ($A000), CHARGEN ($D000, when I/O is out) and KERNAL ($E000) ROM windows as the PLA
-/// maps them. Its synthetic ROM fills each window with a pattern, with `LDA #$42; RTS` at
-/// `$E000`.
-pub fn c64_like() -> BankMap {
+/// A port-banked map (`deity_informant.smc.machines.banked_map`): port at `$00`/`$01`,
+/// configuration = the port's low three bits paging a low ROM ($8000, bit 0), a high ROM
+/// ($F000, bit 1) and an I/O window ($C000, bit 2) over RAM. Its synthetic ROM fills each ROM
+/// window with a pattern, with `RTS` at `$F000` and `LDA #$5A; RTS` at `$F001`.
+pub fn port_banked() -> BankMap {
     let configs = (0..8u8)
         .map(|bits| {
-            let (lo, hi, charen) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
             std::array::from_fn(|p| match p {
-                0xa0..=0xbf if lo && hi => Back::Rom,
-                0xd0..=0xdf if charen && (lo || hi) => Back::Io,
-                0xd0..=0xdf if lo || hi => Back::Rom,
-                0xe0..=0xff if hi => Back::Rom,
+                0x80..=0x9f if bits & 1 != 0 => Back::Rom,
+                0xf0..=0xff if bits & 2 != 0 => Back::Rom,
+                0xc0..=0xcf if bits & 4 != 0 => Back::Io,
                 _ => Back::Ram,
             })
         })
         .collect();
     let mut rom = Box::new([0u8; 0x10000]);
-    for a in 0xa000..0x10000 {
-        rom[a] = (a >> 8) as u8 ^ 0x5a;
+    for (lo, hi) in [(0x8000usize, 0xa000usize), (0xf000, 0x10000)] {
+        for a in lo..hi {
+            rom[a] = ((a - lo) * 7 + 3) as u8;
+        }
     }
-    rom[0xe000..0xe003].copy_from_slice(&[0xa9, 0x42, 0x60]);
+    rom[0xf000..0xf004].copy_from_slice(&[0x60, 0xa9, 0x5a, 0x60]);
     BankMap {
         dir: 0,
         data: 1,
         mask: 7,
-        pull: 0x1f,
+        pull: 0xff,
         lut: (0..8).collect(),
         configs,
         rom,
     }
 }
 
-/// `parts` as an image with the C64 port's power-on registers.
-pub fn c64_image(parts: &[(u16, &[u8])]) -> Box<[u8; 0x10000]> {
+/// `parts` as an image with the port driving every bit, everything paged in.
+pub fn banked_image(parts: &[(u16, &[u8])]) -> Box<[u8; 0x10000]> {
     let mut m = image(parts);
-    m[0] = 0x2f;
-    m[1] = 0x37;
+    m[0] = 0x07;
+    m[1] = 0x07;
     m
 }

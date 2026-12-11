@@ -1,4 +1,4 @@
-"""Run facts (``docs/certified.md``): play certified and verified by the producer
+"""Run facts (``docs/certified.md``): the entry certified and verified by the producer
 (``tools/startfacts.py``) from each state init leaves and each code state, anything unproven
 refused, and the C generator lifting with the facts it is given."""
 
@@ -16,7 +16,7 @@ from deity_informant.cgen import facts as cfacts, printer, traps
 
 pytestmark = T.pytestmark
 
-#: Play reads a counter-indexed table; the counter wraps at 4, so play repeats every 4 calls.
+#: The entry reads a counter-indexed table; the counter wraps at 4, so it repeats every 4 calls.
 WRAP = """
 init:   LDA #$00
         STA cur
@@ -34,7 +34,7 @@ cur:    .byte 0
 tab:    .byte 1,2,3,4
 end:
 """
-#: Play reads an I/O register: an input the certificate cannot cover.
+#: The entry reads an I/O register: an input the certificate cannot cover.
 VOLATILE = """
 play:   LDA $C000
         STA $C010
@@ -51,22 +51,22 @@ lo:     .byte 0
 hi:     .byte 0
 end:
 """
-#: Play jams the processor.
+#: The entry jams the processor.
 JAM = """
 play:   .byte $02
 end:
 """
 
 
-def started(img, labels, entries, songs=None):
-    """``(entries, states, prologue)`` of ``entries``: init's run for each of ``songs``."""
+def started(img, labels, entries, accs=None):
+    """``(entries, states, prologue)`` of ``entries``: init's run for each of ``accs``."""
     init = list(entries).index("init") if "init" in entries else None
-    return T.starts(img, labels, entries, init, songs)
+    return T.starts(img, labels, entries, init, accs)
 
 
 def proof(img, labels, entries, code_states=(), **init):
     """``(facts, code_states)`` the producer certifies for the entries but init."""
-    ents, states, _ = started(img, labels, entries, init.get("songs"))
+    ents, states, _ = started(img, labels, entries, init.get("accs"))
     played = [pc for pc, _ in ents]
     return startfacts.proven(img, played, [T.W.IO], code_states=code_states, states=states)
 
@@ -75,15 +75,15 @@ def lifted(src, entries=("init", "play"), code_states=(), **kw):
     """``(Program, labels)`` of ``src`` lifted with its run facts certified."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, entries, [0])
-    facts, seen = proof(img, labels, entries, code_states, songs=[0])
+    facts, seen = proof(img, labels, entries, code_states, accs=[0])
     kw.update(states=states, prologue=name, proof=facts, code_states=seen)
     p, _ = cgen.lift(img, ents, [T.W.IO], loaded=loaded, **kw)
     return p, labels
 
 
 def test_play_accesses_are_certified():
-    """Play's table read takes exactly the four bytes the wrapping counter reaches and every
-    instruction of play is a fact; init, never translated, has none; each certificate
+    """The entry's table read takes exactly the four bytes the wrapping counter reaches and every
+    instruction of the entry is a fact; init, never translated, has none; each certificate
     verifies."""
     p, labels = lifted(WRAP)
     fx = p.proof
@@ -102,20 +102,20 @@ def test_play_accesses_are_certified():
 
 
 def test_no_init_certifies_play_from_the_image():
-    """Without init, play is certified from the image itself."""
+    """Without init, the entry is certified from the image itself."""
     p, labels = lifted(COUNTER.replace("INC hi", "LDA #0\n        STA lo"), entries=("play",))
     assert p.proof.proven == {labels["play"]: "certificate"}
 
 
 @pytest.mark.parametrize("src", [VOLATILE, JAM])
 def test_unprovable_play_is_refused(src):
-    """A play reading an input or not returning has no certificate: the lift refuses it."""
+    """An entry reading an input or not returning has no certificate: the lift refuses it."""
     with pytest.raises(startfacts.Unproven):
         lifted(src, entries=("play",))
 
 
 def test_play_with_no_cover_point_is_refused():
-    """A play whose state does not repeat within the limit is unproven."""
+    """An entry whose state does not repeat within the limit is unproven."""
     img, labels, _ = T.assemble(COUNTER)
     with pytest.raises(startfacts.Unproven, match="no cover point"):
         startfacts.certify([bytes(img)], labels["play"], [T.W.IO], limit=100)
@@ -131,14 +131,14 @@ def test_translate_reports_its_facts(prefix):
     """``info["certified"]`` names how each entry is proven and what is assumed."""
     img, labels, loaded = T.assemble(WRAP)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), songs=[0])
+    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
     kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
     _, _, info = cgen.translate(img, ents, [T.W.IO], (), proof=facts, **kw)
     assert info["certified"]["entries"] == {f"{labels['play']:04x}": "certificate"}
     assert info["certified"]["assumed"] == list(startfacts.ASSUMED)
 
 
-#: Play counting in a 16-bit counter only where ``on`` is set, which init clears: the songs'
+#: The entry counting in a 16-bit counter only where ``on`` is set, which init clears: the states'
 #: runs never count; a code state setting it counts on every call, never repeating.
 GATED = """
 init:   LDA #$00
@@ -167,7 +167,7 @@ def code_state(src, **at):
 
 
 def test_code_states_add_what_play_is_seen_to_do():
-    """A code state is run, not certified: play counting from it, which never repeats, adds
+    """A code state is run, not certified: the entry counting from it, which never repeats, adds
     the instructions and accesses it is seen to make, no certificate, and ``info`` counts
     them."""
     p, labels = lifted(GATED)
@@ -197,7 +197,7 @@ def test_code_states_add_what_play_is_seen_to_do():
 
 @pytest.mark.parametrize("op", ["jmp", "lda"], ids=["spins", "volatile"])
 def test_a_code_state_that_fails_is_named(op):
-    """A code state whose play does not return (it spins), or loads a volatile address, is
+    """A code state whose entry does not return (it spins), or loads a volatile address, is
     refused, the error naming it."""
     _, labels, _ = T.assemble(GATED)
     bad = code_state(GATED, on=1)
@@ -240,12 +240,12 @@ def test_proof_divides_records_where_it_proves_the_division(prefix):
     assert "/ 7]" in strided_c(prefix, STRIDED_NEAR, True)
 
 
-#: Bytes no song reads, between the songs' patterns.
+#: Bytes no state reads, between the states' patterns.
 FILLER = "\n".join("        .byte " + ",".join(["$EA"] * 20) for _ in range(15))
-#: :data:`test_cgen.SONGBLOCK` with two songs: init points play's pattern base at the song's own
-#: patterns, far apart; play reads each song's through a pointer from the data.
-SONGS = (
-    T.SONGBLOCK.replace(
+#: :data:`test_cgen.DATABLOCK` with two states: init points the entry's pattern base at the
+#: state's own patterns, far apart; the entry reads each state's through a pointer from the data.
+STATES_SRC = (
+    T.DATABLOCK.replace(
         "init:   LDX #2",
         """init:   ASL A
         TAY
@@ -271,13 +271,13 @@ end:""",
 )
 
 
-def test_songs_hold_only_the_block_bytes_they_read(prefix, tmp_path):
-    """Each song's header packs only the bytes of the data block its run reads, never the
-    other song's patterns or the filler between, and places its reads there by the part
-    search; the ``.c`` is one text, and every song plays from its own header."""
-    img, labels, loaded = T.assemble(SONGS)
+def test_states_hold_only_the_block_bytes_they_read(prefix, tmp_path):
+    """Each state's header packs only the bytes of the data block its run reads, never the
+    other state's patterns or the filler between, and places its reads there by the part
+    search; the ``.c`` is one text, and every state replays from its own header."""
+    img, labels, loaded = T.assemble(STATES_SRC)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
-    facts, _ = proof(img, labels, ("init", "play"), songs=[0, 1])
+    facts, _ = proof(img, labels, ("init", "play"), accs=[0, 1])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -298,7 +298,7 @@ def test_songs_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     plays(tmp_path, img, labels, c, info, 60)
 
 
-#: A pointer init leaves per song into the song's data, read at two offsets, that play walks
+#: A pointer init leaves per state into the state's data, read at two offsets, that the entry walks
 #: forward and back every third call: the lift bounds it to the data block only, so a check
 #: of its object folds into the block's reader, while every run stays inside the object.
 WALK = """
@@ -336,8 +336,8 @@ end:
 
 def test_proven_reads_need_no_fused_check(prefix, tmp_path):
     """A check folded into the data block's reader goes where the facts prove the reads it
-    guards stay inside its object, as an unfused check does: play reads through the plain
-    reader, the read is traced and not unbounded, and every song still plays."""
+    guards stay inside its object, as an unfused check does: the entry reads through the plain
+    reader, the read is traced and not unbounded, and every state still replays."""
     labels, img, (c0, _, plain), (c, _, info) = both(prefix, WALK)
     rd, fused = labels["rd"], re.compile(r"\bB\d+c\d+\(")
     assert fused.search(T.body_of(c0, "play")) and [rd, "checked", 1] in map(
@@ -350,10 +350,10 @@ def test_proven_reads_need_no_fused_check(prefix, tmp_path):
 
 def both(prefix, src, **opts):
     """``(labels, img, plain, proven)``: ``src``'s ``(c, h, info)`` translated from
-    both songs' states without and with their run facts (and ``translate``'s ``opts``)."""
+    both start states without and with their run facts (and ``translate``'s ``opts``)."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
-    facts, _ = proof(img, labels, ("init", "play"), songs=[0, 1])
+    facts, _ = proof(img, labels, ("init", "play"), accs=[0, 1])
     kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix, **opts}
     out = [
         cgen.translate(img, ents, [T.W.IO], (), proof=p, header="t.h", **kw) for p in (None, facts)
@@ -362,13 +362,13 @@ def both(prefix, src, **opts):
 
 
 def plays(tmp_path, img, labels, c, info, n):
-    """Play ``c`` from each of both songs' headers: init, then ``n`` plays."""
+    """The entry ``c`` from each of both states' headers: init, then ``n`` calls."""
     for a in (0, 1):
         calls = [("init", a)] + [("play", 0)] * n
         T.play(tmp_path / str(a), c, info["headers"], img, labels, calls)
 
 
-#: Play reads a command from the state's data and, on a command no state holds, stores
+#: The entry reads a command from the state's data and, on a command no state holds, stores
 #: through an index from the data into a buffer below the code: a store the lift checks
 #: that no run makes.
 UNRUN = """
@@ -397,7 +397,7 @@ d0:     .byte 1,2
 d1:     .byte 3,4
 end:
 """
-#: Play's branch only ever falls through; its target runs all the same.
+#: The entry's branch only ever falls through; its target runs all the same.
 ARM = """
 init:   AND #$01
         ASL A
@@ -429,7 +429,7 @@ def unrun_traps(info):
 def test_code_that_never_ran_is_a_trap_naming_its_edge(prefix, tmp_path):
     """With the facts, the store no run makes is none of the C: the path to it traps,
     naming its first instruction and the branch it leaves, its checks go and the headers
-    shrink; without them it is lifted and checked. Both songs play."""
+    shrink; without them it is lifted and checked. Both states replay."""
     labels, img, (c0, _, plain), (c, _, info) = both(prefix, UNRUN)
     h, h0 = info["headers"], plain["headers"]
     assert "= 0x60;" in T.body_of(c0, "play") and not unrun_traps(plain)
@@ -441,7 +441,7 @@ def test_code_that_never_ran_is_a_trap_naming_its_edge(prefix, tmp_path):
 
 def test_a_branch_arm_no_run_takes_traps(prefix, tmp_path):
     """A branch every run takes one way traps on its other arm though the arm's target
-    ran by the other path; without the facts both arms are lifted. Both songs play."""
+    ran by the other path; without the facts both arms are lifted. Both states replay."""
     labels, img, (c0, _, plain), (c, _, info) = both(prefix, ARM)
     assert "trap(" not in T.body_of(c0, "play") and not unrun_traps(plain)
     assert unrun_traps(info) == [(labels["join"], labels["br"])]
@@ -493,7 +493,7 @@ def exits(k):
 
 
 #: Three copies whose flag's set arm leaves each by a store of its own; init sets the other
-#: copies' flags from the song, and the first copy's is clear in every run, so only the
+#: copies' flags from the state, and the first copy's is clear in every run, so only the
 #: other copies leave there.
 EXITS = (
     "init:   AND #$01\n        STA f1\n        STA f2\n        RTS\nplay:\n"
@@ -514,7 +514,7 @@ def test_an_exit_some_copy_takes_is_the_classs(prefix, tmp_path):
     plays(tmp_path, img, labels, c, info, 3)
 
 
-#: Play reads a table through a counter that wraps at 3, inside a region a second read past
+#: The entry reads a table through a counter that wraps at 3, inside a region a second read past
 #: it also reaches: the table is a view into a region longer than what its read takes.
 VIEW = """
 play:   LDX cnt
@@ -548,7 +548,7 @@ def test_a_tables_length_is_what_its_reads_take(prefix):
     assert int(defs["table0_LEN"]) == 3 <= int(defs["R0_LEN"])
 
 
-#: Play reads one byte of each pattern through tables beside them, a data run past the code.
+#: The entry reads one byte of each pattern through tables beside them, a data run past the code.
 ONERUN = """
 init:   LDA #0
         STA cnt
@@ -584,7 +584,7 @@ def test_a_read_kept_to_one_run_of_the_block_packs_per_state(prefix, tmp_path):
     header packs to the bytes the state reads, the patterns never held whole."""
     img, labels, loaded = T.assemble(ONERUN)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), songs=[0])
+    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -615,7 +615,7 @@ def test_a_block_of_one_run_packing_saves_too_little_stays_a_region(prefix, tmp_
     cost (:func:`packing.pays`), so its region is held whole and indexed directly."""
     img, labels, loaded = T.assemble(NEARLY)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), songs=[0])
+    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -635,7 +635,7 @@ def test_a_block_of_one_run_packing_saves_too_little_stays_a_region(prefix, tmp_
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
 
-#: Each song reads its own tables and patterns, one span of the run past the code.
+#: Each state reads its own tables and patterns, one span of the run past the code.
 SPANS = """
 init:   STA sg
         LDA #0
@@ -675,11 +675,11 @@ end:
 
 
 def test_a_block_of_one_segment_per_state_is_indexed_directly(prefix, tmp_path):
-    """With the facts, a block of one run each song lays out as one segment, its own span, is
+    """With the facts, a block of one run each state lays out as one segment, its own span, is
     indexed by the address less that span's origin, with no part search."""
     img, labels, loaded = T.assemble(SPANS)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
-    facts, _ = proof(img, labels, ("init", "play"), songs=[0, 1])
+    facts, _ = proof(img, labels, ("init", "play"), accs=[0, 1])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -724,7 +724,7 @@ def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
     region stays whole and its one site indexes it inline."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), songs=[0])
+    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -826,15 +826,15 @@ def test_a_per_copy_table_is_indexed_by_each_called_copys_own_index():
 
 
 def test_a_read_the_facts_bound_needs_no_check_of_the_memory_map(prefix, tmp_path):
-    """A read through a pointer from the song data is checked by the memory map without the
-    facts; with them its proven addresses bound it, so the check goes, and both songs play."""
+    """A read through a pointer from the data is checked by the memory map without the
+    facts; with them its proven addresses bound it, so the check goes, and both states replay."""
     labels, img, (_, _, plain), (c, _, info) = both(prefix, T.machine_src("zpy"))
     assert T.machine_guard(plain, labels["rd"]) is not None
     assert T.machine_guard(info, labels["rd"]) is None and "CGEN_OBJ" not in c
     plays(tmp_path, img, labels, c, info, 20)
 
 
-#: :data:`VOICES` as a play, each voice's count a read through that voice's own pointer.
+#: :data:`VOICES` as an entry, each voice's count a read through that voice's own pointer.
 POINTER_VOICES = "init:   RTS\n" + VOICES.replace("entry:", "play:")
 for _k in range(3):
     POINTER_VOICES = POINTER_VOICES.replace(
@@ -845,7 +845,7 @@ for _k in range(3):
 def test_a_copy_that_never_ran_traps_where_its_class_mate_reads(prefix, tmp_path):
     """The pointer read only the first voice runs is the class's: the copies still fold, and
     each copy whose run never reads traps at its own read, so only the read that ran is
-    bounded by what it took; without the facts no copy traps. Both songs play."""
+    bounded by what it took; without the facts no copy traps. Both states replay."""
     labels, img, (_, _, plain), (c, _, info) = both(prefix, POINTER_VOICES)
     assert not unrun_traps(plain) and info["stats"]["instances"] == 1
     assert {labels["i1"], labels["i2"]} <= {pc for pc, _ in info["class_run"]}
@@ -864,7 +864,7 @@ def test_translate_reports_the_lift_phases_it_ran(prefix):
     assert not wholeprog.phase_times()
 
 
-#: Each song's two pointers, which init leaves, into its rows of two tables play reads.
+#: Each state's two pointers, which init leaves, into its rows of two tables the entry reads.
 SPLIT = """
 init:   AND #1
         ASL A
@@ -898,7 +898,7 @@ t1:     .byte 1,2,3,4,5,6
 t2:     .byte 7,8,9,10,11,12
 end:
 """
-#: One pointer each song's init leaves into its own table, the two tables far apart.
+#: One pointer each state's init leaves into its own table, the two tables far apart.
 FAR = (
     SPLIT.replace("LDA ptrs+4,X", "LDA #0")
     .replace("LDA ptrs+5,X", "LDA #0")
@@ -912,16 +912,16 @@ FAR = (
 
 
 def objects_of(src, prefix):
-    """``(labels, img, c, info)`` of ``src`` translated from both songs' states with their
+    """``(labels, img, c, info)`` of ``src`` translated from both start states with their
     run facts."""
     labels, img, _, (c, _, info) = both(prefix, src)
     return labels, img, c, info
 
 
 def test_reads_of_separate_tables_are_objects_read_directly(prefix, tmp_path):
-    """With the facts, each table a site reads (its songs' rows) is an object of its own,
-    indexed by the address less its origin in each song's header: no block reader and no part
-    search. Both songs play."""
+    """With the facts, each table a site reads (its states' rows) is an object of its own,
+    indexed by the address less its origin in each state's header: no block reader and no part
+    search. Both states replay."""
     labels, img, c, info = objects_of(SPLIT, prefix)
     assert not re.search(r"\bB\d+r\(|cgen_ix", c) and len(re.findall(r"\bO\d+_\d+\[", c)) == 2
     objs = [o for b in info["block_objects"].values() for o in b["objects"]]
@@ -934,9 +934,9 @@ def test_reads_of_separate_tables_are_objects_read_directly(prefix, tmp_path):
 
 
 def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_path):
-    """``placed``: each object read is its ``Ob_j_AT``; each song's header puts each block,
+    """``placed``: each object read is its ``Ob_j_AT``; each state's header puts each block,
     built with ``CGEN_PLACED``, at the address where its object lies at that object's origin,
-    read at the pointer itself, and else in its array as before. It plays unplaced and
+    read at the pointer itself, and else in its array as before. It calls unplaced and
     builds placed."""
     _, _, _, (c0, _, _) = both(prefix, SPLIT)
     labels, img, _, (c, _, info) = both(prefix, SPLIT, placed=True)
@@ -1003,10 +1003,10 @@ def test_a_block_placed_past_the_address_space_is_refused():
         placing([(0xFFF0, 0xFFF8)], {"s": 0}, [(0xFF00, 0xFF80)], (0xFF00, 0xFFFF))
 
 
-def test_a_read_whose_songs_each_read_one_far_table_is_direct(prefix, tmp_path):
-    """A site whose songs each read one of two tables farther apart than
-    :data:`packing.JOIN` reads one object directly, each song's header viewing only its own
-    table: no block reader and no part search. Both songs play."""
+def test_a_read_whose_states_each_read_one_far_table_is_direct(prefix, tmp_path):
+    """A site whose states each read one of two tables farther apart than
+    :data:`packing.JOIN` reads one object directly, each state's header viewing only its own
+    table: no block reader and no part search. Both states replay."""
     labels, img, c, info = objects_of(FAR, prefix)
     [blk] = info["block_objects"].values()
     t1, t2 = labels["t1"], labels["t2"]
@@ -1019,7 +1019,7 @@ def test_a_read_whose_songs_each_read_one_far_table_is_direct(prefix, tmp_path):
     plays(tmp_path, img, labels, c, info, 12)
 
 
-#: One pointer per song 130 bytes apart in a table, each song's rows 140 bytes on from it.
+#: One pointer per state 130 bytes apart in a table, each state's rows 140 bytes on from it.
 WIDE = (
     FAR.replace("CPY #3", "CPY #140")
     .replace(
@@ -1032,7 +1032,7 @@ WIDE = (
 
 def test_a_read_within_a_byte_of_its_object_takes_a_byte_index(prefix, tmp_path):
     """A direct read whose proven addresses lie within a byte of its object's start indexes it
-    by the byte offset; one reaching farther keeps the 16-bit offset. Both songs play."""
+    by the byte offset; one reaching farther keeps the 16-bit offset. Both states replay."""
     labels, img, c, info = objects_of(SPLIT, prefix)
     reads = re.findall(r"\bO\d+_\d+\[\((uint\d+_t)\)", c)
     assert reads == ["uint8_t", "uint8_t"]
@@ -1043,7 +1043,7 @@ def test_a_read_within_a_byte_of_its_object_takes_a_byte_index(prefix, tmp_path)
     plays(tmp_path, img, labels, c, info, 300)
 
 
-#: Each song's two pointers into one table: one walks 140 bytes from the song's start, the other
+#: Each state's two pointers into one table: one walks 140 bytes from the state's start, the other
 #: reads a few bytes 20 on from it.
 TABLED = """
 init:   AND #1
@@ -1084,7 +1084,7 @@ t1:
 def test_a_narrow_read_inside_a_wide_object_takes_a_byte_index_into_its_table(prefix, tmp_path):
     """Inside an object a read reaching farther than a byte spans, the reads whose proven
     addresses lie within a byte are a table of it, indexed by the byte offset from the table's
-    origin in each song's header. Both songs play."""
+    origin in each state's header. Both states replay."""
     labels, img, c, info = objects_of(TABLED, prefix)
     t1 = labels["t1"]
     assert [o for b in info["block_objects"].values() for o in b["objects"]] == [(t1, t1 + 270)]
@@ -1094,8 +1094,8 @@ def test_a_narrow_read_inside_a_wide_object_takes_a_byte_index_into_its_table(pr
     plays(tmp_path, img, labels, c, info, 300)
 
 
-#: Play jumps through a table of four handlers by a command the song sets: the code gives
-#: all four targets, the runs of both songs only the first two.
+#: The entry jumps through a table of four handlers by a command the state sets: the code gives
+#: all four targets, the runs of both states only the first two.
 JUMPS = """
 init:   AND #$01
         STA cmd
@@ -1128,7 +1128,7 @@ end:
 
 
 #: :func:`test_cgen.carried_copies` of three voices played after an init that leaves each
-#: voice the song's command, 0 or 1.
+#: voice the state's command, 0 or 1.
 JUMPERS = "init:   AND #$01\n" + T.carried_copies(3).replace("entry:  ", "        ", 1).replace(
     "v0:", "        RTS\nplay:\nv0:", 1
 )
@@ -1138,7 +1138,7 @@ def test_copies_jumping_through_their_own_tables_keep_the_slots_a_run_took(prefi
     """Copies of a jump through per-copy tables keep the slots any run took: they still fold
     into one instance that switches on the index, one trap at the jump takes any other
     target, and no handler no run reached is lifted; without the facts every handler is.
-    Both songs play."""
+    Both states replay."""
     labels, img, (c0, _, plain), (c, _, info) = both(prefix, JUMPERS)
     arms = {j for j in range(4) if f"0xC00{j}" in c}
     assert arms == {0, 1} and all(f"0xC00{j}" in c0 for j in range(4))
@@ -1152,7 +1152,7 @@ def test_copies_jumping_through_their_own_tables_keep_the_slots_a_run_took(prefi
 def test_a_computed_jump_takes_only_the_targets_a_run_took(prefix, tmp_path):
     """A jump through a table the runs took to two of its four handlers keeps those two,
     and one trap at the jump takes any other target in place of a trap per handler no run
-    reached; without the facts all four are lifted. Both songs play."""
+    reached; without the facts all four are lifted. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, JUMPS)
     stores = [f"0x{0x10 + k:X}" for k in range(4)]
     assert all(s in c0 for s in stores)

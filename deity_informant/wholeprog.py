@@ -76,7 +76,7 @@ def lift(
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """Lift ``entries`` of the program in ``image`` (the memory each entry starts from);
     ``cycles=True`` counts cycles and stamps volatile accesses with them; ``bank`` is a bank
-    map (e.g. ``deity_informant.c64.bank_map()``) memory is seen through; ``backend`` (default
+    map (e.g. ``smc.machines.banked_map()``) memory is seen through; ``backend`` (default
     :data:`BACKEND`) is the engine ``Program.call`` runs it on; ``entry_sp`` declares the SP
     every entry is called at (``docs/wholeprog.md``, *Stack extent*), ``loaded`` the
     ``(lo, hi)`` the program was loaded to (*Table extents*), ``fold=True`` lifts copies of

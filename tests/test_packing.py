@@ -1,4 +1,4 @@
-"""Per-song block layout (:mod:`deity_informant.cgen.packing`): a song's header holds the bytes
+"""Per-state block layout (:mod:`deity_informant.cgen.packing`): a state's header holds the bytes
 of a block it needs, packed, and places each address there."""
 
 import numpy as np
@@ -18,7 +18,7 @@ def test_parts_hold_views_objects_and_accesses():
 
 
 def test_an_object_no_site_reaches_has_no_extent():
-    """An object whose sites never run in a song takes no bytes there; a song needing nothing
+    """An object whose sites never run in a state takes no bytes there; a state needing nothing
     of a block still holds one byte of it."""
     runs, ext = packing.parts((0x2000, 0x2100), [], {0x2010: {0x30}}, {})
     assert ext == {0x2010: None}

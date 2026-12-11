@@ -1,22 +1,22 @@
 """Classify a witness program's whole-program lift outcome against the reference.
 
-A flat CPU program is lifted from facts over its calls and run differentially against
-``wholeprog.reference_call``; the outcome is ``exact_nodeopt``, ``exact_deopt``, ``inexact`` or
-``not_runnable``. A machine program whose cells the lifter models (banking) is lifted through
-the C64 bank map from machine facts and checked call by call against the machine; any other
-machine program's outcome is its cells' lift reason.
+A flat CPU program's lift runs differentially against ``wholeprog.reference_call``; a banked
+program the lifter models is lifted through the bank map from the banked oracle's facts and
+checked against its records; any other banked program's outcome is its cells' lift reason.
 """
 
 from __future__ import annotations
 
-from deity_informant import c64, trace, wholeprog
+from deity_informant import trace, wholeprog
 
+from .banked import lift_check
 from .expect import lift_reason
+from .machines import BANKED
 from .space import Cell
 
 IO = (0xC000, 0xC100)
 
-__all__ = ["classify"]
+__all__ = ["classify", "parse_cell"]
 
 
 def _facts(prog):
@@ -32,19 +32,15 @@ def _facts(prog):
 
 
 def _machine_outcome(prog, max_cycles):
-    reasons = {lift_reason(parse_cell(sid)) for sid in prog.sids}
+    reasons = {lift_reason(BANKED, parse_cell(sid)) for sid in prog.sids}
     reasons.discard(None)
     if reasons:
         return next(r for r in ("lift-no-dma", "lift-no-interrupts") if r in reasons), 0
-    wit = prog.wit
-    image, labels = wit.image()
-    entry = labels[wit.entry]
-    calls = [(entry, c[-1] if len(c) > 1 else 0) for c in wit.calls]
-    res = c64.lift_check(image, entry, calls, calls, max_cycles=max_cycles)
-    deopts = sum(res.prog.deopts.values())
-    if res.bad is not None:
-        out = {"halted": "not_runnable", "interrupt": "lift-no-interrupts"}
-        return out.get(res.bad[1], "inexact"), deopts
+    image, _, calls = prog.wit.oracle_calls()
+    bad, lifted, _, _ = lift_check(image, calls, max_cycles=max_cycles)
+    deopts = sum(lifted.deopts.values())
+    if bad is not None:
+        return ("not_runnable" if bad[1] == "halted" else "inexact"), deopts
     return ("exact_deopt" if deopts else "exact_nodeopt"), deopts
 
 
@@ -57,7 +53,7 @@ def parse_cell(sid):
 
 def classify(prog, max_cycles=2_000_000):
     """``(outcome, deopts)`` for ``prog``."""
-    if getattr(prog, "oracle", "cpu") == "machine":
+    if getattr(prog, "oracle", "cpu") == "banked":
         return _machine_outcome(prog, max_cycles)
     image = bytearray(prog.image)
     for p, a in prog.init:

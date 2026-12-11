@@ -505,11 +505,11 @@ mod tests {
         let z = &[PAGE1];
         assert!(hi_ok(z, v(2, 0xff), FULL) && hi_ok(z, v(0, 0), 0));
         assert!(!hi_ok(z, v(0, 0), 1) && !hi_ok(z, v(1, 1), 0) && !hi_ok(z, v(0, 5), 0));
-        let io = &zones(&[(0xd400, 0xd41d)]);
-        assert_eq!(io, &[PAGE1, (0xd400, 0xd500)]);
-        assert!(!hi_ok(io, v(0xd3, 0xd3), 1) && hi_ok(io, v(0xd3, 0xd3), 0));
-        assert!(hi_ok(io, v(0xd5, 0xff), FULL) && !hi_ok(io, v(2, 0xff), FULL));
-        assert!(hi_certain(io, v(0xd4, 0xd4), 0) && !hi_certain(io, v(0xd4, 0xd5), 0));
+        let io = &zones(&[(0xc400, 0xc41d)]);
+        assert_eq!(io, &[PAGE1, (0xc400, 0xc500)]);
+        assert!(!hi_ok(io, v(0xc3, 0xc3), 1) && hi_ok(io, v(0xc3, 0xc3), 0));
+        assert!(hi_ok(io, v(0xc5, 0xff), FULL) && !hi_ok(io, v(2, 0xff), FULL));
+        assert!(hi_certain(io, v(0xc4, 0xc4), 0) && !hi_certain(io, v(0xc4, 0xc5), 0));
         assert!(hi_certain(z, v(0, 1), FULL) && !hi_certain(z, v(0, 0), 0xff));
         let st = |above, val| Store {
             key: (0, 0, 0),

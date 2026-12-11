@@ -8,7 +8,7 @@
 | `tools/pcode2mlir.py FUNCS.pkl --entry PC` | MLIR: a `func.func` per function over `cf` and `arith`, no layout names |
 | `tools/structure.py IN.mlir` | `mlir-opt` and `mlir-translate`: structured C |
 | `tools/cslice.py IN.c` | Frama-C slice on bus writes, deopts and writes to `M` |
-| `tools/cplay.py SRC.c --state IMAGE --meta META` | plays C from `A = X = Y = 0`, `SP = $FD` against `wholeprog.reference_call`: the bus writes must be equal (`--ram`: RAM too) |
+| `tools/cplay.py SRC.c --state IMAGE --meta META` | runs C from `A = X = Y = 0`, `SP = $FD` against `wholeprog.reference_call`: the bus writes must be equal (`--ram`: RAM too) |
 | `tools/pcode2c.py ... --compact` | optimized, structured C (`tools/pcodeopt.py`, `tools/pcodec.py`), below |
 | `tools/cmetrics.py A.c ...` | lines, statements, `if`, `goto`, `switch`, loops, `int32_t` variables; `--labels`: each `goto` its function has no label for (exit 1) |
 
@@ -42,11 +42,11 @@ The output has no `goto`. Blocks several paths join are structured by threading 
 
 ## Tests
 
-`tests/test_pcode2mlir.py` lifts small programs of `tests/wholeprog_progs.py` and plays the C and the structured C against the reference, checks every op in both printers on edge values, and slices. The MLIR step uses `mlir-opt` from `PATH` or builds the `di-mlir` image on first use; the slice pulls `framac/frama-c:29.0`. Tests needing them skip where Docker is absent; CI's test job has Docker, so it runs them there (the first test builds the image, under a lock shared by the xdist workers).
+`tests/test_pcode2mlir.py` lifts small programs of `tests/wholeprog_progs.py` and runs the C and the structured C against the reference, checks every op in both printers on edge values, and slices. The MLIR step uses `mlir-opt` from `PATH` or builds the `di-mlir` image on first use; the slice pulls `framac/frama-c:29.0`. Tests needing them skip where Docker is absent; CI's test job has Docker, so it runs them there (the first test builds the image, under a lock shared by the xdist workers).
 
 ## Compact C
 
-`pcode2c.py --compact` (`pcodec.compact_c(funcs, entry, regions)`) keeps what a host observes of a play routine: the bus accesses in order, and the RAM a later call can read before writing. Registers, flags and stack slots are dead at the exit except what the next call reads (the host sets only `A` and `SP`).
+`pcode2c.py --compact` (`pcodec.compact_c(funcs, entry, regions)`) keeps what a host observes of a periodic routine: the bus accesses in order, and the RAM a later call can read before writing. Registers, flags and stack slots are dead at the exit except what the next call reads (the host sets only `A` and `SP`).
 
 1. **Prune**: edges into blocks that only deopt are removed, `codechk` is 0 and a computed jump has no default. The assumptions this makes are listed in the header of the output.
 2. **Propagate**: expressions are propagated and folded across blocks (register values too), a flag tested by a branch is known on each edge; memory reads move only into a single reader.

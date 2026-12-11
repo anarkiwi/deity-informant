@@ -73,7 +73,7 @@ class _Census:
 
     def writers(self, fi, w):
         """The stores writing what guard ``w`` of function ``fi`` checks, if it checks code."""
-        entry = "play"
+        entry = "entries"
         if w["kind"] == "opcode":
             return _writers(self.ctx["stores"], w["at"], w["at"])
         if w["kind"] == "codechk":

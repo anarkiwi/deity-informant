@@ -11,7 +11,7 @@ stack bytes below SP. A read-modify-write writes its operand back unchanged befo
 result, as the NMOS bus does, so a device sees both writes, and the 6502's throw-away reads
 are bus reads (below). Nothing in it knows a host.
 
-**Throw-away reads.** As libsidplayfp's `MOS6510` and the vagrant-moses machine make them:
+**Throw-away reads.** As the NMOS 6502 bus makes them:
 the byte after a one-byte opcode (implied, accumulator, push, pull, `RTS`, `RTI`, `BRK`'s
 signature byte), the unfixed address of an `abs,X`/`abs,Y`/`(zp),Y` access (the base's page
 with the indexed low byte: on a page cross for reads, always for stores and read-modify-writes),
@@ -32,11 +32,11 @@ The Rust core is `crates/di-lift`; `deity_informant._native` exposes it.
 ```python
 from deity_informant import trace, wholeprog
 
-facts = trace.collect(state, lambda s: [s.call(play) for _ in range(3000)])
-prog = wholeprog.lift(state, [play], volatile=[(lo, hi)], facts=facts)   # cycles=False
-prog = wholeprog.lift(image, [init, play], volatile, entry_sp=0xFD, loaded=(lo, hi))  # static
-prog = wholeprog.lift(image, [(init, {"a": range(3)}), play], ...)  # entry registers' values
-prog = wholeprog.lift(state, [play], ..., free={addr: [v, ...]}, alias=[(lo, g, d)])  # *Init*
+facts = trace.collect(state, lambda s: [s.call(tick) for _ in range(3000)])
+prog = wholeprog.lift(state, [tick], volatile=[(lo, hi)], facts=facts)   # cycles=False
+prog = wholeprog.lift(image, [init, tick], volatile, entry_sp=0xFD, loaded=(lo, hi))  # static
+prog = wholeprog.lift(image, [(init, {"a": range(3)}), tick], ...)  # entry registers' values
+prog = wholeprog.lift(state, [tick], ..., free={addr: [v, ...]}, alias=[(lo, g, d)])  # *Init*
 prog = wholeprog.lift(image, [init], ..., once=True)  # an init run once from image (*Init*)
 # sensitive=[addr, ...]: the volatile reads with effects; other throw-away reads are not made
 prog.functions        # [{"pc", "entry", "recursive", "blocks": [{"pc", "ops"}], "tables", "closed",
@@ -65,8 +65,8 @@ prog.backend          # "jit" (default) or "interp"; prog.compile() -> compile s
 r["reg"], r["pc"], r["cycles"], r["halt"], r["deopt"], r["log"]
 prog.deopts           # {pc: count}
 prog.matches(mem)     # constant bytes and closed cells still hold lifted values
-progs = wholeprog.lift_many([(state, [play], [(lo, hi)], facts), ...])   # rayon, progress bar
-wholeprog.reference_call(mem, play, volatile=[(lo, hi)], log=True, clocked=False)
+progs = wholeprog.lift_many([(state, [tick], [(lo, hi)], facts), ...])   # rayon, progress bar
+wholeprog.reference_call(mem, tick, volatile=[(lo, hi)], log=True, clocked=False)
 ```
 
 Inputs:
@@ -77,13 +77,13 @@ Inputs:
 | `entries` | `pc` or `(pc, {"a": [values], ...})`; a single value is assumed (guarded) at entry. |
 | `volatile` | `[(lo, hi)]` address ranges whose accesses are kept verbatim, in order, at their cycle. |
 | `facts` | `trace.Facts` (or its dict): executed `starts`, `(pc, next)` `edges`, stored values `writes` per address, `page1` sites with the `[lo, hi]` page-1 addresses each reached, stack `heights` per start, `entry_sp` values per entry, with a bank map the configurations (`banks`) each start ran in and the port registers (`entry_port`) each entry was called with. The effective-address evidence `ea` ([layout](layout.md#effective-address-evidence)) is ignored. |
-| `bank` | A bank map memory is seen through (default flat): the port's direction and data cells, `mask` and `pull` bits, `lut` (configuration per effective port value, undriven bits high) and per configuration each 256-byte page as RAM, a constant ROM image or I/O. `deity_informant.c64.bank_map()` is the C64's (ROM-less ROMs, or `c64.real_roms()`). |
+| `bank` | A bank map memory is seen through (default flat): the port's direction and data cells, `mask` and `pull` bits, `lut` (configuration per effective port value, undriven bits high) and per configuration each 256-byte page as RAM, a constant ROM image or I/O. `deity_informant.smc.machines.banked_map()` is the synthetic banked machine's. |
 | `cycles` | Count cycles (default off): `CY`, cycle-budget checks, volatile accesses at their cycle. |
 | `optimize` | Optimize (default on); off keeps the emitted P-Code. |
 | `entry_sp` | The SP every entry is called at (after its return address), declared rather than observed: outermost plans are specialized to it and page-1 checks guard the *Stack extent* only. |
 | `loaded` | The `[lo, hi)` the program was loaded to: no table extends past it (*Table extents*). |
 | `free` | `{addr: [values]}`: the variables an init the host ran on `image` left, and their values over its runs (*Init*; a static lift). |
-| `alias` | `[(lo, g, delta)]`: operand pairs of `free` holding pair `g` plus `delta`, which play reads instead (*Init*). |
+| `alias` | `[(lo, g, delta)]`: operand pairs of `free` holding pair `g` plus `delta`, which the entries read instead (*Init*). |
 | `once` | Each entry runs once, from `image` (an init): stores into code make cells only of what may run after them (*Init*). |
 | `devices` | A `devices.Model` of what the volatile addresses answer (*Devices*; default none: any byte). |
 | `holds` | `[(lo, hi)]`: bytes past the program the host holds as data besides those the lift's stores write (another lift's stores), which a pointer object's loads may read (*Pointer objects*). |
@@ -92,43 +92,25 @@ Inputs:
 copy of `image`: `session.call(pc, a)` is `run_to_rts`; `session.mem`/`session.mpu` are the
 core. The traced pass gives starts and transfers, the observed pass the values stored to each
 address (the lift uses those of reached code bytes) and the instructions whose accesses other than pushes and pulls reached
-page 1 (`page1`). `Facts.dumps()`/`loads()` serialize them as JSON. For banked programs
-`c64.machine_facts(image, calls, init, ports)` records the same facts plus `banks` and
-`entry_port` on vagrant-moses' native C64 machine; `c64.machine_session` records each call's
-halt, registers, I/O accesses (`c64.DEVICES`, $D000-$DFFF, as the machine performed them) and RAM there, and `tools/wpbank.py` checks bank-aware lifts of
-HVSC tunes against it. Both collect through vagrant-moses' native trace beside its SMC recorder
-(`c64.TRACE_NATIVE`; opcode table `c64.trace_table()`), else, and as the reference, a Python
-decode hook and the machine's I/O hook; `tools/traceequiv.py ROWS --hvsc ROOT` checks the two agree on
-banked HVSC songs (facts, every record, `c64.check`, cells) and reports each one's cost per call.
-Natively the calls run from vagrant-moses' call queue (`smc.Calls`) with no Python per call,
-a run of one call queued once with its count (`smc.machine.Queue`). The machine runs
-`smc.machine.WINDOW` cycles at a time; after each window the records taken so far (packed:
-`c64.CallRecords`, RAM as per-call changes) join a `c64.CallStream` and the SID writes logged
-so far join the chip's pending writes, each a `c64.Spill` holding `c64.SPILL` bytes in memory
-and the rest zstd-compressed in an unlinked temporary file, so a song's memory does not grow
-with its length. The chip is clocked through its pending writes only when the program reads
-it, `c64.SPAN` cycles of its (dropped) audio at a time. `c64.check` hands each window's records
-to `Program.check`, the same comparison in one native loop, carrying the lift's registers and
-memory across windows; the machine's RAM is each window's `origin` plus its records' changes.
-Machines, their chips and their views take part in Python's cyclic GC (vagrant-moses
-0.12.0); the hooks a `MachineOracle` gives its machine hold it weakly (`smc.machine.weak`),
-since its numpy view of the machine's RAM would close a cycle the GC cannot see. A banked `Program.call`/`reference_call` sends non-volatile device accesses to a copy of
-`mem`, RAM accesses to `mem`; `reads=` (bytes, or `(address, value)` pairs) replays its volatile reads in order (0 past the
-end). `c64.check` lifts with `c64.DEVICES` volatile and replays each call's machine reads
-(`c64.read_entries(record)`), so a lift is exact against the machine's devices by construction: one
-reading another address, or more or fewer times, differs in the log. Each call pushes the
+page 1 (`page1`). `Facts.dumps()`/`loads()` serialize them as JSON. A host's machine records the same facts for a banked program, plus `banks` and `entry_port`
+(`deity_informant.smc.banked.BankedOracle.facts()` for the synthetic banked machine), and
+records each call's halt, registers, I/O accesses and RAM ([records](records.md)).
+`Program.check` replays those records against a lift in one native loop, carrying the lift's
+registers and memory across calls. A banked `Program.call`/`reference_call` sends
+non-volatile device accesses to a copy of `mem`, RAM accesses to `mem`; `reads=` (bytes, or
+`(address, value)` pairs) replays its volatile reads in order (0 past the end), so a lift
+checked against a machine's records is exact against the machine's devices by construction:
+one reading another address, or more or fewer times, differs in the log. Each call pushes the
 machine's return address (`ret=`, its sentinel - 1), so the frame and the return match the
-machine's. `c64.check` reports the first mismatch, or the agreement
-(`c64.outcome`) `halted` when the run's last record stopped without returning and the lift
-reaches that halt (a `jam` with the same log, registers and memory; for the machine's
-`cycles` cap, every logged access in order with the lift still running at the end of the
-shorter record). The interrupts the machine took inside a call are events of its record and
-are taken at the same instruction boundary (below). The machine's SID is
-vagrant-moses' bus model (unreadable registers read the decaying data-bus latch).
+machine's. The check reports the first mismatch, or `halted` when the run's last record
+stopped without returning and the lift reaches that halt (a `jam` with the same log, registers
+and memory; for the machine's `cycles` cap, every logged access in order with the lift still
+running at the end of the shorter record). The interrupts the machine took inside a call are
+events of its record and are taken at the same instruction boundary (below).
 
 `call(..., irq=True)` (with `ret`, the interrupted PC less one) enters as an interrupt: it
 pushes the PC, the status (B clear) and sets I, and the entry returns by `RTI` to the PC; the
-lifted code assumes the exit at SP + 3 (`deity_informant.frames`).
+lifted code assumes the exit at SP + 3.
 
 `nested=[(icount, pos, entry, a, reg, depth)]` takes the interrupts the machine took inside the
 call, in its order: `entry` runs as an interrupt with registers `reg` and `A = a` at the
@@ -146,7 +128,7 @@ such calls (7 bytes per record: entry u16, a, x, y, sp, p; 20 per interrupt: rec
 u32, pos u32, entry u16, a, x, y, sp, p, depth).
 
 **Code fetched from I/O.** The reference interpreter makes the instruction fetches of code in a
-device page (a handler vectored to a CIA register, say) as the machine logs them: replayed
+device page (a handler vectored to a device register, say) as the machine logs them: replayed
 reads (`reads=` pairs with addresses) place the opcode fetch after the byte after a one-byte
 opcode, which the machine reads first, and a `BRK` has no opcode fetch. The lift never plans
 code in I/O: an edge to it deopts to the reference interpreter.
@@ -168,13 +150,7 @@ lifted code is known to have covered.
 `tools/wplift.py IMAGE --org A --entry PC ... --calls PC:A*N,... --volatile LO-HI --check`
 lifts an image file (`--init PC:A` runs an init routine on the reference first, so the entries
 are lifted from its result; `--cycles` to count cycles), optionally saves or reuses facts and dumps
-the program, and checks it against the reference. `tools/wpsurvey.py` lifts the play
-routines of a directory of PSID tunes and tabulates stack privacy, its blockers and
-(optionally) exactness.
-
-`deity_informant/c64.py` is the C64 host of bank-aware lifting: the 6510 port/PLA bank map
-(ROM-less, or verified real ROMs), and facts and per-call reference records from
-vagrant-moses' cycle-exact machine (`c64.machine_facts`, `c64.machine_session`).
+the program, and checks it against the reference.
 
 ## Pipeline
 
@@ -251,7 +227,7 @@ vagrant-moses' cycle-exact machine (`c64.machine_facts`, `c64.machine_session`).
    `JSR` for two voices and fallen into for the third is one function with three call sites,
    not a function plus a copy specialized to the third voice's `X`.
    **Instances** (`inst.rs`, `fold=True`; without facts, a bank map or cycle counting). Copies
-   of one routine that differ only in their operand bytes, as a player unrolls its per-voice
+   of one routine that differ only in their operand bytes, as a program unrolls its per-voice
    code, are lifted as one function of the copy's index `k` (register 4). Copies are paired
    by a lockstep walk of their instructions from candidate entries (each start entered other
    than by falling through, against every start of its opcode): paired instructions agree in
@@ -376,18 +352,18 @@ ending at a zero, then a copy through the operands it patched, is a load and a s
 addresses the walk wrote.
 
 For the entries lifted from what init leaves, `free` (`{addr: values}`) names the
-bytes init stored, whose values are the song's, and their values on each of its runs in order;
+bytes init stored, whose values are the state's, and their values on each of its runs in order;
 each is a variable:
 
 - never constant: an instruction byte is a cell (a free opcode byte dispatches over its values),
   a free byte no constant table, and with the facts' writes, data stores with address sets
-  write (the runs of *Pointers into the song* reach the bytes it filled past the program);
+  write (the runs of *Pointers into the data* reach the bytes it filled past the program);
 - its entry value unknown: no byte bound, cell value set or vector is taken from the image;
   a free opcode byte still decodes, beside its values, the values stores of known values
-  write to it (play storing an `RTS` over the opcode init set);
+  write to it (an entry storing an `RTS` over the opcode init set);
 - a pointer pair with a free byte has as its floor (*Pointer pairs*) the run of data bytes
   holding every word its bytes' values make (the words it holds on each run, where both bytes
-  are free: *Pointers into the song*), else any word: play reads through an operand init
+  are free: *Pointers into the data*), else any word: an entry reads through an operand init
   relocated with that run's bounds-checked reader, and a store through it writes that run
   (*Bounded stores*).
 
@@ -411,14 +387,14 @@ no entry guard tests them.
 
 ### Driver loop
 
-A host that runs init and then calls the other entries in a loop (`init(A); for (;;) play();`)
+A host that runs init and then calls the other entries in a loop (`init(A); for (;;) tick();`)
 passes `driven` (`{addr: values}`): what init leaves whatever the data, `Program.exit` of its
 `once` lift. That lift finds it with no table taken as constant, with `A` unknown, every byte a
 store of known address writes tracked, devices answering what their model allows: the join of
 the tracked bytes at every return that may reach the host (all but a callee's at its entry
 height to its call's return site and one at a known height above its entry, through what it
 pushed; a return at an unknown height counts). Immediates and device answers reach it, a byte
-loaded from the song does not, so it holds for every song and none of its data reaches the
+loaded from the data does not, so it holds for every state and none of its data reaches the
 `.c`.
 
 The entries' lift (its pointer reach pass) then solves the driver head: what every call of an
@@ -429,16 +405,16 @@ constant. Every analysis of that pass starts each entry from the head, and its b
 start from the head's intervals where init's variables have none. Per byte the head knows,
 the hull of what it holds at every start the entries reach (still with no table taken as
 constant) bounds each plain load of its address in the optimizer's value numbering, so a
-branch on a cursor init zeroes and play wraps folds where its bound decides it. A store
+branch on a cursor init zeroes and the entries wrap folds where its bound decides it. A store
 keeps a register's value set in a tracked byte only where no table is taken as constant:
-a set read from the song's tables never crosses a store. A tracked byte with a value set has
+a set read from the data's tables never crosses a store. A tracked byte with a value set has
 the set's hull as its interval, so widening never loses it; a flag an instruction sets from
 a tracked byte it reads (`DEC speed`) narrows the byte's set on each branch on it.
 
-The head's entries are the declared ones (`for (;;) play();`, a PSID's play address). Entries
-reached through the interrupt vectors init installs (`$0314/5`, `$0318/9`, `$FFFE/F`,
-`$FFFA/B` by the bank configuration, live as the CIA and VIC interrupt registers init writes
-allow) are a follow-up: the head would jump through the vector's bytes as tracked state, one
+The head's entries are the declared ones (`for (;;) tick();`, the host's periodic entry).
+Entries reached through the interrupt vectors init installs (RAM vectors or `$FFFA-$FFFF` by
+the bank configuration, live as the interrupt sources' registers init writes allow) are a
+follow-up: the head would jump through the vector's bytes as tracked state, one
 entry per value they may hold, joined with discovery's rounds.
 
 ## Guards
@@ -551,7 +527,7 @@ the facts, so a proof holds on every execution that stays in lifted code.
   interval, known bits and set; for `PHP` the status byte's known bits) through a call that
   returns to its site, and lose it to an instruction that may store into page 1 or sets SP:
   a `PLA` takes it, a `PLP` the flags its known bits give. A declared entry value seeds its
-  register (`SEC; SBC #$0A; PHA; ...; PLA; TAX` after `CMP #$0B; BPL` carries the songs past
+  register (`SEC; SBC #$0A; PHA; ...; PLA; TAX` after `CMP #$0B; BPL` carries the values past
   ten into `X`).
 - **Implied guards** (`why.rs`). Over each function as emitted, a register keeps its values
   through copies, takes a constant's, is narrowed past each register guard (an entry's or an
@@ -777,19 +753,19 @@ the facts, so a proof holds on every execution that stays in lifted code.
     of the stores it runs until it returns). `ADC #0` of a
     byte holding a pair's high byte while the carry holds a sum of the pair's low byte gives
     the sum's high byte, wherever the sum is stored.
-  - *Pointers into the song* (the first pass only). The program's data bytes are its loaded
+  - *Pointers into the data* (the first pass only). The program's data bytes are its loaded
     bytes of no instruction and the bytes from its start up that stores with address sets
-    write (a block copy's destination, the host init's stores: song data it unpacks), past the
+    write (a block copy's destination, the host init's stores: data it unpacks), past the
     program up to the last of them below the volatile ranges with the bytes between, in runs.
     A pair of the host init's variables (*Init*) has as its floor the run holding every word
     it holds on one of init's runs that points into a run (one pointing into none, an idle
     voice's null or the pointer init's own patching of code leaves, is taken not to be read
     through, as a table is taken not to be read past its extent: cgen reads it through
-    `oob_rd`; no such word: no value, until play's returns give it one). A
+    `oob_rd`; no such word: no value, until the entries' returns give it one). A
     byte of a run (read through a pointer into it, or from a table inside it) added with a
     clear carry to the low byte of such a pair pointing into that run on each of init's runs,
     and a byte of it added with the carry left to the high byte, are the parts of a
-    relocated word (song data offsets plus the origin a relocating init left): a pair stored
+    relocated word (data offsets plus the origin a relocating init left): a pair stored
     from the two parts points into that run. A pointer whose two bytes are read through
     one pointer (a jump command's operand) points into what that pointer points into: it
     holds that pointer's values. A pair whose two bytes are table bytes indexed by one value,
@@ -865,20 +841,20 @@ the facts, so a proof holds on every execution that stays in lifted code.
   made where it serves more than one load or a walk.
 - **Machine model** (`objects::machine`, static lifts with an entry SP over flat memory
   whose entries are called repeatedly, not `once`). The memory map is fixed: the program,
-  other RAM, the I/O pages and the ROMs. Play after init is closed and deterministic and it
+  other RAM, the I/O pages and the ROMs. The entries after init are closed and deterministic and it
   works, so an access whose every base lies in the bytes the host holds of the program (its
   image and the bytes past it its stores write, *Pointer objects*) stays in them on every
   valid run: outside them it would take I/O, ROM or RAM the program never held for its own.
   The rule is one over every load and store of no one address, whatever its addressing mode
-  (`Graph::bases`), and the code alone decides it, so song data reaches only the `.h`: along
+  (`Graph::bases`), and the code alone decides it, so the state's data reaches only the `.h`: along
   the definitions reaching the access, through copies (loads, transfers, stores), the
   sources of its address's bytes (its pointer pair's, the pairs `X` selects for `(zp,X)`, or
   its operand's) are the program's bytes (a table the code indexes, or the held data bytes
   and init's runs at the entries), constants (the code's, its instruction bytes among them,
   or the machine's state outside the
   program at the entries), or anything else (arithmetic on them, an entry register, a
-  device). In a player's entries, lifted apart from the init that selects the song, a pointer
-  from the song's data stays in the *data block*: the data bytes the host holds of the
+  device). In entries lifted apart from the init that selects the state, a pointer
+  from the state's data stays in the *data block*: the data bytes the host holds of the
   program, none an instruction of the entries', a cell, or a variable among their code (a
   byte a store writes between the first instruction and the last); init's code, which they
   never run, is bytes they may read. Its
@@ -890,10 +866,10 @@ the facts, so a proof holds on every execution that stays in lifted code.
   reaches the access from init's exit with no store of a register into the byte since
   (`vsa::unread`: the driver head's fixpoint from init's exit, each path ending at such a
   store, whatever the data); elsewhere it is what the entries stored, so an operand cell
-  play fills from the song's tables before any read of it is the song's though its image
+  an entry fills from the data's tables before any read of it is the state's though its image
   bytes are code.
-  Were it to reach the code, the player would take its own instructions for song data and
-  the song would not play, so leaving the block is invalid input: it is checked before its
+  Were it to reach the code, the program would take its own instructions for data and
+  would not run as it does, so leaving the block is invalid input: it is checked before its
   instruction against the block (`objchk`, `def` `"machine"`; a block of several runs is
   one search of the runs the `.h` lists, `CGEN_OBJj_LO` and `CGEN_OBJj_LIM`) and every such access, load or store, is a
   plain access into the block (`Program.data`, its address set the block's runs; a store
@@ -909,7 +885,7 @@ the facts, so a proof holds on every execution that stays in lifted code.
   the block's one test taking the slack, `Program.slack`): those reads happen whatever
   the data, so a pair failing the check would leave the block. A read whose `Y` lies in the
   range of each check reaching it is plain; the others keep their own checks. A pair whose
-  value at an entry reaches a read (one play stored on an earlier call, not init's) is
+  value at an entry reaches a read (one an entry stored on an earlier call, not init's) is
   checked so at every definition of the entries, the invariant carried across calls.
   A check left is left out where a dominating check of the same address *form* covers it
   (`cover.rs`): the values of the pair's bytes or of an absolute operand the program writes
@@ -919,7 +895,7 @@ the facts, so a proof holds on every execution that stays in lifted code.
   offsets alone, so the dominating check tests the hull of the offsets of its form every
   path from it reads before a value of the form is redefined or the routine returns (the
   block's slack test, as above), and every access it dominates in that hull is plain. An
-  absolute operand of the code is a constant offset; one init stores is a value, so song data
+  absolute operand of the code is a constant offset; one init stores is a value, so the state's data
   reaches no check of the `.c`.
   Otherwise,
   an address the program's bytes form, whatever they hold, stays in its block on
@@ -1056,7 +1032,7 @@ the facts, so a proof holds on every execution that stays in lifted code.
   table an absolute-indexed instruction of the entries reads is bounded to its own extent and
   a load past it reads its last entry. A site's index is constant data where every value it
   may hold comes, through registers and arithmetic, from immediates and bytes no store writes
-  (a pointer's read stays in the song's data, *Machine model*): it reads fixed entries and
+  (a pointer's read stays in the state's data, *Machine model*): it reads fixed entries and
   makes no base. Every other site starts its operand's table at the operand plus the least
   index any of its sites takes, with entries of the greatest common divisor of its index
   values' differences. Two sites read at one index value (the register unchanged between
@@ -1066,7 +1042,7 @@ the facts, so a proof holds on every execution that stays in lifted code.
   record table, each taking the least entries of them. A load whose addresses may leave its
   table is a memory-map access of the table's object (`Program.owned`, `Program.last`),
   reading the same byte of the last entry outside it (`exec`, the JIT and the C alike).
-- **Pointer regions** (`pcells.rs`, with *Last-entry tables* in a player's entries). A
+- **Pointer regions** (`pcells.rs`, with *Last-entry tables* in entries lifted from init's states). A
   *pointer cell* is the pair an access forms its address from: a `(zp),Y` pair, the pairs
   `X` selects for `(zp,X)`, or the operand bytes of an absolute instruction the program
   stores. Along the definitions reaching the access (*Pointer definitions*; a store through
@@ -1083,7 +1059,7 @@ the facts, so a proof holds on every execution that stays in lifted code.
   of pointers the entries write, indexed by a byte (a return stack, per-voice copies), is a
   cell of its own: init's words and every store into it. At an entry the cell holds init's
   words and what any store of it leaves. Its *bases* are the words found; a zero high byte is
-  a null pointer, never read through. Its *region* is the run of the song data block
+  a null pointer, never read through. Its *region* is the run of the data block
   (*Machine model*: no instruction, cell or variable of the entries) holding every base: an
   access through it reads the region at the pointer plus its index, past it the region's
   last byte (a store there writes nothing), so its address is bounded by construction while
@@ -1091,8 +1067,8 @@ the facts, so a proof holds on every execution that stays in lifted code.
   or outside them, has no region (`Program.region_notes` gives why, each base with the store
   giving it). A pointer is exact at an access where it holds one of its bases on every path
   (`Program.exact`: the least and greatest base). The facts are computed with `overrun="last"`
-  in a player's lift (`Opts::played`, Python `played`: the values of `free` on the runs of the
-  declared songs' init) and change no lifted code.
+  in a lift from init's states (`Opts::played`, Python `played`: the values of `free` on init's
+  runs for the declared values of `A`) and change no lifted code.
   `Program.ptr_cells` lists, per pair one access reads through with every access in one
   region and no read of unknown address reaching its bytes, each store of its high byte
   (its low byte's store in one straight run with it, and its kind: a zipped word with its
@@ -1290,9 +1266,6 @@ and the code using it deopts or traps.
   of the pair restarts it.
 
 `tests/test_termination.py` lifts such programs under a wall-clock limit and replays them.
-`tools/liftsweep.py` translates PSID files to C, each under a limit, and replays the C: per file
-the time, whether it replays exactly, deopts or differs, and the calls the reference returns
-from.
 
 ## Limitations
 
@@ -1331,7 +1304,7 @@ lift's phases (`prof::span`) summed since its last call, and clears them. Phases
 
 ## Orbit
 
-`deity_informant.orbit` runs a program's play routine on the reference CPU from a state and
+`deity_informant.orbit` runs a program's periodic entry on the reference CPU from a state and
 follows the cells it carries across calls until they repeat; `orbit.orbit`, `orbit.cover` and
 `orbit.Runs` return the calls' accesses and control edges. It is no part of the lift: a check
 of facts the lift derives from the code.

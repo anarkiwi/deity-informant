@@ -10,8 +10,9 @@ from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
 import wholeprog_progs as W
-from deity_informant import NATIVE, c64, trace, wholeprog
-from deity_informant.smc import machine
+from deity_informant import NATIVE, trace, wholeprog
+from deity_informant.smc import banked, machines
+from deity_informant.smc.witnesses import base_image
 from wholeprog_progs import (
     CODEHIT,
     GEN,
@@ -175,17 +176,21 @@ def ops_of(fn):
     return [op for b in fn["blocks"] for op in b["ops"]]
 
 
+#: A device window apart from the test I/O page.
+DEV = (0xC500, 0xC600)
+
+
 @pytest.mark.parametrize("optimize", [False, True])
 def test_rmw_writes_back_before_result(optimize):
     img = bytearray(0x10000)
-    img[0x1000:0x1007] = bytes.fromhex("ee00c0ee04d460")  # INC $C000; INC $D404; RTS
-    prog = wholeprog.lift(img, [0x1000], [c64.SID], optimize=optimize)
+    img[0x1000:0x1007] = bytes.fromhex("ee00c0ee04c560")  # INC $C000; INC $C504; RTS
+    prog = wholeprog.lift(img, [0x1000], [DEV], optimize=optimize)
     stores = [op[3] for f in prog.functions for op in ops_of(f) if op[0] == "STORE"]
     assert stores == [None] * (1 if optimize else 2) + ["volatile"] * 2
-    want = [(0xD404, 0, False), (0xD404, 0, True), (0xD404, 1, True)]
+    want = [(0xC504, 0, False), (0xC504, 0, True), (0xC504, 1, True)]
     for mem, out in (
         (m := bytearray(img), prog.call(m, 0, log=True)),
-        (r := bytearray(img), wholeprog.reference_call(r, 0x1000, volatile=[c64.SID], log=True)),
+        (r := bytearray(img), wholeprog.reference_call(r, 0x1000, volatile=[DEV], log=True)),
     ):
         assert [(a, v, w) for a, v, _, w in out["log"]] == want and mem[0xC000] == 1
 
@@ -534,38 +539,38 @@ def test_budget_ends_calls(name, cycles):
 BANKED = {
     "bankrd": ("BANKRD", [0, 0], []),
     "romram": ("ROMRAM", [0, 1, 2], []),
-    "romcallk": ("ROMCALLK", [0, 0], []),
+    "romcall": ("ROMCALL", [0, 0], []),
     "bankseen": ("BANKSEEN", [0, 0], [1]),
 }
 
 
 def banked_image(name):
-    """A banked program over the machine's power-on RAM: its code page and its data bytes."""
-    from vagrant_moses.c64 import poweron_ram  # pylint: disable=import-outside-toplevel
-
+    """A banked program over the banked machine's base RAM: its code page and its data bytes."""
     img, labels = assemble(source(BANKED[name][0]))
-    base = bytearray(poweron_ram())
-    for a in range(0x10000):
+    base = base_image()
+    for a in range(0x200, 0x10000):
         if img[a] or 0x1000 <= a < 0x1100:
             base[a] = img[a]
     return base, labels["entry"]
 
 
-@pytest.mark.skipif(not machine.core(), reason="needs vagrant-moses' native machine")
 @pytest.mark.parametrize("cycles", [False, True])
 @pytest.mark.parametrize("name", sorted(BANKED))
 def test_banked_lift_matches_machine(name, cycles):
+    """A program switching the synthetic banked machine's map mid-call lifts through its bank
+    map exactly against the banked oracle's records, deopting only on a configuration the
+    facts never saw, and runs as the reference does through the same map."""
     img, pc = banked_image(name)
     _, seen, forced = BANKED[name]
     runs = [(pc, a) for a in forced + seen]
-    res = c64.lift_check(img, pc, [(pc, a) for a in seen], runs, cycles=cycles)
-    prog = res.prog
-    assert res.bad is None, res.bad
+    bad, prog, _, _ = banked.lift_check(img, runs, [(pc, a) for a in seen], cycles=cycles)
+    assert bad is None, bad
     assert (sum(prog.deopts.values()) > 0) == bool(forced) and prog.stats["bank_dispatch"] > 0
     post = bytearray(img)
-    post[c64.IDLE] = 0x60
+    post[banked.IDLE] = 0x60
     calls = [(0, a) for a in forced + seen]
-    differential(post, prog, [pc], calls, bank=c64.bank_map(), volatile=[c64.SID])
+    io = (machines.BANKED.io[0], machines.BANKED.io[1] + 1)
+    differential(post, prog, [pc], calls, bank=machines.banked_map(), volatile=[io])
 
 
 def test_backend_selection(backend):
@@ -610,17 +615,17 @@ def test_session_matches_call():
 
 def test_reads_replay_volatile_reads_in_order():
     img = bytearray(0x10000)
-    code = bytes.fromhex("ad05d4ae12d0ac05d4ad00c060")  # LDA $D405; LDX $D012; LDY $D405; LDA $C000
+    code = bytes.fromhex("ad05e4ae12e0ac05e4ad00c060")  # LDA $E405; LDX $E012; LDY $E405; LDA $C000
     img[0x1000 : 0x1000 + len(code)] = code
-    img[0xD405] = 0x77
-    kw = {"volatile": [(0xD000, 0xE000)], "log": True}
+    img[0xE405] = 0x77
+    kw = {"volatile": [(0xE000, 0xF000)], "log": True}
     o = wholeprog.reference_call(bytearray(img), 0x1000, reads=b"\x12\x34", **kw)
     assert list(o["reg"][:3]) == [0, 0x34, 0] and [e[:2] for e in o["log"]] == [
-        (0xD405, 0x12),
-        (0xD012, 0x34),
-        (0xD405, 0),
+        (0xE405, 0x12),
+        (0xE012, 0x34),
+        (0xE405, 0),
     ]
-    prog = wholeprog.lift(img, [0x1000], [(0xD000, 0xE000)])
+    prog = wholeprog.lift(img, [0x1000], [(0xE000, 0xF000)])
     lifted = prog.call(bytearray(img), 0, reads=b"\x12\x34", log=True)["log"]
     assert [e[:2] for e in lifted] == [e[:2] for e in o["log"]]
     assert wholeprog.reference_call(bytearray(img), 0x1000, **kw)["reg"][2] == 0x77

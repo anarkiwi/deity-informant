@@ -1,9 +1,9 @@
 """Pure-Python raw-P-Code interpreter (no py65) plus control-flow drivers.
 
 ``PcodeVM`` executes the op lists produced by :func:`deity_informant.lifter.lift`
-against a flat model of the 6510 address space, capturing ``$D400..`` SID writes. The
-``run_sub`` / ``run_irq`` / ``run_irq_driven`` helpers drive playroutine init,
-frame play, and interrupt-driven cadence exactly as a real 6510 would.
+against a flat 64 KiB address space. The ``run_sub`` / ``run_irq`` / ``run_irq_driven``
+helpers drive a subroutine call, an interrupt handler and interrupt-driven cadence as a
+6510 would.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def _emit_line(mn, out, ins):
 
 # ---- pure-Python P-Code interpreter (no py65) --------------------------------
 class PcodeVM:
-    __slots__ = ("mem", "reg", "uniq", "cycles", "volatile", "dummies", "vicirq", "ciaicr", "wlog")
+    __slots__ = ("mem", "reg", "uniq", "cycles", "dummies")
 
     def __init__(self, mem_bytes):
         self.mem = bytearray(mem_bytes)
@@ -65,48 +65,20 @@ class PcodeVM:
         self.reg[3] = 0xFF
         self.uniq = {}
         self.cycles = 0
-        self.volatile = True  # apply the SID-replay volatile-read model
-        # Whether the VM makes an instruction's dummy bus accesses (the throw-away reads and a
-        # read-modify-write's dummy write); a machine that places them on its own cycles clears it.
+        # Whether the VM makes an instruction's dummy bus accesses (throw-away reads, RMW write).
         self.dummies = True
-        # Interrupt-source flags an IRQ handler polls to find who fired: $D019
-        # (VIC, write-acked) and $DC0D (CIA, read-cleared). run_irq_driven raises
-        # them. wlog, when a list, records (cycle, reg, val) SID writes.
-        self.vicirq = 0
-        self.ciaicr = 0
-        self.wlog = None
 
     def _rd(self, addr, sz):
         mem = self.mem
         if sz == 1:
-            if self.volatile and addr == 0xD019:
-                return self.vicirq
-            if self.volatile and addr == 0xDC0D:
-                v = self.ciaicr
-                self.ciaicr = 0
-                return v
-            if not (self.volatile and 0xD011 <= addr <= 0xD41C):
-                return mem[addr]
+            return mem[addr]
         val = 0
         for i in range(sz):
-            a = (addr + i) & 0xFFFF
-            if self.volatile and a == 0xD012:
-                b = (self.cycles // 63) % 312 & 0xFF
-            elif self.volatile and a == 0xD011:
-                b = (mem[0xD011] & 0x7F) | ((((self.cycles // 63) % 312 >> 8) & 1) << 7)
-            elif self.volatile and (a == 0xD41B or a == 0xD41C):
-                b = (self.cycles >> 3) & 0xFF
-            else:
-                b = mem[a]
-            val |= b << (8 * i)
+            val |= mem[(addr + i) & 0xFFFF] << (8 * i)
         return val
 
     def _wr(self, addr, val, sz):
         mem = self.mem
-        if self.volatile and addr == 0xD019:  # writing 1s to $D019 acks VIC IRQ
-            self.vicirq &= ~val & 0x7F
-        if self.wlog is not None and 0xD400 <= addr <= 0xD418:
-            self.wlog.append((self.cycles, addr - 0xD400, val & 0xFF))
         for i in range(sz):
             mem[(addr + i) & 0xFFFF] = (val >> (8 * i)) & 0xFF
 
@@ -192,8 +164,8 @@ class PcodeVM:
             return ctrl[1]
         if t == "jmpind":
             ptr = ctrl[1]
-            lo = mem[ptr]
-            hi = mem[(ptr & 0xFF00) | ((ptr + 1) & 0xFF)]
+            lo = self._rd(ptr, 1)
+            hi = self._rd((ptr & 0xFF00) | ((ptr + 1) & 0xFF), 1)
             return lo | (hi << 8)
         if t == "jsr":
             ret = (pc + rec["len"] - 1) & 0xFFFF
@@ -305,12 +277,12 @@ def run_irq_driven(vm, handler, total, sources, cache, lifter, idle_pc=0):
     """Interrupt-driven executor: multiple sources, hardware-faithful nesting.
 
     ``sources`` is a list of dicts ``{"period", "next", "enter"}``; ``enter(vm)``
-    raises that source's flag ($D019/$DC0D). Between handlers the CPU idles (skip
-    to the next fire). While a handler runs with I clear, a due source nests --
-    modelling defMON's ``CLI`` mid-play, so a raster split delays the CIA play's
-    later SID writes exactly as on hardware. Advances until ``total`` cycles.
+    raises that source's flag where its handler polls it. Between handlers the CPU idles
+    (skip to the next fire). While a handler runs with I clear, a due source nests, so a
+    handler that clears I mid-way is interrupted as on hardware. Advances until ``total``
+    cycles.
     ``handler`` is an address, or a resolver such as :func:`vector` called at each
-    entry (after ``enter``), so a playroutine that chains handlers is followed.
+    entry (after ``enter``), so a program that chains handlers is followed.
     """
     reg = vm.reg
     while True:

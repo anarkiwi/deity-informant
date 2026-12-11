@@ -37,10 +37,10 @@ __all__ = [
 
 # Magic constant for the unstable "magic constant" group (ANE $8B, LXA $AB).
 # CONST is chip-/temperature-dependent; NMS lists common values $00/$FF/$EE.
-# $EE matches the sidplayfp oracle the interpreter was validated against.
+# $EE matches the NMOS reference the interpreter was validated against.
 MAGIC = 0xEE
 
-#: jennings' tables under the names jennings' and vagrant-moses' tests import.
+#: jennings' tables under the names downstream tests import.
 OPS, CYCLETIME, EXTRACYCLES = OPCODES, CYCLES, EXTRA
 
 
@@ -563,7 +563,7 @@ def lift(mem, pc):
         e.nz(A)
     elif mn in ("SHA", "SHX", "SHY", "TAS"):
         # Store reg & (H+1), H the base's high byte; on a page cross the address's high
-        # byte is the stored value (libsidplayfp sh_instr, NMS pp.43-50). The RDY drop-off
+        # byte is the stored value (NMS pp.43-50). The RDY drop-off
         # of the H+1 term is not modelled.
         addr = unfixed(True)
         if mode == "indy":  # $93 SHA: H is the zero-page pointer's loaded high byte

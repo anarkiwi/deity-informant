@@ -2,45 +2,20 @@
 
 Both oracles feed one :class:`Classifier`: ``write`` records each byte's last writer,
 ``fetch`` checks a fetched byte against the lift-time image and its writer, ``port_change``
-and ``bank`` track the PLA map. Events the axes cannot express go to ``unclassified``.
+and ``bank`` track the machine's bank map. Events the axes cannot express go to
+``unclassified``.
 """
 
 from __future__ import annotations
 
-from functools import lru_cache
-
 from jennings.isa import addresses, length, pointer_bytes
 from jennings.opcodes import MEM_MODES, OPCODES
-from vagrant_moses.bus import banking
 
 from .space import Cell
 
-__all__ = ["Classifier", "view", "insn_reads", "expected_writes", "expected_reads", "IO_WINDOW"]
+__all__ = ["Classifier", "insn_reads", "expected_writes", "expected_reads"]
 
-IO_WINDOW = (0xD000, 0xDFFF)
-_KVEC = range(0x0314, 0x031A)
-_PUSHERS = ("irq_push", "nmi_push")
 _PUSHERS_MN = frozenset(("PHA", "PHP", "JSR", "BRK"))
-
-
-def view(bits, addr):
-    """What the CPU sees at ``addr`` under port bits ``bits``: ``ram``, ``rom`` or ``io``.
-
-    ``$00``/``$01`` are the 6510's port registers, read as a device.
-    """
-    return "io" if addr < 2 else _page_view(bits, addr >> 12)
-
-
-@lru_cache(maxsize=None)
-def _page_view(bits, page):
-    basic, kernal, chargen, io = banking(bits)
-    if page in (0xA, 0xB):
-        return "rom" if basic else "ram"
-    if page == 0xD:
-        return "io" if io else "rom" if chargen else "ram"
-    if page >= 0xE:
-        return "rom" if kernal else "ram"
-    return "ram"
 
 
 def insn_reads(mem, pc, x, sp):
@@ -74,12 +49,16 @@ def expected_reads(mem, pc, x, y, sp, store=False, a=None):
 
 
 class Classifier:
-    """Owner map and port state over one run; ``cells`` are the observed scenario tuples,
-    ``first`` the call (or the host's ``index``, when set) each was first seen at."""
+    """Owner map and port state over one run of ``machine``; ``cells`` are the observed
+    scenario tuples, ``first`` the call (or the host's ``index``, when set) each was first
+    seen at."""
 
-    def __init__(self, base, banked=False):
+    def __init__(self, base, machine):
         self.base = bytes(base)
-        self.banked = banked
+        self.machine = machine
+        self.vectors = {
+            a: role for role, (lo, hi) in machine.rom_vectors.items() for a in range(lo, hi + 1)
+        }
         self.owner = {}
         self.port = ("reset", False, -1, "main", None)
         self.lift_bits = None
@@ -106,7 +85,7 @@ class Classifier:
         self.port = (channel, rmw, self.call, self.ctx, pc)
 
     def _timing(self, writer, call, ctx, wpc, pc):
-        if writer in _PUSHERS or ctx in ("irq", "nmi"):
+        if writer in self.machine.pushers or ctx in ("irq", "nmi"):
             return "async"
         if call < 0:
             return "pre_lift"
@@ -129,8 +108,8 @@ class Classifier:
         """A fetched byte: a cell when it differs from the lift-time image or was written."""
         if self.call < 0:
             return
-        if role == "ptr_indirect" and from_rom and addr in _KVEC:
-            role = "kernal_vector"
+        if role == "ptr_indirect" and from_rom and addr in self.vectors:
+            role = self.vectors[addr]
         if fview != "ram":
             if fview == "io" or value != self.base[addr]:
                 self._port_emit(role, pc, "rom_vs_ram")
@@ -143,10 +122,10 @@ class Classifier:
         writer, channel, rmw, call, ctx, wpc, wview = o
         if writer == "ctl":
             return
-        mapping = "flat"
-        if self.banked and wview == "rom":
+        mapping, io = "flat", self.machine.io
+        if wview == "rom":
             mapping = "ram_under_rom"
-        elif self.banked and IO_WINDOW[0] <= addr <= IO_WINDOW[1]:
+        elif self.machine.port is not None and io is not None and io[0] <= addr <= io[1]:
             mapping = "ram_under_io"
         self._emit(writer, channel, rmw, role, self._timing(writer, call, ctx, wpc, pc), mapping)
 

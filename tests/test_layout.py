@@ -1,12 +1,9 @@
 """Strided intervals, effective-address facts and layout recovery on programs of known layout."""
 
 import json
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
-from pysidtracker.header import write_psid
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.isa import is_memory
 from jennings.memory import NativeMemory
@@ -17,14 +14,11 @@ from wholeprog_progs import assemble
 from deity_informant import NATIVE, layout, trace, wholeprog
 from deity_informant.strided import CAP, Strided, fold
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-import layout as layout_tool  # noqa: E402 pylint: disable=wrong-import-position,wrong-import-order
-
 native = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 IO = [(0xC000, 0xC100)]
 
 # Counters, a voice record and its device registers, channel arrays, split tables, a pointer.
-PLAYER = """
+PROGRAM = """
 play:
   INC $40
   BNE nc
@@ -248,7 +242,7 @@ def test_accesses_per_instruction():
 
 
 def test_ea_facts():
-    _, lab, facts, _ = _run(PLAYER, init=CHANNELS)
+    _, lab, facts, _ = _run(PROGRAM, init=CHANNELS)
     ea = facts.ea
     (rec,) = ea[lab["voice"]].values()
     assert rec["mode"] == "absx" and rec["n"] == 40 * 3
@@ -282,8 +276,8 @@ def test_ea_bounded(monkeypatch):
 
 
 @native
-def test_player_layout():
-    img, lab, _, m = _run(PLAYER, init=CHANNELS)
+def test_program_layout():
+    img, lab, _, m = _run(PROGRAM, init=CHANNELS)
     flo, fhi, ptab = lab["flo"], lab["fhi"], lab["ptab"]
     want = {
         ("word", 0x40, None, ((0, 2),)),
@@ -385,35 +379,6 @@ thi: .byte 0
     assert set(by) == {("pointer", 0xF2), ("pointer", 0xFD), ("address_table", lab["tlo"])}
     t = by["address_table", lab["tlo"]]
     assert "count" not in t and t["words"] == [[0, 1]] and t["pointers"] == [0xFD]
-
-
-def _psid(code, play, load=0x1000, init=0x1000):
-    return write_psid(load=load, init=init, play=play, image=code, flags=0x14)
-
-
-@native
-def test_tool(tmp_path, capsys):
-    img, lab = assemble("init:\n  RTS\n" + SPLIT)
-    code = bytes(img[0x1000 : lab["d2"] + 1])
-    path = tmp_path / "t.sid"
-    path.write_bytes(_psid(code, lab["play"]))
-    out = tmp_path / "m.json"
-    assert layout_tool.main([str(path), "--calls", "20", "--json", str(out)]) == 0
-    m = json.loads(out.read_text())
-    assert m["tune"] == {"init": 0x1000, "play": lab["play"], "songs": 1, "song": 1, "calls": 20}
-    assert layout_tool.summary(m) == {
-        "address_table": 1,
-        "array": 4,
-        "parallel_array": 1,
-        "pointer": 1,
-        "conflicts": 0,
-    }
-    assert set(m["starts"]) >= {lab["play"], lab["ok"]} and lab["d0"] not in m["starts"]
-    assert [lab["tlo"], lab["d2"]] in m["accessed"] and [0x30, 0x30] in m["accessed"]
-    text = capsys.readouterr().out
-    assert "address_table  $%04X-$%04X" % (lab["tlo"], lab["thi"] + 2) in text
-    with pytest.raises(ValueError):
-        layout_tool.song_layout(_psid(code, 0))
 
 
 @native

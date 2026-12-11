@@ -455,14 +455,14 @@ fn finite_loop_under_a_budget() {
     }
 }
 
-const SID: (u16, u16) = (0xd400, 0xd800);
+const DEV: (u16, u16) = (0xc000, 0xd000);
 
-/// Check a banked program over the C64-like map with facts from `seen` (exact, no deopts,
+/// Check a banked program over the port-banked map with facts from `seen` (exact, no deopts,
 /// both cycle modes), then lifted from those facts run `forced` then `seen` exactly with
 /// deopts when `forced` is not empty; the optimized functional lift.
 fn banked(prog: &[(u16, &[u8])], pc: u16, seen: &[u8], forced: &[u8]) -> Program {
-    let (img, m) = (c64_image(prog), c64_like());
-    let p = check_in(&img, &[pc], &acc_calls(seen), SID, Some(&m));
+    let (img, m) = (banked_image(prog), port_banked());
+    let p = check_in(&img, &[pc], &acc_calls(seen), DEV, Some(&m));
     assert!(p.bank.is_some());
     let fc: Vec<(u16, u8)> = seen.iter().map(|&a| (pc, a)).collect();
     let f = facts_in(&img, &fc, 1_000_000, Some(&m));
@@ -476,15 +476,9 @@ fn banked(prog: &[(u16, &[u8])], pc: u16, seen: &[u8], forced: &[u8]) -> Program
             cycles,
             ..Opts::default()
         };
-        let q = di_lift::lift_banked(
-            &img,
-            &entries(&[pc]),
-            &[(0xd400, 0xd800)],
-            &f,
-            opts,
-            Some(&m),
-        );
-        assert_eq!(diff(&img, &q, &runs, SID) > 0, !forced.is_empty());
+        let dev = (DEV.0 as u32, DEV.1 as u32);
+        let q = di_lift::lift_banked(&img, &entries(&[pc]), &[dev], &f, opts, Some(&m));
+        assert_eq!(diff(&img, &q, &runs, DEV) > 0, !forced.is_empty());
     }
     p
 }
@@ -1433,7 +1427,7 @@ fn bare(img: &[u8; 0x10000], pcs: &[u16], opts: Opts) -> Program {
     )
 }
 
-/// A pointer play sets from I/O into the middle of a page of records and advances with
+/// A pointer the entry sets from I/O into the middle of a page of records and advances with
 /// `INC; BNE; INC` reads its three fields unchecked: checks after its definition (the pair's two
 /// stores) and after the advance (the pointer plus the zero flag times 256, so the low byte's
 /// wrap is no transient leaving the object) keep it in the records, past whose end its fields
@@ -1578,7 +1572,7 @@ fn once_run_an_input_decides_gives_no_address() {
     diff(&static_image(&prog), &p, &calls(1, |_| 0x14), IO);
 }
 
-/// `tests/test_objects.py`'s `CURSOR` play at `$1022`, as init leaves it for `A = 0`: three
+/// `tests/test_objects.py`'s `CURSOR` entry at `$1022`, as init leaves it for `A = 0`: three
 /// objects, each with a record selector, a cursor into the record its pointer names (`$104E`
 /// reads through it) and an offset into one array of segments (`$1027` reads at it), kept
 /// between calls and reset at their data's sign-bit markers.

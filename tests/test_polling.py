@@ -1,28 +1,32 @@
-"""Device polling loops: play's lifted as loops, and the inits a machine runs that poll."""
+"""Device polling loops: entries' polls lifted as loops, and the inits a machine runs that poll."""
 
 import pytest
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
 import startfacts
+import synthdev as D
 import wholeprog_progs as W
 from deity_informant import NATIVE, cgen
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 
-#: The I/O ranges: the test device and a VIC whose raster line the machine's beam gives.
-VOLATILE = [W.IO, (0xD000, 0xD400)]
+#: The I/O ranges: the test device and the synthetic display, its line counter beamed by the
+#: jennings core.
+VOLATILE = [W.IO, (D.DISP, D.DISP + 0x100)]
+#: The 4 KiB I/O block the core maps for both.
+IO_BLOCK = (0xC000, 0xD000)
 
 
 def machine(count=3, flag=0xC1, addr=0xC00D, volatile=VOLATILE):
-    """A ``startruns`` machine on the jennings core: ``$D011``/``$D012`` the beam, ``addr``
+    """A ``startruns`` machine on the jennings core with the display's line counter, ``addr``
     answering 0 to its first ``count`` reads, then ``flag``; ``volatile`` accesses logged
     ``(addr, value, write)``."""
 
     def run(mem, pc, a):
         m = NativeMemory(bytes(mem))
-        m.raster_model(False)
-        m.io = True
+        m.raster_model(D.LINE, D.CTRL, 7, D.CYCLES_PER_LINE, D.LINES)
+        m.io = IO_BLOCK
         seen = [0]
 
         def status(_):
@@ -69,19 +73,19 @@ def lifted(src, **kw):
 
 
 PLAY = """
-play:   LDA song
+play:   LDA choice
         STA $C000
         RTS
-song:   .byte 0
+choice: .byte 0
 cnt:    .byte 0
 end:
 """
 
-RASTER = """
+RASTER = f"""
 init:   LDX #$30
-wait:   CPX $D012
+wait:   CPX ${D.LINE:04X}
         BNE wait
-        STA song
+        STA choice
         LDA #$11
         STA $C020
         RTS
@@ -89,7 +93,7 @@ wait:   CPX $D012
 
 #: Waits on bit 7 of ``$C00D``; ``V`` differs between the bytes it leaves on, unread after.
 TIMER = """
-init:   STA song
+init:   STA choice
 wait:   BIT $C00D
         BPL wait
         LDA #$11
@@ -98,9 +102,9 @@ wait:   BIT $C00D
 """ + PLAY
 
 #: The polled byte left in ``A`` and stored: the raster line it waits for.
-KEPT = """
-init:   STA song
-wait:   LDA $D012
+KEPT = f"""
+init:   STA choice
+wait:   LDA ${D.LINE:04X}
         CMP #$30
         BNE wait
         STA cnt
@@ -109,7 +113,7 @@ wait:   LDA $D012
 
 #: The polled byte left in ``A`` and stored: any with bit 7 set.
 STATUS = """
-init:   STA song
+init:   STA choice
 wait:   LDA $C00D
         BPL wait
         STA cnt
@@ -118,7 +122,7 @@ wait:   LDA $C00D
 
 #: A loop that stores while it polls: no polling loop.
 STORING = """
-init:   STA song
+init:   STA choice
 wait:   INC cnt
         LDA $C00D
         BPL wait
@@ -127,7 +131,7 @@ wait:   INC cnt
 
 #: A loop counting its passes in a register init stores after it.
 COUNTING = """
-init:   STA song
+init:   STA choice
         LDX #0
 wait:   INX
         LDA $C00D
@@ -137,16 +141,16 @@ wait:   INX
 """ + PLAY
 
 
-#: Play waiting on bit 7 of ``$C00D``.
+#: The entry waiting on bit 7 of ``$C00D``.
 PLAYWAIT = """
-init:   STA song
+init:   STA choice
         RTS
-play:   LDA song
+play:   LDA choice
 wait:   BIT $C00D
         BPL wait
         STA $C000
         RTS
-song:   .byte 0
+choice: .byte 0
 end:
 """
 

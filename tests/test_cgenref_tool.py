@@ -46,14 +46,14 @@ def _tree(root, files):
 
 
 def test_diff_counts_changed_and_missing_cases(tmp_path, capsys):
-    ref = _tree(tmp_path / "ref", {"gi/a.c": "x\n", "gi/b.h": "y\n", "tests/k.c": "t\n"})
-    same = _tree(tmp_path / "same", {"gi/a.c": "x\n", "gi/b.h": "y\n", "tests/j.c": "u\n"})
+    ref = _tree(tmp_path / "ref", {"own/a.c": "x\n", "own/b.h": "y\n", "tests/k.c": "t\n"})
+    same = _tree(tmp_path / "same", {"own/a.c": "x\n", "own/b.h": "y\n", "tests/j.c": "u\n"})
     assert cgenref.diff(ref, same) == 0
     assert "0 differing of 2 common files" in capsys.readouterr().out
-    new = _tree(tmp_path / "new", {"gi/a.c": "z\n", "tests/k.c": "t\n"})
+    new = _tree(tmp_path / "new", {"own/a.c": "z\n", "tests/k.c": "t\n"})
     assert cgenref.diff(ref, new) == 2
     out = capsys.readouterr().out
-    assert "-x" in out and "+z" in out and "gi/b.h: only in" in out
+    assert "-x" in out and "+z" in out and "own/b.h: only in" in out
     assert cgenref.main(["diff", str(ref), str(new)]) == 1
 
 
@@ -85,13 +85,16 @@ def test_plugin_is_inert_without_a_dump(monkeypatch):
     assert cgen.translate is inner
 
 
-def test_acme_is_the_interpreters_own(tmp_path, monkeypatch):
-    """The assembler is the running environment's, whatever PATH holds; else PATH's."""
-    (tmp_path / "python").touch()
-    monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
-    assert cgenref.acme() == "jennings-acme"
-    (tmp_path / "jennings-acme").touch()
-    assert cgenref.acme() == str(tmp_path / "jennings-acme")
+def test_gen_runs_the_test_files_with_the_dump_plugin(tmp_path, monkeypatch):
+    """``gen`` runs pytest on the test files (the default set when none is named) with the
+    plugin loaded and the dump directory under the output."""
+    runs = []
+    monkeypatch.setattr(cgenref.subprocess, "run", lambda cmd, **kw: runs.append((cmd, kw)))
+    assert cgenref.main(["gen", str(tmp_path), "-j", "3", "--tests"]) == 0
+    (cmd, kw), root = runs[0], Path(cgenref.HERE).parent
+    assert cmd[cmd.index("-p") + 1] == "cgenref" and cmd[cmd.index("-n") + 1] == "3"
+    assert cmd[-len(cgenref.TEST_FILES) :] == [str(root / t) for t in cgenref.TEST_FILES]
+    assert kw["env"][cgenref.DUMP] == str(tmp_path / "tests") and kw["cwd"] == tmp_path
 
 
 def test_plugin_names_by_test_and_call_when_asked(tmp_path, monkeypatch):

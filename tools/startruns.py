@@ -43,7 +43,7 @@ def reference(volatile):
 
 @dataclass
 class Init(Starts):
-    """What init leaves on ``image`` for each of ``songs`` (the :class:`Starts` labels):
+    """What init leaves on ``image`` for each value of ``A`` (the :class:`Starts` labels):
     ``writes[i]`` the volatile writes of run ``i`` in order, ``stored[i]`` the addresses it
     stored to, ``io[i]`` its volatile accesses ``(addr, value, write)``, reads included."""
 
@@ -52,20 +52,20 @@ class Init(Starts):
     stored: list = field(default_factory=list)
 
     @property
-    def songs(self):
+    def accs(self):
         """The values of ``A`` init ran with, one per state."""
         return self.labels
 
 
-def run(image, pc, songs, volatile, machine=None, skip=False):
-    """The :class:`Init` of init at ``pc`` on ``image`` for each value of ``A`` in ``songs``,
+def run(image, pc, accs, volatile, machine=None, skip=False):
+    """The :class:`Init` of init at ``pc`` on ``image`` for each value of ``A`` in ``accs``,
     on ``machine`` (default :func:`reference` over ``volatile``); with ``skip``, of each
-    value it returns with (the others left out of ``songs``)."""
+    value it returns with (the others left out of ``accs``)."""
     machine = machine or reference(volatile)
     vol = masks.mask([(0x100, 0x200), *volatile])
     states, writes, kept, each, io = [], [], [], [], []
     stored = np.zeros(0x10000, dtype=bool)
-    for a in tqdm(songs, desc="init runs", unit="run", leave=False, disable=None):
+    for a in tqdm(accs, desc="init runs", unit="run", leave=False, disable=None):
         mem = bytearray(image)
         try:
             w, s = machine(mem, pc, a)
@@ -89,7 +89,7 @@ def states(init):
     """The :class:`State` of each run of ``init`` (an :class:`Init`), labelled by its ``A``."""
     return [
         State(a, init.states[k].tobytes(), tuple(init.io[k]), tuple(init.stored[k].tolist()))
-        for k, a in enumerate(init.songs)
+        for k, a in enumerate(init.accs)
     ]
 
 

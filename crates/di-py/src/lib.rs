@@ -1,5 +1,6 @@
 //! `deity_informant._native`: the di-pcode IR and reference interpreter for Python.
 
+mod records;
 mod wholeprog;
 
 use di_pcode::{instantiate_bytes, Ctrl, Insn, Op, Pen, Slot, Space, Vn};

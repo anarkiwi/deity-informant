@@ -7,10 +7,14 @@ SLEIGH compiler there to emit ``6510.sla``. The package's ``languages/`` sources
 are never written.
 
 Usage:
-    deity-informant emit-sleigh [-o DIR] [--magic 0xEE]
+    deity-informant emit-sleigh [-o DIR] [--magic 0xEE] [--volatile START-END ...]
     python -m deity_informant.sleigh.build [--sleigh PATH] [--magic M] [--out DIR] [--install DIR]
+        [--volatile START-END ...]
 
 ``--out DIR`` keeps the work directory (default: a temporary one).
+
+``--volatile START-END`` (repeatable, inclusive, none by default) marks an I/O range whose
+reads and writes the decompiler must not fold, as a ``<volatile>`` range of ``6510.pspec``.
 
 ``--install DIR`` also copies the finished module (``6510.*`` + ``6510.sla``)
 into ``DIR`` so Ghidra or pypcode can discover the ``6510:LE:16:default``
@@ -84,12 +88,46 @@ def find_sleigh() -> str:
     raise SystemExit("cannot find the SLEIGH compiler: set GHIDRA_INSTALL_DIR")
 
 
+def volatile_range(text):
+    """``(start, end)`` of ``START-END`` (inclusive, any base ``int`` accepts)."""
+    try:
+        lo, hi = (int(x, 0) for x in text.split("-"))
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"not START-END: {text!r}") from e
+    if not 0 <= lo <= hi <= 0xFFFF:
+        raise argparse.ArgumentTypeError(f"not a range of the address space: {text!r}")
+    return lo, hi
+
+
+def volatile_pspec(text, ranges):
+    """The processor spec ``text`` with a ``<volatile>`` element holding ``ranges``."""
+    if not ranges:
+        return text
+    rows = "".join(
+        f'    <range space="RAM" first="0x{lo:04x}" last="0x{hi:04x}"/>\n' for lo, hi in ranges
+    )
+    block = (
+        '  <volatile outputop="write_volatile" inputop="read_volatile">\n'
+        f"{rows}  </volatile>\n\n"
+    )
+    anchor = "  <default_memory_blocks>"
+    return text.replace(anchor, block + anchor, 1)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--sleigh", help="path to the SLEIGH compiler")
     ap.add_argument("--magic", help="override the ANE/LXA magic constant, e.g. 0x00")
     ap.add_argument("--out", help="build in this directory and keep it")
     ap.add_argument("--install", help="also copy the built module into this languages dir")
+    ap.add_argument(
+        "--volatile",
+        type=volatile_range,
+        action="append",
+        default=[],
+        metavar="START-END",
+        help="an inclusive address range whose reads must not fold (repeatable; default none)",
+    )
     args = ap.parse_args(argv)
     if args.out:
         return build(Path(args.out), args)
@@ -104,6 +142,8 @@ def build(work, args):
     work.mkdir(parents=True, exist_ok=True)
     for name in SOURCES:
         shutil.copy(LANGDIR / name, work / name)
+    pspec = work / "6510.pspec"
+    pspec.write_text(volatile_pspec(pspec.read_text(), getattr(args, "volatile", [])))
     # generated build artifacts; SLEIGH wants context defined before constructors
     (work / "6502.slaspec").write_text(patch_base(base.read_text()))
     (work / "6510_context.sinc").write_text(CONTEXT)

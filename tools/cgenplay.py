@@ -1,6 +1,6 @@
-"""Translate a program with ``deity_informant.cgen`` and play the C against the reference.
+"""Translate a program with ``deity_informant.cgen`` and run the C against the reference.
 
-``python tools/cgenplay.py FILE (--psid | --org ORG --entry PC:NAME ...) --volatile LO-HI
+``python tools/cgenplay.py FILE --org ORG --entry PC:NAME ... --volatile LO-HI
 [--calls NAME:A*N,...] [--overrun zero|last] [--proof] [-o DIR]`` compiles the ``.c`` with
 ``tools/cgenplay.c`` and checks each call's volatile writes (and reads of ``--sensitive``
 addresses) against the reference; with ``--overrun zero`` or ``last`` the reference plays the
@@ -15,7 +15,6 @@ import sys
 import time
 from pathlib import Path
 
-from pysidtracker.image import SidImage
 from tqdm import tqdm
 
 import cmetrics
@@ -63,7 +62,7 @@ class Overruns(PcodeVM):
 
     def __init__(self, image, overruns, volatile):
         super().__init__(image)
-        self.volatile, self.at, self.log, self.fetch = False, None, [], 0
+        self.at, self.log, self.fetch = None, [], 0
         self.rules = {o["pc"]: (o["addr"], o["ok"], o.get("last")) for o in overruns}
         self.io = volatile
 
@@ -130,7 +129,7 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     noarg=(),
     status=(),
 ):
-    """Play ``calls`` ``[(name, a)]`` of the library on its own memory and the reference at
+    """Make ``calls`` ``[(name, a)]`` of the library on its own memory and the reference at
     ``pcs[name]`` from ``image``; AssertionError at the first call whose log differs. With
     ``trap`` ``(n, k)`` call ``n`` traps with ``k`` and the replay ends there; with
     ``overruns`` (``info["overruns"]``) the reference is :class:`Overruns`; the entries
@@ -179,13 +178,6 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     return len(calls)
 
 
-def psid(data):
-    """``(load, init, play, start song, body)`` of a PSID/RSID file."""
-    tune = SidImage.from_sid(data)
-    h = tune.header
-    return tune.load, h.init_address, h.play_address, h.start_song, tune.image
-
-
 def parse_calls(text, entries):
     """``NAME:A*N,...`` as ``[(name, a)]``; an entry name alone is called with ``A`` = 0."""
     out = []
@@ -201,19 +193,17 @@ def main(argv=None):  # pylint: disable=too-many-locals
     """Command line: translate, compile, replay and report."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("file")
-    ap.add_argument("--psid", action="store_true", help="FILE is a PSID: init and play")
-    ap.add_argument("--org", type=lambda s: int(s, 0), help="load address of a raw FILE")
+    ap.add_argument("--org", type=lambda s: int(s, 0), required=True, help="load address of FILE")
     ap.add_argument(
-        "--loaded", type=addr_range, help="LO-HI (HI exclusive): the program's bytes in a raw FILE"
+        "--loaded", type=addr_range, help="LO-HI (HI exclusive): the program's bytes in FILE"
     )
     ap.add_argument("--entry", action="append", default=[], help="PC:NAME")
     ap.add_argument(
         "--volatile", action="append", type=addr_range, default=[], help="LO-HI (HI exclusive)"
     )
     ap.add_argument("--sensitive", action="append", default=[], type=lambda s: int(s, 0))
-    ap.add_argument("--calls", default="", help="NAME:A*N,... (default init then 3000 plays)")
-    ap.add_argument("--init", help="NAME of the entry called once, first (--psid: init)")
-    ap.add_argument("-n", type=int, default=3000, help="play calls after init with --psid")
+    ap.add_argument("--calls", default="", help="NAME:A*N,...")
+    ap.add_argument("--init", help="NAME of the entry called once, first")
     ap.add_argument("-o", "--out", default=".", help="directory for the .c, .h and library")
     ap.add_argument(
         "--overrun", choices=("trap", "zero", "last"), default="trap", help="cgen overrun"
@@ -223,15 +213,9 @@ def main(argv=None):  # pylint: disable=too-many-locals
     )
     args = ap.parse_args(argv)
     data = Path(args.file).read_bytes()
-    if args.psid:
-        load, init, play, start, body = psid(data)
-        entries = [(init, "init"), (play, "play")]
-        calls = args.calls or f"init:{max(start - 1, 0)},play:0*{args.n}"
-        args.init = args.init or "init"
-    else:
-        load, body = args.org, data
-        entries = [(int(pc, 0), name) for pc, name in (e.split(":") for e in args.entry)]
-        calls = args.calls
+    load, body = args.org, data
+    entries = [(int(pc, 0), name) for pc, name in (e.split(":") for e in args.entry)]
+    calls = args.calls
     image = bytearray(0x10000)
     image[load : load + len(body)] = body
     vol = args.volatile
@@ -241,14 +225,14 @@ def main(argv=None):  # pylint: disable=too-many-locals
     loaded = args.loaded or (load, load + len(body))
     pcs = {name: pc for pc, name in entries}
     plan = parse_calls(calls, pcs)
-    sung = sorted({a for name, a in plan if name == args.init})
-    if len(sung) > 1:
-        raise SystemExit(f"one song per replay: init is called with {sung}")
+    inits = sorted({a for name, a in plan if name == args.init})
+    if len(inits) > 1:
+        raise SystemExit(f"one init argument per replay: init is called with {inits}")
     t = time.perf_counter()
     played, states = entries, ()
     if args.init:
         played = [(pc, n) for pc, n in entries if n != args.init]
-        states = startfacts.starts(image, pcs[args.init], vol, sung or None)
+        states = startfacts.starts(image, pcs[args.init], vol, inits or None)
     proof = None
     if args.proof:
         proof, _ = startfacts.proven(image, [pc for pc, _ in played], vol, states=states or None)

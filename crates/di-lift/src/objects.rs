@@ -1740,7 +1740,7 @@ impl<H: Fn(Iv) -> bool> Machine<'_, H> {
                 }
             });
             // An address from the program's data stays in the data block: outside it the program
-            // would take its own code for its data, and would not play as it does. A load the code
+            // would take its own code for its data, and would not run as it does. A load the code
             // keeps to one run of data bytes stays in that run's part of the block.
             let rs: Vec<(u32, u32)> = match old {
                 Some((false, r)) if r != run && !data_block.is_empty() => (data_block.iter())
@@ -2306,7 +2306,7 @@ mod tests {
         let mut w = FixedBitSet::with_capacity(0x10000);
         w.insert_range(0x3000..0x3100);
         w.insert_range(0xd500..0xd600);
-        let io = [(0xd400, 0xd420)];
+        let io = [(0xd000, 0xd020)];
         assert_eq!(
             held(Some((0x1000, 0x2000)), &w, &[], &io),
             Some((0x1000, 0x3100))

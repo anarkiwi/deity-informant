@@ -1234,7 +1234,7 @@
    "cpu.unstable_high.opcode.earlier_call.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "unstable_high.opcode.pre_lift",
@@ -1358,7 +1358,7 @@
    "cpu.zp_rmw.opcode.same_call_earlier.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "zp_rmw.opcode.earlier_call",
@@ -1382,7 +1382,7 @@
    "cpu.zp_rmw.opcode.earlier_call.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "zp_rmw.opcode.pre_lift",
@@ -1580,7 +1580,7 @@
    "cpu.abs_rmw.opcode.same_call_earlier.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "abs_rmw.opcode.earlier_call",
@@ -1604,7 +1604,7 @@
    "cpu.abs_rmw.opcode.earlier_call.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "abs_rmw.opcode.pre_lift",
@@ -1748,7 +1748,7 @@
    "cpu.abs_rmw.ptr_indirect.same_call_earlier.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "abs_rmw.ptr_indirect.earlier_call",
@@ -1772,7 +1772,7 @@
    "cpu.abs_rmw.ptr_indirect.earlier_call.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "abs_rmw.ptr_indirect.pre_lift",
@@ -1847,7 +1847,7 @@
    "cpu.abs_indexed_rmw.opcode.same_call_earlier.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "abs_indexed_rmw.opcode.earlier_call",
@@ -1871,7 +1871,7 @@
    "cpu.abs_indexed_rmw.opcode.earlier_call.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "abs_indexed_rmw.opcode.pre_lift",
@@ -2015,7 +2015,7 @@
    "cpu.abs_indexed_rmw.ptr_indirect.same_call_earlier.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "abs_indexed_rmw.ptr_indirect.earlier_call",
@@ -2039,7 +2039,7 @@
    "cpu.abs_indexed_rmw.ptr_indirect.earlier_call.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "abs_indexed_rmw.ptr_indirect.pre_lift",
@@ -2114,7 +2114,7 @@
    "cpu.zp_indexed_wrap_rmw.opcode.same_call_earlier.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "zp_indexed_wrap_rmw.opcode.earlier_call",
@@ -2138,7 +2138,7 @@
    "cpu.zp_indexed_wrap_rmw.opcode.earlier_call.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "zp_indexed_wrap_rmw.opcode.pre_lift",
@@ -2337,7 +2337,7 @@
    "cpu.zp.ptr_indirect.same_call_earlier.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "indirect_rmw.opcode.earlier_call",
@@ -2362,7 +2362,7 @@
    "cpu.zp.ptr_indirect.same_call_earlier.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "indirect_rmw.opcode.pre_lift",
@@ -2514,7 +2514,7 @@
    "cpu.zp.ptr_indirect.same_call_earlier.flat"
   ],
   "outcome": "exact_deopt",
-  "deopts": 2
+  "deopts": 1
  },
  {
   "name": "indirect_rmw.ptr_indirect.pre_lift",
@@ -2570,9 +2570,9 @@
   "deopts": 2
  },
  {
-  "name": "machine.rom_vs_ram",
-  "oracle": "machine",
-  "source": "\nentry:  LDA #$35\n        STA $01\n        LDA #$00\n        STA $E475\n        LDA #$37\n        STA $01\n        JSR $E475\n        STA $C000\n        RTS\n",
+  "name": "banked.rom_vs_ram",
+  "oracle": "banked",
+  "source": "\nentry:  LDA #$05\n        STA $01\n        LDA #$00\n        STA $F000\n        LDA #$07\n        STA $01\n        JSR $F000\n        STA $C000\n        RTS\n",
   "cells": [
    "cpu_port.zp.bank_reg.same_call_earlier.flat",
    "cpu_port.zp.opcode.same_call_earlier.rom_vs_ram"
@@ -2581,13 +2581,11 @@
   "deopts": 0
  },
  {
-  "name": "machine.ram_under_rom",
-  "oracle": "machine",
-  "source": "\nentry:  LDA #$A9\n        STA $E47E\n        LDA #$42\n        STA $E47F\n        LDA #$60\n        STA $E480\n        LDA #$35\n        STA $01\n        JSR $E47E\n        LDX #$37\n        STX $01\n        STA $C000\n        RTS\n",
+  "name": "banked.ram_under_rom",
+  "oracle": "banked",
+  "source": "\nentry:  LDA #$A9\n        STA $F07E\n        LDA #$42\n        STA $F07F\n        LDA #$60\n        STA $F080\n        LDA #$05\n        STA $01\n        JSR $F07E\n        LDX #$07\n        STX $01\n        STA $C000\n        RTS\n",
   "cells": [
-   "cpu.abs.opcode.earlier_call.ram_under_rom",
    "cpu.abs.opcode.same_call_earlier.ram_under_rom",
-   "cpu.abs.operand.earlier_call.ram_under_rom",
    "cpu.abs.operand.same_call_earlier.ram_under_rom",
    "cpu_port.zp.bank_reg.same_call_earlier.flat"
   ],
@@ -2595,14 +2593,37 @@
   "deopts": 0
  },
  {
-  "name": "machine.irq_patch",
-  "oracle": "machine",
-  "source": "\nplay:   LDX #$00\nloop:   INX\n        BNE loop\n        RTS\nhdlr:   LDA #$99\n        STA tgt+1\n        LDA #lo(alt)\n        STA $0314\n        LDA #$01\n        STA $DC0D\n        LDA #$FF\n        STA $D019\n        JMP $EA81\nalt:    JMP $EA81\ntgt:    LDA #$11\n",
+  "name": "banked.ram_under_io",
+  "oracle": "banked",
+  "source": "\nentry:  LDA #$03\n        STA $01\n        LDA #$A9\n        STA $C800\n        LDA #$33\n        STA $C801\n        LDA #$60\n        STA $C802\n        JSR $C800\n        LDX #$07\n        STX $01\n        STA $C000\n        RTS\n",
   "cells": [
-   "cpu.abs.kernal_vector.async.flat",
+   "cpu.abs.opcode.same_call_earlier.ram_under_io",
+   "cpu.abs.operand.same_call_earlier.ram_under_io",
+   "cpu_port.zp.bank_reg.same_call_earlier.flat"
+  ],
+  "outcome": "exact_nodeopt",
+  "deopts": 0
+ },
+ {
+  "name": "banked.interrupt_patch",
+  "oracle": "banked",
+  "source": "\nentry:  LDX #$00\nloop:   LDA #$11\n        STA $C001\n        INX\n        CPX #$40\n        BNE loop\n        RTS\nirq:    PHA\n        LDA #$99\n        STA loop+1\n        PLA\n        RTI\nnmi:    PHA\n        LDA #$77\n        STA loop+1\n        PLA\n        RTI\n",
+  "cells": [
+   "cpu.abs.operand.async.flat",
    "cpu_port.reset.hw_vector.pre_lift.rom_vs_ram",
-   "cpu_port.reset.opcode.pre_lift.rom_vs_ram",
-   "cpu_port.reset.operand.pre_lift.rom_vs_ram",
+   "irq_push.sp_rel.ret_addr.async.flat",
+   "nmi_push.sp_rel.ret_addr.async.flat"
+  ],
+  "outcome": "lift-no-interrupts",
+  "deopts": 0
+ },
+ {
+  "name": "banked.frame_patch",
+  "oracle": "banked",
+  "source": "\nentry:  RTS\nhdlr:   INC next+1\nnext:   LDA #$00\n        STA $C002\n        RTI\n",
+  "cells": [
+   "cpu.abs_rmw.operand.async.flat",
+   "cpu_port.reset.hw_vector.pre_lift.rom_vs_ram",
    "irq_push.sp_rel.ret_addr.async.flat"
   ],
   "outcome": "lift-no-interrupts",

@@ -1,7 +1,7 @@
-"""Play a C lift against the reference interpreter and compare what it does.
+"""Run a C lift against the reference interpreter and compare what it does.
 
 ``python tools/cplay.py SRC.c --state IMAGE.bin --meta META.json [-n CALLS]`` compiles ``SRC.c``
-with ``tools/cplay.c`` and plays it from ``A = X = Y = 0``, ``SP = $FD`` per call: the bus writes
+with ``tools/cplay.c`` and runs it from ``A = X = Y = 0``, ``SP = $FD`` per call: the bus writes
 (and with ``--ram`` the RAM outside volatile ranges and page 1) must equal the reference's.
 """
 
@@ -50,7 +50,7 @@ def build(src, out):
 
 
 def replay(lib, image, pc, inputs, volatile, fn="play", progress=False, ram=True, skip=()):
-    """Play ``fn`` once per ``A`` in ``inputs`` from ``image`` and against the reference at ``pc``.
+    """Call ``fn`` once per ``A`` in ``inputs`` from ``image`` and against the reference at ``pc``.
 
     AssertionError at the first call whose bus writes, deopts or (with ``ram``, except the ``skip`` cells) RAM differ.
     """
@@ -97,7 +97,7 @@ def replay(lib, image, pc, inputs, volatile, fn="play", progress=False, ram=True
 
 
 def main(argv=None):
-    """Command line: replay a lift of a tune."""
+    """Command line: replay a lift of a program."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("src")
     ap.add_argument("--state", required=True)

@@ -25,7 +25,7 @@ the caller's claim, which it checks against the code before using them.
 Facts an older version pickled load with the fields it lacked at their defaults.
 
 `|` joins two (the states elementwise, `state_slots` and `state_bases` as `states`). A code
-state (`code_states`) comes with its own facts, `(image, facts)`: what play does from it,
+state (`code_states`) comes with its own facts, `(image, facts)`: what the entries do from it,
 joined with the start states'. `info["certified"]` reports the counts and the caller's records;
 `info["code_states"]` the code states and the instructions and edges they add.
 
@@ -56,7 +56,7 @@ machine's runs, which the zero rule's reads leave.
 `tools/startfacts.py` (not part of the package; jennings' coverage is a test dependency)
 produces the facts the tests and the tools use:
 
-- `starts` runs init (`tools/startruns.py`) once per song for the start states;
+- `starts` runs init (`tools/startruns.py`) once per value of `A` for the start states;
 - `certify` proves an entry called again and again with `A = 0` from each:
   `jennings.coverage.certificate.certify` gives a certificate (the feed locations, their
   preperiod and period, and every access and edge of the calls up to the feed's repeat), and
@@ -69,10 +69,10 @@ produces the facts the tests and the tools use:
 
 `startfacts.Unproven` is raised, with no fallback to an unverified run, when `certify` finds no
 cover point within `LIMIT` calls, a call does not return, the verdict is not ok or leans on an
-excluded location, or play loads a volatile address; a code state's failure names it.
+excluded location, or an entry loads a volatile address; a code state's failure names it.
 `startfacts.ASSUMED` lists what the certified facts rest on beside the checks: the native core
-is the machine, play has no input and is called with `A = 0`, and each song's state is the one
-init leaves.
+is the machine, the periodic entry has no input and is called with `A = 0`, and each start state is
+the one init leaves.
 
 ## Consumers
 
