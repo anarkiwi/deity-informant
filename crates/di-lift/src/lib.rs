@@ -923,19 +923,10 @@ fn addr_bits(xs: impl IntoIterator<Item = u16>) -> FixedBitSet {
 
 /// One lift's inputs as its phases take them.
 struct Cx<'a> {
-    img: &'a [u8; 0x10000],
-    /// The entries, with the decimal flag declared ([`declared`]).
-    entries: Vec<Entry>,
-    /// Their pcs.
+    inp: analysis::Input<'a>,
+    /// The entries' pcs.
     roots: Vec<u16>,
-    volatile: &'a [(u32, u32)],
-    /// The facts, with the loads the run facts give ([`Opts::ran_accesses`]).
-    facts: Facts,
     opts: &'a Opts,
-    bank: Option<&'a BankMap>,
-    free: FxHashMap<u16, Vec<u8>>,
-    /// The values of `free`'s bytes [`Opts::known`] gives.
-    known: FxHashMap<u16, Vec<u8>>,
     held: FixedBitSet,
 }
 
@@ -948,62 +939,24 @@ impl<'a> Cx<'a> {
         opts: &'a Opts,
         bank: Option<&'a BankMap>,
     ) -> Self {
-        let entries = declared(entries);
         let loads = (opts.ran_accesses.iter())
             .filter(|e| !e.1)
             .map(|e| (e.0, e.2.clone()));
-        let free: FxHashMap<u16, Vec<u8>> = opts.free.iter().cloned().collect();
-        let known = (opts.known.iter())
-            .filter(|e| free.contains_key(&e.0))
-            .cloned()
-            .collect();
+        let facts = Facts {
+            loads: sorted(loads),
+            ..facts.clone()
+        };
         Cx {
-            img,
             roots: entries.iter().map(|e| e.pc).collect(),
-            entries,
-            volatile,
-            facts: Facts {
-                loads: sorted(loads),
-                ..facts.clone()
-            },
+            inp: analysis::Input::new(img, declared(entries), facts, volatile, opts, bank),
             opts,
-            bank,
-            free,
-            known,
             held: addr_bits(opts.held.iter().copied()),
         }
     }
 
     /// Copies of one routine are folded into an instance function ([`Opts::fold`]).
     fn fold(&self) -> bool {
-        self.opts.fold && !self.opts.cycles && self.facts.starts.is_empty()
-    }
-
-    fn discover(
-        &self,
-        matched: bool,
-        reach: Option<vsa::Wanted>,
-        zeroed: &FixedBitSet,
-        executed: Option<&FixedBitSet>,
-    ) -> analysis::Graph {
-        let o = self.opts;
-        discover(
-            self.img,
-            &self.entries,
-            &self.facts,
-            self.bank,
-            matched,
-            o.loaded,
-            self.volatile,
-            &o.devices,
-            reach,
-            &self.free,
-            &self.known,
-            o.once,
-            o.entry_sp,
-            zeroed,
-            executed,
-        )
+        self.opts.fold && !self.opts.cycles && self.inp.facts.starts.is_empty()
     }
 
     /// Per byte of `xs`, the driver loop starts where it may hold what init left it
@@ -1015,34 +968,14 @@ impl<'a> Cx<'a> {
         zeroed: &FixedBitSet,
         xs: &[u16],
     ) -> FxHashMap<u16, FixedBitSet> {
-        let o = self.opts;
-        let values = analysis::observed(&self.facts, &self.free, &self.known);
-        let observed = addr_bits(values.keys().copied());
         let mut written = g.written.clone();
         written.union_with(&self.held);
+        let (none, ran) = (FixedBitSet::new(), once::Ran::default());
         let given = vsa::Given {
-            loaded: o.loaded,
-            observed: &observed,
-            values: &values,
-            runs: &self.free,
-            free: &g.free,
-            known: &self.known,
-            constant: &FixedBitSet::new(),
-            volatile: self.volatile,
-            reach: false,
-            written: &written,
-            aimed: &g.aimed,
-            devices: &o.devices,
-            ran: &once::Ran::default(),
-            drive: o.driven.as_deref(),
-            exit: false,
-            zeroed,
-            loads: &self.facts.loads,
+            drive: self.opts.driven.as_deref(),
+            ..self.inp.given(&none, &written, &g.aimed, &ran, zeroed)
         };
-        let entries = &self.entries;
-        vsa::unread(
-            &g.img, &g.cells, &g.vars, entries, matched, &g.disp, &given, xs,
-        )
+        vsa::unread(&g.img, &g.cells, &g.vars, matched, &g.disp, &given, xs)
     }
 
     /// Places the pointer objects of `g` and narrows its accesses to them; or, under
@@ -1055,7 +988,7 @@ impl<'a> Cx<'a> {
         zeroed: &FixedBitSet,
         runs: Option<&Runs>,
     ) -> Option<Vec<usize>> {
-        let (o, volatile, free) = (self.opts, self.volatile, &self.free);
+        let (o, volatile, free) = (self.opts, self.inp.volatile, &self.inp.free);
         let static_sp = o.entry_sp.is_some();
         // Declared entry SP: the windows also keep pointers out of the volatile pages.
         let zones = match static_sp {
@@ -1068,7 +1001,7 @@ impl<'a> Cx<'a> {
                 if let Some((lo, hi)) = o.loaded {
                     known.insert_range(lo as usize..(hi as usize).min(0x10000));
                 }
-                objects::seeds(g, free, &known, volatile, self.bank)
+                objects::seeds(g, free, &known, volatile, self.inp.bank)
             }
             false => Default::default(),
         };
@@ -1090,7 +1023,7 @@ impl<'a> Cx<'a> {
                     true => free.clone(),
                     false => o.played.iter().cloned().collect(),
                 };
-                g.regions = pcells::regions(g, &self.entries, &blocks, h, &played);
+                g.regions = pcells::regions(g, &self.inp.entries, &blocks, h, &played);
             }
         }
         let unread = |xs: &[u16]| self.unread(g, matched, zeroed, xs);
@@ -1098,12 +1031,12 @@ impl<'a> Cx<'a> {
             g,
             &self.roots,
             volatile,
-            self.bank,
+            self.inp.bank,
             hr,
             &seeds,
             free,
             &self.held,
-            (static_sp && !o.once && self.bank.is_none()).then_some(o.started),
+            (static_sp && !o.once && self.inp.bank.is_none()).then_some(o.started),
             &unread,
             o.overrun_zero,
         );
@@ -1135,7 +1068,14 @@ impl<'a> Cx<'a> {
             }
         }
         g.objs = objs;
-        g.prot = ptr::protect(g, &self.facts, volatile, &zones, &self.roots, self.bank);
+        g.prot = ptr::protect(
+            g,
+            &self.inp.facts,
+            volatile,
+            &zones,
+            &self.roots,
+            self.inp.bank,
+        );
         g.zones = zones;
         if static_sp {
             zone_checks(g, free);
@@ -1216,7 +1156,13 @@ struct Runs {
 impl Runs {
     fn new(cx: &Cx) -> Option<Self> {
         let ran = addr_bits(cx.opts.ran.as_ref()?.iter().copied());
-        let uncut = cx.discover(true, None, &FixedBitSet::with_capacity(0x10000), None);
+        let uncut = discover(
+            &cx.inp,
+            true,
+            None,
+            &FixedBitSet::with_capacity(0x10000),
+            None,
+        );
         let mut runs = Runs {
             executed: ran.clone(),
             ran,
@@ -1224,7 +1170,7 @@ impl Runs {
             class_run: Vec::new(),
             mixed: Vec::new(),
         };
-        if cx.fold() && cx.bank.is_none() {
+        if cx.fold() && cx.inp.bank.is_none() {
             runs.classes(&cx.roots);
         }
         Some(runs)
@@ -1299,14 +1245,14 @@ struct Layout {
 
 impl Layout {
     fn new(cx: &Cx, g: analysis::Graph) -> Self {
-        let (img, entries) = (&g.img, cx.entries.len());
+        let (img, entries) = (&g.img, cx.inp.entries.len());
         let mut plans = plan(
             img,
             &g,
             &cx.roots,
-            &cx.facts,
-            cx.bank,
-            cx.volatile,
+            &cx.inp.facts,
+            cx.inp.bank,
+            cx.inp.volatile,
             cx.fold(),
         );
         let fidx: FxHashMap<(u16, u8), u32> = (plans.iter().enumerate().skip(entries))
@@ -1324,7 +1270,7 @@ impl Layout {
         let reach = reachable(&callees);
         let mut recursive = FixedBitSet::with_capacity(plans.len());
         recursive.extend((0..plans.len()).filter(|&i| reach[i].contains(i)));
-        let seen: FxHashMap<u16, (u16, u16)> = (cx.facts.page1.iter())
+        let seen: FxHashMap<u16, (u16, u16)> = (cx.inp.facts.page1.iter())
             .map(|&(p, lo, hi)| (p, (lo, hi)))
             .collect();
         for p in plans.iter_mut().take(entries) {
@@ -1348,7 +1294,11 @@ impl Layout {
         let sites: usize = (plans.iter().zip(&slots))
             .map(|(p, s)| sites(img, &g, p, s, &seen))
             .sum();
-        let private = !cx.volatile.iter().any(|&(lo, hi)| lo < 0x200 && 0x100 < hi)
+        let private = !cx
+            .inp
+            .volatile
+            .iter()
+            .any(|&(lo, hi)| lo < 0x200 && 0x100 < hi)
             && !g.code.ones().any(|a| (0x100..0x200).contains(&a))
             && plans
                 .iter()
@@ -1476,7 +1426,7 @@ fn specialize(cx: &Cx, g: &analysis::Graph, seen: &FxHashMap<u16, (u16, u16)>, p
         p.refine(g, img, s);
         return;
     }
-    let sp = cx.facts.entry_sp.iter().find(|e| e.0 == p.pc);
+    let sp = cx.inp.facts.entry_sp.iter().find(|e| e.0 == p.pc);
     let Some(&[s]) = sp.map(|e| &e.1[..]) else {
         return;
     };
@@ -1521,7 +1471,7 @@ fn layout(cx: &Cx, runs: Option<&Runs>) -> Layout {
             held: &cx.held,
             driven: o.driven.as_deref(),
         });
-        let mut g = cx.discover(matched, reach, &zeroed, runs.map(|r| &r.executed));
+        let mut g = discover(&cx.inp, matched, reach, &zeroed, runs.map(|r| &r.executed));
         if let Some(r) = runs {
             r.apply(&mut g, o);
         }
@@ -1672,7 +1622,7 @@ pub fn lift_banked(
         calls: l.callees.iter().map(Vec::len).sum(),
         ..Stats::default()
     };
-    let tested = tested(&cx.entries, opts.checked);
+    let tested = tested(&cx.inp.entries, opts.checked);
     let mut functions: Vec<Function> = (plans.iter().enumerate())
         .map(|(i, p)| {
             let (mut f, n) = emit::emit(&sh, p, tested.get(i), entry_port(facts, p), i);
@@ -1751,7 +1701,7 @@ fn export(cx: &Cx, l: &Layout, starts: Vec<u16>, planned: &FixedBitSet) -> Progr
             _ => None,
         };
     }
-    let held = byte_bounds(g, &cx.free);
+    let held = byte_bounds(g, &cx.inp.free);
     let stores = (g.vars.iter())
         .filter(|(pc, _)| planned.contains(**pc as usize))
         .flat_map(|(&pc, vs)| vs.iter().flat_map(|v| &v.acc).map(move |a| (pc, a)))
@@ -1772,12 +1722,12 @@ fn export(cx: &Cx, l: &Layout, starts: Vec<u16>, planned: &FixedBitSet) -> Progr
         entries: (cx.roots.iter().enumerate())
             .map(|(i, &pc)| (pc, i as u32))
             .collect(),
-        volatile: cx.volatile.to_vec(),
+        volatile: cx.inp.volatile.to_vec(),
         written: runs(g.written.ones().map(|a| a as u32)),
         stored: runs(analysis::stored(g).ones().map(|a| a as u32)),
         stores: sorted_set(stores.map(|(pc, a)| (pc, a.addr.lo, a.addr.hi.min(0xffff)))),
         elide_ret: l.private,
-        bank: cx.bank.cloned(),
+        bank: cx.inp.bank.cloned(),
         cycles: opts.cycles,
         induction: g.ind.clone(),
         reach: reaches(
