@@ -237,6 +237,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     loaded=None,
     overrun="trap",
     proof=False,
+    devices=None,
     progress=True,
 ):
     """Translate the 64 KiB ``image``'s ``entries`` ``[(pc, name)]``, write ``out.c`` and
@@ -244,7 +245,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     :class:`Replayed`, AssertionError at the first call that differs. ``init`` names the
     prologue entry: it is run on the machine for the one value of ``A`` the calls give it and
     replayed, not translated; with ``proof`` the other entries' run facts are certified from
-    its start states."""
+    its start states. ``devices`` is the device model, as :func:`translate` takes it."""
     out = Path(out)
     pcs = {name: pc for pc, name in entries}
     inits = sorted({a for name, a in calls if name == init})
@@ -269,6 +270,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
         prologue=init,
         overrun=overrun,
         proof=facts,
+        devices=devices,
     )
     seconds = time.perf_counter() - t
     out.with_suffix(".c").write_text(c, encoding="utf-8")
