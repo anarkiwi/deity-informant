@@ -1792,9 +1792,17 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
         }
     }
     if code.reach_pass() {
-        crate::word::step(
-            code, pc, v.op, ops, b, st, &mut s, acc, &sym, written, vacant,
-        );
+        let i = crate::word::Ins {
+            pc,
+            op: v.op,
+            ops,
+            b,
+            acc,
+            sym: &sym,
+            written,
+            vacant,
+        };
+        crate::word::step(code, &i, st, &mut s);
     }
     // A load of a tracked byte stored since the entry, its one read, reads what was stored: a
     // return address pulled into a pointer and loaded back is the address, not the image's.
@@ -3244,14 +3252,14 @@ fn clips(img: &[u8; 0x10000], idx: &[Indexed], bound: &[Option<Iv>]) -> FxHashMa
 /// the host init's stores) write, past the program to the last of them below the volatile
 /// ranges, with the bytes between.
 pub(crate) fn data_runs(given: &Given, insn: &FixedBitSet) -> Vec<(u32, u32)> {
-    let Some((lo, hi)) = given.loaded else {
+    let Some((lo, hi)) = given.inp.loaded else {
         return Vec::new();
     };
     let mut data = given.written.clone();
     data.grow(0x10000);
     data.set_range(..lo as usize, false);
     data.insert_range(lo as usize..hi as usize);
-    let below = (given.volatile.iter())
+    let below = (given.inp.volatile.iter())
         .filter(|v| v.0 >= hi)
         .map(|v| v.0)
         .min()
@@ -3340,7 +3348,7 @@ fn reach(
         .map(|&b| Some(Iv::exact(b as u32)))
         .collect();
     entry[0x100..0x200].fill(None);
-    for &(lo, hi) in given.volatile {
+    for &(lo, hi) in given.inp.volatile {
         entry[lo as usize..hi.min(0x10000) as usize].fill(None);
     }
     for a in code.observed.ones() {
@@ -3360,9 +3368,10 @@ fn reach(
     // none, an idle voice's null or the pointer init's own patching leaves, is taken not to be
     // read through, as a table is not read past its extent), else at every word.
     let seen = |a: u16| match given
+        .inp
         .values
         .get(&a)
-        .filter(|_| given.free.contains(a as usize))
+        .filter(|_| given.inp.free_bits.contains(a as usize))
     {
         Some(v) => v.first().zip(v.last()).map(|(&l, &h)| (l as u32, h as u32)),
         None => entry[a as usize].and_then(Iv::value).map(|b| (b, b)),
@@ -3373,7 +3382,10 @@ fn reach(
     };
     // The words pair `q` of init's variables holds on each run, both its bytes free.
     let words = |q: u16| -> Option<Vec<u16>> {
-        let (l, h) = (given.runs.get(&q)?, given.runs.get(&q.wrapping_add(1))?);
+        let (l, h) = (
+            given.inp.free.get(&q)?,
+            given.inp.free.get(&q.wrapping_add(1))?,
+        );
         (l.len() == h.len()).then(|| {
             let ws = l.iter().zip(h).map(|(&l, &h)| u16::from_le_bytes([l, h]));
             ws.collect()
@@ -3382,7 +3394,8 @@ fn reach(
     let floor = (code.vecs.iter().copied())
         .filter(|&q| crate::word::pair(code, q))
         .map(|q| {
-            let free = given.free.contains(q as usize) || given.free.contains(q as usize + 1);
+            let free = given.inp.free_bits.contains(q as usize)
+                || given.inp.free_bits.contains(q as usize + 1);
             let w = seen(q)
                 .zip(seen(q + 1))
                 .map(|(l, h)| (h.0 << 8 | l.0, h.1 << 8 | l.1));
@@ -3414,7 +3427,7 @@ fn reach(
         bound: top,
         stored: vec![Some(Iv::full(1)); 0x100],
         floor,
-        inits: (given.runs.keys())
+        inits: (given.inp.free.keys())
             .filter_map(|&q| Some((q, words(q)?)))
             .collect(),
         runs,
@@ -3818,28 +3831,16 @@ pub struct Wanted<'a> {
 /// bytes the facts saw written and those taken as constant (holding their entry value: trip
 /// bounds may read them).
 pub struct Given<'a> {
-    pub loaded: Option<(u32, u32)>,
-    pub observed: &'a FixedBitSet,
-    /// The values the facts saw written per byte, and those of the variables the host's init
-    /// leaves (their values over its runs).
-    pub values: &'a FxHashMap<u16, std::collections::BTreeSet<u8>>,
-    /// The values of the variables the host's init leaves per run, in run order.
-    pub runs: &'a FxHashMap<u16, Vec<u8>>,
-    /// The variables the host's init leaves ([`Code::free`]).
-    pub free: &'a FixedBitSet,
-    /// The values of the variables the host's init's lift bounds ([`Code::known`]).
-    pub known: &'a FxHashMap<u16, Vec<u8>>,
+    /// The lift's input: the loaded range, volatile ranges, devices, the host init's
+    /// variables and the facts' writes and loads.
+    pub inp: &'a crate::analysis::Input<'a>,
     pub constant: &'a FixedBitSet,
-    /// Volatile ranges `[lo, hi)`: their bytes have no bounds and are never constant.
-    pub volatile: &'a [(u32, u32)],
     /// Find the address hulls of the loads through pointers ([`reach`]).
     pub reach: bool,
     /// The bytes stores with address sets write (a block copy's destination): data.
     pub written: &'a FixedBitSet,
     /// The address sets stores write, taken as given ([`Aimed`]).
     pub aimed: &'a Aimed,
-    /// What the volatile addresses answer ([`crate::dev`]).
-    pub devices: &'a crate::dev::Devices,
     /// The operands of the one run no input decides ([`crate::once`]).
     pub ran: &'a crate::once::Ran,
     /// Where the host calls the entries in a loop after its init: the values init leaves in
@@ -3851,16 +3852,13 @@ pub struct Given<'a> {
     /// Instruction starts whose loads may read 0 in place of a byte (the memory map's
     /// accesses outside their objects, [`crate::Opts::overrun_zero`]).
     pub zeroed: &'a FixedBitSet,
-    /// Per load instruction the addresses the run facts saw it read ([`crate::analysis::Facts::loads`]):
-    /// a table it indexes extends over them.
-    pub loads: &'a [(u16, Vec<u16>)],
 }
 
 /// The runs of the loaded program outside page 1 and the volatile ranges ([`Code::ram`]).
 fn ram(given: &Given) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
-    if let Some((mut lo, hi)) = given.loaded {
-        let mut vol = given.volatile.to_vec();
+    if let Some((mut lo, hi)) = given.inp.loaded {
+        let mut vol = given.inp.volatile.to_vec();
         vol.push(crate::ptr::PAGE1);
         vol.sort_unstable();
         for (a, b) in vol.into_iter().chain([(hi, hi)]) {
@@ -3882,21 +3880,21 @@ fn code_of<'a>(
     given: &Given<'a>,
 ) -> Code<'a> {
     let mut dev = FixedBitSet::with_capacity(0x10000);
-    for &(lo, hi) in given.volatile {
+    for &(lo, hi) in given.inp.volatile {
         dev.insert_range(lo as usize..(hi as usize).min(0x10000));
     }
-    let vecs = crate::dispatch::vectors(img, cells, vars, &dev, given.devices);
+    let vecs = crate::dispatch::vectors(img, cells, vars, &dev, given.inp.devices);
     Code {
         pull_clear: pull_clear(vars, entries),
         vecs,
-        observed: given.observed.clone(),
-        free: given.free.clone(),
+        observed: given.inp.observed.clone(),
+        free: given.inp.free_bits.clone(),
         constant: given.constant.clone(),
         aimed: given.aimed.clone(),
         ram: ram(given),
         dev,
         zeroed: given.zeroed.clone(),
-        ..Code::new(img, cells, given.known, given.devices, given.ran)
+        ..Code::new(img, cells, &given.inp.known, given.inp.devices, given.ran)
     }
 }
 
@@ -3919,12 +3917,10 @@ fn drive_seed(code: &Code, init: &[(u16, Vec<u8>)]) -> St {
 /// init's exit with no store of a register into the byte since: where the byte may hold
 /// what init left it. A path ends at such a store; the returns of the others join the head
 /// as in [`head`], whatever the data.
-#[allow(clippy::too_many_arguments)]
 pub fn unread(
     img: &[u8; 0x10000],
     cells: &FixedBitSet,
     vars: &FxHashMap<u16, Vec<Var>>,
-    entries: &[Entry],
     matched: bool,
     disp: &FxHashSet<u16>,
     given: &Given,
@@ -3935,6 +3931,7 @@ pub fn unread(
         all.insert_range(..);
         return xs.iter().map(|&x| (x, all.clone())).collect();
     };
+    let entries = &given.inp.entries[..];
     let mut live = FixedBitSet::with_capacity(0x10000);
     live.extend(vars.keys().map(|&pc| pc as usize));
     let full = shape(vars, entries, matched, disp, live);
@@ -3991,13 +3988,13 @@ pub fn analyze(
     img: &[u8; 0x10000],
     cells: &FixedBitSet,
     vars: &mut FxHashMap<u16, Vec<Var>>,
-    entries: &[Entry],
     matched: bool,
     disp: &FxHashSet<u16>,
     given: &Given,
 ) -> Analysis {
     let _span = crate::prof::span("vsa");
-    let loaded = given.loaded;
+    let entries = &given.inp.entries[..];
+    let loaded = given.inp.loaded;
     let mut live = FixedBitSet::with_capacity(0x10000);
     live.extend(vars.keys().map(|&pc| pc as usize));
     let full = shape(vars, entries, matched, disp, live);
@@ -4111,16 +4108,8 @@ pub fn analyze(
                 .then(|| img[a as usize])
         };
         let mut kreads = Vec::new();
-        let ind = crate::scev::find(
-            &code,
-            vars,
-            heads,
-            succs,
-            &merged,
-            roots,
-            &konst,
-            &mut kreads,
-        );
+        let ind = crate::scev::Loops::new(&code, vars, heads, succs, &merged, roots, &konst)
+            .find(&mut kreads);
         let (xb, yb) = (
             crate::scev::bounds(&ind, di_pcode::reg::X),
             crate::scev::bounds(&ind, di_pcode::reg::Y),
@@ -4180,7 +4169,7 @@ pub fn analyze(
             &ran,
             loaded,
             &sets.states,
-            given.loads,
+            &given.inp.facts.loads,
         );
         let mut stores = crate::dispatch::stores(&code, vars, &sets);
         // The pointer pairs the first fixpoint finds stored from tables seed a second one, in
@@ -4280,15 +4269,10 @@ pub fn analyze(
             .filter(|&i| ptr_addrs.contains_key(&(stores[i].pc, stores[i].op, stores[i].ai)))
             .filter(|&i| stores[i].addrs.is_some())
             .collect();
-        let mut through = crate::dispatch::pointer_stores(
-            &code,
-            vars,
-            &sets,
-            &objs,
+        let mut through = crate::dispatch::Pointers::new(&code, vars, &sets, &objs, &konst).stores(
             &mut stores,
             &mut guards,
             &mut reads,
-            &konst,
         );
         crate::dispatch::tag_values(
             &code,
@@ -4332,9 +4316,8 @@ pub fn analyze(
                 }
             }
         }
-        let mut loads = crate::dispatch::pointer_loads(
-            &code, vars, &sets, &objs, &stores, &guards, &mut reads, &konst,
-        );
+        let mut loads = crate::dispatch::Pointers::new(&code, vars, &sets, &objs, &konst)
+            .loads(&stores, &guards, &mut reads);
         for (k, a) in ptr_addrs.iter().filter(|(k, _)| !stores_at(&stores, k)) {
             loads.entry(*k).or_insert_with(|| a.clone());
         }

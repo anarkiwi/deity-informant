@@ -59,11 +59,16 @@ tab:    .byte 1, 2, 3, 5, 8, 13, 21, $F5
 tab2:   .byte 0, 0, 0, 0, 0, 0, 0, 0
 tab3:   .byte 0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42
 out:    .byte 0, 0, 0, 0, 0, 0, 0, 0
+        .org $1200
 rows:   .byte 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4
         .byte 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4
         .byte 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4
 end:
 """
+
+
+#: The PC the RTS of a call's own frame returns to (jennings' ``HOME``).
+HOME = 0x0002
 
 
 def reference(image, pc, volatile, limit, sites=(), max_cycles=10_000_000):
@@ -91,10 +96,12 @@ def reference(image, pc, volatile, limit, sites=(), max_cycles=10_000_000):
         seen.add(state)
         if k == limit:
             return None
+        sp = core.sp
         pcs = np.frombuffer(core.run_to_rts_traced(pc, 0, max_cycles, False)[0], np.uint16)
         pcs = pcs.astype(np.int64)
         steps.extend((pcs[:-1] << 16 | pcs[1:]).tolist())
-        if hit or core.jammed:
+        # A call has returned only by the RTS of its own frame (SP back, PC at HOME).
+        if hit or core.jammed or (core.sp, core.pc) != (sp, HOME):
             return None
     out, succ = {}, {}
     for key in sorted(set(buf)):

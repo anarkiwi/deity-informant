@@ -519,6 +519,39 @@ pub enum Flow {
     Jam,
 }
 
+/// An access of a program: its instruction, its variant's opcode and its index there.
+pub type AccessKey = (u16, u8, usize);
+
+/// Lookups and walks over a program's instruction variants by pc and their accesses.
+pub trait Vars {
+    /// The variants of the instruction at `pc` (none when it holds no instruction).
+    fn at(&self, pc: u16) -> &[Var];
+    /// The variant of opcode `op` at `pc`.
+    fn var(&self, pc: u16, op: u8) -> Option<&Var> {
+        self.at(pc).iter().find(|v| v.op == op)
+    }
+    /// Access `k`.
+    fn access(&self, k: AccessKey) -> Option<&Access> {
+        self.var(k.0, k.1)?.acc.get(k.2)
+    }
+    /// Every access with its key and variant.
+    fn accesses(&self) -> impl Iterator<Item = (AccessKey, &Var, &Access)>;
+}
+
+impl Vars for FxHashMap<u16, Vec<Var>> {
+    fn at(&self, pc: u16) -> &[Var] {
+        self.get(&pc).map_or(&[], Vec::as_slice)
+    }
+
+    fn accesses(&self) -> impl Iterator<Item = (AccessKey, &Var, &Access)> {
+        self.iter().flat_map(|(&pc, vs)| {
+            vs.iter().flat_map(move |v| {
+                (v.acc.iter().enumerate()).map(move |(i, a)| ((pc, v.op, i), v, a))
+            })
+        })
+    }
+}
+
 /// One decoded instruction variant.
 #[derive(Clone, Debug)]
 pub struct Var {
@@ -836,25 +869,21 @@ pub fn entry_config(m: &BankMap, img: &[u8; 0x10000], facts: &Facts, pc: u16) ->
 /// unknown value (their values over its runs, in run order), as the facts' writes are. With
 /// `once` each entry runs once from `img`: a store makes cells only of the code bytes of the
 /// instructions that may run after it ([`After`]) and needs no code check.
-#[allow(clippy::too_many_arguments)]
 pub fn discover(
-    img: &[u8; 0x10000],
-    entries: &[Entry],
-    facts: &Facts,
-    bank: Option<&BankMap>,
+    inp: &Input,
     matched: bool,
-    loaded: Option<(u32, u32)>,
-    volatile: &[(u32, u32)],
-    devices: &crate::dev::Devices,
     reach: Option<crate::vsa::Wanted>,
-    free: &FxHashMap<u16, Vec<u8>>,
-    known: &FxHashMap<u16, Vec<u8>>,
-    once: bool,
-    entry_sp: Option<u8>,
     zeroed: &FixedBitSet,
     executed: Option<&FixedBitSet>,
 ) -> Graph {
     let _span = crate::prof::span("discover");
+    let (img, entries, facts, loaded, volatile) = (
+        inp.img,
+        &inp.entries[..],
+        &inp.facts,
+        inp.loaded,
+        inp.volatile,
+    );
     let mut edges: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
     for &(p, q) in &facts.edges {
         edges.entry(p).or_default().push(q);
@@ -865,7 +894,7 @@ pub fn discover(
     }
     // Run once from the image, an entry no input decides runs one path: its instructions'
     // operands are those of that run.
-    let ran = match (once, entries, bank, entry_sp) {
+    let ran = match (inp.once, entries, inp.bank, inp.entry_sp) {
         (true, [e], None, Some(sp)) => {
             let mut input = FixedBitSet::with_capacity(0x10000);
             input.insert_range(..);
@@ -876,28 +905,19 @@ pub fn discover(
                 input.insert_range(lo as usize..(hi as usize).min(0x10000));
             }
             input.extend(facts.writes.iter().map(|w| w.0 as usize));
-            input.extend(free.keys().map(|&a| a as usize));
+            input.union_with(&inp.free_bits);
             crate::once::run(img, e, sp, &input).unwrap_or_default()
         }
         _ => crate::once::Ran::default(),
     };
     let mut fix = Fixpoint {
+        inp,
         ran,
         executed,
-        img,
-        entries,
-        facts,
-        bank,
         matched,
         edges,
         failed: FxHashSet::default(),
-        loaded,
-        volatile,
-        devices,
         reach,
-        free,
-        known,
-        once,
         zeroed,
         constant: {
             let mut c = FixedBitSet::with_capacity(0x10000);
@@ -907,7 +927,12 @@ pub fn discover(
             for &(lo, hi) in volatile {
                 c.set_range(lo as usize..(hi as usize).min(0x10000), false);
             }
-            for a in facts.writes.iter().map(|w| w.0).chain(free.keys().copied()) {
+            for a in facts
+                .writes
+                .iter()
+                .map(|w| w.0)
+                .chain(inp.free.keys().copied())
+            {
                 c.set(a as usize, false);
             }
             c
@@ -1007,33 +1032,113 @@ fn indexed_writes(g: &Graph) -> FixedBitSet {
 
 /// The inner fixpoint of [`discover`] for given unresolved transfers.
 struct Fixpoint<'a> {
-    img: &'a [u8; 0x10000],
-    entries: &'a [Entry],
-    facts: &'a Facts,
-    bank: Option<&'a BankMap>,
+    inp: &'a Input<'a>,
     matched: bool,
     edges: FxHashMap<u16, Vec<u16>>,
     failed: FxHashSet<u16>,
-    loaded: Option<(u32, u32)>,
     /// Loaded bytes taken as constant: those no store with an address set wrote in an
     /// earlier round, nor the facts.
     constant: FixedBitSet,
-    volatile: &'a [(u32, u32)],
-    devices: &'a crate::dev::Devices,
     /// What the address hulls of pointer loads take, when wanted.
     reach: Option<crate::vsa::Wanted<'a>>,
-    /// The variables the host's init leaves, with their values per run.
-    free: &'a FxHashMap<u16, Vec<u8>>,
-    /// The values of the variables in `free` the host's init's lift bounds.
-    known: &'a FxHashMap<u16, Vec<u8>>,
-    /// Each entry runs once ([`discover`]).
-    once: bool,
     /// Instruction starts whose loads may read 0 in place of a byte ([`crate::vsa::Given::zeroed`]).
     zeroed: &'a FixedBitSet,
     /// The operands of the one run no input decides ([`crate::once`]).
     ran: crate::once::Ran,
     /// The instruction starts the run facts show ran ([`crate::Opts::ran`]).
     executed: Option<&'a FixedBitSet>,
+}
+
+/// What a lift takes from its caller: the image every entry starts from, the entries (with
+/// the decimal flag declared), the run facts and what the host says of memory and its init.
+pub struct Input<'a> {
+    pub img: &'a [u8; 0x10000],
+    pub entries: Vec<Entry>,
+    pub facts: Facts,
+    pub bank: Option<&'a BankMap>,
+    /// The `[lo, hi)` the program was loaded to ([`crate::Opts::loaded`]).
+    pub loaded: Option<(u32, u32)>,
+    pub volatile: &'a [(u32, u32)],
+    pub devices: &'a crate::dev::Devices,
+    /// The variables the host's init leaves, with their values per run.
+    pub free: FxHashMap<u16, Vec<u8>>,
+    /// The values of the variables in `free` the host's init's lift bounds.
+    pub known: FxHashMap<u16, Vec<u8>>,
+    /// Each entry runs once ([`discover`]).
+    pub once: bool,
+    pub entry_sp: Option<u8>,
+    /// The bytes the facts saw written and the host init's variables, with their values
+    /// ([`observed`]).
+    pub values: FxHashMap<u16, BTreeSet<u8>>,
+    /// The addresses of `values`.
+    pub observed: FixedBitSet,
+    /// The addresses of `free`.
+    pub free_bits: FixedBitSet,
+}
+
+impl<'a> Input<'a> {
+    /// The input of a lift of `entries` with `opts`.
+    pub fn new(
+        img: &'a [u8; 0x10000],
+        entries: Vec<Entry>,
+        facts: Facts,
+        volatile: &'a [(u32, u32)],
+        opts: &'a crate::Opts,
+        bank: Option<&'a BankMap>,
+    ) -> Self {
+        let free: FxHashMap<u16, Vec<u8>> = opts.free.iter().cloned().collect();
+        let known: FxHashMap<u16, Vec<u8>> = (opts.known.iter())
+            .filter(|e| free.contains_key(&e.0))
+            .cloned()
+            .collect();
+        let values = observed(&facts, &free, &known);
+        let bits = |xs: &mut dyn Iterator<Item = u16>| {
+            let mut b = FixedBitSet::with_capacity(0x10000);
+            b.extend(xs.map(usize::from));
+            b
+        };
+        Input {
+            observed: bits(&mut values.keys().copied()),
+            free_bits: bits(&mut free.keys().copied()),
+            img,
+            entries,
+            facts,
+            bank,
+            loaded: opts.loaded,
+            volatile,
+            devices: &opts.devices,
+            free,
+            known,
+            once: opts.once,
+            entry_sp: opts.entry_sp,
+            values,
+        }
+    }
+
+    /// What the value analysis takes of this input, with the bytes taken as `constant`,
+    /// those stores with address sets write (`written`) and their sets (`aimed`), the operands
+    /// of the one run (`ran`) and the loads that may read 0 (`zeroed`); no pointer reach,
+    /// driver head or exit.
+    pub fn given(
+        &'a self,
+        constant: &'a FixedBitSet,
+        written: &'a FixedBitSet,
+        aimed: &'a crate::vsa::Aimed,
+        ran: &'a crate::once::Ran,
+        zeroed: &'a FixedBitSet,
+    ) -> crate::vsa::Given<'a> {
+        crate::vsa::Given {
+            inp: self,
+            constant,
+            reach: false,
+            written,
+            aimed,
+            ran,
+            drive: None,
+            exit: false,
+            zeroed,
+        }
+    }
 }
 
 /// The bytes `facts` saw written and the host init's variables (`free`, of which `known`
@@ -1054,56 +1159,21 @@ pub fn observed(
 }
 
 impl Fixpoint<'_> {
-    /// The bytes the facts saw written and the host init's variables, with their values.
-    fn observed(&self) -> FxHashMap<u16, BTreeSet<u8>> {
-        observed(self.facts, self.free, self.known)
-    }
-
-    /// The host init's variables as a bit set.
-    fn free_bits(&self) -> FixedBitSet {
-        let mut b = FixedBitSet::with_capacity(0x10000);
-        b.extend(self.free.keys().map(|&a| a as usize));
-        b
-    }
-
     /// The pointer reach of the program `g` the rounds settled on, when wanted.
     fn reach(&self, g: &mut Graph) {
         let Some(r) = self.reach else {
             return;
         };
-        let mut seen_writes = FixedBitSet::with_capacity(0x10000);
-        seen_writes.extend(self.observed().keys().map(|&a| a as usize));
+        let inp = self.inp;
         let mut written = g.written.clone();
         written.union_with(r.held);
-        let values = self.observed();
         let given = crate::vsa::Given {
-            loaded: self.loaded,
-            observed: &seen_writes,
-            values: &values,
-            runs: self.free,
-            known: self.known,
-            free: &self.free_bits(),
-            constant: &self.constant,
-            volatile: self.volatile,
             reach: true,
-            written: &written,
-            aimed: &g.aimed,
-            devices: self.devices,
-            ran: &self.ran,
-            drive: r.driven.filter(|_| !self.once),
-            exit: self.once,
-            zeroed: self.zeroed,
-            loads: &self.facts.loads,
+            drive: r.driven.filter(|_| !inp.once),
+            exit: inp.once,
+            ..inp.given(&self.constant, &written, &g.aimed, &self.ran, self.zeroed)
         };
-        let an = crate::vsa::analyze(
-            &g.img,
-            &g.cells,
-            &mut g.vars,
-            self.entries,
-            self.matched,
-            &g.disp,
-            &given,
-        );
+        let an = crate::vsa::analyze(&g.img, &g.cells, &mut g.vars, self.matched, &g.disp, &given);
         (g.reach, g.proven, g.regs, g.runs) = (an.reach, an.proven, an.regs, an.runs);
         g.exit = an.exit.unwrap_or_default();
         g.steady = an.steady;
@@ -1125,20 +1195,18 @@ impl Fixpoint<'_> {
         let guards = &g.guards;
         g.extents.retain(|pc, _| guards.contains_key(pc));
         if g.guards.len() < n {
-            g.kept = kept(g, &an.bound, self.volatile);
+            g.kept = kept(g, &an.bound, inp.volatile);
         }
     }
 
     fn run(&self) -> (Graph, FxHashMap<u16, crate::dispatch::Jump>) {
-        let (img, entries, facts, bank) = (self.img, self.entries, self.facts, self.bank);
+        let inp = self.inp;
+        let (img, entries, facts, bank) = (inp.img, &inp.entries[..], &inp.facts, inp.bank);
         let seen: FxHashMap<u16, u8> = match bank {
             Some(_) => facts.banks.iter().map(|(p, c)| (*p, c[0])).collect(),
             None => FxHashMap::default(),
         };
-        let observed = self.observed();
-        let free_bits = self.free_bits();
-        let mut seen_writes = FixedBitSet::with_capacity(0x10000);
-        seen_writes.extend(observed.keys().map(|&a| a as usize));
+        let (observed, free_bits) = (&inp.values, &inp.free_bits);
         let mut cells = FixedBitSet::with_capacity(0x10000);
         let mut values = observed.clone();
         let mut stat: FxHashMap<u16, BTreeSet<u16>> = FxHashMap::default();
@@ -1237,36 +1305,10 @@ impl Fixpoint<'_> {
                 })
                 .collect();
             let none = FixedBitSet::new();
-            let given = crate::vsa::Given {
-                loaded: self.loaded,
-                observed: &seen_writes,
-                values: &observed,
-                runs: self.free,
-                known: self.known,
-                free: &free_bits,
-                constant: &self.constant,
-                volatile: self.volatile,
-                reach: false,
-                written: &none,
-                aimed: &aimed,
-                devices: self.devices,
-                ran: &self.ran,
-                drive: None,
-                exit: false,
-                zeroed: self.zeroed,
-                loads: &self.facts.loads,
-            };
-            let an = crate::vsa::analyze(
-                &cimg,
-                &cells,
-                &mut vars,
-                entries,
-                self.matched,
-                &disp,
-                &given,
-            );
+            let given = inp.given(&self.constant, &none, &aimed, &self.ran, self.zeroed);
+            let an = crate::vsa::analyze(&cimg, &cells, &mut vars, self.matched, &disp, &given);
             let mut written: FxHashMap<u16, BTreeSet<u8>> = FxHashMap::default();
-            let mut later = After::new(&vars, entries, self.once);
+            let mut later = After::new(&vars, entries, inp.once);
             for st in &an.stores {
                 let late = later.of(st.pc);
                 for &a in st.addrs.iter().flatten() {
@@ -1366,7 +1408,7 @@ impl Fixpoint<'_> {
                     .stores
                     .iter()
                     .filter(|s| match &s.addrs {
-                        Some(a) => self.once || a.iter().all(|&x| !constcode.contains(x as usize)),
+                        Some(a) => inp.once || a.iter().all(|&x| !constcode.contains(x as usize)),
                         None => later.of(s.pc).is_some_and(|l| {
                             (s.addr.lo as usize..=s.addr.hi.min(0xffff) as usize).all(|x| {
                                 !constcode.contains(x)
@@ -1692,7 +1734,7 @@ impl<'a> After<'a> {
                     continue;
                 }
                 for &p in body.get(&r).into_iter().flatten() {
-                    for v in vars.get(&p).into_iter().flatten() {
+                    for v in vars.at(p) {
                         for i in 0..Template::of(v.op).len as u16 {
                             out.insert(p.wrapping_add(i) as usize);
                         }
@@ -1724,7 +1766,7 @@ impl<'a> After<'a> {
             if !seen.insert(p) {
                 continue;
             }
-            for v in vars.get(&p).into_iter().flatten() {
+            for v in vars.at(p) {
                 match call(p, &v.flow) {
                     Some((_, ret)) => work.push(ret),
                     None => work.extend(flow_succs(&v.flow)),
@@ -1742,7 +1784,8 @@ impl<'a> After<'a> {
             let vars = self.vars;
             let mut out = FixedBitSet::with_capacity(0x10000);
             let succs = |p: u16| -> Vec<u16> {
-                (vars.get(&p).into_iter().flatten())
+                vars.at(p)
+                    .iter()
                     .flat_map(|v| match call(p, &v.flow) {
                         Some((_, ret)) => vec![ret],
                         None => flow_succs(&v.flow),
@@ -1758,7 +1801,7 @@ impl<'a> After<'a> {
                 let start = if skip { succs(q) } else { vec![q] };
                 let seen = Self::walk(vars, start);
                 for &p in &seen {
-                    for v in vars.get(&p).into_iter().flatten() {
+                    for v in vars.at(p) {
                         for i in 0..Template::of(v.op).len as u16 {
                             out.insert(p.wrapping_add(i) as usize);
                         }

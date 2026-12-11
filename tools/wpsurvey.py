@@ -7,6 +7,7 @@ walks ``ROOT`` for ``*.sid``, runs each tune's init on the reference, collects f
 A tune taking longer than ``S`` seconds is killed and reported in ``timeouts``.
 """
 
+import functools
 import json
 import sys
 from collections import Counter
@@ -20,7 +21,7 @@ from deity_informant import trace, wholeprog
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable=wrong-import-position,wrong-import-order
 import wplift  # noqa: E402
-from smclabel import failed_path, pool_rows, sweep_parser, tunes  # noqa: E402
+from smclabel import failed_path, guarded, pool_rows, sweep_parser, tunes  # noqa: E402
 
 SID = (0xD400, 0xD800)
 STACK_OPS = {0x08: "PHP", 0x28: "PLP", 0x48: "PHA", 0x68: "PLA", 0x9A: "TXS", 0xBA: "TSX"}
@@ -60,11 +61,8 @@ def survey(path, calls, max_cycles=1_000_000, check=0):
     return row
 
 
-def _job(a):
-    try:
-        return survey(*a)
-    except Exception as e:  # pylint: disable=broad-exception-caught
-        return {"path": str(a[0]), "error": repr(e)}
+#: One tune's survey, or its error row.
+_job = functools.partial(guarded, survey, cut=None)
 
 
 def summary(rows):

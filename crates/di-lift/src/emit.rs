@@ -4,7 +4,7 @@
 //! deopt when an assumption fails.
 
 use crate::analysis::{
-    is_stack_op, operand_bytes, page1_check, Access, Check, Entry, Graph, Iv, Tg,
+    is_stack_op, operand_bytes, page1_check, Access, Check, Entry, Graph, Iv, Tg, Vars,
 };
 use crate::bank::{Back, BankMap};
 use crate::dispatch::Index;
@@ -14,7 +14,7 @@ use crate::ir::{
 };
 use crate::vsa::NOREG;
 use crate::why::{complement, Kind, Why};
-use di_pcode::{reg as R, CtrlKind, Op, Opc, PenKind, Slot, Space, Template, Vn};
+use di_pcode::{reg as R, CtrlKind, Opc, PenKind, Slot, Space, Template, Vn};
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -106,6 +106,22 @@ pub fn prefix(b: &FixedBitSet) -> Vec<u32> {
     p
 }
 
+/// How a call returns ([`Em::call`]): to `ret`, continuing at `to` (past it when the callee
+/// returns past inline arguments), dispatched on the bank configuration where `port`.
+#[derive(Clone, Copy)]
+struct Ret {
+    ret: u16,
+    to: u16,
+    port: bool,
+}
+
+impl Ret {
+    /// Returning to and continuing at `ret`.
+    fn to(ret: u16, port: bool) -> Self {
+        Ret { ret, to: ret, port }
+    }
+}
+
 struct Em<'a, 'b> {
     sh: &'a Shared<'b>,
     plan: &'a Plan,
@@ -167,6 +183,22 @@ pub struct Counts {
     pub sp_dispatch: usize,
     /// Dispatches on the bank configuration at entries and after port writes.
     pub bank_dispatch: usize,
+}
+
+impl crate::ir::Stats {
+    /// Adds what emitting one function produced.
+    pub fn tally(&mut self, n: &Counts) {
+        self.insns += n.insns;
+        self.raw_ops += n.raw;
+        self.code_guards += n.code_guards;
+        self.stack_guards += n.stack_guards;
+        self.ptr_guards += n.ptr_guards;
+        self.obj_guards += n.obj_guards;
+        self.zone_guards += n.zone_guards;
+        self.slot_ops += n.slot_ops;
+        self.sp_dispatch += n.sp_dispatch;
+        self.bank_dispatch += n.bank_dispatch;
+    }
 }
 
 /// Emit planned function `fi`.
@@ -672,18 +704,18 @@ impl<'a> Em<'a, '_> {
         self.replay_guard(hit, pc, vec![why]);
     }
     /// A `CALL` of `fs[0]`, or with `tv` a `BRANCHIND` on `tv` to a `CALL` of each of `fs`
-    /// (every target when the jump is resolved from the code), returning to `ret`.
-    #[allow(clippy::too_many_arguments)]
+    /// (every target when the jump is resolved from the code), entered in configuration `c`
+    /// and returning as `back` says.
     fn call(
         &mut self,
         fs: &[u16],
         tv: Option<Vn>,
-        (ret, to): (u16, u16),
+        back: Ret,
         c: u8,
         mut chk: Vec<(Vn, Why)>,
         (cyc, maxpen): (u32, u32),
-        port: bool,
     ) {
+        let Ret { ret, to, port } = back;
         let ra = ret.wrapping_sub(1) as u32;
         // In an instance function the return address is the current copy's.
         let (rav, rlo, rhi) = match self.mem.clone() {
@@ -1496,20 +1528,25 @@ impl<'a> Em<'a, '_> {
         self.deopt(k(pc as u32, 2), vec![why]);
     }
 
-    /// Instantiate template `ops` of opcode `opc` at `pc` with operand values from `slot`,
-    /// temporaries renamed, accesses flagged, pushes and pulls as stack slots where promoted
-    /// and page-1 checks where private; the code checks of its stores.
-    #[allow(clippy::too_many_arguments)]
+    /// [`Em::ops`] of a stack instruction `opc` of no operand at `pc`.
+    fn stack_ops(&mut self, pc: u16, opc: u8, acc: &[Access]) -> Vec<(Vn, Why)> {
+        let mut none = |_: &mut Self, _: Slot, _: u8| -> Vn { unreachable!() };
+        self.ops(pc, opc, acc, &mut none, &mut FxHashMap::default())
+    }
+
+    /// Instantiate the template of opcode `opc` at `pc` with operand values from `slot`,
+    /// temporaries renamed, accesses `acc` flagged, pushes and pulls as stack slots where
+    /// promoted and page-1 checks where private; the code checks of its stores.
     fn ops(
         &mut self,
         pc: u16,
         opc: u8,
-        ops: &[Op],
         acc: &[Access],
-        stack: bool,
         slot: &mut dyn FnMut(&mut Self, Slot, u8) -> Vn,
         umap: &mut FxHashMap<u32, Vn>,
     ) -> Vec<(Vn, Why)> {
+        let ops = Template::of(opc).ops();
+        let stack = is_stack_op(opc);
         let mut chk = Vec::new();
         // Object checks read the pair and the flags once the instruction is done.
         let mut objs_after: Vec<After> = Vec::new();
@@ -1704,7 +1741,12 @@ impl<'a> Em<'a, '_> {
                     for &c in objs.into_iter().flatten().filter(|_| !stack) {
                         let q = c.q as u32;
                         // The pair the store's own byte is in, per copy of an instance.
-                        let own = (self.sh.g.vars.get(&pc).into_iter().flatten())
+                        let own = self
+                            .sh
+                            .g
+                            .vars
+                            .at(pc)
+                            .iter()
                             .find(|v| v.op == opc)
                             .and_then(|v| v.acc[ai - 1].addr.value())
                             .map(|x| x.wrapping_sub(q))
@@ -1949,8 +1991,7 @@ impl<'a> Em<'a, '_> {
             self.replay_guard(bad, pc, vec![why]);
         }
         let mut umap = FxHashMap::default();
-        let stack = is_stack_op(*op);
-        let mut chk = self.ops(pc, *op, t.ops(), acc, stack, &mut slot, &mut umap);
+        let mut chk = self.ops(pc, *op, acc, &mut slot, &mut umap);
         // A walk's anchor checks its pair's pointer plus the `Y` it leaves.
         for &c in self.sh.g.objs.post.get(&pc).into_iter().flatten() {
             let q = c.q as u32;
@@ -2117,7 +2158,12 @@ impl<'a> Em<'a, '_> {
                 self.emit(Opc::BranchInd, NONE, v, NONE, tb);
             }
             Ctl::Call { f, ret, to, c } => {
-                self.call(&[*f], None, (*ret, *to), *c, chk, (cyc, maxpen), arm.port);
+                let back = Ret {
+                    ret: *ret,
+                    to: *to,
+                    port: arm.port,
+                };
+                self.call(&[*f], None, back, *c, chk, (cyc, maxpen));
             }
             Ctl::CallOp { f, ret, c } => {
                 let lo = slot(self, Slot::B1, 1);
@@ -2127,7 +2173,8 @@ impl<'a> Em<'a, '_> {
                     let hi = self.op(Opc::IntSub, 1, hi, k(1, 1));
                     self.emit(Opc::Copy, r1(OPHI), hi, NONE, 0);
                 }
-                self.call(&[*f], None, (*ret, *ret), *c, chk, (cyc, maxpen), arm.port);
+                let back = Ret::to(*ret, arm.port);
+                self.call(&[*f], None, back, *c, chk, (cyc, maxpen));
             }
             Ctl::JmpOp(ts) => {
                 let hi = self.op_hi(pc).map_or(r1(OPHI), |h| k(h as u32, 1));
@@ -2138,7 +2185,8 @@ impl<'a> Em<'a, '_> {
             }
             Ctl::CallInd { fs, ret, c } => {
                 let tv = slot(self, Slot::Word, 2);
-                self.call(fs, Some(tv), (*ret, *ret), *c, chk, (cyc, maxpen), arm.port);
+                let back = Ret::to(*ret, arm.port);
+                self.call(fs, Some(tv), back, *c, chk, (cyc, maxpen));
             }
             Ctl::PushJmp { t: tg, ret } => {
                 let ra = ret.wrapping_sub(1) as u32;
@@ -2173,10 +2221,7 @@ impl<'a> Em<'a, '_> {
             }
             Ctl::Rts(ts) | Ctl::Rti(ts) => {
                 if matches!(ctl, Ctl::Rti(_)) {
-                    let plp = Template::of(0x28);
-                    let mut none = |_: &mut Self, _: Slot, _: u8| -> Vn { unreachable!() };
-                    let mut u = FxHashMap::default();
-                    let _ = self.ops(pc, 0x28, plp.ops(), &[], true, &mut none, &mut u);
+                    let _ = self.stack_ops(pc, 0x28, &[]);
                 }
                 let lo = self.pull();
                 let hi = self.pull();
@@ -2203,8 +2248,6 @@ impl<'a> Em<'a, '_> {
                 let ra = pc.wrapping_add(2) as u32;
                 self.push(k(ra >> 8, 1), &mut chk);
                 self.push(k(ra & 0xff, 1), &mut chk);
-                let php = Template::of(0x08);
-                let mut none = |_: &mut Self, _: Slot, _: u8| -> Vn { unreachable!() };
                 let acc = [Access {
                     store: true,
                     addr: PAGE1,
@@ -2217,8 +2260,7 @@ impl<'a> Em<'a, '_> {
                     zone: false,
                     zfree: false,
                 }];
-                let mut u = FxHashMap::default();
-                chk.extend(self.ops(pc, 0x08, php.ops(), &acc, true, &mut none, &mut u));
+                chk.extend(self.stack_ops(pc, 0x08, &acc));
                 self.emit(Opc::Copy, r1(R::I), k(1, 1), NONE, 0);
                 let vec = Iv {
                     lo: 0xfffe,

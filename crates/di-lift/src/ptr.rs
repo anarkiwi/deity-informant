@@ -21,7 +21,7 @@
 //! pages): an access through a protected pair reaches neither page 1 nor a device, so it
 //! makes no throw-away bus read.
 
-use crate::analysis::{is_stack_op, Facts, Flow, Graph, Iv, Win};
+use crate::analysis::{is_stack_op, Facts, Flow, Graph, Iv, Vars, Win};
 use crate::bank::BankMap;
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -359,21 +359,17 @@ pub(crate) fn usable(g: &Graph, volatile: &[(u32, u32)], bank: Option<&BankMap>)
 
 /// The stores of `g` (no push, no write-back of the byte just loaded) that may write zero page.
 pub(crate) fn zp_stores(g: &Graph) -> Vec<Store> {
-    let mut stores = Vec::new();
-    for (&pc, vs) in &g.vars {
-        for v in vs.iter().filter(|v| !is_stack_op(v.op)) {
-            for (ai, a) in v.acc.iter().enumerate().filter(|(_, a)| !a.dummy) {
-                if a.store && !a.back && a.addr.lo < 0x100 {
-                    stores.push(Store {
-                        key: (pc, v.op, ai),
-                        addr: a.addr,
-                        val: a.val,
-                        above: a.above,
-                    });
-                }
-            }
-        }
-    }
+    let mut stores: Vec<Store> = (g.vars.accesses())
+        .filter(|(_, v, a)| {
+            !is_stack_op(v.op) && !a.dummy && a.store && !a.back && a.addr.lo < 0x100
+        })
+        .map(|(key, _, a)| Store {
+            key,
+            addr: a.addr,
+            val: a.val,
+            above: a.above,
+        })
+        .collect();
     stores.sort_unstable_by_key(|s| s.key);
     stores
 }

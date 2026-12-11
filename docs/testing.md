@@ -73,3 +73,13 @@ reference made from another wheel:
 python tools/cgenref.py check main.whl out/ref --gi GI --tests
 python tools/cgenref.py check new.whl out/new --gi GI --tests --ref out/ref
 ```
+
+`tools/liftref.py` checks a change preserves the lift itself: run under pytest as a plugin, it
+writes every program `lift_program` and `lift_many` return (their public attributes as JSON,
+named by a digest of the call's arguments) and diffs two such dumps, one per build:
+
+```bash
+python tools/liftref.py gen out/ref tests     # on the reference build
+python tools/liftref.py gen out/new tests     # on the changed build
+python tools/liftref.py diff out/ref out/new
+```

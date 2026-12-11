@@ -1,9 +1,7 @@
 """tools/pcode2c.py, pcode2mlir.py, structure.py and cplay.py: lifted programs printed as C and
 as structured C, compiled and played against the reference interpreter."""
 
-import contextlib
 import ctypes
-import fcntl
 import re
 import shutil
 import subprocess
@@ -13,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import wholeprog_progs as W
+from _common import locked
 from deity_informant import NATIVE, trace, wholeprog
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -60,14 +59,6 @@ neg:    STA $C013
         RTS
 """
 LOOPS = {"countdown"}
-
-
-@contextlib.contextmanager
-def locked(tmp_path_factory):
-    """An exclusive lock shared by the xdist workers, for building or pulling images."""
-    with open(tmp_path_factory.getbasetemp().parent / "docker.lock", "w", encoding="utf-8") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
 
 
 @pytest.fixture(name="mlir", scope="session")

@@ -4,6 +4,8 @@ Not collected by pytest (no ``test_`` prefix); imported as ``import _common as H
 (``tests/`` is on ``sys.path`` via the conftest path insert).
 """
 
+import contextlib
+import fcntl
 import gc
 import json
 from collections import Counter
@@ -79,3 +81,11 @@ def write_rows(path, rows):
     """``rows`` written to ``path`` as JSON lines; the path as a string."""
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     return str(path)
+
+
+@contextlib.contextmanager
+def locked(tmp_path_factory):
+    """An exclusive lock shared by the xdist workers, for building or pulling images."""
+    with open(tmp_path_factory.getbasetemp().parent / "docker.lock", "w", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield

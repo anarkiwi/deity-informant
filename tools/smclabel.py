@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import os
 import random
@@ -128,11 +129,17 @@ def label_tune(path, frames, max_cycles):
     }
 
 
-def _job(args):
+def guarded(fn, args, cut=120):
+    """``fn(*args)``, or a row naming the tune ``args[0]`` and the error it raised (its
+    repr cut to ``cut`` characters, ``None``: whole)."""
     try:
-        return label_tune(*args)
+        return fn(*args)
     except Exception as exc:  # pylint: disable=broad-exception-caught
-        return {"path": str(args[0]), "error": repr(exc)[:120]}
+        return {"path": str(args[0]), "error": repr(exc)[:cut]}
+
+
+#: One tune's labelling, or its error row.
+_job = functools.partial(guarded, label_tune)
 
 
 def summary(rows):
