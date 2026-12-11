@@ -48,8 +48,10 @@ def orbit(image, pc, volatile, limit, sites=(), max_cycles=10_000_000):
 def walk(image, pc, volatile, limit, sites=(), max_cycles=10_000_000):
     """``(how, frames, accesses, successors)`` of the calls of :func:`orbit` up to its first
     repeated state (``how`` ``"closed"``), ``limit`` calls (``"open"``) or the first call that
-    reads a ``volatile`` address (``"volatile"``) or jams (``"jam"``), that call included: one
-    native run (:meth:`~jennings.devices.mpu6502.NativeMPU.orbit`)."""
+    reads a ``volatile`` address (``"volatile"``), jams (``"jam"``), leaves its frame other
+    than by its own ``RTS`` (``"left"``) or does not return within ``max_cycles``
+    (``"cycles"``), that call included: one native run
+    (:meth:`~jennings.devices.mpu6502.NativeMPU.orbit`)."""
     vol = masks.mask(volatile)
     return _walk(image, pc, vol, limit, _remap(sites, vol), max_cycles)
 

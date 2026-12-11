@@ -1,9 +1,7 @@
 """deity_informant.cgen: programs translated to C, compiled with gcc and played against the
 reference interpreter; relocation and data invariance of the ``.c``; llvm-mos builds it."""
 
-import contextlib
 import ctypes
-import fcntl
 import itertools
 import json
 import os
@@ -21,6 +19,7 @@ from vagrant_moses.c64 import poweron_ram
 from wayward_eagle.c import text
 
 import wholeprog_progs as W
+from _common import locked
 from deity_informant import NATIVE, cgen, trace, wholeprog
 from deity_informant.cgen import mlir, printer, regions, structure
 from deity_informant.lifter import OPS as OPCODES
@@ -2082,14 +2081,6 @@ WIDE = """
 entry:  AND #$03
         STA $13
 """
-
-
-@contextlib.contextmanager
-def locked(tmp_path_factory):
-    """An exclusive lock shared by the xdist workers, for building or pulling images."""
-    with open(tmp_path_factory.getbasetemp().parent / "docker.lock", "w", encoding="utf-8") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
 
 
 @pytest.fixture(name="prefix", scope="session")
@@ -6126,19 +6117,6 @@ def test_constant_bytes_are_names_in_the_header(prefix, tmp_path):
     assert len(texts) == 1
 
 
-def test_init_stored_vector_is_a_variable(prefix, tmp_path):
-    """A vector init stores outside the program is a variable the header holds, so play's
-    ``BRK`` through it goes where the header says: the same ``.c`` at every origin."""
-    texts = set()
-    for org in (0x1000, 0x2345):
-        img, labels, loaded = assemble(INITBRK, org)
-        c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0)
-        (tmp_path / str(org)).mkdir()
-        play(tmp_path / str(org), c, h, img, labels, [("init", 0)] + [("play", 1)] * 4)
-        texts.add(c)
-    assert len(texts) == 1
-
-
 def test_program_lifted_from_init_state_matches_the_reference():
     """Play lifted from the state init leaves, every byte it stored a variable (``free``),
     makes the reference's accesses and leaves its memory (but the dead stack below SP)."""
@@ -7016,16 +6994,23 @@ end:
 """
 
 
-def test_state_past_the_image_keeps_its_addresses_when_relocated(prefix, tmp_path):
-    """State at fixed addresses past the image, in a region that starts where the image
-    ends (a pointer init sets may write any byte up to it), is offset by the region's
-    origin: the program assembled at another origin translates to the same ``.c``."""
+@pytest.mark.parametrize(
+    "src, orgs, a",
+    [(INITBRK, (0x1000, 0x2345), 1), (FIXED, (0x1000, 0x2000), 0)],
+    ids=["init_stored_vector", "state_past_the_image"],
+)
+def test_relocated_program_translates_to_the_same_c(prefix, tmp_path, src, orgs, a):
+    """The program assembled at another origin translates to the same ``.c``: a vector init
+    stores outside the program is a variable the header holds, so play's ``BRK`` through it
+    goes where the header says; state at fixed addresses past the image, in a region that
+    starts where the image ends (a pointer init sets may write any byte up to it), is offset
+    by the region's origin."""
     texts = set()
-    for org in (0x1000, 0x2000):
-        img, labels, loaded = assemble(FIXED, org)
-        c, h, _ = translate(prefix, img, labels, loaded, entries=("init", "play"), init=0)
+    for org in orgs:
+        img, labels, loaded = assemble(src, org)
+        c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0)
         (tmp_path / str(org)).mkdir()
-        play(tmp_path / str(org), c, h, img, labels, [("init", 0)] + [("play", 0)] * 4)
+        play(tmp_path / str(org), c, h, img, labels, [("init", 0)] + [("play", a)] * 4)
         texts.add(c)
     assert len(texts) == 1
 
