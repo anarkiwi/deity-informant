@@ -1,4 +1,5 @@
-"""Lift a program image whole and check the lift against the reference interpreter.
+"""Lift a program image whole and check the lift against the reference interpreter
+(:func:`deity_informant.wholeprog.check`).
 
 ``python tools/wplift.py IMAGE --org 0x1000 --entry 0x1003 --calls 0x1003:0*3000
 --volatile 0xC000-0xC100 [--init PC[:A]] [--facts F.json] [--save-facts F.json] [--dump OUT.txt]
@@ -11,12 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
-from tqdm import tqdm
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from deity_informant import trace, wholeprog  # noqa: E402
+from deity_informant import trace, wholeprog
 
 
 def num(s):
@@ -40,34 +36,6 @@ def image_of(path, org):
     img = bytearray(0x10000)
     img[org : org + len(data)] = data
     return img
-
-
-def check(img, prog, calls, volatile, progress=True):
-    """Run ``calls`` on the reference and the lift; the first mismatch or None. Without cycle
-    counting a call the reference does not return from ends the check: the lift must stop
-    with the same halt (``no-return``), at a later instruction boundary."""
-    entries = prog.entries
-    m1, m2 = bytearray(img), bytearray(img)
-    s1 = s2 = {"reg": None, "cycles": 0}
-    keys = ("log", "reg", "pc", "halt") + (("cycles",) if prog.cycles else ())
-    for n, (pc, a) in enumerate(tqdm(calls, desc="check", unit="call", disable=not progress)):
-        kw = {"log": True, "synth": True}
-        r = wholeprog.reference_call(
-            m1, pc, a=a, volatile=volatile, clocked=prog.cycles, **kw, **s1
-        )
-        o = prog.call(m2, entries.index(pc), a=a, **kw, **s2)
-        if r["halt"] != "return" and not prog.cycles:
-            return (n, "no-return") if o["halt"] == r["halt"] else (n, "halt", r["halt"], o["halt"])
-        for k in keys:
-            if r[k] != o[k]:
-                return n, k, r[k] if k == "reg" else None, o[k] if k == "reg" else None
-        diff = np.frombuffer(m1, np.uint8) != np.frombuffer(m2, np.uint8)
-        diff[0x100 : 0x101 + r["reg"][3]] = False
-        if diff.any():
-            return n, "memory@%04x" % int(np.argmax(diff))
-        s1 = {"reg": list(r["reg"]), "cycles": r["cycles"]}
-        s2 = {"reg": list(o["reg"]), "cycles": o["cycles"] if prog.cycles else r["cycles"]}
-    return None
 
 
 def main(argv=None):
@@ -110,7 +78,7 @@ def main(argv=None):
     if args.dump:
         Path(args.dump).write_text(str(prog), encoding="utf-8")
     if args.check:
-        bad = check(img, prog, calls, vol)
+        bad = wholeprog.check(img, prog, calls, vol)
         print(json.dumps({"exact": bad is None, "mismatch": bad, "deopts": prog.deopts}))
         return 1 if bad else 0
     return 0

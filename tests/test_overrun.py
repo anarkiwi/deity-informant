@@ -1,17 +1,17 @@
 """Overrun-zero (``docs/cgen.md``, *Memory*): an access the memory map bounds reads 0 or stores
 nothing where its address leaves its object, never trapping; the C matches the reference that
-follows the same rule (``tools/cgenplay.py``'s ``Overruns``)."""
+follows the same rule (:class:`deity_informant.cgen.harness.Overruns`)."""
 
 import re
 
 import pytest
 
+import cgenplay
 import test_cgen as T
-import startfacts
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant import cgen, wholeprog
+from deity_informant import cgen, runfacts, wholeprog
+from deity_informant.cgen import harness
 
-cgenplay = T.cgenplay
 pytestmark = T.pytestmark
 
 #: A push index growing past its array (into the code), table reads past the program.
@@ -69,13 +69,13 @@ def zero(prefix, img, labels, loaded, entries=("entry",), **kw):
 
 
 def replay(tmp_path, c, h, img, labels, calls, overruns=None):
-    """:func:`cgenplay.replay` of ``calls`` on a fresh build of ``c``/``h``."""
+    """:func:`harness.replay` of ``calls`` on a fresh build of ``c``/``h``."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "t.c").write_text(c)
     (tmp_path / "t.h").write_text(h)
-    lib = cgenplay.build(tmp_path / "t.c", tmp_path / "t.so")
+    lib = harness.build(tmp_path / "t.c", tmp_path / "t.so")
     pcs = {n: labels[n] for n, _ in calls}
-    return cgenplay.replay(lib, img, pcs, calls, [T.W.IO], overruns=overruns)
+    return harness.replay(lib, img, pcs, calls, [T.W.IO], overruns=overruns)
 
 
 def sites(info):
@@ -153,9 +153,9 @@ def test_lifted_program_reads_zero_and_skips_the_store():
     prog = wholeprog.lift(img, [labels["entry"]], [T.W.IO], overrun="zero", **kw)
     rules = [{"pc": p, "ok": ok, "addr": a} for p, ok, a, _ in prog.overruns]
     assert {o["pc"] for o in rules} == {labels["put"], labels["rd"], labels["cmp"]}
-    ref, mem = cgenplay.Overruns(img, rules, [T.W.IO]), bytearray(img)
+    ref, mem = harness.Overruns(img, rules, [T.W.IO]), bytearray(img)
     for a in ARGS:
-        o = prog.call(mem, 0, a=a, reg=cgenplay.entry_regs(a), log=True)
+        o = prog.call(mem, 0, a=a, reg=harness.entry_regs(a), log=True)
         want = [(x, v, w) for x, v, w in ref.call(labels["entry"], a) if w]
         assert [(x, v, int(w)) for x, v, _c, w in o["log"] if w] == want, a
         assert not o["deopt"] and o["halt"] == "return", (a, o["halt"])
@@ -364,9 +364,9 @@ def test_last_entry_tables(prefix, tmp_path):
     kw = {"entry_sp": cgen.emit.ENTRY_REGS[3], "loaded": loaded, "fold": True}
     prog = wholeprog.lift(img, [labels["entry"]], [T.W.IO], overrun="last", **kw)
     rules = [{"pc": p, "ok": ok, "addr": a, "last": e} for p, ok, a, e in prog.overruns]
-    ref, mem = cgenplay.Overruns(img, rules, [T.W.IO]), bytearray(img)
+    ref, mem = harness.Overruns(img, rules, [T.W.IO]), bytearray(img)
     for _, a in calls:
-        o = prog.call(mem, 0, a=a, reg=cgenplay.entry_regs(a), log=True)
+        o = prog.call(mem, 0, a=a, reg=harness.entry_regs(a), log=True)
         want = [(x, v, w) for x, v, w in ref.call(labels["entry"], a) if w]
         assert [(x, v, int(w)) for x, v, _c, w in o["log"] if w] == want, a
         assert not o["deopt"], a
@@ -394,7 +394,7 @@ def proven(prefix, src):
     """``(c, h, img, labels, loaded, gone)`` of ``src`` (padded) translated with certified
     facts: ``gone`` whether the facts prove its read at ``rd`` needs no object check."""
     img, labels, loaded = padded(src, b"\xea" * 0x200)
-    proof, _ = startfacts.proven(img, [labels["entry"]], [T.W.IO])
+    proof, _ = runfacts.proven(img, [labels["entry"]], [T.W.IO])
     c, h, info = rule(prefix, img, labels, loaded, "trap", proof=proof)
     rd = labels["rd"]
     gone = rd not in {u[0] for u in info["unbounded"]}

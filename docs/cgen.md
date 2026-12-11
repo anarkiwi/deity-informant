@@ -18,7 +18,7 @@ c, h, info = cgen.translate(image, [(0x1003, "tick")],
 ```
 
 ```bash
-python tools/startfacts.py prog.bin --org 0x1000 --init 0x1000 --states 0,1,2 \
+python -m deity_informant.runfacts prog.bin --org 0x1000 --init 0x1000 --states 0,1,2 \
     --volatile 0xC000-0xC020 --write-states out/states          # init's runs as state files
 python -m deity_informant.cgen prog.bin --org 0x1000 --entry 0x1003:tick \
     --state out/states/0.json --state out/states/1.json --state out/states/2.json \
@@ -68,7 +68,7 @@ starts as `wholeprog`'s `Program.call` does: `X = Y = 0`, `I` and `D` clear, `SP
 below the caller's return address. `C`, `Z`, `V` and `N` are what the host's code before the
 call leaves: an entry whose code reads one before writing it takes the status byte `p` (bit
 0 `C`, 1 `Z`, 6 `V`, 7 `N`; `info["status"]` lists those entries), the others take `a`
-alone. `tools/cgenplay.c` is a host harness; it passes `p = 0`, the flags `Program.call`
+alone. `deity_informant/cgen/harness.c` is a host harness; it passes `p = 0`, the flags `Program.call`
 starts with.
 
 ## Pipeline
@@ -208,8 +208,10 @@ from `code_states` (64 KiB images that shape the code alone), so the `.c` is the
 every state and only the `.h` differs: `info["headers"]` holds each by its label, `h_text`
 the first's. A byte a run stored (where a state gives no addresses, one differing from the
 image) is a variable whose value is the state's, the `.h`'s initial data; a code state has no
-`.h`. `tools/startruns.py` produces states by running an init routine once per value of
-`A` (`startfacts.starts`), which the tests and tools use.
+`.h`. `deity_informant.initruns` produces states by running an init routine once per value of
+`A` (`runfacts.starts`), which the tests and tools use. Its `Run` runs an entry tagging each
+byte it writes with its provenance: a constant of the code, a load from a key, a byte of a
+word chain, or `X`, anything else.
 
 The bytes the states hold **constant** are the exception (`_fixed`): a byte a run stored
 holding one value in every state given (every start state and every code state) that no store of the other
@@ -984,7 +986,7 @@ its DWARF line table.
 ## Validation
 
 `tests/test_cgen.py` compiles each output with gcc (`-std=c99 -Wall -Wextra -Werror`) against
-`tools/cgenplay.c` (each build a library of its own path, as the loader hands back one already
+`deity_informant/cgen/harness.c` (`cgen.harness.build`; each build a library of its own path, as the loader hands back one already
 loaded from a path) and compares the volatile writes (and sensitive reads) of many consecutive
 calls, memory persisting, with `wholeprog.reference_call`; it checks relocation and data
 invariance, the gotos (a non-series-parallel join's edges, a two-entry loop's second entry, a
@@ -1010,10 +1012,15 @@ block per value of `A`, the same `.c` for every state, each state played from it
 an opcode init leaves per state a dispatch over the states' opcodes; code states shaping the
 code with no `.h`; a probe patching an opcode settled at the machine's value), each state from
 a fresh image, each state's header packing only the block bytes its run facts read
-(`tests/test_certified.py`, `tests/test_facts.py`, `tests/test_packing.py`), and an llvm-mos build. `tools/cgenplay.py` does the
-same for an image (its init called once, first, for the one value of `A` its calls give: `--init`; `--loaded LO-HI`
-names the program's bytes in a raw 64 KiB state, as a memory dump after an init routine) and
-prints `tools/cmetrics.py`'s table, the sizes, the computed jumps resolved from the code, the
+(`tests/test_certified.py`, `tests/test_facts.py`, `tests/test_packing.py`), and an llvm-mos build.
+
+`deity_informant.cgen.harness` does the same for any image: `build` compiles a translation
+with the harness, `replay` makes `[(name, a)]` calls of the library and of the reference
+(`Overruns`: the reference under the zero and last overrun rules) and stops at the first that
+differs, and `translate_and_replay` translates, writes, builds and replays (its init called
+once, first, for the one value of `A` its calls give). `tools/cgenplay.py` is its command line
+(`--init`; `--loaded LO-HI` names the program's bytes in a raw 64 KiB state, as a memory dump
+after an init routine) and prints `tools/cmetrics.py`'s table, the sizes, the computed jumps resolved from the code, the
 traps and the stage times. It also checks the lift's tail calls (a routine fallen into for its
 third voice is one function with three call sites) and instances (unrolled copies at a stride
 are one function of the copy's index whose I/O register is `0xC000 + Kn[k]`, `Kn` the

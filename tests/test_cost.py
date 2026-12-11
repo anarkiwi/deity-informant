@@ -9,9 +9,10 @@ import subprocess
 import pytest
 
 import wholeprog_progs as W
-from test_cgen import FXSHARE, assemble, cgenplay, starts
+from test_cgen import FXSHARE, assemble, starts
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import NATIVE, cgen, wholeprog
+from deity_informant.cgen import harness
 from deity_informant.cgen import cost, marks
 
 pytestmark = pytest.mark.skipif(
@@ -150,12 +151,12 @@ def test_lines_own_every_byte(prefix, tmp_path):
     so = tmp_path / "t.so"
     cmd = [
         "gcc",
-        *cgenplay.CFLAGS,
+        *harness.CFLAGS,
         "-g",
         "-o",
         str(so),
         str(tmp_path / "t.c"),
-        str(cgenplay.HARNESS),
+        str(harness.HARNESS),
     ]
     subprocess.run(cmd, check=True)
     own = pytest.importorskip("csize").owners(so, "t.c")

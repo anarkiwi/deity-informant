@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.64.0"
+version = "0.65.0"
 description = "NMOS 6510 illegal-opcode toolkit: a standalone 6510 -> raw-P-Code lifter + pure-Python P-Code VM, and a 6510 Ghidra/pypcode SLEIGH processor module."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -119,4 +119,3 @@ pysayme = "the gate itself"
 "deity_informant/vm.py:_run_out -> deity_informant/vm.py:run_irq_driven" = "run_irq_driven's step loop takes nested interrupts between instructions while I is clear; delegating to _run_out would lose that or add a per-instruction callback on the hot path"
 "deity_informant/cgen/printer.py:_merge_tails -> wayward_eagle.c:unique_helpers" = "agree only on inputs neither transforms: _merge_tails folds an if's branch into the jumping statements after it, unique_helpers drops repeated helper definitions"
 "tools/pcodec.py:core -> wayward_eagle.c:unique_helpers" = "agree only on inputs neither transforms: core drops label markers from emitted lines, unique_helpers drops repeated helper definitions from c_ast nodes"
-"deity_informant/hello_world.py:_run_vm -> tools/cgenplay.py:main" = "only the 64K image placement idiom is shared: _run_vm runs the hello-world program in PcodeVM, cgenplay.main translates a program with cgen, compiles and replays it"

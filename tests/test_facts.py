@@ -7,8 +7,7 @@ import pytest
 
 import test_cgen as T
 import test_certified as C
-import startfacts
-from deity_informant import cgen
+from deity_informant import cgen, runfacts
 from deity_informant.cgen.facts import Facts, check
 
 #: An indexed read, a store to I/O, a fixed read and a branch.
@@ -158,7 +157,7 @@ def test_facts_must_match_the_start_states():
         cgen.lift(img, ents, [T.W.IO], loaded=loaded, proof=short)
     img2, labels2, loaded2 = T.assemble(T.CURSOR)
     ents2, states, name = T.starts(img2, labels2, ("init", "play"), 0)
-    proof, _ = startfacts.proven(img2, [labels2["play"]], [T.W.IO], labels2["init"])
+    proof, _ = runfacts.proven(img2, [labels2["play"]], [T.W.IO], labels2["init"])
     kw = {"loaded": loaded2, "states": states, "prologue": name, "proof": proof}
     kw["code_states"] = [bytes(img2)]
     with pytest.raises(ValueError, match="code state 0 has no facts"):

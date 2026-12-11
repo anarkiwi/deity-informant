@@ -6,10 +6,21 @@ varnodes ``[space, offset, size]``; ``Program.call`` executes it.
 
 from __future__ import annotations
 
+import numpy as np
+from tqdm import tqdm
+
 from . import _native
 from .trace import Facts
 
-__all__ = ["REGS", "lift", "lift_many", "reference_call", "reference_calls", "entry_spec"]
+__all__ = [
+    "REGS",
+    "check",
+    "entry_spec",
+    "lift",
+    "lift_many",
+    "reference_call",
+    "reference_calls",
+]
 
 #: Register-file indices of ``lift()`` registers by name.
 REGS = {"a": 0, "x": 1, "y": 2, "sp": 3, "c": 8, "z": 9, "i": 10, "d": 11, "v": 13, "n": 14}
@@ -189,3 +200,30 @@ def phase_times():
     """``{phase: seconds}`` of the native lift's phases since the last call, summed over their
     runs (a phase run on several threads sums each thread's time)."""
     return {name: secs for name, secs, _ in _native_or_raise().phase_times()}
+
+
+def check(img, prog, calls, volatile, progress=True):
+    """Run ``calls`` ``[(pc, a)]`` from ``img`` on the reference and the lift ``prog``; the
+    first mismatch ``(call, what, ...)`` or None. Without cycle counting a call the reference
+    does not return from ends the check: the lift must stop with the same halt
+    (``no-return``), at a later instruction boundary."""
+    entries = prog.entries
+    m1, m2 = bytearray(img), bytearray(img)
+    s1 = s2 = {"reg": None, "cycles": 0}
+    keys = ("log", "reg", "pc", "halt") + (("cycles",) if prog.cycles else ())
+    for n, (pc, a) in enumerate(tqdm(calls, desc="check", unit="call", disable=not progress)):
+        kw = {"log": True, "synth": True}
+        r = reference_call(m1, pc, a=a, volatile=volatile, clocked=prog.cycles, **kw, **s1)
+        o = prog.call(m2, entries.index(pc), a=a, **kw, **s2)
+        if r["halt"] != "return" and not prog.cycles:
+            return (n, "no-return") if o["halt"] == r["halt"] else (n, "halt", r["halt"], o["halt"])
+        for k in keys:
+            if r[k] != o[k]:
+                return n, k, r[k] if k == "reg" else None, o[k] if k == "reg" else None
+        diff = np.frombuffer(m1, np.uint8) != np.frombuffer(m2, np.uint8)
+        diff[0x100 : 0x101 + r["reg"][3]] = False
+        if diff.any():
+            return n, "memory@%04x" % int(np.argmax(diff))
+        s1 = {"reg": list(r["reg"]), "cycles": r["cycles"]}
+        s2 = {"reg": list(o["reg"]), "cycles": o["cycles"] if prog.cycles else r["cycles"]}
+    return None

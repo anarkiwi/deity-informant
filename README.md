@@ -33,7 +33,8 @@ c, h, info = cgen.translate(image, [(0x1003, "tick")], volatile=[(0xC000, 0xC020
 | `wholeprog`, `trace` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |
 | `cgen/` | machine code as structured C99 | [cgen](docs/cgen.md) |
-| `cgen.facts`, `tools/startfacts.py` | run facts the C generator is given, and their producer | [certified](docs/certified.md) |
+| `cgen.facts`, `runfacts`, `initruns` | run facts the C generator is given, their producer, and the start states and provenance of an init's runs | [certified](docs/certified.md) |
+| `cgen.harness` | compiling a translation with a host harness and replaying it against the reference | [cgen](docs/cgen.md#validation) |
 | `layout` | memory layout recovery | [layout](docs/layout.md) |
 | `tools/pcode2c.py` and others | a lift as C, MLIR and structured C | [structured](docs/structured.md) |
 | `smc/` | self-modifying code scenarios, machine descriptions and oracles | [smc-scenarios](docs/smc-scenarios.md) |

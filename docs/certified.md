@@ -53,10 +53,10 @@ machine's runs, which the zero rule's reads leave.
 
 ## Producing them
 
-`tools/startfacts.py` (not part of the package; jennings' coverage is a test dependency)
-produces the facts the tests and the tools use:
+`deity_informant.runfacts` produces the facts the tests and the tools use
+(`python -m deity_informant.runfacts` prints their summary or writes the start states):
 
-- `starts` runs init (`tools/startruns.py`) once per value of `A` for the start states;
+- `starts` runs init (`deity_informant.initruns.run`) once per value of `A` for the start states;
 - `certify` proves an entry called again and again with `A = 0` from each:
   `jennings.coverage.certificate.certify` gives a certificate (the feed locations, their
   preperiod and period, and every access and edge of the calls up to the feed's repeat), and
@@ -67,10 +67,10 @@ produces the facts the tests and the tools use:
   what it is seen to do;
 - `proven` does all three for a translation.
 
-`startfacts.Unproven` is raised, with no fallback to an unverified run, when `certify` finds no
+`runfacts.Unproven` is raised, with no fallback to an unverified run, when `certify` finds no
 cover point within `LIMIT` calls, a call does not return, the verdict is not ok or leans on an
 excluded location, or an entry loads a volatile address; a code state's failure names it.
-`startfacts.ASSUMED` lists what the certified facts rest on beside the checks: the native core
+`runfacts.ASSUMED` lists what the certified facts rest on beside the checks: the native core
 is the machine, the periodic entry has no input and is called with `A = 0`, and each start state is
 the one init leaves.
 

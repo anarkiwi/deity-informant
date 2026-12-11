@@ -147,6 +147,8 @@ path and the call ends with halt `cycles` (registers, PC and stack bytes are the
 reference's). A deopt hands the reference what remains of `max_cycles` after the cycles the
 lifted code is known to have covered.
 
+`wholeprog.check(img, prog, calls, volatile)` runs `[(pc, a)]` calls on the reference and a
+lift and gives the first mismatch, or None.
 `tools/wplift.py IMAGE --org A --entry PC ... --calls PC:A*N,... --volatile LO-HI --check`
 lifts an image file (`--init PC:A` runs an init routine on the reference first, so the entries
 are lifted from its result; `--cycles` to count cycles), optionally saves or reuses facts and dumps
@@ -367,7 +369,7 @@ each is a variable:
   relocated with that run's bounds-checked reader, and a store through it writes that run
   (*Bounded stores*).
 
-`alias` (`[(lo, g, delta)]`, from the provenance of init's run, `tools/startruns.py`) makes
+`alias` (`[(lo, g, delta)]`, from the provenance of init's run, `deity_informant.initruns.Run`) makes
 an operand pair `lo` read as pair `g` plus `delta`, where all four bytes are free cells no lifted
 store may write: the operands init set from one word at constant offsets are one variable.
 
