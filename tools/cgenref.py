@@ -158,11 +158,11 @@ def gen(args):
     return 0
 
 
-def diff(ref, new, limit=40):
-    """Number of files differing between output directories ``ref`` and ``new``; a test
-    translation made by only one of them is not counted."""
+def diff(ref, new, limit=40, glob="[gt]*/*"):
+    """Number of files matching ``glob`` differing between output directories ``ref`` and
+    ``new``; a test translation made by only one of them is not counted."""
     ref, new = pathlib.Path(ref), pathlib.Path(new)
-    names = {p.relative_to(d) for d in (ref, new) for p in d.glob("[gt]*/*") if p.is_file()}
+    names = {p.relative_to(d) for d in (ref, new) for p in d.glob(glob) if p.is_file()}
     names = sorted(n for n in names if n.suffix in (".c", ".h", ".json"))
     bad = common = 0
     for n in tqdm(names, desc="diff"):

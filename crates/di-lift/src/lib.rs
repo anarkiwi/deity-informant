@@ -176,22 +176,6 @@ fn inst_index(plans: &[func::Plan]) -> Vec<u32> {
     out.into_iter().map(|x| x.1).collect()
 }
 
-/// Function indices reachable from each function through one or more calls.
-fn recursive(callees: &[Vec<u32>]) -> FixedBitSet {
-    let mut rec = FixedBitSet::with_capacity(callees.len());
-    for i in 0..callees.len() {
-        let mut seen = FixedBitSet::with_capacity(callees.len());
-        let mut work: Vec<u32> = callees[i].clone();
-        while let Some(c) = work.pop() {
-            if !seen.put(c as usize) {
-                work.extend(&callees[c as usize]);
-            }
-        }
-        rec.set(i, seen.contains(i));
-    }
-    rec
-}
-
 /// The addresses of the pointer bytes of the `JMP (ind)` at `pc`, and whether its operand is
 /// a code cell.
 fn ind_ptr(img: &[u8; 0x10000], g: &analysis::Graph, pc: u16) -> (Iv, bool) {
@@ -396,30 +380,34 @@ fn extent(
     g: &analysis::Graph,
     s: u8,
 ) -> Iv {
-    fn depth(
-        i: usize,
-        plans: &[func::Plan],
-        fidx: &FxHashMap<(u16, u8), u32>,
-        g: &analysis::Graph,
-        memo: &mut [Option<Option<u32>>],
-    ) -> Option<u32> {
+    struct Cg<'a> {
+        plans: &'a [func::Plan],
+        fidx: &'a FxHashMap<(u16, u8), u32>,
+        ifidx: Vec<u32>,
+        g: &'a analysis::Graph,
+    }
+    fn depth(i: usize, cg: &Cg, memo: &mut [Option<Option<u32>>]) -> Option<u32> {
         if let Some(d) = memo[i] {
             return d;
         }
         memo[i] = Some(None);
+        let (plans, fidx, g) = (cg.plans, cg.fidx, cg.g);
         let p = &plans[i];
         let mut d = p.pushed(g).ones().next_back().map_or(0, |x| x as u32 + 1);
         let mut ok = p.nodes.keys().all(|k| k.1 != H::Unknown);
         // A tail call runs its callee at the entry SP, over this function's return address;
         // an instance function at the caller's SP.
-        let ifidx = inst_index(plans);
         let inline = p
             .tails
             .iter()
             .map(|&(t, _, c)| (fidx[&(t, c)], H::Known(0)))
-            .chain(p.insts.iter().map(|(k, c)| (ifidx[c.class as usize], k.1)));
+            .chain(
+                p.insts
+                    .iter()
+                    .map(|(k, c)| (cg.ifidx[c.class as usize], k.1)),
+            );
         for (f, h) in inline.collect::<Vec<_>>() {
-            match (depth(f as usize, plans, fidx, g, memo), h) {
+            match (depth(f as usize, cg, memo), h) {
                 (Some(e), H::Known(h)) => d = d.max((-h) as u32 + e),
                 _ => ok = false,
             }
@@ -436,7 +424,7 @@ fn extent(
                     2
                 };
                 for k in fs {
-                    match (depth(fidx[&k] as usize, plans, fidx, g, memo), h) {
+                    match (depth(fidx[&k] as usize, cg, memo), h) {
                         (Some(e), H::Known(h)) => d = d.max((n - h) as u32 + e),
                         _ => ok = false,
                     }
@@ -448,9 +436,15 @@ fn extent(
         r
     }
     let mut memo = vec![None; plans.len()];
+    let cg = Cg {
+        plans,
+        fidx,
+        ifidx: inst_index(plans),
+        g,
+    };
     let tops = plans.iter().enumerate().filter(|(_, p)| p.top);
     let d: Option<u32> = tops
-        .map(|(i, _)| depth(i, plans, fidx, g, &mut memo))
+        .map(|(i, _)| depth(i, &cg, &mut memo))
         .try_fold(0, |m, d| d.map(|d| m.max(d)));
     let top = 0x100 + s as u32 + 1;
     Iv {
@@ -699,6 +693,18 @@ pub fn inclusive_runs(vs: impl IntoIterator<Item = u32>) -> Vec<(u32, u32)> {
     v
 }
 
+/// The runs `[lo, hi)` of object `j` of `objs` (`whole` when it has no parts) and its
+/// stride.
+fn obj_runs(objs: &objects::Objs, j: u16, whole: (u32, u32)) -> (Vec<(u32, u32)>, u32) {
+    let s = objs.stride.get(&j).copied().unwrap_or(1);
+    (objs.parts.get(&j).cloned().unwrap_or(vec![whole]), s)
+}
+
+/// The first byte of the last whole entry of stride `s` in the run `[lo, hi)`.
+fn last_entry(lo: u32, hi: u32, s: u32) -> u32 {
+    lo + (hi - lo) / s * s - s
+}
+
 /// The memory map's accesses of `g` at the planned `starts` (ascending) per instruction start
 /// ([`ir::Program::overruns`]), with `last` each run's last entry.
 fn overruns(g: &analysis::Graph, starts: &[u16], last: bool) -> Vec<ir::Overrun> {
@@ -707,19 +713,9 @@ fn overruns(g: &analysis::Graph, starts: &[u16], last: bool) -> Vec<ir::Overrun>
     for (key, &(obj, run)) in
         (g.objs.machine.iter()).filter(|e| starts.binary_search(&e.0 .0).is_ok())
     {
-        let s = g.objs.stride.get(&obj).copied().unwrap_or(1);
-        let rs = g
-            .objs
-            .parts
-            .get(&obj)
-            .cloned()
-            .unwrap_or(vec![(run.lo, run.hi + 1)]);
+        let (rs, s) = obj_runs(&g.objs, obj, (run.lo, run.hi + 1));
         let full = Iv { lo: 0, hi: 0xffff };
-        let t = g
-            .objs
-            .taken
-            .get(key)
-            .copied()
+        let t = (g.objs.taken.get(key).copied())
             .filter(|t| t.hi <= 0xffff)
             .unwrap_or(full);
         let e = by.entry(key.0).or_insert((Vec::new(), t));
@@ -727,18 +723,18 @@ fn overruns(g: &analysis::Graph, starts: &[u16], last: bool) -> Vec<ir::Overrun>
         e.1 = vsa::hull(e.1, t);
     }
     (by.into_iter())
-        .map(|(pc, (mut rs, t))| {
-            rs.sort_unstable();
-            rs.dedup();
+        .map(|(pc, (rs, t))| {
+            let rs = sorted_set(rs);
             // With last entries each run keeps its own, in step with its run.
+            let ok = rs.iter().map(|r| (r.0, r.1));
             let ok: Vec<(u32, u32)> = match last {
-                true => rs.iter().map(|r| (r.0, r.1)).collect(),
-                false => merged(rs.iter().map(|r| (r.0, r.1))),
+                true => ok.collect(),
+                false => merged(ok),
             };
             let ok = ok.into_iter().map(|r| (r.0, r.1 - 1)).collect();
             let ends = (rs.iter())
                 .filter(|_| last)
-                .map(|&(lo, hi, s)| (lo + (hi - lo) / s * s - s, s));
+                .map(|&(lo, hi, s)| (last_entry(lo, hi, s), s));
             (pc, ok, (t.lo, t.hi), ends.collect())
         })
         .collect()
@@ -748,10 +744,9 @@ fn overruns(g: &analysis::Graph, starts: &[u16], last: bool) -> Vec<ir::Overrun>
 fn last_entries(g: &analysis::Graph) -> Vec<Vec<(u32, u32, u32)>> {
     (g.objs.objects.iter().enumerate())
         .map(|(j, &(lo, hi, _))| {
-            let s = g.objs.stride.get(&(j as u16)).copied().unwrap_or(1);
-            let rs = g.objs.parts.get(&(j as u16)).cloned();
-            (rs.unwrap_or(vec![(lo as u32, hi as u32 + 1)]).into_iter())
-                .map(|(lo, hi)| (hi - 1, lo + (hi - lo) / s * s - s, s))
+            let (rs, s) = obj_runs(&g.objs, j as u16, (lo as u32, hi as u32 + 1));
+            (rs.into_iter())
+                .map(|(lo, hi)| (hi - 1, last_entry(lo, hi, s), s))
                 .collect()
         })
         .collect()
@@ -902,270 +897,224 @@ fn class_guard(
     }
 }
 
-/// [`lift_with`] over memory seen through `bank` (flat when `None`).
 /// The constant code bytes of instructions the run facts cut off (those of `uncut`, the
 /// program's discovery without them, that `g` holds no instruction of and stores to none):
 /// they stay code, as the bytes of the instructions that ran.
-fn unran(uncut: Option<&analysis::Graph>, g: &analysis::Graph) -> FixedBitSet {
-    let mut c = FixedBitSet::with_capacity(0x10000);
-    if let Some(u) = uncut {
-        c.union_with(&u.code);
-        for x in [&u.cells, &u.rom_code, &g.code, &g.cells, &g.rom_code] {
-            c.difference_with(x);
-        }
+fn unran(uncut: &analysis::Graph, g: &analysis::Graph) -> FixedBitSet {
+    let mut c = uncut.code.clone();
+    for x in [
+        &uncut.cells,
+        &uncut.rom_code,
+        &g.code,
+        &g.cells,
+        &g.rom_code,
+    ] {
+        c.difference_with(x);
     }
     c
 }
 
-pub fn lift_banked(
-    img: &[u8; 0x10000],
-    entries: &[Entry],
-    volatile: &[(u32, u32)],
-    facts: &Facts,
-    opts: Opts,
-    bank: Option<&BankMap>,
-) -> Program {
-    let entries = declared(entries);
-    let entries = &entries[..];
-    let mut loads: Vec<(u16, Vec<u16>)> = (opts.ran_accesses.iter())
-        .filter(|e| !e.1)
-        .map(|e| (e.0, e.2.clone()))
-        .collect();
-    loads.sort_unstable();
-    let facts = &Facts {
-        loads,
-        ..facts.clone()
-    };
-    let free: FxHashMap<u16, Vec<u8>> = opts.free.iter().cloned().collect();
-    let known: FxHashMap<u16, Vec<u8>> = (opts.known.iter())
-        .filter(|e| free.contains_key(&e.0))
-        .cloned()
-        .collect();
-    let mut held = FixedBitSet::with_capacity(0x10000);
-    held.extend(opts.held.iter().map(|&a| a as usize));
-    let mut matched = true;
-    let mut executed = opts.ran.as_ref().map(|r| {
-        let mut x = FixedBitSet::with_capacity(0x10000);
-        x.extend(r.iter().map(|&a| a as usize));
-        x
-    });
-    // An instruction of a class of copies runs where its copy in any of them ran: the copies
-    // fold into one function. What only another copy's run shows is recorded.
-    let mut class_run: Vec<(u16, u16)> = Vec::new();
-    let mut mixed: Vec<Vec<Option<u16>>> = Vec::new();
-    let mut ran0 = FixedBitSet::with_capacity(0x10000);
-    let g0 = executed.as_ref().map(|_| {
-        discover(
-            img,
-            entries,
-            facts,
-            bank,
-            matched,
-            opts.loaded,
-            volatile,
-            &opts.devices,
-            None,
-            &free,
-            &known,
-            opts.once,
-            opts.entry_sp,
-            &FixedBitSet::with_capacity(0x10000),
-            None,
-        )
-    });
-    if let (Some(x), Some(g0)) = (
-        executed
-            .as_mut()
-            .filter(|_| opts.fold && !opts.cycles && facts.starts.is_empty() && bank.is_none()),
-        g0.as_ref(),
-    ) {
-        let calls: FxHashSet<u16> = (g0.vars.values().flatten())
-            .flat_map(|v| match &v.flow {
-                Flow::Jsr { t, .. } => t.all().to_vec(),
-                _ => Vec::new(),
-            })
+/// A bit set over the address space holding `xs`.
+fn addr_bits(xs: impl IntoIterator<Item = u16>) -> FixedBitSet {
+    let mut b = FixedBitSet::with_capacity(0x10000);
+    b.extend(xs.into_iter().map(usize::from));
+    b
+}
+
+/// One lift's inputs as its phases take them.
+struct Cx<'a> {
+    img: &'a [u8; 0x10000],
+    /// The entries, with the decimal flag declared ([`declared`]).
+    entries: Vec<Entry>,
+    /// Their pcs.
+    roots: Vec<u16>,
+    volatile: &'a [(u32, u32)],
+    /// The facts, with the loads the run facts give ([`Opts::ran_accesses`]).
+    facts: Facts,
+    opts: &'a Opts,
+    bank: Option<&'a BankMap>,
+    free: FxHashMap<u16, Vec<u8>>,
+    /// The values of `free`'s bytes [`Opts::known`] gives.
+    known: FxHashMap<u16, Vec<u8>>,
+    held: FixedBitSet,
+}
+
+impl<'a> Cx<'a> {
+    fn new(
+        img: &'a [u8; 0x10000],
+        entries: &[Entry],
+        volatile: &'a [(u32, u32)],
+        facts: &Facts,
+        opts: &'a Opts,
+        bank: Option<&'a BankMap>,
+    ) -> Self {
+        let entries = declared(entries);
+        let loads = (opts.ran_accesses.iter())
+            .filter(|e| !e.1)
+            .map(|e| (e.0, e.2.clone()));
+        let free: FxHashMap<u16, Vec<u8>> = opts.free.iter().cloned().collect();
+        let known = (opts.known.iter())
+            .filter(|e| free.contains_key(&e.0))
+            .cloned()
             .collect();
-        let roots: Vec<u16> = entries.iter().map(|e| e.pc).collect();
-        let ran = x.clone();
-        for c in inst::find(g0, &roots, &calls) {
-            for n in &c.nodes {
-                if !n.pcs.iter().flatten().any(|&p| ran.contains(p as usize)) {
-                    continue;
-                }
-                if n.pcs.iter().flatten().all(|&p| ran.contains(p as usize)) {
-                    continue;
-                }
-                mixed.push(n.pcs.clone());
-                for (k, p) in n.pcs.iter().enumerate() {
-                    if let Some(p) = p.filter(|&p| !ran.contains(p as usize)) {
-                        x.insert(p as usize);
-                        class_run.push((p, k as u16));
-                    }
-                }
-            }
-        }
-        class_run.sort_unstable();
-        ran0 = ran;
-    }
-    // Overrun-zero: the loads of the memory map's accesses, which may read 0 in place of a byte.
-    let mut zeroed = FixedBitSet::with_capacity(0x10000);
-    let (g, plans, fidx, callees, recursive, slots, constcode, touches, seen, sites, private) = loop {
-        let mut g = discover(
+        Cx {
             img,
+            roots: entries.iter().map(|e| e.pc).collect(),
             entries,
-            facts,
-            bank,
-            matched,
-            opts.loaded,
             volatile,
-            &opts.devices,
-            opts.entry_sp.map(|_| vsa::Wanted {
-                held: &held,
-                driven: opts.driven.as_deref(),
-            }),
-            &free,
-            &known,
-            opts.once,
-            opts.entry_sp,
-            &zeroed,
-            executed.as_ref(),
-        );
-        if executed.is_some() {
-            g.arms = Some(opts.ran_edges.iter().copied().collect());
-            g.unran = unran(g0.as_ref(), &g);
-            let own = ran_hulls(&g, &opts.ran_accesses);
-            let mut seed: Vec<(AKey, Iv)> = Vec::new();
-            let inmixed: FxHashSet<u16> = mixed.iter().flatten().flatten().copied().collect();
-            // Copies of a class only some of which ran keep the bounds they share, so they fold.
-            seed.extend(
-                own.iter()
-                    .filter(|e| !inmixed.contains(&e.0 .0))
-                    .map(|e| (*e.0, *e.1)),
-            );
-            for n in &mixed {
-                g.guarded.extend(class_guard(&g, n, &ran0, &own));
-            }
-            for (key, h) in seed {
-                let base = g.proven.get(&key).map_or(h, |e| e.1);
-                vsa::prove(&mut g.proven, key, (h, base));
-            }
+            facts: Facts {
+                loads: sorted(loads),
+                ..facts.clone()
+            },
+            opts,
+            bank,
+            free,
+            known,
+            held: addr_bits(opts.held.iter().copied()),
         }
-        let roots: Vec<u16> = entries.iter().map(|e| e.pc).collect();
-        // Declared entry SP: the windows also keep pointers out of the volatile pages.
-        let zones = match opts.entry_sp {
-            Some(_) => ptr::zones(volatile),
-            None => vec![ptr::PAGE1],
+    }
+
+    /// Copies of one routine are folded into an instance function ([`Opts::fold`]).
+    fn fold(&self) -> bool {
+        self.opts.fold && !self.opts.cycles && self.facts.starts.is_empty()
+    }
+
+    fn discover(
+        &self,
+        matched: bool,
+        reach: Option<vsa::Wanted>,
+        zeroed: &FixedBitSet,
+        executed: Option<&FixedBitSet>,
+    ) -> analysis::Graph {
+        let o = self.opts;
+        discover(
+            self.img,
+            &self.entries,
+            &self.facts,
+            self.bank,
+            matched,
+            o.loaded,
+            self.volatile,
+            &o.devices,
+            reach,
+            &self.free,
+            &self.known,
+            o.once,
+            o.entry_sp,
+            zeroed,
+            executed,
+        )
+    }
+
+    /// Per byte of `xs`, the driver loop starts where it may hold what init left it
+    /// ([`vsa::unread`]).
+    fn unread(
+        &self,
+        g: &analysis::Graph,
+        matched: bool,
+        zeroed: &FixedBitSet,
+        xs: &[u16],
+    ) -> FxHashMap<u16, FixedBitSet> {
+        let o = self.opts;
+        let values = analysis::observed(&self.facts, &self.free, &self.known);
+        let observed = addr_bits(values.keys().copied());
+        let mut written = g.written.clone();
+        written.union_with(&self.held);
+        let given = vsa::Given {
+            loaded: o.loaded,
+            observed: &observed,
+            values: &values,
+            runs: &self.free,
+            free: &g.free,
+            known: &self.known,
+            constant: &FixedBitSet::new(),
+            volatile: self.volatile,
+            reach: false,
+            written: &written,
+            aimed: &g.aimed,
+            devices: &o.devices,
+            ran: &once::Ran::default(),
+            drive: o.driven.as_deref(),
+            exit: false,
+            zeroed,
+            loads: &self.facts.loads,
         };
-        let seeds = match opts.entry_sp.is_some() && !g.runs.is_empty() {
+        let entries = &self.entries;
+        vsa::unread(
+            &g.img, &g.cells, &g.vars, entries, matched, &g.disp, &given, xs,
+        )
+    }
+
+    /// Places the pointer objects of `g` and narrows its accesses to them; or, under
+    /// [`Opts::overrun_zero`], the loads beyond `zeroed` that may read 0 outside their objects,
+    /// which the analysis must take first.
+    fn place(
+        &self,
+        g: &mut analysis::Graph,
+        matched: bool,
+        zeroed: &FixedBitSet,
+        runs: Option<&Runs>,
+    ) -> Option<Vec<usize>> {
+        let (o, volatile, free) = (self.opts, self.volatile, &self.free);
+        let static_sp = o.entry_sp.is_some();
+        // Declared entry SP: the windows also keep pointers out of the volatile pages.
+        let zones = match static_sp {
+            true => ptr::zones(volatile),
+            false => vec![ptr::PAGE1],
+        };
+        let seeds = match static_sp && !g.runs.is_empty() {
             true => {
-                let mut known = held.clone();
-                if let Some((lo, hi)) = opts.loaded {
+                let mut known = self.held.clone();
+                if let Some((lo, hi)) = o.loaded {
                     known.insert_range(lo as usize..(hi as usize).min(0x10000));
                 }
-                objects::seeds(&g, &free, &known, volatile, bank)
+                objects::seeds(g, free, &known, volatile, self.bank)
             }
             false => Default::default(),
         };
-        objects::seat(&mut g, &seeds);
-        let unread = |xs: &[u16]| {
-            let values = analysis::observed(facts, &free, &known);
-            let mut observed = FixedBitSet::with_capacity(0x10000);
-            observed.extend(values.keys().map(|&a| a as usize));
-            let mut written = g.written.clone();
-            written.union_with(&held);
-            let given = vsa::Given {
-                loaded: opts.loaded,
-                observed: &observed,
-                values: &values,
-                runs: &free,
-                free: &g.free,
-                known: &known,
-                constant: &FixedBitSet::new(),
-                volatile,
-                reach: false,
-                written: &written,
-                aimed: &g.aimed,
-                devices: &opts.devices,
-                ran: &once::Ran::default(),
-                drive: opts.driven.as_deref(),
-                exit: false,
-                zeroed: &zeroed,
-                loads: &facts.loads,
-            };
-            vsa::unread(
-                &g.img, &g.cells, &g.vars, entries, matched, &g.disp, &given, xs,
-            )
-        };
-        let hr = objects::held(opts.loaded, &g.written, &opts.holds, volatile);
-        if let Some(h) = hr.filter(|_| opts.overrun_last) {
-            g.owned = tables::tables(&g, &roots, h);
+        objects::seat(g, &seeds);
+        let hr = objects::held(o.loaded, &g.written, &o.holds, volatile);
+        if let Some(h) = hr.filter(|_| o.overrun_last) {
+            g.owned = tables::tables(g, &self.roots, h);
             // Pointers of entries from start states read their regions of the states' data
             // ([`pcells`]).
-            if opts.started && opts.entry_sp.is_some() && !opts.once {
-                let run = Iv {
-                    lo: h.0,
-                    hi: h.1 - 1,
-                };
-                let blocks = objects::data_block(&g, run);
-                let played: FxHashMap<u16, Vec<u8>> = match opts.played.is_empty() {
+            if o.started && static_sp && !o.once {
+                let blocks = objects::data_block(
+                    g,
+                    Iv {
+                        lo: h.0,
+                        hi: h.1 - 1,
+                    },
+                );
+                let played: FxHashMap<u16, Vec<u8>> = match o.played.is_empty() {
                     true => free.clone(),
-                    false => opts.played.iter().cloned().collect(),
+                    false => o.played.iter().cloned().collect(),
                 };
-                g.regions = pcells::regions(&g, entries, &blocks, h, &played);
+                g.regions = pcells::regions(g, &self.entries, &blocks, h, &played);
             }
         }
+        let unread = |xs: &[u16]| self.unread(g, matched, zeroed, xs);
         let (mut objs, mut proven) = objects::objects(
-            &g,
-            &roots,
+            g,
+            &self.roots,
             volatile,
-            bank,
+            self.bank,
             hr,
             &seeds,
-            &free,
-            &held,
-            (opts.entry_sp.is_some() && !opts.once && bank.is_none()).then_some(opts.started),
+            free,
+            &self.held,
+            (static_sp && !o.once && self.bank.is_none()).then_some(o.started),
             &unread,
-            opts.overrun_zero,
+            o.overrun_zero,
         );
-        if executed.is_some() {
-            let gone = contradicted(&g.vars, &objs, &opts.ran_accesses);
-            for k in &gone {
-                objs.machine.remove(k);
-                objs.taken.remove(k);
-                objs.data.remove(k);
-                objs.covered.remove(k);
-            }
-            proven.retain(|e| !gone.contains(&e.0));
-            let left = left_objects(&g.vars, &objs, &opts.ran_accesses);
-            let kept = |cs: &mut Vec<objects::ObjChk>| {
-                cs.retain(|c| !left.contains(&c.obj));
-                !cs.is_empty()
-            };
-            objs.chk.retain(|_, cs| kept(cs));
-            objs.pre.retain(|_, cs| kept(cs));
-            objs.post.retain(|_, cs| kept(cs));
-            let served: FxHashSet<u16> = (left.iter())
-                .flat_map(|&j| objs.objects[j as usize].2.iter().copied())
-                .collect();
-            proven.retain(|e| !served.contains(&e.0 .0));
+        if runs.is_some() {
+            refute(&g.vars, &mut objs, &mut proven, &o.ran_accesses);
         }
-        // The analysis takes the loads the memory map bounds to read 0 outside their objects;
-        // with last entries, those that may read below their object's first run.
-        let more: Vec<usize> = (objs.machine.iter())
-            .filter(|(k, _)| !zeroed.contains(k.0 as usize))
-            .filter(|(k, &(obj, _))| {
-                let lo = objs.objects[obj as usize].0 as u32;
-                !opts.overrun_last || objs.taken.get(k).is_none_or(|t| t.lo < lo)
-            })
-            .filter(|(k, _)| {
-                let vs = g.vars.get(&k.0).into_iter().flatten();
-                vs.filter(|v| v.op == k.1).any(|v| !v.acc[k.2].store)
-            })
-            .map(|(k, _)| k.0 as usize)
-            .collect();
-        if opts.overrun_zero && !more.is_empty() {
-            zeroed.extend(more);
-            continue;
+        if o.overrun_zero {
+            let more = zero_loads(g, &objs, zeroed, o.overrun_last);
+            if !more.is_empty() {
+                return Some(more);
+            }
         }
         for (key, h) in proven {
             vsa::prove(&mut g.proven, key, h);
@@ -1186,290 +1135,555 @@ pub fn lift_banked(
             }
         }
         g.objs = objs;
-        g.prot = ptr::protect(&g, facts, volatile, &zones, &roots, bank);
+        g.prot = ptr::protect(g, &self.facts, volatile, &zones, &self.roots, self.bank);
         g.zones = zones;
-        if opts.entry_sp.is_some() {
-            zone_checks(&mut g, &free);
+        if static_sp {
+            zone_checks(g, free);
         }
-        let img: &[u8; 0x10000] = &g.img;
-        let pcs: Vec<u16> = entries.iter().map(|e| e.pc).collect();
-        let fold = opts.fold && !opts.cycles && facts.starts.is_empty();
-        let mut plans = plan(img, &g, &pcs, facts, bank, volatile, fold);
-        let fidx: FxHashMap<(u16, u8), u32> = plans
-            .iter()
-            .enumerate()
-            .skip(entries.len())
+        None
+    }
+}
+
+/// Drops what the run facts (`ran`) refute: the memory map's and the dominating checks'
+/// accesses they place outside their bytes ([`contradicted`]) and the objects loads through
+/// their checked pairs leave ([`left_objects`]), with the bounds proven from either.
+fn refute(
+    vars: &FxHashMap<u16, Vec<analysis::Var>>,
+    objs: &mut objects::Objs,
+    proven: &mut objects::Proven,
+    ran: &[(u16, bool, Vec<u16>)],
+) {
+    let gone = contradicted(vars, objs, ran);
+    for k in &gone {
+        objs.machine.remove(k);
+        objs.taken.remove(k);
+        objs.data.remove(k);
+        objs.covered.remove(k);
+    }
+    let left = left_objects(vars, objs, ran);
+    let kept = |cs: &mut Vec<objects::ObjChk>| {
+        cs.retain(|c| !left.contains(&c.obj));
+        !cs.is_empty()
+    };
+    objs.chk.retain(|_, cs| kept(cs));
+    objs.pre.retain(|_, cs| kept(cs));
+    objs.post.retain(|_, cs| kept(cs));
+    let served: FxHashSet<u16> = (left.iter())
+        .flat_map(|&j| objs.objects[j as usize].2.iter().copied())
+        .collect();
+    proven.retain(|e| !gone.contains(&e.0) && !served.contains(&e.0 .0));
+}
+
+/// The instruction starts of the loads the memory map bounds, beyond `zeroed`, that read 0
+/// outside their objects; with last entries, those that may read below their object's first
+/// run.
+fn zero_loads(
+    g: &analysis::Graph,
+    objs: &objects::Objs,
+    zeroed: &FixedBitSet,
+    last: bool,
+) -> Vec<usize> {
+    (objs.machine.iter())
+        .filter(|(k, _)| !zeroed.contains(k.0 as usize))
+        .filter(|(k, &(obj, _))| {
+            let lo = objs.objects[obj as usize].0 as u32;
+            !last || objs.taken.get(k).is_none_or(|t| t.lo < lo)
+        })
+        .filter(|(k, _)| {
+            let vs = g.vars.get(&k.0).into_iter().flatten();
+            vs.filter(|v| v.op == k.1).any(|v| !v.acc[k.2].store)
+        })
+        .map(|(k, _)| k.0 as usize)
+        .collect()
+}
+
+/// What the run facts ([`Opts::ran`]) give beyond the instructions that ran: an instruction of
+/// a class of copies runs where its copy in any of them ran, so the copies fold into one
+/// function. What only another copy's run shows is recorded.
+struct Runs {
+    /// The instructions taken to have run: those that ran and their class copies.
+    executed: FixedBitSet,
+    /// The instructions that ran.
+    ran: FixedBitSet,
+    /// The program's discovery without the run facts.
+    uncut: analysis::Graph,
+    /// The copies taken to have run only for another's run, and their copy index.
+    class_run: Vec<(u16, u16)>,
+    /// The nodes of classes some of whose copies ran and some not.
+    mixed: Vec<Vec<Option<u16>>>,
+}
+
+impl Runs {
+    fn new(cx: &Cx) -> Option<Self> {
+        let ran = addr_bits(cx.opts.ran.as_ref()?.iter().copied());
+        let uncut = cx.discover(true, None, &FixedBitSet::with_capacity(0x10000), None);
+        let mut runs = Runs {
+            executed: ran.clone(),
+            ran,
+            uncut,
+            class_run: Vec::new(),
+            mixed: Vec::new(),
+        };
+        if cx.fold() && cx.bank.is_none() {
+            runs.classes(&cx.roots);
+        }
+        Some(runs)
+    }
+
+    /// Takes every copy of a class node to have run where one did.
+    fn classes(&mut self, roots: &[u16]) {
+        let calls: FxHashSet<u16> = (self.uncut.vars.values().flatten())
+            .flat_map(|v| match &v.flow {
+                Flow::Jsr { t, .. } => t.all().to_vec(),
+                _ => Vec::new(),
+            })
+            .collect();
+        for c in inst::find(&self.uncut, roots, &calls) {
+            for n in &c.nodes {
+                let ran = |p: &u16| self.ran.contains(*p as usize);
+                let pcs = n.pcs.iter().flatten();
+                if pcs.clone().all(ran) || !pcs.clone().any(ran) {
+                    continue;
+                }
+                self.mixed.push(n.pcs.clone());
+                for (k, p) in n.pcs.iter().enumerate() {
+                    if let Some(p) = p.filter(|p| !ran(p)) {
+                        self.executed.insert(p as usize);
+                        self.class_run.push((p, k as u16));
+                    }
+                }
+            }
+        }
+        self.class_run.sort_unstable();
+    }
+
+    /// Gives `g` the run facts' arms, the code they cut off and the bounds of the addresses
+    /// they record.
+    fn apply(&self, g: &mut analysis::Graph, opts: &Opts) {
+        g.arms = Some(opts.ran_edges.iter().copied().collect());
+        g.unran = unran(&self.uncut, g);
+        let own = ran_hulls(g, &opts.ran_accesses);
+        for n in &self.mixed {
+            g.guarded.extend(class_guard(g, n, &self.ran, &own));
+        }
+        // Copies of a class only some of which ran keep the bounds they share, so they fold.
+        let mixed: FxHashSet<u16> = self.mixed.iter().flatten().flatten().copied().collect();
+        for (&key, &h) in own.iter().filter(|e| !mixed.contains(&e.0 .0)) {
+            let base = g.proven.get(&key).map_or(h, |e| e.1);
+            vsa::prove(&mut g.proven, key, (h, base));
+        }
+    }
+}
+
+/// The functions planned over an analysed program and where their stack bytes live.
+struct Layout {
+    g: analysis::Graph,
+    plans: Vec<func::Plan>,
+    /// Function index of each callee per entry configuration.
+    fidx: FxHashMap<(u16, u8), u32>,
+    /// Per function, the functions it calls.
+    callees: Vec<Vec<u32>>,
+    /// Per function, the functions it reaches through one or more calls.
+    reach: Vec<FixedBitSet>,
+    /// Functions in a call-graph cycle.
+    recursive: FixedBitSet,
+    /// The `[lo, hi]` page-1 addresses each instruction reached in the facts.
+    seen: FxHashMap<u16, (u16, u16)>,
+    /// Per function, the slot indices whose stack bytes it may keep in slot registers.
+    slots: Vec<FixedBitSet>,
+    /// Unguarded page-1 accesses that may hit a stack byte kept out of memory.
+    sites: usize,
+    /// Only pushes and pulls reach page 1.
+    private: bool,
+}
+
+impl Layout {
+    fn new(cx: &Cx, g: analysis::Graph) -> Self {
+        let (img, entries) = (&g.img, cx.entries.len());
+        let mut plans = plan(
+            img,
+            &g,
+            &cx.roots,
+            &cx.facts,
+            cx.bank,
+            cx.volatile,
+            cx.fold(),
+        );
+        let fidx: FxHashMap<(u16, u8), u32> = (plans.iter().enumerate().skip(entries))
             .filter(|(_, p)| p.inst.is_none())
             .map(|(i, p)| ((p.pc, p.entry[0]), i as u32))
             .collect();
         let ifidx = inst_index(&plans);
-        let callees: Vec<Vec<u32>> = plans
-            .iter()
+        let callees: Vec<Vec<u32>> = (plans.iter())
             .map(|p| {
-                p.callees()
-                    .map(|k| fidx[&k])
+                (p.callees().map(|k| fidx[&k]))
                     .chain(p.insts.values().map(|c| ifidx[c.class as usize]))
                     .collect()
             })
             .collect();
-        let recursive = recursive(&callees);
-        let seen: FxHashMap<u16, (u16, u16)> = facts
-            .page1
-            .iter()
+        let reach = reachable(&callees);
+        let mut recursive = FixedBitSet::with_capacity(plans.len());
+        recursive.extend((0..plans.len()).filter(|&i| reach[i].contains(i)));
+        let seen: FxHashMap<u16, (u16, u16)> = (cx.facts.page1.iter())
             .map(|&(p, lo, hi)| (p, (lo, hi)))
             .collect();
-        // An entry called at one SP is specialized to it when that keeps more of its pushes out
-        // of memory.
-        for p in plans.iter_mut().take(entries.len()) {
-            if let Some(s) = opts.entry_sp {
-                p.refine(&g, img, s);
-                continue;
-            }
-            let sp = facts.entry_sp.iter().find(|e| e.0 == p.pc);
-            if let Some(&[s]) = sp.map(|e| &e.1[..]) {
-                let pushed = p.pushed(&g);
-                let mut r = p.clone();
-                r.refine(&g, img, s);
-                let kept = |q: &func::Plan| {
-                    let mut k = pushed.clone();
-                    k.difference_with(&exposed(img, &g, q, &seen));
-                    k.count_ones(..)
-                };
-                if kept(&r) > kept(p) {
-                    *p = r;
-                }
-            }
+        for p in plans.iter_mut().take(entries) {
+            specialize(cx, &g, &seen, p);
         }
         // Slots: the bytes a function pushes, except in an outermost plan those an access other
         // than a push or pull may hit and those a pull may read before the call pushed them.
-        let slots: Vec<FixedBitSet> = plans
-            .iter()
-            .enumerate()
+        let slots: Vec<FixedBitSet> = (plans.iter().enumerate())
             .map(|(i, p)| {
-                let mut s = FixedBitSet::with_capacity(0x100);
-                if !recursive.contains(i) {
-                    s = p.pushed(&g);
-                    if p.top {
-                        s.difference_with(&exposed(img, &g, p, &seen));
-                        s.difference_with(&p.pulled_unpushed(&g));
-                    }
+                if recursive.contains(i) {
+                    return FixedBitSet::with_capacity(0x100);
+                }
+                let mut s = p.pushed(&g);
+                if p.top {
+                    s.difference_with(&exposed(img, &g, p, &seen));
+                    s.difference_with(&p.pulled_unpushed(&g));
                 }
                 s
             })
             .collect();
-        let mut constcode = g.code.clone();
-        constcode.difference_with(&g.cells);
-        constcode.difference_with(&g.rom_code);
-        constcode.union_with(&g.unran);
-        // Per function whether a load or store other than a push or pull may reach page 1.
-        let touches: Vec<(bool, bool)> = plans
-            .iter()
-            .map(|p| {
-                let (mut load, mut store) = (false, false);
-                for pc in p.pcs() {
-                    for v in &g.vars[&pc] {
-                        if !is_stack_op(v.op) {
-                            for a in v.acc.iter().filter(|a| !a.dummy && a.page1(&g.prot.win)) {
-                                *(if a.store { &mut store } else { &mut load }) = true;
-                            }
-                        }
-                        load |= matches!(v.flow, Flow::JmpInd(_)) && ind_ptr(img, &g, pc).0.page1();
-                    }
-                }
-                (load, store)
-            })
-            .collect();
-        let sites: usize = plans
-            .iter()
-            .zip(&slots)
+        let sites: usize = (plans.iter().zip(&slots))
             .map(|(p, s)| sites(img, &g, p, s, &seen))
             .sum();
-        let private = !volatile.iter().any(|&(lo, hi)| lo < 0x200 && 0x100 < hi)
+        let private = !cx.volatile.iter().any(|&(lo, hi)| lo < 0x200 && 0x100 < hi)
             && !g.code.ones().any(|a| (0x100..0x200).contains(&a))
             && plans
                 .iter()
                 .all(|p| p.nodes.keys().all(|k| k.1 != H::Unknown))
             && sites == 0;
-        if private || !matched {
-            break (
-                g, plans, fidx, callees, recursive, slots, constcode, touches, seen, sites, private,
-            );
+        Layout {
+            g,
+            plans,
+            fidx,
+            callees,
+            reach,
+            recursive,
+            seen,
+            slots,
+            sites,
+            private,
+        }
+    }
+
+    /// Whether variant `v` at `pc`, other than a push or pull, has a load `page1` holds for
+    /// (or jumps through a pointer in page 1), and whether a store it holds for.
+    fn page1(
+        &self,
+        pc: u16,
+        v: &analysis::Var,
+        page1: impl Fn(&analysis::Access) -> bool,
+    ) -> (bool, bool) {
+        let mut out = (false, false);
+        if !is_stack_op(v.op) {
+            for a in v.acc.iter().filter(|a| !a.dummy && page1(a)) {
+                *(if a.store { &mut out.1 } else { &mut out.0 }) = true;
+            }
+            out.0 |=
+                matches!(v.flow, Flow::JmpInd(_)) && ind_ptr(&self.g.img, &self.g, pc).0.page1();
+        }
+        out
+    }
+
+    /// The variants of the instructions function `p` plans, by pc.
+    fn vars<'s>(&'s self, p: &'s func::Plan) -> impl Iterator<Item = (u16, &'s analysis::Var)> {
+        p.pcs()
+            .flat_map(move |pc| self.g.vars[&pc].iter().map(move |v| (pc, v)))
+    }
+
+    /// Callees whose returns check their return address: those whose calls may store into
+    /// page 1 when the stack is not private.
+    fn ret_guard(&self) -> FixedBitSet {
+        let mut stores = FixedBitSet::with_capacity(self.plans.len());
+        if !self.private {
+            let win = &self.g.prot.win;
+            stores.extend((self.plans.iter().enumerate()).filter_map(|(i, p)| {
+                let mut vs = self.vars(p);
+                vs.any(|(pc, v)| self.page1(pc, v, |a| a.page1(win)).1)
+                    .then_some(i)
+            }));
+        }
+        let mut out = stores.clone();
+        out.extend((0..self.plans.len()).filter(|&i| !self.reach[i].is_disjoint(&stores)));
+        out
+    }
+
+    /// Stack bytes below SP are not in memory while the stack is private and a deopt cannot
+    /// restore those of returned frames, so pushes also store where a load, whatever the
+    /// facts saw and the pointer windows assume, may reach page 1: a read of them is then
+    /// exact. A static lift (declared entry SP) relies on its windows and zone checks.
+    fn shadow(&self, entry_sp: Option<u8>) -> bool {
+        let win = &self.g.prot.win;
+        let page1 = |a: &analysis::Access| match entry_sp {
+            Some(_) => a.page1(win),
+            None => a.addr.page1(),
+        };
+        self.private
+            && (self.plans.iter().flat_map(|p| self.vars(p)))
+                .any(|(pc, v)| self.page1(pc, v, page1).0)
+    }
+
+    /// The constant code bytes: code the program does not write nor the bank map's ROM holds,
+    /// and the code the run facts cut off.
+    fn constcode(&self) -> FixedBitSet {
+        let g = &self.g;
+        let mut c = g.code.clone();
+        c.difference_with(&g.cells);
+        c.difference_with(&g.rom_code);
+        c.union_with(&g.unran);
+        c
+    }
+
+    /// The instruction starts the functions plan (every copy's of an instance function),
+    /// ascending.
+    fn starts(&self) -> Vec<u16> {
+        let nodes = self.plans.iter().flat_map(|p| p.nodes.keys().map(|k| k.0));
+        let copies = (self.plans.iter().filter_map(|p| p.inst.as_ref())).flat_map(|x| {
+            x.c.nodes
+                .iter()
+                .flat_map(|n| n.pcs.iter().flatten().copied())
+        });
+        sorted_set(nodes.chain(copies))
+    }
+
+    /// The bytes of the planned instructions `starts` and the code the run facts cut off. An
+    /// instruction that never ran keeps its bytes the program's code.
+    fn planned(&self, starts: &[u16]) -> FixedBitSet {
+        let g = &self.g;
+        let mut planned = g.unran.clone();
+        for &pc in starts {
+            for v in &g.vars[&pc] {
+                let op = match g.cut.contains(pc as usize) {
+                    true => g.img[pc as usize],
+                    false => v.op,
+                };
+                for i in 0..di_pcode::Template::of(op).len as u16 {
+                    planned.insert(pc.wrapping_add(i) as usize);
+                }
+            }
+        }
+        planned
+    }
+}
+
+/// An entry called at one SP is specialized to it when that keeps more of its pushes out of
+/// memory; to the declared entry SP always.
+fn specialize(cx: &Cx, g: &analysis::Graph, seen: &FxHashMap<u16, (u16, u16)>, p: &mut func::Plan) {
+    let img = &g.img;
+    if let Some(s) = cx.opts.entry_sp {
+        p.refine(g, img, s);
+        return;
+    }
+    let sp = cx.facts.entry_sp.iter().find(|e| e.0 == p.pc);
+    let Some(&[s]) = sp.map(|e| &e.1[..]) else {
+        return;
+    };
+    let pushed = p.pushed(g);
+    let kept = |q: &func::Plan| {
+        let mut k = pushed.clone();
+        k.difference_with(&exposed(img, g, q, seen));
+        k.count_ones(..)
+    };
+    let mut r = p.clone();
+    r.refine(g, img, s);
+    if kept(&r) > kept(p) {
+        *p = r;
+    }
+}
+
+/// Per function, the functions it reaches through one or more calls.
+fn reachable(callees: &[Vec<u32>]) -> Vec<FixedBitSet> {
+    (0..callees.len())
+        .map(|i| {
+            let mut seen = FixedBitSet::with_capacity(callees.len());
+            let mut work: Vec<u32> = callees[i].clone();
+            while let Some(c) = work.pop() {
+                if !seen.put(c as usize) {
+                    work.extend(&callees[c as usize]);
+                }
+            }
+            seen
+        })
+        .collect()
+}
+
+/// Analyses and plans the program, again without the facts' stack heights when they leave
+/// the stack in memory; under [`Opts::overrun_zero`], again for as long as the analysis
+/// takes more loads to read 0 outside their objects.
+fn layout(cx: &Cx, runs: Option<&Runs>) -> Layout {
+    let o = cx.opts;
+    let mut matched = true;
+    let mut zeroed = FixedBitSet::with_capacity(0x10000);
+    loop {
+        let reach = o.entry_sp.map(|_| vsa::Wanted {
+            held: &cx.held,
+            driven: o.driven.as_deref(),
+        });
+        let mut g = cx.discover(matched, reach, &zeroed, runs.map(|r| &r.executed));
+        if let Some(r) = runs {
+            r.apply(&mut g, o);
+        }
+        if let Some(more) = cx.place(&mut g, matched, &zeroed, runs) {
+            zeroed.extend(more);
+            continue;
+        }
+        let l = Layout::new(cx, g);
+        if l.private || !matched {
+            return l;
         }
         matched = false;
+    }
+}
+
+/// The registers each entry is tested on at its start: those the host checks are taken, not
+/// tested ([`Opts::checked`]).
+fn tested(entries: &[Entry], checked: bool) -> Vec<Entry> {
+    (entries.iter())
+        .map(|e| Entry {
+            regs: (e.regs.iter())
+                .filter(|r| !checked || r.0 > di_pcode::reg::Y)
+                .cloned()
+                .collect(),
+            ..e.clone()
+        })
+        .collect()
+}
+
+/// The port registers every call of the outermost plan `p` was seen entered with, when they
+/// were always the same.
+fn entry_port(facts: &Facts, p: &func::Plan) -> Option<(u8, u8)> {
+    let e = facts.entry_port.iter().find(|e| e.0 == p.pc && p.top)?;
+    match e.1[..] {
+        [r] => Some(r),
+        _ => None,
+    }
+}
+
+/// Optimizes `fs`, with callee summaries where deopts may leave registers dead (no cycles),
+/// and records what each may define.
+fn optimize(fs: &mut [Function], cx: &opt::Ctx) {
+    let run = |fs: &mut [Function], cx: &opt::Ctx| {
+        (fs.iter_mut().enumerate()).for_each(|(i, f)| opt::optimize(f, cx, i))
     };
+    run(fs, cx);
+    let sums = (!cx.cycles && fs.len() > 1).then(|| opt::summarize(fs, cx));
+    let cx = opt::Ctx {
+        sums: sums.as_deref(),
+        ..*cx
+    };
+    if sums.is_some() {
+        run(fs, &cx);
+    }
+    let defs = opt::summarize(fs, &cx);
+    for (f, s) in fs.iter_mut().zip(defs) {
+        f.maydef = Some(s.maydef);
+    }
+}
+
+/// [`lift_with`] over memory seen through `bank` (flat when `None`).
+pub fn lift_banked(
+    img: &[u8; 0x10000],
+    entries: &[Entry],
+    volatile: &[(u32, u32)],
+    facts: &Facts,
+    opts: Opts,
+    bank: Option<&BankMap>,
+) -> Program {
+    let cx = Cx::new(img, entries, volatile, facts, &opts, bank);
+    let runs = Runs::new(&cx);
+    let l = layout(&cx, runs.as_ref());
+    let (g, plans, private) = (&l.g, &l.plans, l.private);
     let img: &[u8; 0x10000] = &g.img;
-    let pcs: Vec<u16> = entries.iter().map(|e| e.pc).collect();
     let mut promote = FixedBitSet::with_capacity(plans.len());
     if private {
         promote.insert_range(..);
-        promote.difference_with(&recursive);
+        promote.difference_with(&l.recursive);
     }
-    let kept_bytes = plans
-        .iter()
-        .zip(&slots)
-        .enumerate()
-        .take(entries.len())
+    let kept_bytes = (plans.iter().zip(&l.slots).enumerate().take(entries.len()))
         .map(|(i, (p, s))| {
-            let mut k = p.pushed(&g);
+            let mut k = p.pushed(g);
             if promote.contains(i) {
                 k.difference_with(s);
             }
             k.count_ones(..)
         })
         .sum();
-    // A callee's return checks its return address when its calls may store into page 1.
-    let mut ret_guard = FixedBitSet::with_capacity(plans.len());
-    if !private {
-        for (i, t) in touches.iter().enumerate() {
-            ret_guard.set(i, t.1);
-        }
-        loop {
-            let mut changed = false;
-            for (i, cs) in callees.iter().enumerate() {
-                if !ret_guard.contains(i) && cs.iter().any(|&c| ret_guard.contains(c as usize)) {
-                    ret_guard.insert(i);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-    }
-    // Stack bytes below SP are not in memory while the stack is private and a deopt cannot
-    // restore those of returned frames, so pushes also store where a load, whatever the
-    // facts saw and the pointer windows assume, may reach page 1: a read of them is then
-    // exact. A static lift (declared entry SP) relies on its windows and zone checks.
-    let reads_page1 = |a: &analysis::Access| match opts.entry_sp {
-        Some(_) => a.page1(&g.prot.win),
-        None => a.addr.page1(),
-    };
-    let shadow = private
-        && plans.iter().any(|p| {
-            p.pcs().any(|pc| {
-                g.vars[&pc].iter().any(|v| {
-                    !is_stack_op(v.op)
-                        && (v.acc.iter().any(|a| !a.dummy && !a.store && reads_page1(a))
-                            || matches!(v.flow, Flow::JmpInd(_)) && ind_ptr(img, &g, pc).0.page1())
-                })
-            })
-        });
-    let stack = opts
-        .entry_sp
-        .filter(|_| private)
-        .map(|s| extent(&plans, &fidx, &g, s));
-    let cont = continuations(&plans, &fidx, &promote, bank.is_some());
-    let carries = carry::alloc(&g, &plans, &callees, &recursive);
+    let constcode = l.constcode();
+    let mut constant = constcode.clone();
+    constant.extend(g.tables.iter().map(|&a| a as usize));
     let sh = emit::Shared {
         zero: opts.overrun_zero,
-        stack,
+        stack: (opts.entry_sp)
+            .filter(|_| private)
+            .map(|s| extent(plans, &l.fidx, g, s)),
         img,
-        g: &g,
+        g,
         volatile,
-        constcode: emit::prefix(&{
-            let mut c = constcode.clone();
-            c.extend(g.tables.iter().map(|&a| a as usize));
-            c
-        }),
+        constcode: emit::prefix(&constant),
         private,
-        shadow,
+        shadow: l.shadow(opts.entry_sp),
+        cont: continuations(plans, &l.fidx, &promote, bank.is_some()),
         promote,
-        recursive,
+        recursive: l.recursive.clone(),
         cycles: opts.cycles,
-        ifidx: inst_index(&plans),
-        fidx,
+        ifidx: inst_index(plans),
+        fidx: l.fidx.clone(),
         bank,
-        ret_guard,
-        above: plans
-            .iter()
-            .enumerate()
+        ret_guard: l.ret_guard(),
+        above: (plans.iter().enumerate())
             .filter(|p| p.1.above)
             .map(|p| p.0)
             .collect(),
-        cont,
-        slots,
-        carries,
-        seen,
+        slots: l.slots.clone(),
+        carries: carry::alloc(g, plans, &l.callees, &l.recursive),
+        seen: l.seen.clone(),
         sensitive: opts.sensitive.as_deref(),
-        alias: aliases(&g, &opts.alias),
+        alias: aliases(g, &opts.alias),
         read: {
             let mut r = g.cells.clone();
-            r.union_with(&held);
+            r.union_with(&cx.held);
             r
         },
     };
     let mut stats = Stats {
         cells: g.cells.count_ones(..),
-        opcode_cells: g
-            .cells
-            .ones()
+        opcode_cells: (g.cells.ones())
             .filter(|&a| g.vars.contains_key(&(a as u16)))
             .count(),
         code_bytes: constcode.count_ones(..),
         stack_private: private,
         instances: plans.iter().filter(|p| p.inst.is_some()).count(),
-        instance_copies: plans
-            .iter()
-            .filter_map(|p| p.inst.as_ref())
+        instance_copies: (plans.iter().filter_map(|p| p.inst.as_ref()))
             .map(|x| x.c.copies())
             .sum(),
-        page1_sites: sites,
+        page1_sites: l.sites,
         sp_guards: plans.iter().filter(|p| p.sp.is_some()).count(),
         kept_bytes,
-        unknown_heights: plans
-            .iter()
+        unknown_heights: (plans.iter())
             .map(|p| p.nodes.keys().filter(|k| k.1 == H::Unknown).count())
             .sum(),
         split_nodes: plans.iter().map(|p| p.nodes.len() - p.pcs().count()).sum(),
-        recursive: sh.recursive.count_ones(..),
-        unreached: facts
-            .starts
-            .iter()
+        recursive: l.recursive.count_ones(..),
+        unreached: (facts.starts.iter())
             .filter(|s| !g.vars.contains_key(s))
             .count(),
+        calls: l.callees.iter().map(Vec::len).sum(),
         ..Stats::default()
     };
-    // The entry registers the host checks are taken, not tested.
-    let tested: Vec<Entry> = (entries.iter())
-        .map(|e| Entry {
-            regs: (e.regs.iter())
-                .filter(|r| !opts.checked || r.0 > di_pcode::reg::Y)
-                .cloned()
-                .collect(),
-            ..e.clone()
-        })
-        .collect();
-    let mut functions: Vec<Function> = plans
-        .iter()
-        .enumerate()
+    let tested = tested(&cx.entries, opts.checked);
+    let mut functions: Vec<Function> = (plans.iter().enumerate())
         .map(|(i, p)| {
-            let port = facts
-                .entry_port
-                .iter()
-                .find(|e| e.0 == p.pc && p.top)
-                .and_then(|e| match e.1[..] {
-                    [r] => Some(r),
-                    _ => None,
-                });
-            let (mut f, n) = emit::emit(&sh, p, tested.get(i), port, i);
+            let (mut f, n) = emit::emit(&sh, p, tested.get(i), entry_port(facts, p), i);
             why::imply(&mut f);
-            stats.insns += n.insns;
-            stats.raw_ops += n.raw;
-            stats.code_guards += n.code_guards;
-            stats.stack_guards += n.stack_guards;
-            stats.ptr_guards += n.ptr_guards;
-            stats.obj_guards += n.obj_guards;
-            stats.zone_guards += n.zone_guards;
-            stats.slot_ops += n.slot_ops;
-            stats.sp_dispatch += n.sp_dispatch;
-            stats.bank_dispatch += n.bank_dispatch;
-            stats.calls += callees[i].len();
+            stats.tally(&n);
             stats.emitted_ops += f.blocks.iter().map(|b| b.ops.len()).sum::<usize>();
             f
         })
         .collect();
     if opts.optimize {
-        let mut cx = opt::Ctx {
+        let cx = opt::Ctx {
             img,
             constcode: &constcode,
             volatile,
@@ -1477,27 +1691,15 @@ pub fn lift_banked(
             sums: None,
             steady: &g.steady,
         };
-        let run = |fs: &mut Vec<Function>, cx: &opt::Ctx| {
-            fs.iter_mut()
-                .enumerate()
-                .for_each(|(i, f)| opt::optimize(f, cx, i))
-        };
-        run(&mut functions, &cx);
-        // Callee summaries matter only where deopts may leave registers dead: no cycles.
-        let maydef = |fs: &mut Vec<Function>, cx: &opt::Ctx| {
-            for (i, s) in opt::summarize(fs, cx).into_iter().enumerate() {
-                fs[i].maydef = Some(s.maydef);
-            }
-        };
-        if !opts.cycles && functions.len() > 1 {
-            let sums = opt::summarize(&functions, &cx);
-            cx.sums = Some(&sums);
-            run(&mut functions, &cx);
-            maydef(&mut functions, &cx);
-        } else {
-            maydef(&mut functions, &cx);
-        }
+        optimize(&mut functions, &cx);
     }
+    let chains: Vec<(u32, wide::Chain)> = (functions.iter().enumerate())
+        .flat_map(|(i, f)| {
+            (f.chains.iter().cloned())
+                .chain(wide::recognize(f))
+                .map(move |c| (i as u32, c))
+        })
+        .collect();
     let ops = || {
         functions
             .iter()
@@ -1506,139 +1708,77 @@ pub fn lift_banked(
     };
     stats.blocks = functions.iter().map(|f| f.blocks.len()).sum();
     if !opts.cycles {
-        stats.budget_checks = functions
-            .iter()
+        stats.budget_checks = (functions.iter())
             .map(|f| opt::budget_points(f).count_ones(..))
             .sum();
     }
     stats.ops = ops().count();
-    let chains: Vec<(u32, wide::Chain)> = functions
-        .iter()
-        .enumerate()
-        .flat_map(|(i, f)| {
-            f.chains
-                .iter()
-                .cloned()
-                .chain(wide::recognize(f))
-                .map(move |c| (i as u32, c))
-        })
-        .collect();
     stats.chains = chains.len();
     stats.fused_chains = chains.iter().filter(|c| c.1.fused).count();
     stats.stack_ops = ops()
         .filter(|o| matches!(o.opc, di_pcode::Opc::Load | di_pcode::Opc::Store))
         .filter(|o| o.aux & ir::mem::STACK != 0)
         .count();
-    // The instruction starts the functions plan (every copy's of an instance function):
-    // constant code is their bytes the program does not write.
-    let starts: Vec<u16> = {
-        let mut s: std::collections::BTreeSet<u16> = plans
-            .iter()
-            .flat_map(|p| p.nodes.keys().map(|k| k.0))
-            .collect();
-        for x in plans.iter().filter_map(|p| p.inst.as_ref()) {
-            s.extend(x.c.nodes.iter().flat_map(|n| n.pcs.iter().flatten()));
-        }
-        s.into_iter().collect()
-    };
-    let mut planned = g.unran.clone();
-    for &pc in &starts {
-        for v in &g.vars[&pc] {
-            // An instruction that never ran keeps its bytes the program's code.
-            let op = if g.cut.contains(pc as usize) {
-                g.img[pc as usize]
-            } else {
-                v.op
-            };
-            for i in 0..di_pcode::Template::of(op).len as u16 {
-                planned.insert(pc.wrapping_add(i) as usize);
-            }
-        }
+    let class_arms = sorted_set(functions.iter().flat_map(|f| f.class_arms.iter().copied()));
+    let starts = l.starts();
+    let planned = l.planned(&starts);
+    let mut code = constcode;
+    code.intersect_with(&planned);
+    code.extend(g.tables.iter().map(|&a| a as usize));
+    Program {
+        functions,
+        stats,
+        chains,
+        class_arms,
+        class_run: runs.map(|r| r.class_run).unwrap_or_default(),
+        code: code.ones().map(|a| (a as u16, img[a])).collect(),
+        ..export(&cx, &l, starts, &planned)
     }
-    let data = data_accesses(&g);
-    let overruns = overruns(&g, &starts, opts.overrun_last);
-    let mut owned: Vec<(u16, u32, u32, u32)> = (g.owned.iter())
-        .map(|(k, t)| (k.0, t.lo, t.hi, t.stride))
-        .collect();
-    owned.sort_unstable();
-    owned.dedup();
-    let mut regions: Vec<(u16, u32, u32)> = (g.regions.of.iter())
-        .filter(|(k, _)| starts.binary_search(&k.0).is_ok())
-        .map(|(k, r)| (k.0, r.lo, r.hi))
-        .collect();
-    regions.sort_unstable();
-    regions.dedup();
-    let mut region_notes: Vec<(u16, String)> = (g.regions.notes.iter())
-        .filter(|n| starts.binary_search(&n.0).is_ok())
-        .cloned()
-        .collect();
-    region_notes.sort();
-    region_notes.dedup();
+}
+
+/// The parts of the program `l` lays out that describe its analysis, at the instruction
+/// starts its functions plan and the bytes of their instructions ([`Layout::planned`]).
+fn export(cx: &Cx, l: &Layout, starts: Vec<u16>, planned: &FixedBitSet) -> Program {
+    let (g, opts) = (&l.g, cx.opts);
+    let at = |pc: u16| starts.binary_search(&pc).is_ok();
+    let data = data_accesses(g);
+    let regions = g.regions.of.iter().filter(|(k, _)| at(k.0));
     let mut exact: std::collections::BTreeMap<u16, Option<(u32, u32)>> = Default::default();
-    for (k, _) in g
-        .regions
-        .of
-        .iter()
-        .filter(|(k, _)| starts.binary_search(&k.0).is_ok())
-    {
+    for (k, _) in regions.clone() {
         let e = exact.entry(k.0).or_insert(g.regions.exact.get(k).copied());
         *e = match (*e, g.regions.exact.get(k)) {
             (Some((a, b)), Some(&(c, d))) => Some((a.min(c), b.max(d))),
             _ => None,
         };
     }
-    let exact = (exact.into_iter())
-        .filter_map(|(pc, e)| e.map(|(a, b)| (pc, a, b)))
-        .collect();
-    let ptr_cells = pcells::export(&g.regions.cells, |pc| starts.binary_search(&pc).is_ok());
-    let mut class_arms: Vec<(u16, u16, u16)> = (functions.iter())
-        .flat_map(|f| f.class_arms.iter().copied())
-        .collect();
-    class_arms.sort_unstable();
-    class_arms.dedup();
+    let held = byte_bounds(g, &cx.free);
+    let stores = (g.vars.iter())
+        .filter(|(pc, _)| planned.contains(**pc as usize))
+        .flat_map(|(&pc, vs)| vs.iter().flat_map(|v| &v.acc).map(move |a| (pc, a)))
+        .filter(|(_, a)| a.store && !a.dummy);
     Program {
-        owned,
-        regions,
-        region_notes,
-        exact,
-        ptr_cells,
-        last: if opts.overrun_last {
-            last_entries(&g)
-        } else {
-            Vec::new()
+        owned: sorted_set(g.owned.iter().map(|(k, t)| (k.0, t.lo, t.hi, t.stride))),
+        regions: sorted_set(regions.map(|(k, r)| (k.0, r.lo, r.hi))),
+        region_notes: sorted_set(g.regions.notes.iter().filter(|n| at(n.0)).cloned()),
+        exact: (exact.into_iter())
+            .filter_map(|(pc, e)| e.map(|(a, b)| (pc, a, b)))
+            .collect(),
+        ptr_cells: pcells::export(&g.regions.cells, at),
+        last: match opts.overrun_last {
+            true => last_entries(g),
+            false => Vec::new(),
         },
-        overruns,
-        functions,
-        entries: pcs
-            .iter()
-            .enumerate()
+        overruns: overruns(g, &starts, opts.overrun_last),
+        entries: (cx.roots.iter().enumerate())
             .map(|(i, &pc)| (pc, i as u32))
             .collect(),
-        code: {
-            let mut c = constcode.clone();
-            c.intersect_with(&planned);
-            c.extend(g.tables.iter().map(|&a| a as usize));
-            c.ones().map(|a| (a as u16, img[a])).collect()
-        },
-        volatile: volatile.to_vec(),
+        volatile: cx.volatile.to_vec(),
         written: runs(g.written.ones().map(|a| a as u32)),
-        stored: runs(analysis::stored(&g).ones().map(|a| a as u32)),
-        stores: sorted_set(
-            (g.vars.iter())
-                .filter(|(pc, _)| planned.contains(**pc as usize))
-                .flat_map(|(&pc, vs)| {
-                    vs.iter()
-                        .flat_map(move |v| v.acc.iter().map(move |a| (pc, a)))
-                })
-                .filter(|(_, a)| a.store && !a.dummy)
-                .map(|(pc, a)| (pc, a.addr.lo, a.addr.hi.min(0xffff))),
-        ),
-        starts,
-        elide_ret: private,
-        bank: bank.cloned(),
+        stored: runs(analysis::stored(g).ones().map(|a| a as u32)),
+        stores: sorted_set(stores.map(|(pc, a)| (pc, a.addr.lo, a.addr.hi.min(0xffff)))),
+        elide_ret: l.private,
+        bank: cx.bank.cloned(),
         cycles: opts.cycles,
-        stats,
-        chains,
         induction: g.ind.clone(),
         reach: reaches(
             &(g.reach.iter())
@@ -1652,7 +1792,7 @@ pub fn lift_banked(
             (g.objs.machine.keys().map(|k| k.0)).filter(|p| !g.guarded.contains(p)),
         ),
         objects: g.objs.objects.clone(),
-        pdefs: pdefs::defs(&g, &pcs),
+        pdefs: pdefs::defs(g, &cx.roots),
         parts: sorted(g.objs.parts.iter().map(|(&j, r)| (j, r.clone()))),
         slack: sorted(g.objs.slack.iter().map(|(&j, &e)| (j, e))),
         bounded: sorted_set(g.bounded.iter().map(|(k, r)| (k.0, r.0, r.1))),
@@ -1661,57 +1801,43 @@ pub fn lift_banked(
             (g.ptr_sets.iter()).map(|(&pc, w)| (pc, w.iter().copied().collect::<Vec<u16>>())),
         ),
         addr_sets: sorted(
-            g.addr_sets
-                .iter()
+            (g.addr_sets.iter())
                 .map(|(&(pc, st), a)| (pc, st, runs(a.iter().map(|&x| x as u32))))
                 .filter(|s| !data.iter().any(|d| (d.0, d.1) == (s.0, s.1)))
                 .chain(data.iter().cloned()),
         ),
         data,
-        bounds: {
-            let held = byte_bounds(&g, &free);
-            let stores = g.vars.values().flatten().flat_map(|v| &v.acc);
-            sorted_set(
-                stores
-                    .filter(|a| a.store)
-                    .filter_map(|a| a.addr.value())
-                    .filter_map(|a| held[a as usize].map(|h| (a as u16, h.lo as u8, h.hi as u8))),
-            )
-        },
+        bounds: sorted_set(
+            (g.vars.values().flatten().flat_map(|v| &v.acc))
+                .filter(|a| a.store)
+                .filter_map(|a| a.addr.value())
+                .filter_map(|a| held[a as usize].map(|h| (a as u16, h.lo as u8, h.hi as u8))),
+        ),
         values: sorted(
             (g.known.iter()).map(|(&a, vs)| (a, vs.iter().copied().collect::<Vec<u8>>())),
         ),
         kept: g.kept.clone(),
         exit: g.exit.clone(),
-        sets: {
-            let mut s: Vec<(u16, Vec<u8>)> = g
-                .closed
-                .ones()
-                .filter_map(|a| {
-                    let vs = g.vars.get(&(a as u16))?;
-                    Some((a as u16, vs.iter().map(|v| v.op).collect()))
-                })
-                .collect();
-            // Every other closed cell (an operand byte) holds one of its values.
-            let ops: FxHashSet<u16> = s.iter().map(|e| e.0).collect();
-            for a in g
-                .closed
-                .ones()
-                .map(|a| a as u16)
-                .filter(|a| !ops.contains(a))
-            {
-                if let Some(v) = g.vals.get(&a) {
-                    s.push((a, v.iter().copied().collect()));
-                }
-            }
-            s.sort_unstable();
-            s
-        },
+        sets: closed_sets(g),
         jumps: sorted(g.stat.iter().map(|(&pc, t)| (pc, t.clone()))),
-        class_run,
-        class_arms,
         unran: g.unran.ones().map(|a| a as u16).collect(),
+        starts,
+        ..Program::default()
     }
+}
+
+/// The closed cells and their values: opcode cells their variants' opcodes, every other
+/// (an operand byte) one of its values.
+fn closed_sets(g: &analysis::Graph) -> Vec<(u16, Vec<u8>)> {
+    sorted(
+        g.closed
+            .ones()
+            .map(|a| a as u16)
+            .filter_map(|a| match g.vars.get(&a) {
+                Some(vs) => Some((a, vs.iter().map(|v| v.op).collect())),
+                None => g.vals.get(&a).map(|v| (a, v.iter().copied().collect())),
+            }),
+    )
 }
 
 /// The items of `it`, sorted.

@@ -169,6 +169,22 @@ pub struct Counts {
     pub bank_dispatch: usize,
 }
 
+impl crate::ir::Stats {
+    /// Adds what emitting one function produced.
+    pub fn tally(&mut self, n: &Counts) {
+        self.insns += n.insns;
+        self.raw_ops += n.raw;
+        self.code_guards += n.code_guards;
+        self.stack_guards += n.stack_guards;
+        self.ptr_guards += n.ptr_guards;
+        self.obj_guards += n.obj_guards;
+        self.zone_guards += n.zone_guards;
+        self.slot_ops += n.slot_ops;
+        self.sp_dispatch += n.sp_dispatch;
+        self.bank_dispatch += n.bank_dispatch;
+    }
+}
+
 /// Emit planned function `fi`.
 /// `entry_port` is the port registers every call of an outermost plan was seen entered with,
 /// when they were always the same.
