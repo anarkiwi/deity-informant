@@ -26,7 +26,7 @@
 //! then reads the region at a base plus its index: no address past the last base plus the
 //! index's greatest value ([`Regions::exact`]).
 
-use crate::analysis::{operand_bytes, Access, Graph, Iv, Var};
+use crate::analysis::{operand_bytes, Access, Graph, Iv, Var, Vars};
 use crate::objects::{mem_src, reg_src, writes, RegSrc};
 use crate::pdefs::{Flows, Loc, Local};
 use crate::ptr::StoreKey;
@@ -638,7 +638,10 @@ impl<'a> Cx<'a> {
             Some(x) => crate::vsa::Bits::from_words(x[r]).values().collect(),
             None => (0..0x100).collect(),
         };
-        let t = (g.vars.get(&at).into_iter().flatten())
+        let t = g
+            .vars
+            .at(at)
+            .iter()
             .flat_map(|v| (0..v.acc.len()).map(move |ai| (at, v.op, ai)))
             .find_map(|k| g.owned.get(&k));
         ks.into_iter()
@@ -877,41 +880,39 @@ pub(crate) fn written(g: &Graph) -> FxHashMap<(u16, u32, u32), Vec<u32>> {
         .map(|&(pc, b, r, n)| (pc, (b, r, n)))
         .collect();
     let mut out: FxHashMap<(u16, u32, u32), Vec<u32>> = FxHashMap::default();
-    for (&pc, vs) in &g.vars {
-        for v in vs {
-            let accs = v.acc.iter().enumerate();
-            for (ai, a) in accs.filter(|(_, a)| a.store && !a.dummy && !through(g, pc, v, a)) {
-                let table = g.owned.get(&(pc, v.op, ai));
-                let xs: Vec<u32> = if let Some(x) = a.addr.value() {
-                    vec![x]
-                } else if let Some(set) = g.addr_sets.get(&(pc, true)) {
-                    set.iter().map(|&x| x as u32).collect()
-                } else if let Some(&(base, r, n)) = ix.get(&pc) {
-                    let held = g.regs.get(&pc).map(|x| crate::vsa::Bits::from_words(x[r]));
-                    let wrap = |x: u32| if n == 2 { x & 0xff } else { x & 0xffff };
-                    match held.filter(|b| *b != crate::vsa::Bits::ALL) {
-                        Some(b) => b.values().map(|k| wrap(base + k)).collect(),
-                        None if table.is_some() => {
-                            let t = table.unwrap();
-                            (t.lo..=t.hi).collect()
-                        }
-                        None => {
-                            let next = bases.iter().find(|&&x| x > base).copied();
-                            let end = next.unwrap_or(base + 0x100).min(base + 0x100);
-                            (base..end).map(wrap).collect()
-                        }
-                    }
-                } else if a.addr.hi - a.addr.lo < 0x100 {
-                    (a.addr.lo..=a.addr.hi).collect()
-                } else {
-                    Vec::new()
-                };
-                let e = out.entry((pc, a.addr.lo, a.addr.hi)).or_default();
-                e.extend(xs);
-                e.sort_unstable();
-                e.dedup();
+    let stores = (g.vars.accesses())
+        .filter(|&((pc, _, _), v, a)| a.store && !a.dummy && !through(g, pc, v, a));
+    for (k, _, a) in stores {
+        let pc = k.0;
+        let table = g.owned.get(&k);
+        let xs: Vec<u32> = if let Some(x) = a.addr.value() {
+            vec![x]
+        } else if let Some(set) = g.addr_sets.get(&(pc, true)) {
+            set.iter().map(|&x| x as u32).collect()
+        } else if let Some(&(base, r, n)) = ix.get(&pc) {
+            let held = g.regs.get(&pc).map(|x| crate::vsa::Bits::from_words(x[r]));
+            let wrap = |x: u32| if n == 2 { x & 0xff } else { x & 0xffff };
+            match held.filter(|b| *b != crate::vsa::Bits::ALL) {
+                Some(b) => b.values().map(|k| wrap(base + k)).collect(),
+                None if table.is_some() => {
+                    let t = table.unwrap();
+                    (t.lo..=t.hi).collect()
+                }
+                None => {
+                    let next = bases.iter().find(|&&x| x > base).copied();
+                    let end = next.unwrap_or(base + 0x100).min(base + 0x100);
+                    (base..end).map(wrap).collect()
+                }
             }
-        }
+        } else if a.addr.hi - a.addr.lo < 0x100 {
+            (a.addr.lo..=a.addr.hi).collect()
+        } else {
+            Vec::new()
+        };
+        let e = out.entry((pc, a.addr.lo, a.addr.hi)).or_default();
+        e.extend(xs);
+        e.sort_unstable();
+        e.dedup();
     }
     out
 }

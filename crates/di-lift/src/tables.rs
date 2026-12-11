@@ -20,7 +20,7 @@
 //! the held bytes holding it; sites read at one index value with no offset between them inside
 //! one entry are the columns of one record table, whose entries are the least of theirs.
 
-use crate::analysis::{flow_succs, operand_bytes, Flow, Graph, Iv, Tg};
+use crate::analysis::{flow_succs, operand_bytes, Flow, Graph, Iv, Tg, Vars};
 use crate::ptr::StoreKey;
 use di_pcode::reg::{A, X, Y};
 use di_pcode::Template;
@@ -361,7 +361,7 @@ fn combined(g: &Graph, i: u16, j: u16) -> bool {
         if !seen.insert(pc) || writes_a(&pc) {
             continue;
         }
-        work.extend((g.vars.get(&pc).into_iter().flatten()).flat_map(|v| next_of(&v.flow)));
+        work.extend(g.vars.at(pc).iter().flat_map(|v| next_of(&v.flow)));
     }
     false
 }
@@ -576,17 +576,12 @@ pub fn tables(g: &Graph, roots: &[u16], held: (u32, u32)) -> FxHashMap<StoreKey,
     // A store with a table writes its entries alone (past it nothing); another store its
     // address set or interval.
     let mut ws = FixedBitSet::with_capacity(0x10000);
-    for (&pc, vs) in &g.vars {
-        for (v, ai, a) in (vs.iter())
-            .flat_map(|v| v.acc.iter().enumerate().map(move |(ai, a)| (v, ai, a)))
-            .filter(|(_, _, a)| a.store && !a.dummy)
-        {
-            match (out.get(&(pc, v.op, ai)), g.addr_sets.get(&(pc, true))) {
-                (Some(t), _) => ws.extend(t.entries().map(|x| x as usize)),
-                (None, Some(s)) => ws.extend(s.iter().map(|&x| x as usize)),
-                (None, None) => {
-                    ws.insert_range(a.addr.lo as usize..(a.addr.hi as usize + 1).min(0x10000))
-                }
+    for (k, _, a) in g.vars.accesses().filter(|(_, _, a)| a.store && !a.dummy) {
+        match (out.get(&k), g.addr_sets.get(&(k.0, true))) {
+            (Some(t), _) => ws.extend(t.entries().map(|x| x as usize)),
+            (None, Some(s)) => ws.extend(s.iter().map(|&x| x as usize)),
+            (None, None) => {
+                ws.insert_range(a.addr.lo as usize..(a.addr.hi as usize + 1).min(0x10000))
             }
         }
     }

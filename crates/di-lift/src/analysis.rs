@@ -519,6 +519,39 @@ pub enum Flow {
     Jam,
 }
 
+/// An access of a program: its instruction, its variant's opcode and its index there.
+pub type AccessKey = (u16, u8, usize);
+
+/// Lookups and walks over a program's instruction variants by pc and their accesses.
+pub trait Vars {
+    /// The variants of the instruction at `pc` (none when it holds no instruction).
+    fn at(&self, pc: u16) -> &[Var];
+    /// The variant of opcode `op` at `pc`.
+    fn var(&self, pc: u16, op: u8) -> Option<&Var> {
+        self.at(pc).iter().find(|v| v.op == op)
+    }
+    /// Access `k`.
+    fn access(&self, k: AccessKey) -> Option<&Access> {
+        self.var(k.0, k.1)?.acc.get(k.2)
+    }
+    /// Every access with its key and variant.
+    fn accesses(&self) -> impl Iterator<Item = (AccessKey, &Var, &Access)>;
+}
+
+impl Vars for FxHashMap<u16, Vec<Var>> {
+    fn at(&self, pc: u16) -> &[Var] {
+        self.get(&pc).map_or(&[], Vec::as_slice)
+    }
+
+    fn accesses(&self) -> impl Iterator<Item = (AccessKey, &Var, &Access)> {
+        self.iter().flat_map(|(&pc, vs)| {
+            vs.iter().flat_map(move |v| {
+                (v.acc.iter().enumerate()).map(move |(i, a)| ((pc, v.op, i), v, a))
+            })
+        })
+    }
+}
+
 /// One decoded instruction variant.
 #[derive(Clone, Debug)]
 pub struct Var {
@@ -1701,7 +1734,7 @@ impl<'a> After<'a> {
                     continue;
                 }
                 for &p in body.get(&r).into_iter().flatten() {
-                    for v in vars.get(&p).into_iter().flatten() {
+                    for v in vars.at(p) {
                         for i in 0..Template::of(v.op).len as u16 {
                             out.insert(p.wrapping_add(i) as usize);
                         }
@@ -1733,7 +1766,7 @@ impl<'a> After<'a> {
             if !seen.insert(p) {
                 continue;
             }
-            for v in vars.get(&p).into_iter().flatten() {
+            for v in vars.at(p) {
                 match call(p, &v.flow) {
                     Some((_, ret)) => work.push(ret),
                     None => work.extend(flow_succs(&v.flow)),
@@ -1751,7 +1784,8 @@ impl<'a> After<'a> {
             let vars = self.vars;
             let mut out = FixedBitSet::with_capacity(0x10000);
             let succs = |p: u16| -> Vec<u16> {
-                (vars.get(&p).into_iter().flatten())
+                vars.at(p)
+                    .iter()
                     .flat_map(|v| match call(p, &v.flow) {
                         Some((_, ret)) => vec![ret],
                         None => flow_succs(&v.flow),
@@ -1767,7 +1801,7 @@ impl<'a> After<'a> {
                 let start = if skip { succs(q) } else { vec![q] };
                 let seen = Self::walk(vars, start);
                 for &p in &seen {
-                    for v in vars.get(&p).into_iter().flatten() {
+                    for v in vars.at(p) {
                         for i in 0..Template::of(v.op).len as u16 {
                             out.insert(p.wrapping_add(i) as usize);
                         }

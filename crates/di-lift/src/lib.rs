@@ -42,7 +42,7 @@ pub use exec::{Backend, Exec, Outcome, Runner};
 pub use ir::{Block, Function, LOp, Program, Stats};
 pub use jit::Jit;
 
-use analysis::{discover, is_stack_op, page1_check, Check, Flow, Iv};
+use analysis::{discover, is_stack_op, page1_check, AccessKey, Check, Flow, Iv, Vars};
 use fixedbitset::FixedBitSet;
 use func::H;
 use rayon::prelude::*;
@@ -601,12 +601,10 @@ fn declared(entries: &[Entry]) -> Vec<Entry> {
 /// write: the host's init leaves them and nothing changes them after.
 fn aliases(g: &analysis::Graph, alias: &[(u16, u16, u16)]) -> FxHashMap<u16, (u16, u16)> {
     let mut late = FixedBitSet::with_capacity(0x10000);
-    for (&pc, vs) in &g.vars {
-        for a in vs.iter().flat_map(|v| &v.acc).filter(|a| a.store) {
-            match g.addr_sets.get(&(pc, true)) {
-                Some(set) => late.extend(set.iter().map(|&x| x as usize)),
-                None => late.insert_range(a.addr.lo as usize..a.addr.hi.min(0xffff) as usize + 1),
-            }
+    for ((pc, _, _), _, a) in g.vars.accesses().filter(|(_, _, a)| a.store) {
+        match g.addr_sets.get(&(pc, true)) {
+            Some(set) => late.extend(set.iter().map(|&x| x as usize)),
+            None => late.insert_range(a.addr.lo as usize..a.addr.hi.min(0xffff) as usize + 1),
         }
     }
     let ok = |q: u16| {
@@ -642,20 +640,15 @@ impl Uf {
     }
 }
 
-/// Whether access `k` of `g` is a store.
-fn data_store(g: &analysis::Graph, k: &ptr::StoreKey) -> bool {
-    (g.vars.get(&k.0).into_iter().flatten())
-        .find(|v| v.op == k.1)
-        .is_some_and(|v| v.acc[k.2].store)
-}
-
 /// The accesses `(pc, store, runs)` of `g` into the data block ([`objects::Objs::data`]):
 /// per instruction start and kind the runs its accesses lie in, ascending.
 fn data_accesses(g: &analysis::Graph) -> Vec<ir::AddrSet> {
     let mut m: std::collections::BTreeMap<(u16, bool), std::collections::BTreeSet<(u32, u32)>> =
         Default::default();
     for (k, rs) in &g.objs.data {
-        m.entry((k.0, data_store(g, k))).or_default().extend(rs);
+        m.entry((k.0, g.vars.access(*k).is_some_and(|a| a.store)))
+            .or_default()
+            .extend(rs);
     }
     m.into_iter()
         .map(|((pc, st), rs)| (pc, st, merged(rs)))
@@ -761,15 +754,12 @@ fn reaches(r: &vsa::Hulls) -> Vec<ir::Reach> {
     v
 }
 
-/// An access: its instruction, the variant's opcode and its index in the instruction.
-type AKey = (u16, u8, usize);
-
 /// Per access of an instruction the facts give addresses for, the hull of those its own
 /// interval holds (an indirect load's pointer bytes apart from its data).
-fn ran_hulls(g: &analysis::Graph, ran: &[(u16, bool, Vec<u16>)]) -> FxHashMap<AKey, Iv> {
+fn ran_hulls(g: &analysis::Graph, ran: &[(u16, bool, Vec<u16>)]) -> FxHashMap<AccessKey, Iv> {
     let mut out = FxHashMap::default();
     for (pc, store, at) in ran {
-        for v in g.vars.get(pc).into_iter().flatten() {
+        for v in g.vars.at(*pc) {
             for (i, a) in v.acc.iter().enumerate() {
                 let xs = at.iter().map(|&x| x as u32);
                 let xs: Vec<u32> = xs.filter(|x| a.addr.lo <= *x && *x <= a.addr.hi).collect();
@@ -791,13 +781,13 @@ fn contradicted(
     vars: &FxHashMap<u16, Vec<analysis::Var>>,
     objs: &objects::Objs,
     ran: &[(u16, bool, Vec<u16>)],
-) -> FxHashSet<AKey> {
+) -> FxHashSet<AccessKey> {
     let mut by: FxHashMap<(u16, bool), &[u16]> = FxHashMap::default();
     for (pc, store, at) in ran {
         by.insert((*pc, *store), at);
     }
-    let inside = |k: &AKey, run: Iv| {
-        let Some(v) = (vars.get(&k.0).into_iter().flatten()).find(|v| v.op == k.1) else {
+    let inside = |k: &AccessKey, run: Iv| {
+        let Some(v) = vars.var(k.0, k.1) else {
             return true;
         };
         let Some(a) = v.acc.get(k.2) else {
@@ -841,7 +831,7 @@ fn left_objects(
     // Per zero-page pair, the hull of the addresses loads through it read past the pair.
     let mut read: FxHashMap<u16, (u32, u32)> = FxHashMap::default();
     for (pc, _, xs) in ran.iter().filter(|e| !e.1) {
-        for v in vars.get(pc).into_iter().flatten() {
+        for v in vars.at(*pc) {
             let fixed: Vec<u32> = v.acc.iter().filter_map(|a| a.addr.value()).collect();
             let Some(q) = (fixed.iter().copied()).find(|&q| q < 0xff && fixed.contains(&(q + 1)))
             else {
@@ -876,7 +866,7 @@ fn class_guard(
     g: &analysis::Graph,
     pcs: &[Option<u16>],
     ran: &FixedBitSet,
-    own: &FxHashMap<AKey, Iv>,
+    own: &FxHashMap<AccessKey, Iv>,
 ) -> Vec<u16> {
     let copies: Vec<(u16, &analysis::Var)> = (pcs.iter().flatten())
         .filter_map(|&p| g.vars.get(&p).and_then(|v| v.first()).map(|v| (p, v)))
@@ -1129,10 +1119,7 @@ fn zero_loads(
             let lo = objs.objects[obj as usize].0 as u32;
             !last || objs.taken.get(k).is_none_or(|t| t.lo < lo)
         })
-        .filter(|(k, _)| {
-            let vs = g.vars.get(&k.0).into_iter().flatten();
-            vs.filter(|v| v.op == k.1).any(|v| !v.acc[k.2].store)
-        })
+        .filter(|(k, _)| g.vars.access(**k).is_some_and(|a| !a.store))
         .map(|(k, _)| k.0 as usize)
         .collect()
 }

@@ -10,7 +10,7 @@
 //! along the flow edges, through a call into its callee and from the callee's returns back to
 //! the call's return site ([`Flows`]), so they come from the code alone.
 
-use crate::analysis::{flow_succs, is_stack_op, Flow, Graph, Var};
+use crate::analysis::{flow_succs, is_stack_op, Flow, Graph, Var, Vars};
 use crate::objects::writes;
 use crate::ptr::index_regs;
 use fixedbitset::FixedBitSet;
@@ -63,7 +63,7 @@ impl<'a> Flows<'a> {
                 if !seen.insert(pc) {
                     continue;
                 }
-                for v in g.vars.get(&pc).into_iter().flatten() {
+                for v in g.vars.at(pc) {
                     if returns(&v.flow) {
                         rets.entry(pc).or_default().extend(back);
                         heads.entry(pc).or_default().insert(head);
@@ -120,7 +120,7 @@ impl<'a> Flows<'a> {
     /// a return of clean procedures only reaches back to their callers through those calls.
     pub fn succs_of(&self, pc: u16, clean: &FxHashSet<u16>) -> Vec<u16> {
         let mut s = Vec::new();
-        for v in self.g.vars.get(&pc).into_iter().flatten() {
+        for v in self.g.vars.at(pc) {
             match call(pc, &v.flow) {
                 Some(([], ret)) => s.push(ret),
                 Some((ts, ret)) => {
@@ -150,7 +150,7 @@ impl<'a> Flows<'a> {
             if !seen.insert(pc) {
                 continue;
             }
-            for v in self.g.vars.get(&pc).into_iter().flatten() {
+            for v in self.g.vars.at(pc) {
                 if returns(&v.flow) {
                     out.push(pc);
                 }
@@ -168,7 +168,7 @@ impl<'a> Flows<'a> {
     /// The instruction starts definitions reach past `pc`.
     pub fn succs(&self, pc: u16) -> Vec<u16> {
         let mut s = Vec::new();
-        for v in self.g.vars.get(&pc).into_iter().flatten() {
+        for v in self.g.vars.at(pc) {
             match call(pc, &v.flow) {
                 Some(([], ret)) => s.push(ret),
                 Some((ts, _)) => s.extend(ts),
@@ -231,7 +231,7 @@ fn stack(v: &Var) -> bool {
 /// The locations the addresses of the accesses at `pc` are formed from.
 pub fn reads(g: &Graph, pc: u16) -> BTreeSet<Loc> {
     let mut out = BTreeSet::new();
-    for v in g.vars.get(&pc).into_iter().flatten().filter(|v| !stack(v)) {
+    for v in g.vars.at(pc).iter().filter(|v| !stack(v)) {
         let len = di_pcode::Template::of(v.op).len;
         let accs = v.acc.iter().enumerate();
         for (ai, a) in accs.filter(|(_, a)| !a.dummy && a.addr.value().is_none()) {

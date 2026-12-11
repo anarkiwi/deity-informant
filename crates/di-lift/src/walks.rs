@@ -11,7 +11,7 @@
 //! after the start. A path incrementing `Y` without the test, or decrementing it, ends the
 //! walk. Joins hull the offsets; different anchors give no anchor.
 
-use crate::analysis::{flow_succs, Flow, Graph, Var};
+use crate::analysis::{flow_succs, Flow, Graph, Var, Vars};
 use crate::objects::Cfg;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -223,7 +223,7 @@ pub(crate) fn walks(
         queued.remove(&pc);
         let s = ins[&pc];
         let mut out: Vec<(u16, Option<Walk>)> = Vec::new();
-        for v in g.vars.get(&pc).into_iter().flatten() {
+        for v in g.vars.at(pc) {
             let o = step(g, pc, v, q, s, kill);
             match &v.flow {
                 Flow::Br { t, f } => {
