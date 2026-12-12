@@ -4666,21 +4666,36 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """The promotion candidates: the code cells and the other variable bytes of the code
         span (:attr:`cells`), and the data bytes outside it (not volatile, the stack page or a
         table) an access reaches at a stride of at least 2 for each value of its index
-        (:meth:`CFunc.stepped_access`, :meth:`CFunc.strided_access`): records of objects."""
+        (:meth:`CFunc.stepped_access`, :meth:`CFunc.strided_access`): records of objects;
+        with the proven facts, those an instance's access reaches one per copy
+        (:meth:`copy_bytes`)."""
         out, (lo, hi) = self.cells.copy(), self.mem.code_span
         for f in self.funcs:
             for o, _, per in f.accesses():
-                if per or o.name == "func.call" or id(o) in f.dropped:
+                if o.name == "func.call" or id(o) in f.dropped:
                     continue
-                step = f.stepped_access(o) or f.strided_access(o)
-                addrs = np.array(sorted(set(step[0])) if step else [], dtype=np.int64)
-                if len(addrs) < 2 or np.diff(addrs).min() < 2:
-                    continue
+                if per:
+                    addrs = np.array(self.copy_bytes(per), dtype=np.int64)
+                else:
+                    step = f.stepped_access(o) or f.strided_access(o)
+                    addrs = np.array(sorted(set(step[0])) if step else [], dtype=np.int64)
+                    if len(addrs) < 2 or np.diff(addrs).min() < 2:
+                        continue
                 addrs = addrs[(addrs < lo) | (addrs >= hi)]
                 keep = ~self.mem.vol[addrs] & ~self.mem.constant[addrs]
                 keep &= (addrs < 0x100) | (addrs >= 0x200)
                 out[addrs[keep]] = True
         return out
+
+    def copy_bytes(self, per):
+        """The ascending addresses of an instance's access at one byte per copy (``per`` its
+        copies' intervals) where the proven facts (:attr:`proof`) are given and the copies
+        reach at least two, else none: each copy's own byte of data, a field over the
+        copies."""
+        if self.proof is None or any(x != y for x, y in per):
+            return []
+        addrs = sorted({x for x, _ in per})
+        return addrs if len(addrs) > 1 else []
 
     def var_name(self, a):
         """The name of scalar ``a``: by its offset from the code span's origin (or the loaded

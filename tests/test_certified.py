@@ -468,8 +468,9 @@ VOICES = (
 
 def test_copies_share_what_any_of_them_ran(prefix):
     """Copies folded into one function share their facts: the count only the first voice
-    runs is the class's, so the copies still fold and no path traps; ``class_run`` names
-    each other copy's count, which a run of that voice would show."""
+    runs is the class's, so the copies still fold and no path traps, each copy's count a field
+    over the copies; ``class_run`` names each other copy's count, which a run of that voice
+    would show."""
     img, labels, loaded = T.assemble(VOICES)
     facts = proof(img, labels, ("entry",))[0]
     ents = [(labels["entry"], "entry")]
@@ -478,7 +479,9 @@ def test_copies_share_what_any_of_them_ran(prefix):
         for p in (None, facts)
     ]
     (c0, _, plain), (c, _, info) = out
-    assert c == c0 and "class_run" not in plain and not unrun_traps(info)
+    assert T.body_of(c, "entry") == T.body_of(c0, "entry") and "R0[v1] + 1;" in c0
+    assert "V0_f00[v1] = V0_f00[v1] + 1;" in c
+    assert "class_run" not in plain and not unrun_traps(info)
     assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
     assert info["class_run"] == [[labels["i1"], 1], [labels["i2"], 2]]
 
@@ -1420,4 +1423,52 @@ def test_an_indexed_access_to_bytes_holding_one_value_is_that_value(prefix, tmp_
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert "] = 2;" in plain and "!= R0[" in plain
     assert "] = 2;" not in proven and "R0[1" not in proven and "v1 == 2" in proven
+    plays(tmp_path, img, labels, c, info, 9)
+
+
+def pair_voice(k, after):
+    """Voice ``k`` of :data:`PAIRS`: reads through its own zero-page pointer pair, rewinding
+    it at the terminator, flips its own byte, then steps the pointer and goes on to ``after``."""
+    lo, hi, own = 0x20 + 2 * k, 0x21 + 2 * k, 0x30 + k
+    return f"""v{k}:     LDY #0
+        LDA (${lo:02X}),Y
+        BPL s{k}
+        LDA #lo(dat)
+        STA ${lo:02X}
+        LDA #hi(dat)
+        STA ${hi:02X}
+        LDA #0
+s{k}:     STA $C00{k}
+        LDA ${own:02X}
+        EOR #1
+        STA ${own:02X}
+        STA $C01{k}
+        INC ${lo:02X}
+        BNE {after}
+        INC ${hi:02X}
+"""
+
+
+#: Three copies of one voice, each with its pointer pair two bytes past the last copy's and its
+#: own byte one past: init points every pair at the data.
+PAIRS = (
+    "init:   LDX #5\nil:     LDA ptrs,X\n        STA $20,X\n        DEX\n        BPL il\n"
+    + "        RTS\nplay:\n"
+    + "".join(pair_voice(k, f"v{k + 1}" if k < 2 else "done") for k in range(3))
+    + "done:   RTS\n"
+    + "ptrs:   .byte lo(dat),hi(dat),lo(dat),hi(dat),lo(dat),hi(dat)\n"
+    + "dat:    .byte 1,2,3,$FF\nend:\n"
+)
+
+
+def test_a_per_copy_pointer_pair_is_a_field_of_the_copies(prefix, tmp_path):
+    """With the facts, each copy's zero-page pointer pair is two fields over the copies and
+    its own byte a third, indexed by the copy index, not the zero page's region at an offset
+    a table of the copies gives; without them the region stays. Both states replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, PAIRS)
+    plain, proven = T.body_of(c0, "f1"), T.body_of(c, "f1")
+    assert re.search(r"R0\[1 \+ v\d+\]", plain) and "K0[v1]" in plain
+    assert "R0[" not in proven and "K0[" not in proven
+    assert re.search(r"\(\(uint16_t\)V0_f01\[v1\] << 8\) \| V0_f00\[v1\]", proven)
+    assert re.search(r"V1_f00\[v1\] \^ 1", proven)
     plays(tmp_path, img, labels, c, info, 9)

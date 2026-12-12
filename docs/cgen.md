@@ -432,6 +432,12 @@ every access the layout places (`state.py`):
   fields of one record, `V0_f00`, `V0_f01`); such an access's element is `(w - base) / k`
   of the byte `w`. Any access that may reach a record byte otherwise (an interval, a pointer,
   an unknown address) keeps all of them bytes of a region.
+- **Per-copy data.** With run facts (*Certified facts*), a data byte outside the code span (not
+  volatile, the stack page or a table) is a candidate too where an instance function's access
+  reaches one byte per copy and at least two over the copies: each voice's own byte of state
+  (a zero-page pointer pair a copy reads through, its pair at a stride of 2, is two fields of
+  one struct). Its families are a struct's fields as above, indexed by the copy index:
+  `V3_f00[v1]` and `V3_f01[v1]`, not `R0[v3]` and `R0[1 + v3]` with `v3 = K1[v1]`.
 - Any other byte stays a byte of its region (*Memory*), with the reason
   (`info["state"]`): an access touches it by an interval (`indexed`: an index, a copy's
   range, the run a bounded store writes), through a pointer whose address set holds it
