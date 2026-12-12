@@ -3,6 +3,8 @@
 reading a table's last valid entry past its end and making no store past it."""
 
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -448,3 +450,9 @@ def test_the_command_line_reports_the_differences_and_their_sites(prefix, tmp_pa
     out = capsys.readouterr().out
     assert f"${labels['wr']:04X} from call 4" in out
     assert "differ from the original" in out
+
+
+@pytest.mark.parametrize("module", ["deity_informant.masks", "deity_informant.extents"])
+def test_imports_first(module):
+    """Each module imports first in a fresh interpreter: extents and masks form no cycle."""
+    subprocess.run([sys.executable, "-c", f"import {module}"], check=True)
