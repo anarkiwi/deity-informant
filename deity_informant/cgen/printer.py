@@ -26,7 +26,7 @@ from wayward_eagle.c import stmt as cs
 from .. import masks, strided
 from . import llvmopt, mlir
 from .mlir import Op, _types
-from . import cnodes as cn, marks, packing, recompute, regions, ssa
+from . import cnodes as cn, marks, recompute, regions, ssa
 from .state import INDEXED, POINTER, UNKNOWN, State, classify
 from .structure import Conds, Graph, Structurer, new_ids
 
@@ -4416,22 +4416,25 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return self.ix_bases
 
     def operands(self):
-        """The operands of the indexed absolute instructions (``abs,X``, ``abs,Y``) of the
-        functions' accesses whose operand bytes are constant code: their tables' bases."""
+        """The operands of the absolute instructions (``abs``, ``abs,X``, ``abs,Y``) of the
+        functions' accesses whose operand bytes are constant code: the objects' bases the
+        code names."""
         if self.ix_operands is None:
             self.ix_operands = set()
             for f in self.funcs:
                 for o, _, _ in f.accesses():
                     for q in self.copies_of(f.name, o.pc):
-                        if q is not None and self.operand(q) is not None:
-                            self.ix_operands.add(self.operand(q))
+                        if q is not None and self.operand(q, ("abs",)) is not None:
+                            self.ix_operands.add(self.operand(q, ("abs",)))
         return self.ix_operands
 
-    def operand(self, pc):
-        """``pc``'s operand where it is an ``abs,X`` or ``abs,Y`` instruction whose operand
-        bytes are constant code, else None."""
+    def operand(self, pc, modes=()):
+        """``pc``'s operand where it is an ``abs,X`` or ``abs,Y`` instruction (or one of
+        ``modes``) whose operand bytes are constant code, else None."""
         image = self.mem.image
-        if OPS[image[pc]][1] not in ("absx", "absy") or not self.mem.code[pc + 1 : pc + 3].all():
+        if OPS[image[pc]][1] not in ("absx", "absy", *modes):
+            return None
+        if not self.mem.code[pc + 1 : pc + 3].all():
             return None
         return image[pc + 1] | image[pc + 2] << 8
 
@@ -4465,7 +4468,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         reach the next table's base (:meth:`reaches_next`), by its interval where the lift has
         no values of it."""
         c = indexed_base(f, o)
-        if c is None or self.extents is None:
+        if c is None or self.extents is None or not self.extents.objects:
             return False
         got = [self.reaches_next(f.name, q) for q in self.copies_of(f.name, o.pc) if q is not None]
         if got and None not in got:
@@ -5147,9 +5150,15 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 unknown |= write and hi - lo >= regions.BOUNDED
                 if write and hi - lo < regions.BOUNDED:
                     writes.append((lo, hi))
-        # A table object the run facts prove is held whole, its bytes past its accesses too.
+        # A table object the run facts prove is held whole, its bytes past its accesses too,
+        # where an access of the code reaches it: else it is no region of the ``.c``.
         if self.extents is not None:
-            ranges.extend((x["start"], x["end"] - 1) for x in self.extents.objects)
+            reached = [r for r in ranges if r is not None and r[1] - r[0] < regions.BOUNDED]
+            ranges.extend(
+                (x["start"], x["end"] - 1)
+                for x in self.extents.objects
+                if any(lo < x["end"] and x["start"] <= hi for lo, hi in reached)
+            )
         wide = []
         for f, o, hull, r in ptrs:
             sure = self.reach_of(f, o, "proven")

@@ -261,8 +261,7 @@ pats:   .byte 1,2,3,$FF""",
     )
     .replace(
         "end:",
-        FILLER
-        + """
+        FILLER + """
 pats2:  .byte 11,12,$FF
         .byte 13,14,15,$FF
         .byte 16,17,18,19,$FF
@@ -739,8 +738,9 @@ def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
         proof=facts,
         header="t.h",
     )
-    assert info["blocks"] and "O0_0[" in c and ("O0_1[" in c) == block and "B0r(" not in c
+    assert info["blocks"] and "B0r(" not in c
     [h] = info["headers"].values()
+    assert ("O0_1_ORG" in h) == block
     assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) <= labels["end"] - labels["plo"]
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
@@ -764,12 +764,13 @@ def test_a_per_copy_table_is_indexed_by_each_called_copys_own_index():
     assert tab.tolist() == [0x10, 0x10, 0x1EF] and tab.size > int(ks.max())
 
 
-def test_a_read_the_facts_bound_needs_no_check_of_the_memory_map(prefix, tmp_path):
+def test_a_read_through_a_pointer_from_the_data_keeps_its_check(prefix, tmp_path):
     """A read through a pointer from the data is checked by the memory map without the
-    facts; with them its proven addresses bound it, so the check goes, and both states replay."""
+    facts and with them: where the pointer points is song data, which the proven addresses
+    of these runs do not bound for another. Both states replay."""
     labels, img, (_, _, plain), (c, _, info) = both(prefix, T.machine_src("zpy"))
     assert T.machine_guard(plain, labels["rd"]) is not None
-    assert T.machine_guard(info, labels["rd"]) is None and "CGEN_OBJ" not in c
+    assert T.machine_guard(info, labels["rd"]) is not None
     plays(tmp_path, img, labels, c, info, 20)
 
 
@@ -935,17 +936,17 @@ def test_a_block_of_two_objects_is_placed_at_the_more_read_one():
 
 def test_a_placed_objects_reads_take_off_its_offset_from_where_it_lies():
     """Built with ``CGEN_PLACED``, the object at its origin reads the byte at ``X + K``, one
-    an offset from where it lies reads that much past it, and one read by a byte offset
-    keeps it; built without, each reads its view."""
+    an offset from where it lies reads that much past it; built without, each reads its
+    view by a 16-bit offset."""
     at = {0: {"addr": 0x1070, "object": "O0_1", "unfolded": {"O0_0": -0x70, "O0_2": 4}}}
-    h = cgen.placed_h(at, {(0, 0), (0, 1), (0, 2)}, {(0, 2)})
+    h = cgen.placed_h(at, {(0, 0), (0, 1), (0, 2)})
     at_ = "#define O0_{}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[{}])"
-    byte = "#define O0_2_AT(X, K) (O0_2[(uint8_t)((X) + (K) - O0_2_ORG)])"
     placed, rest = h[: h.index("#else")], h[h.index("#else") :]
     assert h[0] == "#define B0_ADDR 0x1070" and at_.format(1, "K") in placed
     assert at_.format(0, "(K) + 112") in placed and "#define B0 ((uint8_t *)B0_ADDR)" in placed
-    assert byte in placed and byte in rest
-    assert "#define O0_0_AT(X, K) (O0_0[(uint16_t)((X) + (K) - O0_0_ORG)])" in rest
+    assert at_.format(2, "(K) - 4") in placed
+    for j in range(3):
+        assert f"#define O0_{j}_AT(X, K) (O0_{j}[(uint16_t)((X) + (K) - O0_{j}_ORG)])" in rest
 
 
 def test_a_block_placed_past_the_address_space_is_refused():
@@ -955,13 +956,12 @@ def test_a_block_placed_past_the_address_space_is_refused():
 
 
 def test_a_read_whose_states_each_read_one_far_table_is_direct(prefix, tmp_path):
-    """A site whose states each read one of two tables farther apart than
-    :data:`packing.JOIN` reads one object directly, each state's header viewing only its own
-    table: no block reader and no part search. Both states replay."""
+    """A site whose states each read one of two tables far apart reads one object directly,
+    each state's header viewing only its own table: no block reader and no part search.
+    Both states replay."""
     labels, img, c, info = objects_of(FAR, prefix)
     [blk] = info["block_objects"].values()
     t1, t2 = labels["t1"], labels["t2"]
-    assert t2 - t1 - 6 > cgen.packing.JOIN
     assert (blk["direct"], blk["searched"]) == (1, 0)
     assert not re.search(r"\bB\d+r\(|cgen_ix", c)
     for a, t in ((0, t1), (1, t2)):
@@ -981,23 +981,20 @@ WIDE = (
 )
 
 
-def test_a_read_within_a_byte_of_its_object_takes_a_byte_index(prefix, tmp_path):
-    """A direct read whose proven addresses lie within a byte of its object's start indexes it
-    by the byte offset; one reaching farther keeps the 16-bit offset. Both states replay."""
-    labels, img, c, info = objects_of(SPLIT, prefix)
-    reads = re.findall(r"\bO\d+_\d+\[\((uint\d+_t)\)", c)
-    assert reads == ["uint8_t", "uint8_t"]
-    assert all(b["byte"] == b["direct"] for b in info["block_objects"].values())
-    plays(tmp_path, img, labels, c, info, 12)
-    labels, img, c, info = objects_of(WIDE, prefix)
-    assert re.findall(r"\bO\d+_\d+\[\((uint\d+_t)\)", c) == ["uint16_t"]
-    plays(tmp_path, img, labels, c, info, 300)
+def test_a_read_takes_a_16_bit_offset_whatever_its_reach(prefix, tmp_path):
+    """A read through a pointer indexes what holds it by a 16-bit offset, whether its proven
+    addresses lie within a byte of its start or reach farther: how far a state's read
+    reaches is song data. Both states replay."""
+    for src, frames in ((SPLIT, 12), (WIDE, 300)):
+        labels, img, c, info = objects_of(src, prefix)
+        body = T.body_of(c, "play")
+        assert "(uint8_t)((" not in body and ("(uint16_t)" in body or "CGEN_IX(" in body)
+        plays(tmp_path, img, labels, c, info, frames)
 
 
 #: Each state's two pointers into one table: one walks 140 bytes from the state's start, the other
 #: reads a few bytes 20 on from it.
-TABLED = (
-    """
+TABLED = """
 init:   AND #1
         ASL A
         TAX
@@ -1030,22 +1027,17 @@ keep:   STY cnt
         RTS
 ptrs:   .byte lo(t1),hi(t1),lo(t1+130),hi(t1+130),lo(t1+20),hi(t1+20),lo(t1+150),hi(t1+150)
 t1:
-"""
-    + "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27
-    + "end:\n"
-)
+""" + "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27 + "end:\n"
 
 
-def test_a_narrow_read_inside_a_wide_object_takes_a_byte_index_into_its_table(prefix, tmp_path):
-    """Inside an object a read reaching farther than a byte spans, the reads whose proven
-    addresses lie within a byte are a table of it, indexed by the byte offset from the table's
-    origin in each state's header. Both states replay."""
+def test_a_narrow_read_inside_a_wide_object_takes_no_byte_index(prefix, tmp_path):
+    """Inside an object a read reaching farther than a byte spans, a read whose proven
+    addresses lie within a byte is no byte-indexed table of it: it reads by a 16-bit
+    offset, as the wide one does. Both states replay."""
     labels, img, c, info = objects_of(TABLED, prefix)
     t1 = labels["t1"]
     assert [o for b in info["block_objects"].values() for o in b["objects"]] == [(t1, t1 + 270)]
-    assert re.search(r"\bO0_0\[\(uint16_t\)", c) and re.search(r"\bO0_0_0\[\(uint8_t\)", c)
-    for a, h in info["headers"].items():
-        assert f"#define O0_0_0_ORG 0x{t1 + 20 + 130 * a:04X}" in h
+    assert re.search(r"\bO0_0\[\(uint16_t\)", c) and "(uint8_t)((" not in c
     plays(tmp_path, img, labels, c, info, 300)
 
 
@@ -1458,7 +1450,7 @@ def test_an_indexed_operand_the_facts_bases_name_is_an_array_of_its_own(prefix, 
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"R0\[1 \+ v\d+\]", plain) and re.search(r"R0\[2 \+ v\d+\]", plain)
     assert not re.search(r"R0\[\d \+ v", proven)
-    assert re.search(r"array0\[v1\] = v\d+;", proven) and re.search(r"array1\[v1\] \^ 1", proven)
+    assert re.search(r"array0\[v1\] = v\d+;", proven) and re.search(r"array1\[v1\] = v\d+;", proven)
     for h in info["headers"].values():
         for n, at in (("array0", labels["cnt"]), ("array1", labels["flag"])):
             assert f"#define {n}_ORG 0x{at:04X}" in h
@@ -1489,16 +1481,14 @@ end:
 """
 
 
-def test_a_read_at_a_patched_base_the_facts_name_is_its_table(prefix, tmp_path):
-    """The operand init patches holds one address on every run, which the facts' bases name:
-    the read is that table indexed by the index alone, not the region at the patched word
-    plus the index less its origin, and needs no check. Both states replay."""
+def test_a_read_at_a_patched_base_reads_at_the_patched_word(prefix, tmp_path):
+    """The operand init patches holds one address on every run, but what init stores there
+    another program's data may change: with the facts as without, the read is the region at
+    the patched word plus the index, no table the facts' bases name. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, PATCHED)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"\bW_\w+ \+ R0\[0\]", plain) and "R0[v1 - R0_ORG]" in plain
-    assert "io_write(0xC010, table0[R0[0]]);" in proven and "W_" not in proven
-    for h in info["headers"].values():
-        assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
+    assert re.search(r"\bW_\w+ \+ R0\[0\]", proven) and "table0" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -1526,11 +1516,12 @@ end:
 def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
     """With the facts, a table the code span holds that only loads read is a table of its own
     at its base, a pointer to constant bytes into the array holding it, indexed by the index
-    alone; without them it is the held span at its placed offset. Both states replay."""
+    up to its last entry (its index may reach the code after it); without them it is the
+    held span at its placed offset. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, BETWEEN)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"C\d+\[C\d+_AT\w+ \+ R\d+\[0\]\]", plain)
-    assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\);", proven)
+    assert re.search(r"io_write\(0xC010, table0\[upto\(R\d+\[0\], table0_LAST\)\]\);", proven)
     assert not re.search(r"\bC\d+\[", proven)
     for h in info["headers"].values():
         assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
@@ -1624,13 +1615,12 @@ end:
 """
 
 
-def test_an_arrays_store_at_a_patched_base_is_offset_from_the_arrays_origin(prefix, tmp_path):
-    """The store through the patched operand reaches the array the facts' bases name, which
-    starts past its region's origin: its index is the address less the array's origin, not
-    the region's. Both states replay."""
-    labels, img, _, (c, h, info) = both(prefix, PATCHED_STORE)
+def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp_path):
+    """The store through the patched operand writes the region at the patched word plus
+    the index, its index the address less the region's origin: the array the facts' bases
+    name is no object of the code's. Both states replay."""
+    labels, img, _, (c, _, info) = both(prefix, PATCHED_STORE)
     proven = T.body_of(c, "play")
-    assert re.search(r"array0\[\(uint16_t\)\(W_\w+ \+ v\d+ - array0_ORG\)\] = ", proven)
-    assert f"#define array0_ORG 0x{labels['arr']:04X}" in h
-    assert not re.search(rf"#define R\d+_ORG 0x{labels['arr']:04X}", h)
+    assert re.search(r"(R\d+)\[\(uint16_t\)\(W_\w+ \+ v\d+ - \1_ORG\)\] = ", proven)
+    assert "array" not in proven
     plays(tmp_path, img, labels, c, info, 9)

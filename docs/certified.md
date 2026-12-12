@@ -98,80 +98,65 @@ the one init leaves.
 
 ## Consumers
 
+The facts are of one program's runs on one song's data. The `.c` is the program's: two PSIDs
+that differ only in song data lift to the same `.c`, and only their `.h` differs (see
+[Song data](#song-data)). So the consumers take from the facts only what goes in the `.h`
+(extents, lengths, packing, placement and the overrun bounds) and the checks they refute,
+never the shape of the code.
+
 The C generator (`printer.Module.proven_set`) gives an access the addresses its instructions
 (every copy's) take, of its kind, met with its address interval, kept to its table's proven
 extent ([extents](extents.md): a read past it takes the last valid entry, a store past it none).
 Where an access has them:
 
-- an object check whose instructions never run, or whose addresses past the zero page all lie
-  in the check's object, prints no check and leaves `info["unbounded"]`;
-  `info["traced_bounds"]` lists those instructions ([cgen](cgen.md#certified-facts));
 - the cells it touches, which promotion classifies, are its addresses, not the hull of its
-  static interval;
-- it reaches the one region or held span its addresses lie in unchecked;
-- inside a data object its instructions' bases name (`bases`: an operand and its index's
-  values), it reads or writes the object by name, `array<n>[x]`, an address the code computes
-  (a patched operand plus its index) less the object's origin, `array<n>_ORG`
-  ([cgen](cgen.md#data-objects));
+  static interval; a clamped access (below) with no extent touches its code reach;
 - in an instance function, a data byte its copies reach one each is a field over the copies
-  ([cgen](cgen.md#state), *Per-copy data*).
+  ([cgen](cgen.md#state), *Per-copy data*);
+- its data block object (`O<b>_<j>`, one per read site) has the extent its addresses give.
 
-A scratch byte (`scratch`) outside the instructions run, which every access of the lifted
-functions the facts have reach it takes at a constant address (the pointer bytes of a
-`(zp),Y` outside an instance function count as such), and that no check an entry makes before
-its first instruction reads (an entry's pointer window check reads the pair from memory), lives
-in no memory (`cgen.scratch_bytes`): its loads and stores are a register of the functions, which pass it as
-they pass `A`, `X` and `Y`, so it is an SSA value of each function, a parameter or result
-where a call carries it, and no global. Its value is not kept in memory between calls, which
-no run reads.
+The lift refutes an object check the facts' accesses contradict (an access they place outside
+the object's bytes): the object goes and the access reaches memory through the memory map.
+An object check the facts keep a read inside is kept: it is the code's.
 
-A data byte the facts bound to one value (`cells`) is that value (`cgen.constant_bytes`): an
-access taking it at a constant address reads the value and its store is none, and so is every
-byte access at another address whose instruction (every copy's) the facts have take only such
-bytes, a load reading their one value. Joined facts keep a byte's values only where the other
-side bounds it too or never reads it.
+A scratch byte lives in no memory (`cgen.scratch_bytes`) where the code alone shows it:
+every path through each entry, callees followed, stores it at a constant address before any
+load there (`cgen.stored_first`; an entry's pointer window checks load no byte, and a byte
+such a check of an entry reads lives in memory), it is no instruction byte, and every access
+the facts have reach it takes it at a constant address (the pointer bytes of a `(zp),Y`
+outside an instance function count as such). Its loads and stores are a register of the
+functions, which pass it as they pass `A`, `X` and `Y`, so it is an SSA value of each
+function, a parameter or result where a call carries it, and no global.
 
-The lift takes each access's proven addresses from `accesses` too: the addresses an
-instruction's site gives, kept to the part its access's own interval holds (an `LDA (zp),Y`'s
-pointer bytes apart from its data), bound that access as the lift's own proof does. So its
-objects, regions, checks and record families follow the facts: a record family whose element
-is a division of the index the code holds (`(w - base) / k`) is promoted as fields where the
-facts prove every index lies in it, and an object the facts keep a read inside needs no check.
+## Song data
 
-The facts are those of the given states: two sets of states of one program can lift to different `.c`
-where their runs differ.
+A different song may change only extents, sizes, packing and placement, which the `.h`
+names; the `.c` is decided by the code:
+
+- **Every arm is kept.** The lift does not cut code no run took: a branch arm, a computed
+  jump's target, a copy's instruction or a function no run reached keeps its code, as without
+  the facts. The overrun rule's last-entry reads and no-op stores are a separate mechanism
+  ([extents](extents.md)).
+- **Objects are the code's.** An indexed access at a constant base plus a byte index is a
+  view of the region or held span its code reach lies in, `array<n>` where some store takes
+  that base, else `table<n>`, numbered by first use in the code. Its clamp is the code's: an
+  access is clamped (`printer.Module.clamped`) where its index may reach the next base an
+  absolute instruction of the code names (consecutive bases, or bases within the index's
+  stride, are fields of one record); its bound is the `.h`'s `<name>_LAST` (a read,
+  `upto`) or `<name>_END` (a store's guard), the extent where the facts give one, else the
+  code reach up to the first instruction byte. A data block is one object per read site in
+  code order, each read by a 16-bit offset, whatever packing saves. Device names come from
+  the lift's address sets, and regions from the accesses of the code: a table object the
+  facts prove is held whole only where an access of the code reaches it.
+- **No song byte is folded.** A byte the facts bound to one value stays a byte of memory;
+  a patched operand stays the word the program stores there; the records promotion divides
+  are those the lift's own bounds prove.
 
 ## What did not run
 
-With `proof`, `cgen.lift` lifts only what the facts show ran (`executed`, `edges`, every start
-state's and code state's). An instruction no run reached is a one-byte stop with no access and
-no successor, its bytes kept the program's code. Each path into it, and each branch arm no
-recorded transfer takes (a branch taken one way only), leaves by its own trap of kind `unrun`:
-`trap_info[k]` has `pc`, the instruction not run, and `from`, the instruction left
-([cgen](cgen.md#trap-metadata)). The value sets, regions, objects and checks are those of the
-code that ran. The code past it that the lift without the facts reaches stays the program's
-constant code too (`Program.unran`), so no data block, region or table holds it. An arm no
-run takes is a noreturn exit, not a change to the code's shape: the functions are those the
-lift without the facts plans (its calls and shared tails, where they ran), each keeps the call
-sites it has there (`sites` of a lifted function), so one whose other caller never ran is still
-not inlined, and a transfer the code makes into an instruction that no run took still joins
-there, so a value read before the join is read again after it, as without the facts. Without
-`proof`, every reached instruction is lifted. A computed transfer (a jump through a table or a
-pushed address) keeps only the targets the code gives that ran: any other leaves through the
-transfer's one trap (`ind`) in place of a case per target that never ran. Copies of a class
-pair their transfers' kept table entries slot by slot, so they still fold where every copy
-keeps the same slots, and the instance still switches on the index.
+With `proof`, `cgen.lift` lifts every instruction the code reaches, as without it. The value
+sets, regions, objects and checks are those of the code; the facts only refute checks and
+size the `.h`. A computed transfer keeps every target the code gives.
 
-Copies the lift folds into one instance function share their facts. An instruction of a class
-counts as run where the same instruction of any copy ran, and an arm of the instance function
-is taken where any copy took it. `info["class_run"]` lists `[pc, copy]` for each instruction
-kept only because another copy ran it, the facts a run of that copy would add; with complete
-facts it is empty. `info["class_arms"]` lists `[branch, copy, target]` for each instance branch
-arm that copy's own run never took though another copy's did: the arm a run of that copy would
-have to take.
-
-Where an access of such a class forms its address (an indexed or indirect access) and every
-copy that ran has the facts' addresses for it, each copy that never ran traps (`unrun`, at its
-own instruction) before it: the instance function tests its copy index there, and the copy
-lifted on its own is the trap. The copies keep the checks they share, so they still fold, and
-the copy no run made makes no access, so none of its checks is an unbounded access.
+Copies the lift folds into one instance function share their facts: an access of a class takes
+the addresses of every copy that ran.

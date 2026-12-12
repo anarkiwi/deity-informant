@@ -1076,7 +1076,7 @@ impl<'a> Cx<'a> {
             zero: o.overrun_zero,
         };
         let (mut objs, mut proven) = objects::objects(g, &ask);
-        if runs.is_some() {
+        if runs.is_some() || !o.ran_accesses.is_empty() {
             refute(&g.vars, &mut objs, &mut proven, &o.ran_accesses);
         }
         if o.overrun_zero {
