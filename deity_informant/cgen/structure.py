@@ -333,7 +333,9 @@ def _cube(conds, lits):
 def split_tails(g, tail):
     """Give each edge into a tail call its own copy, so it prints in place as a call then
     ``return``: a node whose statements ``tail`` holds (calls and copies only) that returns or
-    continues unconditionally into such a node. Each copy starts with ``("site", pred)``."""
+    continues unconditionally into such a node, unless every path from its immediate dominator
+    reaches it or halts, some halting (:func:`_rejoined`), when it follows them once. Each copy
+    starts with ``("site", pred)``."""
     tails, grown = set(), True
     while grown:
         grown = False
@@ -346,7 +348,10 @@ def split_tails(g, tail):
             if n not in tails and n != g.entry and ok and tail(g.items[n]):
                 tails.add(n)
                 grown = True
-    work = sorted(tails)
+    flow = nx.DiGraph([(n, u) for n, es in g.succ.items() for u, _ in es])
+    flow.add_node(g.entry)
+    idom = nx.immediate_dominators(flow, g.entry)
+    work = sorted(t for t in tails if not _rejoined(g, t, idom))
     while work:
         t = work.pop()
         base = [it for it in g.items[t] if it[0] != "site"]
@@ -357,6 +362,29 @@ def split_tails(g, tail):
             if n != t:
                 g.succ[p] = [[n if u == t else u, c] for u, c in g.succ[p]]
                 work += [u for u, _ in g.succ[n] if u not in work]
+
+
+def _rejoined(g, t, idom):
+    """Whether every path from ``t``'s immediate dominator reaches ``t`` or halts (calls
+    ``trap``), some halt and none returns to the dominator: with the halting paths noreturn
+    exits, ``t`` is where the others rejoin, so it follows them once."""
+    d = idom.get(t, t)
+    if d == t:
+        return False
+    seen, work, halts = {d}, [u for u, _ in g.succ[d]], False
+    while work:
+        n = work.pop()
+        if n == d:
+            return False
+        if n == t or n in seen:
+            continue
+        seen.add(n)
+        if not g.succ[n]:
+            if g.items[n][-1:] != [("halt",)]:
+                return False
+            halts = True
+        work += [u for u, _ in g.succ[n]]
+    return halts
 
 
 def ending_tails(g, keep):
