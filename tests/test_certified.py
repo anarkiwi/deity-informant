@@ -434,21 +434,18 @@ def unrun_traps(info):
     return [(t["pc"], t["from"]) for t in info["trap_info"].values() if t["kind"] == "unrun"]
 
 
-def test_code_that_never_ran_keeps_its_code(prefix, tmp_path):
-    """With the facts, the store no run makes keeps its code, as without them: a run of
-    other song data may make it. No path traps for want of a run. Both states replay."""
-    labels, img, (c0, _, plain), (c, _, info) = both(prefix, UNRUN)
-    assert "= 0x60;" in T.body_of(c0, "play") and not unrun_traps(plain)
-    assert "= 0x60;" in T.body_of(c, "play") and not unrun_traps(info)
-    plays(tmp_path, img, labels, c, info, 4)
-
-
-def test_a_branch_arm_no_run_takes_is_lifted(prefix, tmp_path):
-    """A branch every run takes one way keeps both arms with the facts, as without them.
-    Both states replay."""
-    labels, img, (c0, _, plain), (c, _, info) = both(prefix, ARM)
-    assert "trap(" not in T.body_of(c0, "play") and not unrun_traps(plain)
-    assert "trap(" not in T.body_of(c, "play") and not unrun_traps(info)
+@pytest.mark.parametrize(
+    "source, kept",
+    [(UNRUN, lambda body: "= 0x60;" in body), (ARM, lambda body: "trap(" not in body)],
+    ids=["store-no-run-makes", "branch-arm-no-run-takes"],
+)
+def test_code_no_run_reaches_is_lifted(prefix, tmp_path, source, kept):
+    """With the facts, the store no run makes and the branch arm no run takes keep their
+    code, as without them: a run of other song data may reach them. No path traps for
+    want of a run. Both states replay."""
+    labels, img, (c0, _, plain), (c, _, info) = both(prefix, source)
+    assert kept(T.body_of(c0, "play")) and not unrun_traps(plain)
+    assert kept(T.body_of(c, "play")) and not unrun_traps(info)
     plays(tmp_path, img, labels, c, info, 4)
 
 

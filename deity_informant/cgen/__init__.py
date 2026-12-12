@@ -1429,9 +1429,7 @@ def stored_first(funcs, entries):
     loaded, exposed = set(), set()
     for fn in funcs:
         checks = {id(op) for op in _entry_ops(fn)}
-        for op in emit.ops(fn):
-            if op[0] == "LOAD" and op[2][0][0] == "c" and id(op) not in checks:
-                loaded |= {(op[2][0][1] + k) & 0xFFFF for k in range(op[1][2])}
+        loaded |= _load_bytes(op for op in emit.ops(fn) if id(op) not in checks)
     for i in entries:
         exposed |= summary[i][0]
     return loaded - exposed
@@ -1500,8 +1498,13 @@ def _first_accesses(fn, summary):
 def _entry_loads(fn):
     """The bytes the loads at constant addresses that lifted function ``fn`` makes on entry,
     before its first instruction (an entry's pointer window checks), read from memory."""
+    return _load_bytes(_entry_ops(fn))
+
+
+def _load_bytes(ops):
+    """The bytes the loads at constant addresses among ``ops`` read."""
     out = set()
-    for op in _entry_ops(fn):
+    for op in ops:
         if op[0] == "LOAD" and op[2][0][0] == "c":
             out |= {(op[2][0][1] + i) & 0xFFFF for i in range(op[1][2])}
     return out
