@@ -350,13 +350,22 @@ def test_proven_reads_need_no_fused_check(prefix, tmp_path):
 def both(prefix, src, **opts):
     """``(labels, img, plain, proven)``: ``src``'s ``(c, h, info)`` translated from
     both start states without and with their run facts (and ``translate``'s ``opts``)."""
+    return translated(prefix, src, {"proof": False, **opts}, opts)
+
+
+def translated(prefix, src, *variants):
+    """``(labels, img, *out)``: ``src``'s ``(c, h, info)`` translated from both start states
+    once per ``variants``, each ``translate``'s options (a function of the labels), with the
+    run facts but where its ``proof`` is False."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
     facts, _ = proof(img, labels, ("init", "play"), accs=[0, 1])
-    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix, **opts}
-    out = [
-        cgen.translate(img, ents, [T.W.IO], (), proof=p, header="t.h", **kw) for p in (None, facts)
-    ]
+    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
+    out = []
+    for v in variants:
+        v = v(labels) if callable(v) else v
+        v = {**v, "proof": None if v.get("proof") is False else facts}
+        out.append(cgen.translate(img, ents, [T.W.IO], (), header="t.h", **kw, **v))
     return labels, img, *out
 
 

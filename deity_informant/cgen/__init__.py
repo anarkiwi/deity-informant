@@ -944,6 +944,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     overrun="trap",
     proof=None,
     code_states=(),
+    tables=None,
 ):
     """The static lift of ``entries`` as a :class:`Program` and its ``stats``; ``facts``
     give computed-jump targets only, ``loaded`` the ``(lo, hi)`` the program was loaded to,
@@ -954,9 +955,12 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     from each of ``code_states`` (memory images, or ``(image, facts)``) besides (*Init*);
     ``prologue`` names the function replaying a state's volatile accesses. ``overrun`` is
     ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of every start state
-    (:class:`.facts.Facts`), with each code state's, is checked and held (:func:`_given`)."""
+    (:class:`.facts.Facts`), with each code state's, is checked and held (:func:`_given`), its
+    table extents those ``tables`` gives (:func:`translate`)."""
     if proof is not None and overrun != "trap":
         raise ValueError("run facts are of the machine's runs: overrun must be 'trap'")
+    if proof is None and tables not in (None, table_extents.NONE):
+        raise ValueError("declared tables are placed by run facts: they need proof")
     image, entries = bytes(image), list(entries)
     code_states = _code_states(code_states)
     played, state, other, fixed = entries, None, None, frozenset()
@@ -978,10 +982,11 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         () if given is None else sorted((*k, sorted(at)) for k, at in given[0].accesses.items())
     )
     layout = None
-    if given is not None:
+    if given is not None and tables != table_extents.NONE:
         images = [image] if state is None else [x.tobytes() for x in state.states]
-        layout = table_extents.layout(
-            given[0], images, [q for q, _ in played], volatile, _register_names(devices)
+        args = (given[0], images, [q for q, _ in played], volatile, _register_names(devices))
+        layout = (
+            table_extents.layout(*args) if tables is None else table_extents.declared(*args, tables)
         )
     guarded = () if layout is None else sorted({r.pc for r in layout.overruns() if r.store})
 
@@ -1548,6 +1553,7 @@ def translate(  # pylint: disable=too-many-arguments
     proof=None,
     code_states=(),
     placed=False,
+    tables=None,
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
@@ -1563,7 +1569,10 @@ def translate(  # pylint: disable=too-many-arguments
     access the memory map bounds read 0 or store nothing outside its object instead of
     trapping (*Memory*); ``proof`` gives what every run of the translation does and prints no
     check those facts show never fails (*Certified facts*); ``placed`` puts each data block
-    at an address, its most read object at that object's origin (``info["placed"]``)."""
+    at an address, its most read object at that object's origin (``info["placed"]``);
+    ``tables`` gives the proof's table extents (*Table extents*): None those
+    :func:`.extents.layout` detects, a :class:`.extents.Declaration` (or its JSON form) the
+    declared ones, :data:`.extents.NONE` none."""
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None
@@ -1582,6 +1591,7 @@ def translate(  # pylint: disable=too-many-arguments
         overrun,
         proof,
         code_states,
+        tables,
     )
     p.sensitive, p.loaded = tuple(sensitive_reads), loaded
     lift_time = time.perf_counter() - t0
