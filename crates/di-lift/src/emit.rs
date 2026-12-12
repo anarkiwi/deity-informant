@@ -72,6 +72,8 @@ pub struct Shared<'a> {
     /// The memory map's accesses read 0 or store nothing outside their objects
     /// ([`crate::Opts::overrun_zero`]).
     pub zero: bool,
+    /// The store instructions made only inside their objects ([`crate::Opts::guarded`]).
+    pub guarded: FxHashSet<u16>,
 }
 
 impl Shared<'_> {
@@ -1718,7 +1720,8 @@ impl<'a> Em<'a, '_> {
                     _ => self.store_flags(ac.addr),
                 };
                 if op.opc == Opc::Store {
-                    self.emit(Opc::Store, out, a, b, aux | self.zflags);
+                    let guard = mem::GUARD * u32::from(self.sh.guarded.contains(&pc));
+                    self.emit(Opc::Store, out, a, b, aux | self.zflags | guard);
                     let pairs = self.sh.g.prot.chk.get(&(pc, opc, ai - 1));
                     for &q in pairs.into_iter().flatten().filter(|_| !stack) {
                         let (mut bad, why) = self.window(q);

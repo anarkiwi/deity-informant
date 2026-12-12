@@ -84,6 +84,10 @@ store)` gives a site's object start, end, stride and last valid entry; `Layout.o
 overrunning site; `Layout.counts()` the objects per proof kind, the overruns and block
 operations.
 
+A store past its object may be made or not, so no load takes the value it stores: the lift is
+given every overrunning store (`wholeprog.lift`'s `guarded`), and a later load of its address,
+by another site or the same index, reads memory.
+
 ## In the lift
 
 With run facts, a site printed in its object reads and writes it by name: `table<n>` where no

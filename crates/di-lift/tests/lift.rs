@@ -766,6 +766,31 @@ fn reload_forwarded_past_a_guarded_store() {
     assert!(diff(&img, &p, &acc_calls(&[4]), IO) > 0);
 }
 
+/// A reload of a store's address takes the stored value, but not after a guarded store
+/// (`Opts::guarded`), which may not have been made: the reload reads memory.
+#[test]
+fn guarded_store_forwards_nothing() {
+    let prog: &[u8] = &[
+        0xa8, 0x99, 0x0b, 0x10, 0xb9, 0x0b, 0x10, 0x8d, 0x01, 0xc0, 0x60, 0x11, 0x22, 0x33, 0x44,
+    ];
+    let img = image(&[(0x1000, prog)]);
+    let loads = |guarded: Vec<u16>| {
+        let opts = Opts {
+            loaded: Some((0x1000, 0x1100)),
+            guarded,
+            ..Opts::default()
+        };
+        let p = bare(&img, &[0x1000], opts);
+        assert_eq!(diff(&img, &p, &acc_calls(&[0, 1, 2, 3]), IO), 0);
+        let ops = (p.functions.iter().flat_map(|f| &f.blocks)).flat_map(|b| &b.ops);
+        let at = |o: &&di_lift::ir::LOp| o.ins[0].space() != di_pcode::Space::Const;
+        ops.filter(|o| o.opc == di_pcode::Opc::Load)
+            .filter(at)
+            .count()
+    };
+    assert_eq!(loads(vec![0x1001]), loads(vec![]) + 1);
+}
+
 /// A table byte a store from a constant base plus an unbounded index may write is data, not
 /// constant code the store is checked against.
 #[test]

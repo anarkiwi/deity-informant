@@ -260,6 +260,47 @@ def test_the_reference_applies_only_extent_sites_under_the_trap_rule():
     assert harness.rules({"overruns": [{"pc": 2}]}, "trap") is None
 
 
+#: Play stores its counter into an array one past its entries, then reloads it from there.
+RELOAD = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDX cnt
+rd:     LDA src,X
+        STA $C002
+        TXA
+wr:     STA dst,X
+re:     LDA dst,X
+        STA $C000
+        LDA after
+        STA $C001
+        INX
+        CPX #4
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+cnt:    .byte 0
+src:    .byte 1,2,3
+dst:    .byte 7,7,7
+after:  .byte $55
+end:
+"""
+
+
+def test_a_store_made_only_inside_its_array_forwards_nothing_to_a_reload(prefix, tmp_path):
+    """A store past its array is none, so a reload of its address reads memory, not the
+    value stored: the reload is made, past the array its last entry, and both states replay
+    against the reference applying the sites."""
+    labels, img, _, (c, _, info) = both(prefix, RELOAD)
+    body = T.body_of(c, "play")
+    assert re.search(r"if \((.+?) < 3\) \{\s*array\d+\[\1\] = ", body)
+    assert re.search(r"io_write\(0xC000, array\d+\[upto\(.+, 2\)\]\)", body)
+    sites = {o["pc"] for o in info["overruns"] if o.get("extent")}
+    assert {labels["rd"], labels["wr"], labels["re"]} <= sites
+    replays(tmp_path, img, labels, c, info)
+
+
 def test_parallel_arrays_are_fields_of_one_record_type_with_its_words():
     """An index family's adjacent arrays are the fields of one record type over its index
     domain; a low and a high byte field of the same values are one word."""

@@ -84,6 +84,7 @@ def lift(
     ran=None,
     ran_edges=(),
     ran_accesses=(),
+    guarded=(),
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """Lift ``entries`` of the program in ``image`` (the memory each entry starts from);
     ``cycles=True`` counts cycles and stamps volatile accesses with them; ``bank`` is a bank
@@ -121,7 +122,9 @@ def lift(
     instruction starts the run facts show ran, any other lifted as a deopt (kind ``unrun``;
     None: every reached instruction lifted), ``ran_edges`` ``[(from, to)]`` the transfers
     they record, a branch arm none records a deopt of the same kind, and ``ran_accesses``
-    ``[(pc, store, addresses)]`` the addresses each access site reached, its proven bound."""
+    ``[(pc, store, addresses)]`` the addresses each access site reached, its proven bound;
+    ``guarded`` the store instructions the translation makes only inside their table objects
+    (``docs/extents.md``): no load reads a value forwarded from one, only memory."""
     n = _native_or_raise()
     prog = n.lift_program(
         bytes(image),
@@ -154,6 +157,7 @@ def lift(
         ran=None if ran is None else sorted(int(a) for a in ran),
         ran_edges=sorted((int(a), int(b)) for a, b in ran_edges),
         ran_accesses=sorted((int(p), bool(s), sorted(map(int, at))) for p, s, at in ran_accesses),
+        guarded=sorted({int(pc) for pc in guarded}),
     )
     prog.backend = backend or BACKEND
     return prog
