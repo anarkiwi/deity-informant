@@ -119,3 +119,46 @@ the original, each difference traced to them:
 
 `translate_and_replay` does so under the trap rule wherever accepted sites exist
 (`Replayed.attributed`).
+
+## Declared tables
+
+`declared(facts, images, entries, volatile, names, tables)` gives a `Layout` (`Declared`) over
+tables given from outside instead of detected, so a lift can be compared detected, declared
+and with none (`cgen.translate`'s `tables`, [cgen](cgen.md#table-extents)). `tables` is a
+`Declaration` or its JSON form; `declaration(layout)` gives a layout's own.
+
+```json
+{
+  "tables": [
+    {"start": 4132, "end": 4153, "stride": 7, "name": "voice",
+     "fields": [{"offset": 0, "name": "freq_lo"}, {"offset": 1, "name": "freq_hi"}],
+     "views": [{"start": 4139, "end": 4153, "name": "rest"}]}
+  ],
+  "blocks": [{"start": 3174, "end": 3216}],
+  "overruns": [{"pc": 4480, "store": false, "table": 4132}]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `start`, `end` | the table's bytes, `end` exclusive |
+| `stride` | its record size (default 1; a view's default its table's) |
+| `name`, `fields` | names, carried into `info["extents"]` |
+| `views` | spans inside the table, each its own extent: a site based in one indexes it |
+| `blocks` | ranges a site sweeping across a table's end inside is a block operation over |
+| `overruns` | sites (`pc`, `store`) declared to pass the end of the table or view starting at `table` |
+
+The sites are the facts' (*Sites and tables*). A site of a declared overrun whose accesses
+start in its declared table and pass its end indexes it; any other site indexes the table
+holding its lowest access, else its base, in the narrowest view of it holding its base where
+the table does, else its lowest access. Each such table or view is one object, its proof
+`declared`. A site's accesses past its object's end overrun it, by the rule of *Overruns*: a
+read takes the same field of the object's last whole record, a store does nothing.
+
+`Layout.json()["diagnostics"]` (counted in `counts()["diagnostics"]`) reports, never drops:
+
+- `unplaced`: a site neither whose base nor whose lowest access lies in a declared table (it
+  indexes no object);
+- `contradicted`: a declared overrun of no indexed site, of a block operation, of no table, of
+  a site with no access past its table, or of a site overrunning another table;
+- `undeclared`: where overruns are declared, an overrunning site that is not.

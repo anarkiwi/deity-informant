@@ -853,6 +853,12 @@ which it reads in their place (`table3[upto(i, K)]`, `upto` a header helper retu
 to `K`, else `K`); a store past it is made only inside (`if (i < N) array0[i] = v;`). Such a site is an `info["overruns"]` site with its object as
 `ok` and a read's `last` entry; `info["extents"]` reports the layout.
 
+`translate(..., tables=...)` chooses the layout: `None` (the default) the one
+[extents](extents.md) detects; a declared layout (`extents.Declaration` or its JSON form,
+[extents](extents.md#declared-tables)) placed and checked by the same facts, the lift
+consuming it unchanged; `extents.NONE` (`"none"`) none, the lift with run facts making no
+extent object and no `info["extents"]`. A declared layout needs `proof`.
+
 ## Traps and computed jumps
 
 The lift resolves a `JMP (ind)` whose pointer is stored from loads of a constant table (or
