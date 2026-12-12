@@ -1567,3 +1567,39 @@ def test_a_read_at_a_patched_base_the_facts_name_is_its_table(prefix, tmp_path):
     for h in info["headers"].values():
         assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
     plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Play reads a table that lies between its instructions, stepping the index over it.
+BETWEEN = """
+init:   RTS
+play:   LDX cnt
+        LDA tab,X
+        STA $C010
+        INX
+        CPX #4
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        JMP more
+tab:    .byte 1,2,3,4
+more:   LDA cnt
+        STA $C011
+        RTS
+cnt:    .byte 0
+end:
+"""
+
+
+def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
+    """With the facts, a table the code span holds that only loads read is a table of its own
+    at its base, a pointer to constant bytes into the array holding it, indexed by the index
+    alone; without them it is the held span at its placed offset. Both states replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, BETWEEN)
+    plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
+    assert re.search(r"C\d+\[C\d+_AT\w+ \+ R\d+\[0\]\]", plain)
+    assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\);", proven)
+    assert not re.search(r"\bC\d+\[", proven)
+    for h in info["headers"].values():
+        assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
+        assert re.search(r"#define table0 \(\(const uint8_t \*\)\([CR]\d+ \+ \(table0_ORG", h)
+    plays(tmp_path, img, labels, c, info, 9)

@@ -759,7 +759,10 @@ a constant address) reads the object at that base, `table<n>` (numbered by first
 the index the code computes: `table3[v]`, not `R7[0x7E + v]`. The header defines `table<n>_ORG` (the
 base), `table<n>_LEN` and `table<n>` as a pointer to the object's own constant bytes in its storage
 (`((const uint8_t *)(B0 + 145))`), no slice of the array holding it, so a read costs what the
-region's did. Bases are objects apart unless they are one address; the objects, their
+region's did. With run facts, a held span's bytes that no store writes are such objects too
+(`table2[v5]`, not `C2[C2_AT2F1 + v5]`), a view into the span (`C2 + (table2_ORG - C2_ORG)`);
+a table read through a region and a held span holding it is one object. Bases are objects
+apart unless they are one address; the objects, their
 numbers and which sites use which come from the lift of the union of the states, the same
 in every state's `.c`. Arrays the entries store to (their own variables, at the places their
 code fixes)

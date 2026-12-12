@@ -415,7 +415,7 @@ def _objects_h(mem, dobjs, packs, extents, acc=None, written=()):
     pointer to constant bytes but for those ``written`` names."""
     out = []
     for base, (name, k, pcs) in dobjs.items():
-        org, n = mem.regions[k]
+        org, n = printer.span_of(mem, k)
         b = _block(mem, org, org + n)
         typed = packing.WRITTEN if name in written else packing.CONST
         out.append(f"#define {name}_ORG 0x{base:04X}")
@@ -427,9 +427,16 @@ def _objects_h(mem, dobjs, packs, extents, acc=None, written=()):
         ext = None if acc is None else packing.extent((org, org + n), base, pcs, acc)
         size = org + n - base if acc is None else (0 if ext is None else ext[1] - base)
         out.append(f"#define {name}_LEN {size}")
-        at = f"R{k} + ({name}_ORG - R{k}_ORG)"
+        arr = f"C{k[1]}" if isinstance(k, tuple) else f"R{k}"
+        at = f"{arr} + ({name}_ORG - {arr}_ORG)"
         out.append(f"#define {name} {packing.typed_view(at, typed)}")
     return out
+
+
+def _span_end(mem, k):
+    """``(origin, end)`` of region ``k`` or held span ``("held", j)``."""
+    org, n = printer.span_of(mem, k)
+    return org, org + n
 
 
 def _packs(mem, mod, text, acc):
@@ -451,7 +458,7 @@ def _packs(mem, mod, text, acc):
         objs = {
             base: pcs - {None}
             for base, (_, k, pcs) in mod.dobjs.items()
-            if _block(mem, mem.regions[k][0], sum(mem.regions[k])) == b or lo <= base < hi
+            if _block(mem, *_span_end(mem, k)) == b or lo <= base < hi
         }
         for x, o, _ in arrays:
             if x in names and x in mod.view_pcs and x not in mod.whole_views and lo <= o < hi:

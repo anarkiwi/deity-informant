@@ -2716,6 +2716,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if obj is None and not held and w == 16:
             obj = self.mod.base_object(k, c & 0xFFFF, pcs, iv)
         based = None if obj is not None or held or w != 16 else self.based_table(o, k, pcs)
+        if held and w == 16 and rest is not None and self.mod.proof is not None:
+            obj = self.mod.base_object(("held", k), c & 0xFFFF, pcs, iv)
+            based = None if obj is None else (obj[0], clean(self.ex(rest), self.f.width(rest)))
         if based is not None:
             name, sub = based
         elif obj is not None:
@@ -2744,7 +2747,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         index alone, as a patched operand or a pointer holding one address reads it; else
         None."""
         bi = self.f.base_index(o)
-        if bi is None or o.name != "memref.load":
+        if bi is None or o.name != "memref.load" or isinstance(k, tuple):
             return None
         lo, hi = self.f.iv(bi[0])
         one = self.mod.formed(self.mod.copies_of(self.f.name, o.pc), False)
@@ -4072,6 +4075,15 @@ _ARRAY = re.compile(r"(?:[RCB]|table|array)\d+")
 #: The readers and writers whose address is their one operand, or the sum of their two (a
 #: base and a byte).
 _SUMMED = re.compile(r"(oob_)?(rd|wr)(B\d+|C\d+)?|B\d+r")
+
+
+def span_of(mem, k):
+    """``(origin, length)`` of region ``k``, or of held span ``j`` where ``k`` is
+    ``("held", j)``."""
+    if isinstance(k, tuple):
+        lo, hi = mem.held[k[1]]
+        return lo, hi - lo
+    return mem.regions[k]
 
 
 def _zero_shape(node):
@@ -5570,10 +5582,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def base_object(self, k, base, pcs=(), iv=None):
         """``(name, origin, length)`` of the data object at 16-bit address ``base`` in
-        region ``k`` (``table<n>``, numbered by first use; ``pcs`` the sites reading it) where the
-        base lies in it and moves with it and the entries store to no byte the access (``iv``)
-        reaches."""
-        org, n = self.mem.regions[k]
+        region ``k`` (or held span ``j``, ``k`` ``("held", j)``; ``table<n>``, numbered by
+        first use; ``pcs`` the sites reading it) where the base lies in it and moves with it
+        and the entries store to no byte the access (``iv``) reaches."""
+        org, n = span_of(self.mem, k)
         if not 0 <= base - org < n:
             return None
         if self.mem.moves(org, True) != self.mem.moves(base):
@@ -5586,8 +5598,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         if base not in self.dobjs:
             self.dobjs[base] = (f"table{len(self.dobjs) - len(self.arrays)}", k, set())
+        if self.dobjs[base][0] in self.arrays:
+            return None
+        k = self.dobjs[base][1]
+        org, n = span_of(self.mem, k)
         self.dobjs[base][2].update(pcs)
-        self.regions_used.add(k)
+        if isinstance(k, tuple):
+            self.used.add("CODE")
+            self.spans_used.add(k[1])
+        else:
+            self.regions_used.add(k)
         return self.dobjs[base][0], base, org + n - base
 
     def placed(self, addr, org):
