@@ -1416,9 +1416,10 @@ def constant_bytes(p, funcs):
 def scratch_bytes(p, funcs):
     """The scratch bytes of ``p``'s run facts (stored before loaded by every call) that live
     in no memory: outside the code run, every access of the lifted ``funcs`` that the facts
-    have reach them taking them at a constant address. An access at another address reaches
-    the bytes its instruction's facts give (every copy's), but for the pointer of a
-    ``(zp),Y`` its constant operand names."""
+    have reach them taking them at a constant address, and no check an entry makes before its
+    first instruction reading them (:func:`_entry_loads`): that check reads memory. An access
+    at another address reaches the bytes its instruction's facts give (every copy's), but for
+    the pointer of a ``(zp),Y`` its constant operand names."""
     if p.proof is None or not p.proof.scratch:
         return frozenset()
     keep = set(p.proof.scratch) - set(np.flatnonzero(code_bytes(p.image, p.proof.executed)))
@@ -1433,7 +1434,30 @@ def scratch_bytes(p, funcs):
             for q in rows.get(op[4], (op[4],)):
                 if q is not None:
                     keep -= p.proof.addresses([q]) - _pointer(p.image, q, fn, stored)
+    tops = {pc for pc, _ in p.entries}
+    for fn in funcs:
+        if fn["pc"] in tops:
+            keep -= _entry_loads(fn)
     return frozenset(keep)
+
+
+def _entry_loads(fn):
+    """The bytes the loads at constant addresses that lifted function ``fn`` makes on entry,
+    before its first instruction (an entry's pointer window checks), read from memory."""
+    out, seen, todo = set(), set(), [0]
+    while todo:
+        b = todo.pop()
+        if b in seen or b >= len(fn["blocks"]):
+            continue
+        seen.add(b)
+        for op in fn["blocks"][b]["ops"]:
+            if len(op) > 4 and op[4]:
+                break
+            if op[0] == "LOAD" and op[2][0][0] == "c":
+                out |= {(op[2][0][1] + i) & 0xFFFF for i in range(op[1][2])}
+            if op[0] in ("BRANCH", "CBRANCH"):
+                todo.append(op[3])
+    return out
 
 
 def _pointer(image, pc, fn, stored):
