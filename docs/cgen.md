@@ -840,6 +840,19 @@ object, is none: the access prints unchecked and leaves `info["unbounded"]`;
 object keeps its check. The same facts give each access the cells it touches and the region
 or held span it reaches unchecked.
 
+### Table extents
+
+With run facts, the tables indexed accesses read and write have the extents
+[extents](extents.md) proves: each object's bytes are touched (a region holds it whole), and an
+access the layout places in one object that a region or held span holds whole reads or writes
+it by name, `table<n>` (no store may write it) or `array<n>`, from the object's start, before
+any object its base alone would name. Its `_LEN` is the proven extent in every state's header,
+and a packed block holds it whole. The addresses such an access takes (its cells, region and
+checks) are the facts' inside the object, and for a read past it the object's last valid entry,
+which it reads in their place (`table3[upto(i, K)]`, `upto` a header helper returning `i` up
+to `K`, else `K`); a store past it is made only inside (`if (i < N) array0[i] = v;`). Such a site is an `info["overruns"]` site with its object as
+`ok` and a read's `last` entry; `info["extents"]` reports the layout.
+
 ## Traps and computed jumps
 
 The lift resolves a `JMP (ind)` whose pointer is stored from loads of a constant table (or

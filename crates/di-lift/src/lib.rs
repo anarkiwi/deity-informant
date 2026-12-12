@@ -124,6 +124,9 @@ pub struct Opts {
     /// certified runs: each access of the instruction takes those inside its interval as its
     /// proven bound.
     pub ran_accesses: Vec<(u16, bool, Vec<u16>)>,
+    /// The store instructions made only inside their table objects (a translation's table
+    /// extents): none is forwarded into a load ([`ir::mem::GUARD`]).
+    pub guarded: Vec<u16>,
 }
 
 impl Default for Opts {
@@ -151,6 +154,7 @@ impl Default for Opts {
             ran: None,
             ran_edges: Vec::new(),
             ran_accesses: Vec::new(),
+            guarded: Vec::new(),
         }
     }
 }
@@ -1630,6 +1634,7 @@ pub fn lift_banked(
     constant.extend(g.tables.iter().map(|&a| a as usize));
     let sh = emit::Shared {
         zero: opts.overrun_zero,
+        guarded: opts.guarded.iter().copied().collect(),
         stack: (opts.entry_sp)
             .filter(|_| private)
             .map(|s| extent(plans, &l.fidx, g, s)),

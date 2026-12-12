@@ -20,7 +20,7 @@ from jennings.opcodes import MODE_LEN, OPCODES
 from pycparser import c_ast
 from wayward_eagle.c import format_c
 
-from .. import masks, wholeprog
+from .. import extents as table_extents, masks, wholeprog
 from ..trace import Facts
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
@@ -408,11 +408,18 @@ def _defined(defs, placed=None):
     return ["#ifdef CGEN_PLACED", *lines(kept), "#else", *lines(defs), "#endif"]
 
 
-def _objects_h(mem, dobjs, packs, extents, acc=None, written=()):
+#: The offset a read of a table takes: its own up to the table's last valid entry ``k``.
+UPTO = "static inline uint16_t upto(uint16_t i, uint16_t k) { return i <= k ? i : k; }"
+
+
+def _objects_h(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    mem, dobjs, packs, extents, acc=None, written=(), proven=None
+):
     """The ``.h`` lines of the data objects ``dobjs`` (``{base: (name, region, pcs)}``):
-    each one's origin, length and place, in its block as ``packs`` lays it out (its extent
-    in ``extents``) else in its region, its length the state's run's (``acc``) if given; a
-    pointer to constant bytes but for those ``written`` names."""
+    each one's origin, length and place, in its block as ``packs`` lays it out, its length
+    its ``proven`` extent's, else the state's run's (``acc``) if given; a pointer to constant
+    bytes but for those ``written`` names."""
+    proven = proven or {}
     out = []
     for base, (name, k, pcs) in dobjs.items():
         org, n = printer.span_of(mem, k)
@@ -421,11 +428,13 @@ def _objects_h(mem, dobjs, packs, extents, acc=None, written=()):
         out.append(f"#define {name}_ORG 0x{base:04X}")
         if b in packs:
             ext = extents.get(base)
-            out.append(f"#define {name}_LEN {0 if ext is None else ext[1] - base}")
+            size = proven.get(base, 0 if ext is None else ext[1] - base)
+            out.append(f"#define {name}_LEN {size}")
             out.append(packing.view(b, packs[b], name, base, typed))
             continue
         ext = None if acc is None else packing.extent((org, org + n), base, pcs, acc)
         size = org + n - base if acc is None else (0 if ext is None else ext[1] - base)
+        size = proven.get(base, size)
         out.append(f"#define {name}_LEN {size}")
         arr = f"C{k[1]}" if isinstance(k, tuple) else f"R{k}"
         at = f"{arr} + ({name}_ORG - {arr}_ORG)"
@@ -464,6 +473,11 @@ def _packs(mem, mod, text, acc):
             if x in names and x in mod.view_pcs and x not in mod.whole_views and lo <= o < hi:
                 objs[o] = set(objs.get(o, ())) | mod.view_pcs[x] - {None}
         starts = {x: o for x, o, _ in arrays} | {n: o for o, (n, _, _) in mod.dobjs.items()}
+        views += [
+            (o, n)
+            for o, n in mod.ext_len.items()
+            if lo <= o < hi and any(o <= a < o + n for at in acc.values() for a in at)
+        ]
         for x, end in mod.view_ends.items():
             if lo <= starts[x] < hi:
                 views.append((starts[x], min(end + 1, hi) - starts[x]))
@@ -753,6 +767,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     overruns: list = ()
     #: The run facts the caller gave (:class:`.facts.Facts`), with its code states'.
     proof: run_facts.Facts | None = None
+    #: The table extents the run facts prove (:func:`.extents.layout`), with them.
+    extents: table_extents.Layout | None = None
     #: What the code states added to :attr:`proof` (:func:`_given`), when given.
     observed: dict | None = None
     #: With ``overrun="last"``, per object its runs' last entries ``(last byte, first byte of
@@ -961,6 +977,13 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     ran_accesses = (
         () if given is None else sorted((*k, sorted(at)) for k, at in given[0].accesses.items())
     )
+    layout = None
+    if given is not None:
+        images = [image] if state is None else [x.tobytes() for x in state.states]
+        layout = table_extents.layout(
+            given[0], images, [q for q, _ in played], volatile, _register_names(devices)
+        )
+    guarded = () if layout is None else sorted({r.pc for r in layout.overruns() if r.store})
 
     def entries_lift(held):
         """The lift of the entries but init, the bytes ``held`` constant (:func:`_fixed`)."""
@@ -981,6 +1004,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             ran=ran,
             ran_edges=ran_edges,
             ran_accesses=ran_accesses,
+            guarded=guarded,
             **kw,
         )
 
@@ -1010,6 +1034,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.class_arms = list(prog.class_arms)
     if given is not None:
         p.proof, p.observed = given
+        p.extents = layout
     p.stores = {"entries": trapinfo.stores(prog)}
     p.names = None if devices is None else devices.names
     if state is not None:
@@ -1017,6 +1042,13 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         p.init_stored = other.mask
         p.written += holds
     return p, prog.stats
+
+
+def _register_names(devices):
+    """The device register named at an address (its canonical one's), None without names."""
+    if devices is None or devices.names is None:
+        return None
+    return lambda a: devices.names(devices.canon(a))
 
 
 def _prologue(p):
@@ -1130,6 +1162,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
     mod.proof, mod.refused, mod.placing = p.proof, refused, placed
+    mod.extents = p.extents
     mod.names = p.names
     mod.insn, mod.fixed = ran, fixed
     if p.fixed is not None:
@@ -1286,7 +1319,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             objects = {key for key in mod.objects_read if len(key) == 2 and key[0] in at}
             store += placed_h(at, objects, {key for key in objects if mod.byte_object(*key)})
         run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
-        store += _objects_h(mem, mod.dobjs, mem.packs, extents, run, mod.arrays)
+        store += _objects_h(mem, mod.dobjs, mem.packs, extents, run, mod.arrays, mod.ext_len)
+        store += [UPTO] if mod.ext_upto else []
         store += mod.state_h()
         store += _block_objects_h(mem, mod, mem.packs, extents)
         store += ([] if writes is None else _io_h(writes)) + unheld
@@ -1332,7 +1366,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         },
         "traps": {k: key for key, k in traps.items() if k in mod.traps},
         "trap_info": trap_info,
-        "overruns": list(p.overruns),
+        "overruns": sorted([*p.overruns, *mod.extent_sites()], key=lambda o: o["pc"]),
         "unbounded": [u for u in p.unbounded() if u[0] not in mod.traced_proved],
         "traced_bounds": sorted(mod.traced_proved),
         "certified": None if p.proof is None else p.proof.summary(),
@@ -1368,6 +1402,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     }
     if objects_info:
         info["block_objects"] = objects_info
+    if p.extents is not None:
+        info["extents"] = mod.extents_info()
     if placed:
         labels = [None] if p.init is None else list(p.init[1].labels)
         info["placed"] = {a: placements[k] for k, a in enumerate(labels)}

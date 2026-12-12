@@ -96,6 +96,9 @@ pub mod mem {
     /// An access the memory map bounds ([`crate::Opts::overrun_zero`]): where its address
     /// lies outside the object ([`obj`], bits 16-31) a load reads 0 and a store does nothing.
     pub const ZERO: u32 = 64;
+    /// A store made only where its address lies inside its table object ([`crate::Opts::guarded`]):
+    /// a later load of its address reads memory, whether the store was made or not.
+    pub const GUARD: u32 = 128;
     /// The configuration of a [`BANK`] access.
     pub const fn config(aux: u32) -> u8 {
         (aux >> 8) as u8
@@ -173,9 +176,9 @@ impl LOp {
     }
     /// A memory access the optimizer may forward and remember: not volatile, not a ROM
     /// read or device, not resolved per configuration at run time, not one reading 0 or
-    /// storing nothing outside its object.
+    /// storing nothing outside its object, not a guarded store.
     pub fn plain(&self) -> bool {
-        self.aux & (mem::VOLATILE | mem::ROM | mem::BANK | mem::IO | mem::ZERO) == 0
+        self.aux & (mem::VOLATILE | mem::ROM | mem::BANK | mem::IO | mem::ZERO | mem::GUARD) == 0
     }
     /// Has an effect beyond writing `out`.
     pub fn effectful(&self) -> bool {
@@ -566,6 +569,10 @@ impl std::fmt::Display for Program {
                         Opc::Load | Opc::Store if op.aux & mem::ZERO != 0 => {
                             format!("{aux} zero{}", mem::obj(op.aux))
                         }
+                        _ => aux,
+                    };
+                    let aux = match op.opc {
+                        Opc::Store if op.aux & mem::GUARD != 0 => format!("{aux} guard"),
                         _ => aux,
                     };
                     let out = if op.out.is_none() {

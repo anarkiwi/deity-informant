@@ -26,13 +26,18 @@ __all__ = [
     "CFLAGS",
     "ENTRY_P",
     "HARNESS",
+    "Attributed",
     "Overruns",
     "Replayed",
+    "accepted",
+    "attribute",
     "build",
+    "differing",
     "entry_regs",
     "fresh",
     "parse_calls",
     "replay",
+    "rules",
     "translate_and_replay",
 ]
 
@@ -78,15 +83,19 @@ class Overruns(PcodeVM):
     access by one of their instructions (not the pointer fetch of ``(zp),Y`` or ``(zp,X)``) at
     an address of its ``addr`` hull outside its ``ok`` runs writes nothing and reads 0, or with
     ``last`` (per run the first byte of its last entry and its size) the same byte of the last
-    entry of the run below it (the first run's when none is). Each access of the ``volatile``
-    ranges is logged as ``(addr, value, written)``."""
+    entry of the run below it (the first run's when none is). Only the rules of ``applied``
+    (instructions; None: every one) are made, the others' accesses as the machine makes them;
+    ``hits`` holds per instruction of ``overruns`` the first call (counted from 0) in which it
+    made such an access. Each access of the ``volatile`` ranges is logged as ``(addr, value,
+    written)``."""
 
-    __slots__ = ("at", "rules", "io", "log", "fetch")
+    __slots__ = ("at", "rules", "io", "log", "fetch", "applied", "hits", "calls")
 
-    def __init__(self, image, overruns, volatile):
+    def __init__(self, image, overruns, volatile, applied=None):
         super().__init__(image)
-        self.at, self.log, self.fetch = None, [], 0
+        self.at, self.log, self.fetch, self.hits, self.calls = None, [], 0, {}, 0
         self.rules = {o["pc"]: (o["addr"], o["ok"], o.get("last")) for o in overruns}
+        self.applied = set(self.rules) if applied is None else set(applied)
         self.io = volatile
 
     def skipped(self, a):
@@ -97,7 +106,10 @@ class Overruns(PcodeVM):
             return False
         if rule is None or not rule[0][0] <= a <= rule[0][1]:
             return False
-        return not any(lo <= a <= hi for lo, hi in rule[1])
+        if any(lo <= a <= hi for lo, hi in rule[1]):
+            return False
+        self.hits.setdefault(self.at, self.calls)
+        return self.at in self.applied
 
     def instead(self, a):
         """The byte a skipped read of ``a`` reads by the current instruction's rule."""
@@ -136,7 +148,49 @@ class Overruns(PcodeVM):
         self.reg = entry_regs(a)
         self.log = []
         run_sub(self, pc, {}, lift)
+        self.calls += 1
         return self.log
+
+
+def _bind(lib, image, sensitive):
+    """Load ``image`` into the library's memory and name its sensitive addresses; its log
+    arrays ``(logn, loga, logv, logw)``."""
+    ctypes.memmove(ctypes.addressof(ctypes.c_uint8.in_dll(lib, "IO")), bytes(image), 0x10000)
+    logs = (
+        ctypes.c_uint32.in_dll(lib, "logn"),
+        (ctypes.c_uint16 * (1 << 20)).in_dll(lib, "loga"),
+        (ctypes.c_uint8 * (1 << 20)).in_dll(lib, "logv"),
+        (ctypes.c_uint8 * (1 << 20)).in_dll(lib, "logw"),
+    )
+    sens = (ctypes.c_uint16 * 64).in_dll(lib, "sensitive")
+    for i, a in enumerate(sensitive):
+        sens[i] = a
+    ctypes.c_int.in_dll(lib, "nsensitive").value = len(sensitive)
+    lib.call.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
+    lib.call2.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8]
+    lib.call0.argtypes = [ctypes.c_void_p]
+    return logs
+
+
+def _made(
+    lib, fns, logs, call, noarg, status
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    """``(k, log)``: the library's return code and access log of ``call`` ``(name, a)``."""
+    logn, loga, logv, logw = logs
+    name, a = call
+    logn.value = 0
+    if name in noarg:
+        k = lib.call0(fns[name])
+    elif name in status:
+        k = lib.call2(fns[name], a, ENTRY_P)
+    else:
+        k = lib.call(fns[name], a)
+    return k, [(loga[i], logv[i], logw[i]) for i in range(logn.value)]
+
+
+def _wanted(log, keep):
+    """The entries of a reference ``log`` a call's C log holds: writes, reads of ``keep``."""
+    return [(addr, v, int(w)) for addr, v, w in log if w or addr in keep]
 
 
 def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
@@ -158,34 +212,16 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     ``overruns`` (``info["overruns"]``) the reference is :class:`Overruns`; the entries
     ``noarg`` take no argument in C (a replayed init), the reference's ``A`` still ``a``, and
     those of ``status`` (``info["status"]``) the status byte too, :data:`ENTRY_P`."""
-    ctypes.memmove(ctypes.addressof(ctypes.c_uint8.in_dll(lib, "IO")), bytes(image), 0x10000)
-    logn = ctypes.c_uint32.in_dll(lib, "logn")
-    loga = (ctypes.c_uint16 * (1 << 20)).in_dll(lib, "loga")
-    logv = (ctypes.c_uint8 * (1 << 20)).in_dll(lib, "logv")
-    logw = (ctypes.c_uint8 * (1 << 20)).in_dll(lib, "logw")
-    sens = (ctypes.c_uint16 * 64).in_dll(lib, "sensitive")
-    for i, a in enumerate(sensitive):
-        sens[i] = a
-    ctypes.c_int.in_dll(lib, "nsensitive").value = len(sensitive)
-    lib.call.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
-    lib.call2.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8]
-    lib.call0.argtypes = [ctypes.c_void_p]
+    logs = _bind(lib, image, sensitive)
     fns = {name: ctypes.cast(getattr(lib, name), ctypes.c_void_p) for name in pcs}
     ref = bytearray(image)
     zero = None if overruns is None else Overruns(image, overruns, volatile)
     keep = set(sensitive)
     for n, (name, a) in enumerate(tqdm(calls, disable=not progress, desc="calls", unit="call")):
-        logn.value = 0
-        if name in noarg:
-            k = lib.call0(fns[name])
-        elif name in status:
-            k = lib.call2(fns[name], a, ENTRY_P)
-        else:
-            k = lib.call(fns[name], a)
+        k, got = _made(lib, fns, logs, (name, a), noarg, status)
         if trap is not None and n == trap[0]:
             assert k == trap[1], (n, name, "trap", k, "want", trap[1])
             return n
-        got = [(loga[i], logv[i], logw[i]) for i in range(logn.value)]
         if zero is None:
             r = wholeprog.reference_call(
                 ref, pcs[name], a=a, reg=entry_regs(a), volatile=volatile, log=True
@@ -193,12 +229,103 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
             log = [(addr, v, w) for addr, v, _c, w in r["log"]]
         else:
             log = zero.call(pcs[name], a)
-        want = [(addr, v, int(w)) for addr, v, w in log if w or addr in keep]
+        want = _wanted(log, keep)
         assert k < 0, (n, name, "trap", k)
         i = next((i for i, (g, w) in enumerate(zip(got, want)) if g != w), None)
         i = min(len(got), len(want)) if i is None and got != want else i
         assert i is None, (n, name, i, got[i : i + 4], want[i : i + 4])
     return len(calls)
+
+
+def differing(got, want):
+    """The addresses whose accesses differ between two logs of one call: each address's
+    values, in order, in ``got`` against ``want``."""
+    per = ({}, {})
+    for side, log in zip(per, (got, want)):
+        for addr, v, w in log:
+            side.setdefault((addr, w), []).append(v)
+    return sorted(
+        {
+            addr
+            for addr, w in per[0].keys() | per[1].keys()
+            if per[0].get((addr, w)) != per[1].get((addr, w))
+        }
+    )
+
+
+@dataclass
+class Attributed:
+    """What :func:`attribute` found: per accepted overrun site the first call in which the
+    original made an access past its object (``hits``; the sites it never did are absent);
+    the translation's differences from the original, ``[(call, addresses)]``; per difference
+    ``(call, address)`` the sites whose rule alone makes it (``by_site``), and those only
+    the rules together make, with the sites the original hit by then (``joint``)."""
+
+    hits: dict
+    differ: list
+    by_site: dict
+    joint: dict
+
+    def report(self):
+        """The attribution as JSON-ready data, addresses and sites by number."""
+        return {
+            "hits": {str(pc): n for pc, n in sorted(self.hits.items())},
+            "differ": [[n, addrs] for n, addrs in self.differ],
+            "by_site": {f"{n}:{a}": pcs for (n, a), pcs in sorted(self.by_site.items())},
+            "joint": {f"{n}:{a}": pcs for (n, a), pcs in sorted(self.joint.items())},
+        }
+
+
+def attribute(  # pylint: disable=too-many-arguments,too-many-locals
+    lib,
+    image,
+    pcs,
+    calls,
+    volatile,
+    sites,
+    *,
+    sensitive=(),
+    progress=False,
+    noarg=(),
+    status=(),
+):
+    """Replay ``calls`` of the library against the original, its differences each traced to
+    an accepted overrun site of ``sites`` (``info["overruns"]``): the :class:`Attributed`.
+
+    The original is the reference interpreter with no rule; the library must make what it
+    makes with every rule of ``sites`` (AssertionError at the first call that differs, a
+    difference no accepted site makes). Each difference from the original is attributed to
+    the sites whose rule alone makes it, else to the rules together."""
+    logs = _bind(lib, image, sensitive)
+    fns = {name: ctypes.cast(getattr(lib, name), ctypes.c_void_p) for name in pcs}
+    keep = set(sensitive)
+    original = Overruns(image, sites, volatile, applied=())
+    full = Overruns(image, sites, volatile)
+    orig, ruled = [], []
+    for n, (name, a) in enumerate(tqdm(calls, disable=not progress, desc="calls", unit="call")):
+        k, got = _made(lib, fns, logs, (name, a), noarg, status)
+        assert k < 0, (n, name, "trap", k)
+        want = _wanted(full.call(pcs[name], a), keep)
+        i = next((i for i, (g, w) in enumerate(zip(got, want)) if g != w), None)
+        i = min(len(got), len(want)) if i is None and got != want else i
+        assert i is None, (n, name, i, got[i : i + 4], want[i : i + 4])
+        orig.append(_wanted(original.call(pcs[name], a), keep))
+        ruled.append(want)
+    differ = [(n, d) for n, (g, w) in enumerate(zip(ruled, orig)) if (d := differing(g, w))]
+    alone = {}
+    for pc in tqdm(sorted(original.hits), disable=not progress, desc="sites", unit="site"):
+        one = Overruns(image, sites, volatile, applied={pc})
+        for n, (name, a) in enumerate(calls):
+            for addr in differing(_wanted(one.call(pcs[name], a), keep), orig[n]):
+                alone.setdefault((n, addr), []).append(pc)
+    by_site, joint = {}, {}
+    for n, addrs in differ:
+        for addr in addrs:
+            if (n, addr) in alone:
+                by_site[(n, addr)] = alone[(n, addr)]
+            else:
+                joint[(n, addr)] = sorted(pc for pc, m in original.hits.items() if m <= n)
+    return Attributed(dict(original.hits), differ, by_site, joint)
 
 
 def parse_calls(text, entries):
@@ -213,9 +340,10 @@ def parse_calls(text, entries):
 
 
 @dataclass
-class Replayed:
+class Replayed:  # pylint: disable=too-many-instance-attributes
     """What :func:`translate_and_replay` made: the ``.c``, ``.h`` and ``info`` of the
-    translation, their paths, the seconds it took and the calls that replayed identically."""
+    translation, their paths, the seconds it took, the calls that replayed identically (or
+    with their differences from the original attributed, ``attributed``)."""
 
     c: str
     h: str
@@ -223,6 +351,20 @@ class Replayed:
     path: Path
     seconds: float
     calls: int
+    attributed: Attributed | None = None
+
+
+def rules(info, overrun):
+    """The overrun sites of ``info`` the reference applies: every one under the zero or last
+    rule; None under the trap rule, whose reference is the original (:func:`attribute` traces
+    its differences to the proven table extents' sites)."""
+    return info["overruns"] if overrun != "trap" else None
+
+
+def accepted(info):
+    """The overrun sites of the proven table extents (``extent``) in ``info["overruns"]``: a
+    read past a proven end takes the last valid entry, a store past it is none."""
+    return [o for o in info["overruns"] if o.get("extent")]
 
 
 def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
@@ -245,7 +387,9 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     :class:`Replayed`, AssertionError at the first call that differs. ``init`` names the
     prologue entry: it is run on the machine for the one value of ``A`` the calls give it and
     replayed, not translated; with ``proof`` the other entries' run facts are certified from
-    its start states. ``devices`` is the device model, as :func:`translate` takes it."""
+    its start states. ``devices`` is the device model, as :func:`translate` takes it. Under the
+    trap rule a translation with proven table extents' overrun sites (:func:`accepted`) is
+    replayed against the original, each difference attributed to them (:func:`attribute`)."""
     out = Path(out)
     pcs = {name: pc for pc, name in entries}
     inits = sorted({a for name, a in calls if name == init})
@@ -276,6 +420,21 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     out.with_suffix(".c").write_text(c, encoding="utf-8")
     out.with_suffix(".h").write_text(h, encoding="utf-8")
     lib = build(out.with_suffix(".c"), out.with_suffix(".so"))
+    sites = accepted(info) if overrun == "trap" else []
+    if sites:
+        got = attribute(
+            lib,
+            image,
+            pcs,
+            calls,
+            volatile,
+            sites,
+            sensitive=sensitive,
+            progress=progress,
+            noarg={init} if init else set(),
+            status=info["status"],
+        )
+        return Replayed(c, h, info, out.with_suffix(".c"), seconds, len(calls), got)
     n = replay(
         lib,
         image,
@@ -284,7 +443,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
         volatile,
         sensitive,
         progress,
-        overruns=info["overruns"] if overrun != "trap" else None,
+        overruns=rules(info, overrun),
         noarg={init} if init else set(),
         status=info["status"],
     )

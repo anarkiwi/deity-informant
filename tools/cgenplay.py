@@ -70,7 +70,14 @@ def main(argv=None):
     print(f"translate {r.seconds:.3f} s ({stages})", flush=True)
     phases = ", ".join(f"{k} {v:.3f} s" for k, v in info["phase_times"].items())
     print(f"lift phases: {phases}", flush=True)
-    print(f"{r.calls} calls identical to the reference")
+    if r.attributed is None:
+        print(f"{r.calls} calls identical to the reference")
+        return 0
+    a = r.attributed
+    hits = ", ".join(f"${pc:04X} from call {n}" for pc, n in sorted(a.hits.items()))
+    print(f"{r.calls} calls as the original under the accepted overrun sites' rules ({hits})")
+    print(f"{len(a.differ)} calls differ from the original: {len(a.by_site)} accesses by one site")
+    print(f"alone, {len(a.joint)} by the sites together")
     return 0
 
 

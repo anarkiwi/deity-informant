@@ -99,7 +99,9 @@ the one init leaves.
 ## Consumers
 
 The C generator (`printer.Module.proven_set`) gives an access the addresses its instructions
-(every copy's) take, of its kind, met with its address interval. Where an access has them:
+(every copy's) take, of its kind, met with its address interval, kept to its table's proven
+extent ([extents](extents.md): a read past it takes the last valid entry, a store past it none).
+Where an access has them:
 
 - an object check whose instructions never run, or whose addresses past the zero page all lie
   in the check's object, prints no check and leaves `info["unbounded"]`;

@@ -1,0 +1,121 @@
+# Table extents
+
+`deity_informant.extents` decides, from certified run facts ([certified](certified.md)), the
+table each indexed access reads or writes and where that table ends, with a proof of each end.
+`cgen.translate(..., proof=facts)` lifts with it ([cgen](cgen.md#table-extents)).
+
+## Sites and tables
+
+A site is an indexed absolute access (`abs,X`, `abs,Y`, `zp,X`, `zp,Y`) whose instruction the
+facts give one base (`Facts.bases`), outside the volatile ranges and the stack page. Its index
+values are the facts'. Sites whose bases lie less than one stride apart, the stride the gcd of
+the gaps between their index values, are one table of records (its fields the bases' offsets);
+a table starts at its lowest accessed byte, or at its base where every byte below that is data
+only tables starting lower reach.
+
+`layout(facts, images, entries, volatile, names)` gives the `Layout`; `names` (a device model's
+register at an address) types device stores.
+
+## Dataflow
+
+`Program` decodes each executed instruction in each form its fetches held (jennings
+`dataflow.flow`), with its accesses at the locations the facts give, and finds reaching
+definitions over the executed edges as bitsets, an exit reaching each entry through memory
+only. A branch on a register's zero takes the edge where it is zero with that register a
+literal zero.
+
+Values are typed by the sinks they reach (`Flow`, `classes`): a device register (its name, of
+kind `lo`, `hi` or control by the name's `_LO`/`_HI` half), the low or high byte of an address
+(a pointer, a patched operand, a jump), an index, an opcode, a branch offset. A copy carries its
+source's type; an operation deriving a new value (`AND`, a shift, ...) does not. Each table field
+is the value its sites load or store.
+
+## Ends
+
+Each table's end is the earliest of these, its proof the kind that gives it:
+
+- `parallel`: sites sharing the definitions of their index register form an index family.
+  Within a family, bases a stride or less apart, or whose index values are disjoint, are one
+  array (fields, next-entry views, offset views); the arrays of every family sharing a base
+  are one. An array starts at its first accessed byte. The others are separate arrays over one
+  index domain, its length the shortest gap between them: each ends at the next array's
+  start, or one domain past its own where no access reaches further, and the last one domain
+  past its start, unless a next array of another family ends it;
+- `type`: the first byte past the table's start whose value another access takes as one kind
+  where the table's field is one other kind;
+- `code`: the first byte past its start an executed instruction holds, or a constant operand;
+- `store`: the first byte past its start another table's indexed store writes where the
+  table's field is never stored;
+- `guard`: for a table no other proof ends, every site's index limited by the code
+  (`guards`): an `AND` mask on each of its definitions (through `ASL` and transfers), or a
+  compare with an immediate whose lower branch every path from the definitions to the site
+  takes, where the guarded end meets the sites' reach. A guarded site of a table another proof
+  ends elsewhere is a diagnostic (`disagreements`), not a choice between them.
+
+A `type`, `code` or `store` end is cut back to the last table start or code end at or before
+it, else to the record holding it. Tables starting inside another's extent are one object with
+it, its end the earliest. Then `loop`: an object whose first record a loop-bounded site starts
+(its index a loop induction stepped by constants from immediates around a cycle, its exit
+tested on it) ends past that site's last record where another site of its base indexes
+further. An object no proof ends ends past the last byte its sites reach (`none`).
+
+A loop-bounded site sweeping every byte of its range across another table's start is a block
+operation over the tables it covers, not an overrun: it belongs to no table.
+
+## Record types
+
+An index family's arrays of one byte stride are the fields of a record type stored as a struct
+of arrays, the index choosing the record; consecutive arrays are fields of one type only where
+no other object starts between them, and families sharing an array are one type
+(`Layout.types`). Each field runs from its array's start to the next field's (the last to its
+object's end); the type's records are its families' shortest domain, at most its longest
+field; `unequal` lists the fields of another length. A field whose accesses take values only
+as low halves and another taking those values' high halves are one word (`words`, from the
+device register tags, `stem`, and for address halves the instruction taking both, so only one
+pointer's or operand's bytes), fields taken as one half only paired first, then the nearest.
+Families of a wider stride index arrays of records already and make no type.
+`info["extents"]["types"]` lists each type's fields (first, last, tags), records and words.
+
+## Overruns
+
+An access of a site past its object's end overruns it. A read takes the last valid entry, the
+same field of the object's last record (`Layout.last`); a store does nothing. `Layout.extent(pc,
+store)` gives a site's object start, end, stride and last valid entry; `Layout.overruns()` every
+overrunning site; `Layout.counts()` the objects per proof kind, the overruns and block
+operations.
+
+A store past its object may be made or not, so no load takes the value it stores: the lift is
+given every overrunning store (`wholeprog.lift`'s `guarded`), and a later load of its address,
+by another site or the same index, reads memory.
+
+## In the lift
+
+With run facts, a site printed in its object reads and writes it by name: `table<n>` where no
+store may write it, else `array<n>`, from the object's start, its `_LEN` the proven extent in
+every state's header ([cgen](cgen.md#table-extents)). An overrunning read indexes the last valid
+entry past the end, `table0[upto(i, K)]` (`upto` returns `i` up to `K`, else `K`); an
+overrunning store is made only inside, `if (i < N) array0[i] = v;`. Each overrunning site is
+an `info["overruns"]` site marked `extent`, its object the run `ok` and, for a read, `last` the
+address it reads past it, so a reference applying the sites reads what the C reads. An object is packed in a
+state's header only where that state's runs read it. `info["extents"]` holds the objects with their proofs, the
+overruns, the overrunning sites no extent object prints (`unenforced`: these keep the
+original's reads, the target zero) and those the `.c` makes no access for (`unprinted`), and
+`counts`.
+
+## Against the original
+
+Under the trap rule the reference is the unmodified original (`harness.rules` is None), and the
+extent sites are the accepted ones (`harness.accepted`): a read past a proven end takes the
+last valid entry, a store past it is none. `harness.attribute` replays the translation against
+the original, each difference traced to them:
+
+- the translation makes exactly what the original makes with every accepted site's rule;
+  a call where it does not is a failure, a difference no accepted site makes;
+- `hits`: per accepted site the first call in which the original accesses past its object
+  (the sites it never overruns are absent);
+- `differ`: the calls and the volatile addresses whose accesses differ from the original's;
+- `by_site`: per difference the sites whose rule alone, applied to the original, makes it;
+  `joint` those only the rules together make, with the sites the original hit by then.
+
+`translate_and_replay` does so under the trap rule wherever accepted sites exist
+(`Replayed.attributed`).
