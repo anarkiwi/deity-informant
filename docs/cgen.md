@@ -796,15 +796,16 @@ origin less where it then lies (the constant its reads still add). A block that 
 
 `translate(..., proof=facts)` takes each instruction's data accesses over every run from the
 caller ([certified](certified.md)), checked against the code. They size the header (extents,
-lengths, packing, placement) and refute an object check an access leaves; they never cut code,
-fold a byte, name an object or drop a check they keep a read inside. Every arm the code
+lengths, packing, placement); they never cut code, fold a byte, or name, widen or refute an
+object. An object check whose instructions never run, or whose proven addresses past the
+zero page all lie inside its object, is none: the access prints unchecked and leaves
+`info["unbounded"]`; `info["traced_bounds"]` lists those instructions. Every arm the code
 reaches is lifted. The same facts give each access the cells it touches.
 
 ### Table extents
 
 With run facts, the tables indexed accesses read and write have the extents
-[extents](extents.md) proves, and each object an access of the code reaches is held whole (a
-region holds it). Whether an access is clamped is the code's (`printer.Module.clamped`): its
+[extents](extents.md) proves; the regions are those the code's accesses touch. Whether an access is clamped is the code's (`printer.Module.clamped`): its
 index may reach the next base an absolute instruction names, consecutive bases and those
 within the index's stride being fields of one record. A clamped read takes its view up to
 its last valid entry, `table3[upto(i, table3_LAST)]` (`upto` a header helper returning `i` up

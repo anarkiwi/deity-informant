@@ -3,10 +3,13 @@ code reads as song data gives one ``.c``; only the ``.h`` differs (docs/certifie
 data*)."""
 
 import pytest
+from pycparser import c_ast
+from pycparser.c_generator import CGenerator
 
 import test_cgen as T
 from test_certified import plays, translated
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from deity_informant.cgen import printer
 
 #: A player stepping a position over a song's notes up to the song's length, playing an effect
 #: where the song's mode is set, reading a pattern through the song's pattern pointer and
@@ -80,3 +83,14 @@ def test_an_arm_no_run_of_one_song_takes_is_kept(prefix):
     _, _, (c, _, info) = lift(prefix, "short")
     assert "0xC001" in T.body_of(c, "play")
     assert not [t for t in info["trap_info"].values() if t["kind"] == "unrun"]
+
+
+def test_a_guarded_store_in_a_condition_is_a_conditional_expression():
+    """A store made only inside its object, among a condition's effects, prints as
+    ``cond ? store : 0`` in the comma list; any other statement there is refused."""
+    store = c_ast.Assignment("=", c_ast.ID("x"), c_ast.Constant("int", "1"))
+    guarded = c_ast.If(c_ast.ID("ok"), c_ast.Compound([store]), None)
+    [got] = printer._expressions([guarded])  # pylint: disable=protected-access
+    assert CGenerator().visit(got) == "(ok) ? (x = 1) : (0)"
+    with pytest.raises(AssertionError):
+        printer._expressions([c_ast.If(c_ast.ID("ok"), store, store)])

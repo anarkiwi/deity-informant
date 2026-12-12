@@ -101,8 +101,8 @@ the one init leaves.
 The facts are of one program's runs on one song's data. The `.c` is the program's: two PSIDs
 that differ only in song data lift to the same `.c`, and only their `.h` differs (see
 [Song data](#song-data)). So the consumers take from the facts only what goes in the `.h`
-(extents, lengths, packing, placement and the overrun bounds) and the checks they refute,
-never the shape of the code.
+(extents, lengths, packing, placement and the overrun bounds), never the shape of the
+code.
 
 The C generator (`printer.Module.proven_set`) gives an access the addresses its instructions
 (every copy's) take, of its kind, met with its address interval, kept to its table's proven
@@ -115,9 +115,11 @@ Where an access has them:
   ([cgen](cgen.md#state), *Per-copy data*);
 - its data block object (`O<b>_<j>`, one per read site) has the extent its addresses give.
 
-The lift refutes an object check the facts' accesses contradict (an access they place outside
-the object's bytes): the object goes and the access reaches memory through the memory map.
-An object check the facts keep a read inside is kept: it is the code's.
+An object is the code's: the facts neither widen nor refute one, since what one song's runs
+read is no bound on another's. An object check whose instructions never run, or whose
+addresses past the zero page all lie in the check's object, prints no check and leaves
+`info["unbounded"]`; `info["traced_bounds"]` lists those instructions. This is the one way the
+facts may still change the `.c`: a song whose runs leave such an object keeps its check.
 
 A scratch byte lives in no memory (`cgen.scratch_bytes`) where the code alone shows it:
 every path through each entry, callees followed, stores it at a constant address before any
@@ -147,7 +149,7 @@ names; the `.c` is decided by the code:
   code reach up to the first instruction byte. A data block is one object per read site in
   code order, each read by a 16-bit offset, whatever packing saves. Device names come from
   the lift's address sets, and regions from the accesses of the code: a table object the
-  facts prove is held whole only where an access of the code reaches it.
+  facts prove adds no region bytes of its own.
 - **No song byte is folded.** A byte the facts bound to one value stays a byte of memory;
   a patched operand stays the word the program stores there; the records promotion divides
   are those the lift's own bounds prove.
@@ -155,8 +157,7 @@ names; the `.c` is decided by the code:
 ## What did not run
 
 With `proof`, `cgen.lift` lifts every instruction the code reaches, as without it. The value
-sets, regions, objects and checks are those of the code; the facts only refute checks and
-size the `.h`. A computed transfer keeps every target the code gives.
+sets, regions, objects and checks are those of the code; the facts only size the `.h`. A computed transfer keeps every target the code gives.
 
 Copies the lift folds into one instance function share their facts: an access of a class takes
 the addresses of every copy that ran.

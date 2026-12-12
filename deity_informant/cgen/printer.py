@@ -3910,10 +3910,18 @@ def _negation(st):
 
 
 def _expressions(items):
-    """Statements ``items`` (assignments and calls) as the expressions of a comma list."""
+    """Statements ``items`` (assignments and calls, and a guarded store: an ``if`` of one
+    without ``else``, as ``cond ? store : 0``) as the expressions of a comma list."""
+    out = []
     for st in items:
-        assert isinstance(st, (c_ast.Assignment, c_ast.FuncCall)), st
-    return list(items)
+        if isinstance(st, c_ast.If) and st.iffalse is None:
+            body = st.iftrue.block_items if isinstance(st.iftrue, c_ast.Compound) else [st.iftrue]
+            inner = _expressions(body or [])
+            assert len(inner) == 1, st
+            st = c_ast.TernaryOp(st.cond, inner[0], c_ast.Constant("int", "0"))
+        assert isinstance(st, (c_ast.Assignment, c_ast.FuncCall, c_ast.TernaryOp)), st
+        out.append(st)
+    return out
 
 
 def _zeroed(items):
@@ -5150,15 +5158,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 unknown |= write and hi - lo >= regions.BOUNDED
                 if write and hi - lo < regions.BOUNDED:
                     writes.append((lo, hi))
-        # A table object the run facts prove is held whole, its bytes past its accesses too,
-        # where an access of the code reaches it: else it is no region of the ``.c``.
-        if self.extents is not None:
-            reached = [r for r in ranges if r is not None and r[1] - r[0] < regions.BOUNDED]
-            ranges.extend(
-                (x["start"], x["end"] - 1)
-                for x in self.extents.objects
-                if any(lo < x["end"] and x["start"] <= hi for lo, hi in reached)
-            )
         wide = []
         for f, o, hull, r in ptrs:
             sure = self.reach_of(f, o, "proven")
