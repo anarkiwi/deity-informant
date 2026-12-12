@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from jennings import isa
 from jennings.dataflow import flow
 
+from .masks import within
+
 __all__ = ["Layout", "Overrun", "Program", "layout", "KINDS", "PROOFS"]
 
 #: Indexed absolute and zero-page modes.
@@ -139,7 +141,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
 
     def device(self, a):
         """Whether address ``a`` is volatile."""
-        return any(lo <= a < hi for lo, hi in self.volatile)
+        return within(a, self.volatile)
 
     @staticmethod
     def stack(a):
@@ -358,8 +360,11 @@ class Program:  # pylint: disable=too-many-instance-attributes
         q, loc = self.defs[d]
         if q is None or isinstance(q, tuple):
             return loc in REGS
-        v = self.insn[q][0]
-        return loc in REGS and v["mode"] == "imm" and q + 1 not in self.stored
+        return loc in REGS and self.immediate(q)
+
+    def immediate(self, q):
+        """Whether the instruction at ``q`` takes an immediate no store writes."""
+        return self.insn[q][0]["mode"] == "imm" and q + 1 not in self.stored
 
 
 def classes(P, graph):  # pylint: disable=too-many-branches
@@ -501,7 +506,7 @@ def _mask(P, pc, r, scale=1, depth=8):
         if q is None or isinstance(q, tuple):
             return None
         v = P.insn[q][0]
-        if v["mn"] == "AND" and v["mode"] == "imm" and q + 1 not in P.stored:
+        if v["mn"] == "AND" and P.immediate(q):
             got.append(P.mem[q + 1] * scale)
         elif v["mn"] == "ASL" and v["mode"] == "acc":
             got.append(_mask(P, q, "A", scale * 2, depth - 1))
@@ -521,7 +526,7 @@ def guards(P):
     tests = collections.defaultdict(list)
     for c, forms in P.insn.items():
         v = forms[0]
-        if v["mn"] in ("CPX", "CPY") and v["mode"] == "imm" and c + 1 not in P.stored:
+        if v["mn"] in ("CPX", "CPY") and P.immediate(c):
             r = v["mn"][2]
             for b in P.succ.get(c, ()):
                 w = P.insn.get(b, [{}])[0]
