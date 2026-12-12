@@ -57,6 +57,18 @@ further. An object no proof ends ends past the last byte its sites reach (`none`
 A loop-bounded site sweeping every byte of its range across another table's start is a block
 operation over the tables it covers, not an overrun: it belongs to no table.
 
+## Record types
+
+An index family's arrays of one byte stride are the fields of a record type stored as a struct
+of arrays, the index choosing the record; consecutive arrays are fields of one type only where
+no other object starts between them, and families sharing an array are one type
+(`Layout.types`). Each field runs from its array's start to the next field's (the last to its
+object's end); the type's records are its families' shortest domain, at most its longest
+field. A field whose accesses take values only as low halves and another taking those values'
+high halves are one word (`words`, from the device register or address tags, `stem`).
+Families of a wider stride index arrays of records already and make no type.
+`info["extents"]["types"]` lists each type's fields (first, last, tags), records and words.
+
 ## Overruns
 
 An access of a site past its object's end overruns it. A read takes the last valid entry, the

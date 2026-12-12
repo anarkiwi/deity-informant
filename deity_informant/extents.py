@@ -545,6 +545,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         for j in range(len(self.tables)):
             self._end(j)
         self._objects()
+        self._types()
 
     def _sites(self):
         """``site`` ``{(pc, store): {base, ix, node}}``: indexed absolute accesses with one
@@ -764,6 +765,12 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         for j, proof in {**domain, **gap}.items():
             self.tables[j].bound(proof["at"], proof)
         self.parallel = set(gap) | set(domain)
+        self.spans = [
+            (sorted({start[find(a[1][0])] for a in arrs}), ks)
+            for arrs, ks in fams
+            if len({find(a[1][0]) for a in arrs}) > 1
+            and all(self.tables[self.owner[k]].stride == 1 for k in ks)
+        ]
 
     def _end(self, j):
         """End table ``j`` at the atom start of its first contradiction past its start."""
@@ -865,6 +872,49 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             for k in self.tables[j].sites
         }
 
+    def _types(self):
+        """``types``: record types stored as structs of arrays: an index family's arrays with
+        no other table between them are fields of one type, and families sharing an array one
+        type (no other object starting between); ``words`` the low and high byte fields of
+        one value of the same records."""
+        root = {}
+
+        def find(a):
+            while root.setdefault(a, a) != a:
+                a = root[a]
+            return a
+
+        domain, objs = {}, [o["start"] for o in self.objects]
+        for starts, _ in self.spans:
+            n = min(b - a for a, b in zip(starts, starts[1:]))
+            for s0, s1 in zip(starts, starts[1:]):
+                if not any(s0 < s < s1 for s in objs):
+                    root[find(s1)] = find(s0)
+                    domain[s0] = min(domain.get(s0, n), n)
+                    domain[s1] = min(domain.get(s1, n), n)
+        groups = collections.defaultdict(list)
+        for s in root:
+            groups[find(s)].append(s)
+        self.types = []
+        for fields in sorted(sorted(g) for g in groups.values() if len(g) > 1):
+            out = []
+            for s, nxt in zip(fields, [*fields[1:], None]):
+                o = next(o for o in self.objects if o["start"] <= s < o["end"])
+                end = o["end"] if nxt is None else min(nxt, o["end"])
+                out.append({"start": s, "end": end, "tags": sorted(self._field_tags(s, end))})
+            n = min(min(domain[f["start"]] for f in out), max(f["end"] - f["start"] for f in out))
+            self.types.append({"fields": out, "records": n, "words": words(out)})
+
+    def _field_tags(self, start, end):
+        """The value tags of the indexed sites' accesses in ``[start, end)``."""
+        return {
+            t
+            for a in range(start, end)
+            for c in self.claims.get(a, ())
+            if c["site"] in self.site
+            for t in c["tags"]
+        }
+
     def _loop_end(self, o):
         """End object ``o`` past a loop-bounded site's last record where another site of its
         base indexes further."""
@@ -964,7 +1014,46 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         for k in sorted(self.block):
             at = sorted(self.site[k]["base"] + x for x in self.site[k]["ix"])
             blocks.append({"pc": k[0], "store": k[1], "first": at[0], "last": at[-1]})
-        return {"objects": objs, "blocks": blocks, "counts": self.counts()}
+        types = [
+            {
+                "fields": [[f["start"], f["end"] - 1, f["tags"]] for f in t["fields"]],
+                "records": t["records"],
+                "words": t["words"],
+            }
+            for t in self.types
+        ]
+        return {"objects": objs, "blocks": blocks, "types": types, "counts": self.counts()}
+
+
+def stem(tag):
+    """``(stem, half)`` of a word half's tag (``0`` low, ``1`` high), else None."""
+    if tag in ("alo", "ahi"):
+        return "address", int(tag == "ahi")
+    for half, suffix in enumerate(("_LO", "_HI")):
+        if tag.endswith(suffix):
+            return tag[: -len(suffix)], half
+    return None
+
+
+def words(fields):
+    """``[[low start, high start]]``: field pairs of a type, one taken as the low half of the
+    values the other is the high half of and never as their high half, each in one pair."""
+    halves = [{stem(t) for t in f["tags"]} - {None} for f in fields]
+    out, used = [], set()
+    for i, h in enumerate(halves):
+        lows = {x for x, half in h if not half and (x, 1) not in h}
+        j = next(
+            (
+                j
+                for j, g in enumerate(halves)
+                if j != i and j not in used and any((x, 1) in g for x in lows)
+            ),
+            None,
+        )
+        if lows and i not in used and j is not None:
+            used |= {i, j}
+            out.append([fields[i]["start"], fields[j]["start"]])
+    return out
 
 
 def layout(facts, images, entries, volatile=(), names=None):

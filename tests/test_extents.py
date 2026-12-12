@@ -258,3 +258,32 @@ def test_the_reference_applies_only_extent_sites_under_the_trap_rule():
     assert harness.rules(info, "trap") == [{"pc": 1, "extent": True}]
     assert harness.rules(info, "zero") == info["overruns"]
     assert harness.rules({"overruns": [{"pc": 2}]}, "trap") is None
+
+
+def test_parallel_arrays_are_fields_of_one_record_type_with_its_words():
+    """An index family's adjacent arrays are the fields of one record type over its index
+    domain; a low and a high byte field of the same values are one word."""
+    lay, lb = layout_of(PARALLEL, ("init", "play"))
+    [t] = lay.types
+    assert [(f["start"], f["end"]) for f in t["fields"]] == [
+        (lb["alo"], lb["ahi"]),
+        (lb["ahi"], lb["ahi"] + 3),
+    ]
+    assert t["records"] == 3 and t["words"] == [[lb["alo"], lb["ahi"]]]
+    assert lay.json()["types"][0]["fields"][0] == [lb["alo"], lb["ahi"] - 1, ["V_LO"]]
+    assert not layout_of(OFFSET)[0].types and not layout_of(TYPED)[0].types
+
+
+def test_a_word_pairs_a_low_field_with_a_high_field_of_its_values():
+    """A field taken only as low halves pairs with a field taken as their high halves, each
+    field in one pair; fields of other values or of no halves pair with none."""
+    fields = [
+        {"start": 1, "tags": ["X_LO"]},
+        {"start": 2, "tags": ["Y_HI"]},
+        {"start": 3, "tags": ["X_HI", "X_LO"]},
+        {"start": 4, "tags": ["alo"]},
+        {"start": 5, "tags": ["ahi", "index"]},
+        {"start": 6, "tags": ["X_HI"]},
+    ]
+    assert extents.words(fields) == [[1, 3], [4, 5]]
+    assert extents.stem("SID_V_FREQ_HI") == ("SID_V_FREQ", 1) and extents.stem("index") is None
