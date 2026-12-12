@@ -1485,3 +1485,49 @@ def test_a_per_copy_pointer_pair_is_a_field_of_the_copies(prefix, tmp_path):
     assert re.search(r"\(\(uint16_t\)V0_f01\[v1\] << 8\) \| V0_f00\[v1\]", proven)
     assert re.search(r"V1_f00\[v1\] \^ 1", proven)
     plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Play steps a voice offset over 0, 7 and 14 and counts and flips each voice's two bytes of a
+#: record seven bytes long, indexed by the offset.
+RECORDS = """
+init:   RTS
+play:   LDA vox
+        CLC
+        ADC #7
+        CMP #21
+        BCC keep
+        LDA #0
+keep:   STA vox
+        TAX
+        LDA cnt,X
+        CLC
+        ADC #1
+        AND #3
+        STA cnt,X
+        STA $C010
+        LDA flag,X
+        EOR #1
+        STA flag,X
+        STA $C011
+        RTS
+vox:    .byte 0
+cnt:    .byte 0
+flag:   .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+end:
+"""
+
+
+def test_an_indexed_operand_the_facts_bases_name_is_an_array_of_its_own(prefix, tmp_path):
+    """With the facts, each operand a voice's offset indexes (its bases) is an array of its
+    own the code reads and writes by name, a pointer into the region at its origin; without
+    them the region is indexed at the operand's offset. Both states replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, RECORDS)
+    plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
+    assert re.search(r"R0\[1 \+ v\d+\]", plain) and re.search(r"R0\[2 \+ v\d+\]", plain)
+    assert not re.search(r"R0\[\d \+ v", proven)
+    assert re.search(r"array0\[v1\] = v\d+;", proven) and re.search(r"array1\[v1\] \^ 1", proven)
+    for h in info["headers"].values():
+        for n, at in (("array0", labels["cnt"]), ("array1", labels["flag"])):
+            assert f"#define {n}_ORG 0x{at:04X}" in h
+            assert f"#define {n} ((uint8_t *)(R0 + ({n}_ORG - R0_ORG)))" in h
+    plays(tmp_path, img, labels, c, info, 9)

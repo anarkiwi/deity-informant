@@ -106,7 +106,12 @@ The C generator (`printer.Module.proven_set`) gives an access the addresses its 
   `info["traced_bounds"]` lists those instructions ([cgen](cgen.md#certified-facts));
 - the cells it touches, which promotion classifies, are its addresses, not the hull of its
   static interval;
-- it reaches the one region or held span its addresses lie in unchecked.
+- it reaches the one region or held span its addresses lie in unchecked;
+- inside a data object its instructions' bases name (`bases`: an operand and its index's
+  values), it reads or writes the object by name, `array<n>[x]`
+  ([cgen](cgen.md#data-objects));
+- in an instance function, a data byte its copies reach one each is a field over the copies
+  ([cgen](cgen.md#state), *Per-copy data*).
 
 A scratch byte (`scratch`) outside the instructions run, which every access of the lifted
 functions the facts have reach it takes at a constant address (the pointer bytes of a

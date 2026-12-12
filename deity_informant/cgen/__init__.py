@@ -408,31 +408,36 @@ def _defined(defs, placed=None):
     return ["#ifdef CGEN_PLACED", *lines(kept), "#else", *lines(defs), "#endif"]
 
 
-def _objects_h(mem, dobjs, packs, extents, acc=None):
+def _objects_h(mem, dobjs, packs, extents, acc=None, written=()):
     """The ``.h`` lines of the data objects ``dobjs`` (``{base: (name, region, pcs)}``):
     each one's origin, length and place, in its block as ``packs`` lays it out (its extent
-    in ``extents``) else in its region, its length the state's run's (``acc``) if given."""
+    in ``extents``) else in its region, its length the state's run's (``acc``) if given; a
+    pointer to constant bytes but for those ``written`` names."""
     out = []
     for base, (name, k, pcs) in dobjs.items():
         org, n = mem.regions[k]
         b = _block(mem, org, org + n)
+        typed = packing.WRITTEN if name in written else packing.CONST
         out.append(f"#define {name}_ORG 0x{base:04X}")
         if b in packs:
             ext = extents.get(base)
             out.append(f"#define {name}_LEN {0 if ext is None else ext[1] - base}")
-            out.append(packing.view(b, packs[b], name, base, True))
+            out.append(packing.view(b, packs[b], name, base, typed))
             continue
         ext = None if acc is None else packing.extent((org, org + n), base, pcs, acc)
         size = org + n - base if acc is None else (0 if ext is None else ext[1] - base)
         out.append(f"#define {name}_LEN {size}")
-        out.append(f"#define {name} {packing.typed_view(f'R{k} + ({name}_ORG - R{k}_ORG)')}")
+        at = f"R{k} + ({name}_ORG - R{k}_ORG)"
+        out.append(f"#define {name} {packing.typed_view(at, typed)}")
     return out
 
 
 def _packs(mem, mod, text, acc):
     """``(packs, extents)``: per block the runs of one state's layout (:func:`packing.parts`;
     its accesses ``acc``, the ``.c`` ``text``), and per object base its extent: an array the
-    ``.c`` names only by its sites' offsets is an object from its origin, any other whole."""
+    ``.c`` names only by its sites' offsets is an object from its origin, any other whole; one
+    a site of no instruction (operations the lift fused, whose reads no fact places) names
+    also from its origin to the last byte such a site may reach (``view_ends``)."""
     names, packs, extents = packing.named(text), {}, {}
     arrays = [(f"R{k}", o, n) for k, (o, n) in enumerate(mem.regions)]
     arrays += [(f"C{j}", a, z - a) for j, (a, z) in enumerate(mem.held)]
@@ -444,13 +449,17 @@ def _packs(mem, mod, text, acc):
             if x in names and (x in mod.whole_views or x not in mod.view_pcs)
         ]
         objs = {
-            base: pcs
+            base: pcs - {None}
             for base, (_, k, pcs) in mod.dobjs.items()
             if _block(mem, mem.regions[k][0], sum(mem.regions[k])) == b or lo <= base < hi
         }
         for x, o, _ in arrays:
             if x in names and x in mod.view_pcs and x not in mod.whole_views and lo <= o < hi:
-                objs[o] = set(objs.get(o, ())) | mod.view_pcs[x]
+                objs[o] = set(objs.get(o, ())) | mod.view_pcs[x] - {None}
+        starts = {x: o for x, o, _ in arrays} | {n: o for o, (n, _, _) in mod.dobjs.items()}
+        for x, end in mod.view_ends.items():
+            if lo <= starts[x] < hi:
+                views.append((starts[x], min(end + 1, hi) - starts[x]))
         for j, span in enumerate(mod.block_objects(b)[0]):
             ext = packing.hull(span, mod.object_sites(b, j), acc)
             extents[("obj", b, j)] = ext
@@ -544,7 +553,7 @@ def _block_objects_h(mem, mod, packs, extents):
         b, name = key[0], "O" + "_".join(map(str, key))
         lo, hi = _object_extent(mod, packs, extents, key)
         out += [f"#define {name}_ORG 0x{lo:04X}", f"#define {name}_LEN {hi - lo}"]
-        out.append(packing.view(b, packs.get(b), name, lo, True))
+        out.append(packing.view(b, packs.get(b), name, lo, packing.CONST))
     return out
 
 
@@ -1270,7 +1279,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             objects = {key for key in mod.objects_read if len(key) == 2 and key[0] in at}
             store += placed_h(at, objects, {key for key in objects if mod.byte_object(*key)})
         run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
-        store += _objects_h(mem, mod.dobjs, mem.packs, extents, run) + mod.state_h()
+        store += _objects_h(mem, mod.dobjs, mem.packs, extents, run, mod.arrays)
+        store += mod.state_h()
         store += _block_objects_h(mem, mod, mem.packs, extents)
         store += ([] if writes is None else _io_h(writes)) + unheld
         traps_h = [key[1] for key in traps]

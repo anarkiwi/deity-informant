@@ -763,7 +763,18 @@ region's did. Bases are objects apart unless they are one address; the objects, 
 numbers and which sites use which come from the lift of the union of the states, the same
 in every state's `.c`. Arrays the entries store to (their own variables, at the places their
 code fixes)
-keep their offsets.
+keep their offsets, but where run facts name them.
+
+With run facts (*Certified facts*), the bases of an indexed access (`Facts.bases`: the operand and
+each value of its index) name a data object: the addresses each base forms over its accesses,
+inside one region. It is `array<n>` (numbered by first use), defined as `table<n>` is but a
+pointer to bytes the `.c` writes (`((uint8_t *)(R0 + (array0_ORG - R0_ORG)))`), where some
+access formed from its base stores to it, every other access the facts give reaches it wholly
+inside, wholly over (a loop over a table of such objects, which keeps the region) or not at
+all, and it holds no other such object; an access the facts keep inside it reads or writes it
+by name: a voice's field at a stride, `array4[v1]` for `R0[0x30 + v1]`, a constant address in
+it `array4[7]`. The facts' slots and accesses alone decide it, so it holds no division: the
+index is the offset the code holds.
 
 With run facts (*Certified facts*, `Facts.states`: each state's accesses), each state's
 header holds of a data block only the bytes that state needs, packed in address order
@@ -771,7 +782,9 @@ header holds of a data block only the bytes that state needs, packed in address 
 
 - every byte of the arrays the `.c` names there otherwise than by its sites' offsets;
 - each object, and each array named only by its sites' offsets, from its origin to the last
-  byte its sites reach in that state's run (none where no site runs: `table<n>_LEN` 0);
+  byte its sites reach in that state's run (none where no site runs: `table<n>_LEN` 0); one
+  that a site of no instruction names (operations the lift fused, whose reads no fact places)
+  whole, an object from its origin to its region's end;
 - every other byte the state's run accesses there.
 
 The `.c` reads a block as `Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the
