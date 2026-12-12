@@ -1008,19 +1008,24 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             for s, nxt in zip(fields, [*fields[1:], None]):
                 o = next(o for o in self.objects if o["start"] <= s < o["end"])
                 end = o["end"] if nxt is None else min(nxt, o["end"])
-                out.append({"start": s, "end": end, "tags": sorted(self._field_tags(s, end))})
+                tags = self._field_tags(s, end)
+                out.append({"start": s, "end": end, "tags": sorted(tags), "sinks": tags})
             n = min(min(domain[f["start"]] for f in out), max(f["end"] - f["start"] for f in out))
-            self.types.append({"fields": out, "records": n, "words": words(out)})
+            unequal = [f["start"] for f in out if f["end"] - f["start"] != n]
+            self.types.append(
+                {"fields": out, "records": n, "words": words(out), "unequal": unequal}
+            )
 
     def _field_tags(self, start, end):
-        """The value tags of the indexed sites' accesses in ``[start, end)``."""
-        return {
-            t
-            for a in range(start, end)
-            for c in self.claims.get(a, ())
-            if c["site"] in self.site
-            for t in c["tags"]
-        }
+        """``{tag: {sink}}``: the value tags of the indexed sites' accesses in ``[start, end)``,
+        each with the instructions taking the values so."""
+        out = collections.defaultdict(set)
+        for a in range(start, end):
+            for c in self.claims.get(a, ()):
+                if c["site"] in self.site:
+                    for t in c["tags"]:
+                        out[t].add(c["why"].get(t))
+        return out
 
     def _loop_end(self, o):
         """End object ``o`` past a loop-bounded site's last record where another site of its
@@ -1127,6 +1132,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                 "fields": [[f["start"], f["end"] - 1, f["tags"]] for f in t["fields"]],
                 "records": t["records"],
                 "words": t["words"],
+                "unequal": t["unequal"],
             }
             for t in self.types
         ]
@@ -1149,25 +1155,36 @@ def stem(tag):
     return None
 
 
+def _halves(f):
+    """``{(stem, half)}`` of field ``f``'s tags; an address half with each instruction taking
+    it, so only the bytes of one pointer or operand pair."""
+    out = set()
+    for t in f["tags"]:
+        h = stem(t)
+        if h is not None and h[0] == "address":
+            out |= {(("address", q), h[1]) for q in f.get("sinks", {}).get(t, {None})}
+        elif h is not None:
+            out.add(h)
+    return out
+
+
 def words(fields):
     """``[[low start, high start]]``: field pairs of a type, one taken as the low half of the
-    values the other is the high half of and never as their high half, each in one pair."""
-    halves = [{stem(t) for t in f["tags"]} - {None} for f in fields]
-    out, used = [], set()
+    values the other is the high half of at the same sink and never as their high half; pairs
+    of fields taken as one half only first, then the nearest, each field in one pair."""
+    halves = [_halves(f) for f in fields]
+    cands = []
     for i, h in enumerate(halves):
         lows = {x for x, half in h if not half and (x, 1) not in h}
-        j = next(
-            (
-                j
-                for j, g in enumerate(halves)
-                if j != i and j not in used and any((x, 1) in g for x in lows)
-            ),
-            None,
-        )
-        if lows and i not in used and j is not None:
+        for j, g in enumerate(halves):
+            if j != i and any((x, 1) in g for x in lows):
+                cands.append((any((x, 0) in g for x in lows), abs(j - i), i, j))
+    out, used = [], set()
+    for _, _, i, j in sorted(cands):
+        if i not in used and j not in used:
             used |= {i, j}
             out.append([fields[i]["start"], fields[j]["start"]])
-    return out
+    return sorted(out)
 
 
 def layout(facts, images, entries, volatile=(), names=None):

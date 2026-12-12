@@ -45,7 +45,12 @@ Each table's end is the earliest of these, its proof the kind that gives it:
   where the table's field is one other kind;
 - `code`: the first byte past its start an executed instruction holds, or a constant operand;
 - `store`: the first byte past its start another table's indexed store writes where the
-  table's field is never stored.
+  table's field is never stored;
+- `guard`: for a table no other proof ends, every site's index limited by the code
+  (`guards`): an `AND` mask on each of its definitions (through `ASL` and transfers), or a
+  compare with an immediate whose lower branch every path from the definitions to the site
+  takes, where the guarded end meets the sites' reach. A guarded site of a table another proof
+  ends elsewhere is a diagnostic (`disagreements`), not a choice between them.
 
 A `type`, `code` or `store` end is cut back to the last table start or code end at or before
 it, else to the record holding it. Tables starting inside another's extent are one object with
@@ -64,8 +69,10 @@ of arrays, the index choosing the record; consecutive arrays are fields of one t
 no other object starts between them, and families sharing an array are one type
 (`Layout.types`). Each field runs from its array's start to the next field's (the last to its
 object's end); the type's records are its families' shortest domain, at most its longest
-field. A field whose accesses take values only as low halves and another taking those values'
-high halves are one word (`words`, from the device register or address tags, `stem`).
+field; `unequal` lists the fields of another length. A field whose accesses take values only
+as low halves and another taking those values' high halves are one word (`words`, from the
+device register tags, `stem`, and for address halves the instruction taking both, so only one
+pointer's or operand's bytes), fields taken as one half only paired first, then the nearest.
 Families of a wider stride index arrays of records already and make no type.
 `info["extents"]["types"]` lists each type's fields (first, last, tags), records and words.
 

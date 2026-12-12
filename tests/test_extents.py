@@ -275,8 +275,9 @@ def test_parallel_arrays_are_fields_of_one_record_type_with_its_words():
 
 
 def test_a_word_pairs_a_low_field_with_a_high_field_of_its_values():
-    """A field taken only as low halves pairs with a field taken as their high halves, each
-    field in one pair; fields of other values or of no halves pair with none."""
+    """A field taken only as low halves pairs with a field taken as their high halves, one
+    never taken as low halves first, each field in one pair; address halves pair only at one
+    sink; fields of other values or of no halves pair with none."""
     fields = [
         {"start": 1, "tags": ["X_LO"]},
         {"start": 2, "tags": ["Y_HI"]},
@@ -285,7 +286,13 @@ def test_a_word_pairs_a_low_field_with_a_high_field_of_its_values():
         {"start": 5, "tags": ["ahi", "index"]},
         {"start": 6, "tags": ["X_HI"]},
     ]
-    assert extents.words(fields) == [[1, 3], [4, 5]]
+    assert extents.words(fields) == [[1, 6], [4, 5]]
+    ptrs = [
+        {"start": 1, "tags": ["alo"], "sinks": {"alo": {0x10}}},
+        {"start": 2, "tags": ["ahi"], "sinks": {"ahi": {0x20}}},
+        {"start": 3, "tags": ["ahi"], "sinks": {"ahi": {0x10}}},
+    ]
+    assert extents.words(ptrs) == [[1, 3]]
     assert extents.stem("SID_V_FREQ_HI") == ("SID_V_FREQ", 1) and extents.stem("index") is None
 
 
