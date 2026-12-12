@@ -2712,8 +2712,16 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         pcs = self.mod.copy_pcs.get(self.f.name, {}).get(o.pc, [o.pc])
         w = self.f.width(self.f.address(o))
         iv = self.f.addr_iv(o)
-        obj = None if held or w != 16 else self.mod.base_object(k, c & 0xFFFF, pcs, iv)
-        if obj is not None:
+        obj = None if held else self.mod.data_object(self.f, o, k)
+        if obj is None and not held and w == 16:
+            obj = self.mod.base_object(k, c & 0xFFFF, pcs, iv)
+        based = None if obj is not None or held or w != 16 else self.based_table(o, k, pcs)
+        if held and w == 16 and rest is not None and self.mod.proof is not None:
+            obj = self.mod.base_object(("held", k), c & 0xFFFF, pcs, iv)
+            based = None if obj is None else (obj[0], clean(self.ex(rest), self.f.width(rest)))
+        if based is not None:
+            name, sub = based
+        elif obj is not None:
             name, org, n = obj
             sub = self.sub(o, self.f.address(o), k, held, (org, n))
         else:
@@ -2725,7 +2733,29 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         else:
             self.mod.regions_used.add(k)
         self.mod.view_pcs.setdefault(name, set()).update(pcs)
+        if None in pcs:
+            v = o.res[0] if o.res else o.args[0]
+            end = iv[1] + self.f.width(v) // 8 - 1
+            self.mod.view_ends[name] = max(end, self.mod.view_ends.get(name, end))
         return E(cn.index(name, sub.node), 0, 255, False, True, sub.refs)
+
+    def based_table(self, o, k, pcs):
+        """``(name, index)`` of load ``o`` (instructions ``pcs``) in region ``k`` at a 16-bit
+        base plus a byte index, where the base holds one value on every run that the proven
+        facts' bases (:meth:`Module.formed`) give it too and the facts keep its addresses among
+        those it forms: the table at that base (:meth:`Module.base_object`) indexed by the
+        index alone, as a patched operand or a pointer holding one address reads it; else
+        None."""
+        bi = self.f.base_index(o)
+        if bi is None or o.name != "memref.load" or isinstance(k, tuple):
+            return None
+        lo, hi = self.f.iv(bi[0])
+        one = self.mod.formed(self.mod.copies_of(self.f.name, o.pc), False)
+        got = self.mod.proven_set(self.f, o)
+        if lo != hi or one is None or one[0] != lo or not got or not set(got) <= set(one[1]):
+            return None
+        obj = self.mod.base_object(k, lo, pcs, (got[0], got[-1]))
+        return None if obj is None else (obj[0], self.ex(bi[1]))
 
     def block_ref(self, o, b):
         """The element ``Bb[...]`` of block array ``b`` access ``o`` addresses."""
@@ -4041,10 +4071,19 @@ def _count(array, ctype, body):
 
 
 #: The arrays an element of which an access prints as.
-_ARRAY = re.compile(r"(?:[RCB]|table)\d+")
+_ARRAY = re.compile(r"(?:[RCB]|table|array)\d+")
 #: The readers and writers whose address is their one operand, or the sum of their two (a
 #: base and a byte).
 _SUMMED = re.compile(r"(oob_)?(rd|wr)(B\d+|C\d+)?|B\d+r")
+
+
+def span_of(mem, k):
+    """``(origin, length)`` of region ``k``, or of held span ``j`` where ``k`` is
+    ``("held", j)``."""
+    if isinstance(k, tuple):
+        lo, hi = mem.held[k[1]]
+        return lo, hi - lo
+    return mem.regions[k]
 
 
 def _zero_shape(node):
@@ -4234,7 +4273,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: Per array the ``.c`` indexes from its origin, the sites reading it so; the arrays
         #: it names otherwise, whose every byte a state holds.
         self.view_pcs, self.whole_views = {}, set()
+        #: Per array or object a site of no instruction names (operations the lift fused),
+        #: the last byte such a site may reach.
+        self.view_ends = {}
         self.read_only = None
+        #: Per ``(pc, store)`` the proven facts' ``(base, index)`` pairs (:meth:`formed`); per
+        #: address the data object they name (:meth:`data_objects`); those objects' names.
+        self.base_pairs, self.fact_objs, self.arrays = None, None, set()
         self.inert, self.regs, self.regfile = set(), {}, []
         self.bounded, self.cells, self.state = {}, None, State()
         #: Per opcode cell whose values the lift bounds, its values, ascending.
@@ -4341,6 +4386,82 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 self.last_slot[(q, st)] = max(i, self.last_slot.get((q, st), i))
         i = self.last_slot.get((pc, False))
         return at if i is None else self.proof.slots[(pc, False, i)]
+
+    def formed(self, pcs, store):
+        """``(base, addresses)``: the one base of the proven facts' pairs
+        (:attr:`.facts.Facts.bases`) of the data accesses of the kind ``store`` of instructions
+        ``pcs`` (a class's copies), an indexed operand, and the ascending addresses it forms
+        with the values of its index; None where they have none or several."""
+        if self.proof is None:
+            return None
+        if self.base_pairs is None:
+            self.base_pairs = {}
+            for (q, st, _), got in self.proof.bases.items():
+                self.base_pairs.setdefault((q, st), set()).update(got)
+        pairs = set().union(*(self.base_pairs.get((q, store), ()) for q in pcs))
+        bases = {b for b, _ in pairs}
+        if len(bases) != 1:
+            return None
+        return bases.pop(), sorted({(b + x) & 0xFFFF for b, x in pairs})
+
+    def data_objects(self):
+        """``{address: (origin, last)}`` of the data objects the proven facts' bases name
+        (:meth:`formed`): per base, the addresses of the accesses formed from it, inside one
+        region whose relocation moves them alike, which some such access stores to and every
+        other access the facts give reaches wholly inside, wholly over (a loop over a table
+        of them) or not at all; of two such sharing a byte, the one holding the other is none.
+        An access the facts keep inside one reaches it by name (:meth:`data_object`)."""
+        if self.fact_objs is not None:
+            return self.fact_objs
+        self.fact_objs, sets, by_base = {}, [], {}
+        for f in self.funcs if self.proof is not None else ():
+            for o, _, _ in f.accesses():
+                if o.name == "func.call" or id(o) in f.dropped or id(o) in f.promoted:
+                    continue
+                got = self.proven_set(f, o)
+                if not got:
+                    continue
+                sets.append(frozenset(got))
+                one = self.formed(self.copies_of(f.name, o.pc), is_write(o))
+                if one is not None and set(got) <= set(one[1]):
+                    at = by_base.setdefault(one[0], [set(), False])
+                    at[0] |= sets[-1]
+                    at[1] |= is_write(o)
+        taken = set()
+        for at, store in sorted(by_base.values(), key=lambda x: (len(x[0]), min(x[0]))):
+            lo, hi = min(at), max(at)
+            k = self.mem.region(lo, hi)
+            if not store or k is None or at & taken:
+                continue
+            if self.mem.moves(self.mem.regions[k][0], True) != self.mem.moves(lo):
+                continue
+            if any(x & at and not (x <= at or at <= x) for x in sets):
+                continue
+            taken |= at
+            self.fact_objs.update((a, (lo, hi)) for a in at)
+        return self.fact_objs
+
+    def data_object(self, f, o, k):
+        """``(name, origin, length)`` of the data object (:meth:`data_objects`) holding every
+        address the proven facts give access ``o`` of function ``f`` in region ``k``:
+        ``array<n>``, numbered by first use, else None."""
+        got = self.proven_set(f, o)
+        objs = self.data_objects()
+        spans = {objs.get(a) for a in got or ()}
+        if len(spans) != 1 or None in spans:
+            return None
+        lo, hi = spans.pop()
+        if self.mem.region(lo, hi) != k:
+            return None
+        if lo not in self.dobjs:
+            self.dobjs[lo] = (f"array{len(self.arrays)}", k, set())
+            self.arrays.add(self.dobjs[lo][0])
+        name = self.dobjs[lo][0]
+        if name not in self.arrays:
+            return None
+        self.dobjs[lo][2].update(self.copies_of(f.name, o.pc))
+        self.regions_used.add(k)
+        return name, lo, hi - lo + 1
 
     def block(self, f, o):
         """The runs ``[(lo, hi)]`` (``hi`` exclusive) of the data block access ``o`` of function
@@ -4666,21 +4787,36 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """The promotion candidates: the code cells and the other variable bytes of the code
         span (:attr:`cells`), and the data bytes outside it (not volatile, the stack page or a
         table) an access reaches at a stride of at least 2 for each value of its index
-        (:meth:`CFunc.stepped_access`, :meth:`CFunc.strided_access`): records of objects."""
+        (:meth:`CFunc.stepped_access`, :meth:`CFunc.strided_access`): records of objects;
+        with the proven facts, those an instance's access reaches one per copy
+        (:meth:`copy_bytes`)."""
         out, (lo, hi) = self.cells.copy(), self.mem.code_span
         for f in self.funcs:
             for o, _, per in f.accesses():
-                if per or o.name == "func.call" or id(o) in f.dropped:
+                if o.name == "func.call" or id(o) in f.dropped:
                     continue
-                step = f.stepped_access(o) or f.strided_access(o)
-                addrs = np.array(sorted(set(step[0])) if step else [], dtype=np.int64)
-                if len(addrs) < 2 or np.diff(addrs).min() < 2:
-                    continue
+                if per:
+                    addrs = np.array(self.copy_bytes(per), dtype=np.int64)
+                else:
+                    step = f.stepped_access(o) or f.strided_access(o)
+                    addrs = np.array(sorted(set(step[0])) if step else [], dtype=np.int64)
+                    if len(addrs) < 2 or np.diff(addrs).min() < 2:
+                        continue
                 addrs = addrs[(addrs < lo) | (addrs >= hi)]
                 keep = ~self.mem.vol[addrs] & ~self.mem.constant[addrs]
                 keep &= (addrs < 0x100) | (addrs >= 0x200)
                 out[addrs[keep]] = True
         return out
+
+    def copy_bytes(self, per):
+        """The ascending addresses of an instance's access at one byte per copy (``per`` its
+        copies' intervals) where the proven facts (:attr:`proof`) are given and the copies
+        reach at least two, else none: each copy's own byte of data, a field over the
+        copies."""
+        if self.proof is None or any(x != y for x, y in per):
+            return []
+        addrs = sorted({x for x, _ in per})
+        return addrs if len(addrs) > 1 else []
 
     def var_name(self, a):
         """The name of scalar ``a``: by its offset from the code span's origin (or the loaded
@@ -5446,10 +5582,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def base_object(self, k, base, pcs=(), iv=None):
         """``(name, origin, length)`` of the data object at 16-bit address ``base`` in
-        region ``k`` (``table<n>``, numbered by first use; ``pcs`` the sites reading it) where the
-        base lies in it and moves with it and the entries store to no byte the access (``iv``)
-        reaches."""
-        org, n = self.mem.regions[k]
+        region ``k`` (or held span ``j``, ``k`` ``("held", j)``; ``table<n>``, numbered by
+        first use; ``pcs`` the sites reading it) where the base lies in it and moves with it
+        and the entries store to no byte the access (``iv``) reaches."""
+        org, n = span_of(self.mem, k)
         if not 0 <= base - org < n:
             return None
         if self.mem.moves(org, True) != self.mem.moves(base):
@@ -5461,9 +5597,17 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if not self.read_only[max(lo, org) : min(hi, org + n - 1) + 1].all():
             return None
         if base not in self.dobjs:
-            self.dobjs[base] = (f"table{len(self.dobjs)}", k, set())
+            self.dobjs[base] = (f"table{len(self.dobjs) - len(self.arrays)}", k, set())
+        if self.dobjs[base][0] in self.arrays:
+            return None
+        k = self.dobjs[base][1]
+        org, n = span_of(self.mem, k)
         self.dobjs[base][2].update(pcs)
-        self.regions_used.add(k)
+        if isinstance(k, tuple):
+            self.used.add("CODE")
+            self.spans_used.add(k[1])
+        else:
+            self.regions_used.add(k)
         return self.dobjs[base][0], base, org + n - base
 
     def placed(self, addr, org):

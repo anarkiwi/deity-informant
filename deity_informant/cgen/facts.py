@@ -5,6 +5,7 @@ between instructions over the runs it claims, checked against the code they name
 from dataclasses import MISSING, dataclass, field, fields
 
 import numpy as np
+from jennings.isa import RMW_MNEMONICS
 
 from ..lifter import BRANCHES, MEM_MODES, MODE_LEN, OPCODES
 
@@ -33,8 +34,12 @@ class Facts:
             operand and the register.
         state_slots: per start state, in order, its own ``slots``.
         state_bases: per start state, in order, its own ``bases``.
-        cells: ``{addr: values}`` each byte the runs stored held, ascending.
-        scratch: the bytes the runs store before they load.
+        cells: ``{addr: values}``, ascending, every value each data byte the runs store held
+            (its start value included), of the bytes whose values the proof bounds.
+        scratch: the bytes every run stores before it loads them.
+        fetches: ``{addr: values}``, ascending, every value each instruction byte the runs
+            store held when an instruction fetched it as its opcode or an operand, of the
+            bytes whose values the proof bounds.
     """
 
     accesses: dict = field(default_factory=dict)
@@ -50,6 +55,7 @@ class Facts:
     state_bases: tuple = ()
     cells: dict = field(default_factory=dict)
     scratch: frozenset = frozenset()
+    fetches: dict = field(default_factory=dict)
 
     def __or__(self, other):
         return Facts(
@@ -64,11 +70,9 @@ class Facts:
             union(self.bases, other.bases),
             per_state(self.state_slots, other.state_slots),
             per_state(self.state_bases, other.state_bases),
-            {
-                a: tuple(sorted(set(self.cells.get(a, ())) | set(other.cells.get(a, ()))))
-                for a in self.cells.keys() | other.cells.keys()
-            },
-            self.scratch | other.scratch,
+            _values(self, other, "cells"),
+            frozenset(_scratch(self, other) | _scratch(other, self)),
+            _values(self, other, "fetches"),
         )
 
     def __setstate__(self, state):
@@ -90,6 +94,16 @@ class Facts:
             out |= self.accesses.get((pc, True), frozenset())
         return out
 
+    def touches(self, a):
+        """Whether a data access of the runs takes address ``a``."""
+        return any(a in at for at in self.accesses.values())
+
+    def reads(self, a, fetched=False):
+        """Whether the runs may read byte ``a``: a data access takes it or, where ``fetched``,
+        an instruction run may hold it."""
+        held = fetched and any((a - k) & 0xFFFF in self.executed for k in range(3))
+        return held or self.touches(a)
+
     def ran(self, pc):
         """Whether instruction ``pc`` runs."""
         return pc in self.executed
@@ -103,6 +117,26 @@ class Facts:
             "certificates": list(self.certificates),
             "assumed": list(self.assumed),
         }
+
+
+def _scratch(a, b):
+    """The scratch bytes of ``a`` that are scratch for ``b`` too: those ``b`` never accesses
+    or holds scratch itself."""
+    return {x for x in a.scratch if x in b.scratch or not b.touches(x)}
+
+
+def _values(a, b, name):
+    """The value sets ``name`` (``cells`` or ``fetches``) of facts ``a`` and ``b`` together:
+    a byte one side bounds where the other bounds it too or never reads it (no data access
+    takes it, for ``fetches`` no instruction run may hold it)."""
+    x, y = getattr(a, name), getattr(b, name)
+    out = {}
+    for at in x.keys() | y.keys():
+        if at in x and at in y:
+            out[at] = tuple(sorted(set(x[at]) | set(y[at])))
+        elif not (b if at in x else a).reads(at, name == "fetches"):
+            out[at] = x.get(at, y.get(at))
+    return out
 
 
 def per_state(a, b):
@@ -224,6 +258,91 @@ def check(facts, images):
                 raise ValueError(f"facts: ${pc:04X} ({mn}) cannot pass to ${nxt:04X}")
     reached = {b for _, b in facts.edges}
     _overlaps(code, np.array(sorted(facts.executed), np.int64), reached)
+    _slots(facts, code)
+    _values_check(facts, code, stored)
+
+
+#: Modes whose data access is formed from an operand or pointer and an index.
+INDEXED = frozenset({"absx", "absy", "zpx", "zpy", "indx", "indy"})
+
+
+def _slots(facts, code):
+    """Raise ValueError where a slot or base of ``facts`` contradicts the code: a slot whose
+    addresses are not its instruction's accesses, past the accesses its instruction makes, or
+    a base of an instruction that forms none or that does not form the slot's addresses."""
+    for key, at in sorted(facts.slots.items()):
+        pc, store, i = key
+        if not at <= facts.accesses.get((pc, store), frozenset()):
+            raise ValueError(f"facts: slot {i} of ${pc:04X} is not among its accesses")
+        if code.known(pc) and i >= _placed(*code.decode(pc)[:2]):
+            raise ValueError(f"facts: ${pc:04X} makes no access {i}")
+    for key, pairs in sorted(facts.bases.items()):
+        pc, store, i = key
+        at = facts.slots.get(key)
+        if at is None:
+            raise ValueError(f"facts: a base of ${pc:04X} access {i} with no slot")
+        if not code.known(pc):
+            continue
+        mn, mode, _, operand = code.decode(pc)
+        if mode not in INDEXED:
+            raise ValueError(f"facts: ${pc:04X} ({mn} {mode}) forms no base")
+        for base, index in sorted(pairs):
+            if _formed(mode, operand, base, index) not in at:
+                raise ValueError(f"facts: ${pc:04X} base ${base:04X} and {index} form no slot")
+    for name, joined in (("slots", facts.slots), ("bases", facts.bases)):
+        per = getattr(facts, f"state_{name}")
+        together = {}
+        for own in per:
+            together = union(together, own)
+        if per and together != joined:
+            raise ValueError(f"facts: the states' {name} are not the {name} given")
+
+
+def _placed(mn, mode):
+    """The data accesses an execution of ``mn`` in ``mode`` makes: a pointer's two bytes
+    first, a read-modify-write's load and store."""
+    data = 2 if mn in RMW_MNEMONICS else 1
+    if mode in ("indx", "indy"):
+        return 2 + data
+    return data if mode in MEM_MODES else 0
+
+
+def _formed(mode, operand, base, index):
+    """The address an access in ``mode`` with ``operand`` forms from ``(base, index)``, None
+    where its base is not the operand's."""
+    if mode in ("absx", "absy"):
+        return (base + index) & 0xFFFF if base == operand else None
+    if mode in ("zpx", "zpy"):
+        return (base + index) & 0xFF if base == operand else None
+    if mode == "indy":
+        return (base + index) & 0xFFFF
+    return index if base < 0x100 else None
+
+
+def _values_check(facts, code, stored):
+    """Raise ValueError where the values of ``facts`` contradict the code: a fetch of a byte
+    no executed instruction holds or no store writes, a data cell no store writes or that an
+    executed instruction holds, a scratch byte not both loaded and stored."""
+    held = np.zeros(0x10000, bool)
+    for pc in facts.executed:
+        for k in range(max(int(LEN[code.mem[pc]]), 1)):
+            held[(pc + k) & 0xFFFF] = True
+    for name, inside in (("fetches", True), ("cells", False)):
+        for a, values in sorted(getattr(facts, name).items()):
+            if (
+                not stored[a]
+                or held[a] != inside
+                or not values
+                or not 0 <= min(values) <= max(values) <= 0xFF
+            ):
+                raise ValueError(f"facts: {name} of ${a:04X} that no run of it holds")
+    loaded = np.zeros(0x10000, bool)
+    for (_, store), at in facts.accesses.items():
+        if not store:
+            loaded[list(at)] = True
+    bad = sorted(a for a in facts.scratch if not (stored[a] and loaded[a]))
+    if bad:
+        raise ValueError(f"facts: scratch ${bad[0]:04X} is not both loaded and stored")
 
 
 def _overlaps(code, pcs, reached):

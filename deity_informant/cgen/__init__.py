@@ -408,31 +408,43 @@ def _defined(defs, placed=None):
     return ["#ifdef CGEN_PLACED", *lines(kept), "#else", *lines(defs), "#endif"]
 
 
-def _objects_h(mem, dobjs, packs, extents, acc=None):
+def _objects_h(mem, dobjs, packs, extents, acc=None, written=()):
     """The ``.h`` lines of the data objects ``dobjs`` (``{base: (name, region, pcs)}``):
     each one's origin, length and place, in its block as ``packs`` lays it out (its extent
-    in ``extents``) else in its region, its length the state's run's (``acc``) if given."""
+    in ``extents``) else in its region, its length the state's run's (``acc``) if given; a
+    pointer to constant bytes but for those ``written`` names."""
     out = []
     for base, (name, k, pcs) in dobjs.items():
-        org, n = mem.regions[k]
+        org, n = printer.span_of(mem, k)
         b = _block(mem, org, org + n)
+        typed = packing.WRITTEN if name in written else packing.CONST
         out.append(f"#define {name}_ORG 0x{base:04X}")
         if b in packs:
             ext = extents.get(base)
             out.append(f"#define {name}_LEN {0 if ext is None else ext[1] - base}")
-            out.append(packing.view(b, packs[b], name, base))
+            out.append(packing.view(b, packs[b], name, base, typed))
             continue
         ext = None if acc is None else packing.extent((org, org + n), base, pcs, acc)
         size = org + n - base if acc is None else (0 if ext is None else ext[1] - base)
         out.append(f"#define {name}_LEN {size}")
-        out.append(f"#define {name} (R{k} + ({name}_ORG - R{k}_ORG))")
+        arr = f"C{k[1]}" if isinstance(k, tuple) else f"R{k}"
+        at = f"{arr} + ({name}_ORG - {arr}_ORG)"
+        out.append(f"#define {name} {packing.typed_view(at, typed)}")
     return out
+
+
+def _span_end(mem, k):
+    """``(origin, end)`` of region ``k`` or held span ``("held", j)``."""
+    org, n = printer.span_of(mem, k)
+    return org, org + n
 
 
 def _packs(mem, mod, text, acc):
     """``(packs, extents)``: per block the runs of one state's layout (:func:`packing.parts`;
     its accesses ``acc``, the ``.c`` ``text``), and per object base its extent: an array the
-    ``.c`` names only by its sites' offsets is an object from its origin, any other whole."""
+    ``.c`` names only by its sites' offsets is an object from its origin, any other whole; one
+    a site of no instruction (operations the lift fused, whose reads no fact places) names
+    also from its origin to the last byte such a site may reach (``view_ends``)."""
     names, packs, extents = packing.named(text), {}, {}
     arrays = [(f"R{k}", o, n) for k, (o, n) in enumerate(mem.regions)]
     arrays += [(f"C{j}", a, z - a) for j, (a, z) in enumerate(mem.held)]
@@ -444,13 +456,17 @@ def _packs(mem, mod, text, acc):
             if x in names and (x in mod.whole_views or x not in mod.view_pcs)
         ]
         objs = {
-            base: pcs
+            base: pcs - {None}
             for base, (_, k, pcs) in mod.dobjs.items()
-            if _block(mem, mem.regions[k][0], sum(mem.regions[k])) == b or lo <= base < hi
+            if _block(mem, *_span_end(mem, k)) == b or lo <= base < hi
         }
         for x, o, _ in arrays:
             if x in names and x in mod.view_pcs and x not in mod.whole_views and lo <= o < hi:
-                objs[o] = set(objs.get(o, ())) | mod.view_pcs[x]
+                objs[o] = set(objs.get(o, ())) | mod.view_pcs[x] - {None}
+        starts = {x: o for x, o, _ in arrays} | {n: o for o, (n, _, _) in mod.dobjs.items()}
+        for x, end in mod.view_ends.items():
+            if lo <= starts[x] < hi:
+                views.append((starts[x], min(end + 1, hi) - starts[x]))
         for j, span in enumerate(mod.block_objects(b)[0]):
             ext = packing.hull(span, mod.object_sites(b, j), acc)
             extents[("obj", b, j)] = ext
@@ -544,7 +560,7 @@ def _block_objects_h(mem, mod, packs, extents):
         b, name = key[0], "O" + "_".join(map(str, key))
         lo, hi = _object_extent(mod, packs, extents, key)
         out += [f"#define {name}_ORG 0x{lo:04X}", f"#define {name}_LEN {hi - lo}"]
-        out.append(packing.view(b, packs.get(b), name, lo))
+        out.append(packing.view(b, packs.get(b), name, lo, packing.CONST))
     return out
 
 
@@ -1070,13 +1086,20 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if p.fixed is not None and p.fixed.size:
         funcs = copy.deepcopy(funcs)
         symbols = _guard_symbols(funcs, _reads_fixed(p.image, p.starts, p.fixed))
+    constants = constant_bytes(p, funcs)
     text, traps, whys, regfile = emit.emit(
-        funcs, p.entries, bool(p.sensitive), len(symbols), dead_pcs(p, funcs)
+        funcs,
+        p.entries,
+        bool(p.sensitive),
+        len(symbols),
+        dead_pcs(p, funcs),
+        scratch_bytes(p, funcs) - constants[0].keys(),
+        constants,
     )
     run = mlir.runner(build=True) if prefix is None else prefix
     if run is None:
         raise RuntimeError("needs mlir-opt on PATH or Docker")
-    top = mlir.parse(mlir.optimize(text, run))
+    top = mlir.parse(mlir.optimize(text, run, emit.procedures(funcs)))
     times["mlir"] = time.perf_counter() - t0
     t1 = time.perf_counter()
     insn = code_bytes(p.image, p.starts)
@@ -1263,7 +1286,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             objects = {key for key in mod.objects_read if len(key) == 2 and key[0] in at}
             store += placed_h(at, objects, {key for key in objects if mod.byte_object(*key)})
         run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
-        store += _objects_h(mem, mod.dobjs, mem.packs, extents, run) + mod.state_h()
+        store += _objects_h(mem, mod.dobjs, mem.packs, extents, run, mod.arrays)
+        store += mod.state_h()
         store += _block_objects_h(mem, mod, mem.packs, extents)
         store += ([] if writes is None else _io_h(writes)) + unheld
         traps_h = [key[1] for key in traps]
@@ -1361,6 +1385,65 @@ def dead_pcs(p, funcs):
     return frozenset(
         pc for pc in kept if not any(p.proof.ran(q) for q in rows.get(pc, [pc]) if q is not None)
     )
+
+
+def constant_bytes(p, funcs):
+    """``{addr: value}``: the data bytes ``p``'s run facts bound to one value (``cells``), which
+    every run's stores leave as they find it; and ``{(pc, store): value}`` of the byte accesses
+    of the lifted ``funcs`` at other than a constant address whose instructions (every copy's)
+    the facts have take only such bytes: a load reading one value, a store (value None)."""
+    if p.proof is None:
+        return {}, {}
+    known = {a: v[0] for a, v in p.proof.cells.items() if len(v) == 1}
+    sites = {}
+    for fn in funcs:
+        rows = {q: row for row in fn.get("copy_pcs", ()) for q in row if q}
+        for op in emit.ops(fn):
+            store = op[0] == "STORE"
+            width = (op[2][1] if store else op[1] or (0, 0, 0))[2]
+            if op[0] not in ("LOAD", "STORE") or op[2][0][0] == "c" or width != 1 or len(op) < 5:
+                continue
+            pcs = rows.get(op[4], (op[4],))
+            at = [p.proof.accesses.get((q, store)) for q in pcs]
+            if None in pcs or None in at:
+                continue
+            values = {known.get(a, -1) for a in frozenset().union(*at)}
+            if -1 not in values and (store or len(values) == 1):
+                sites[(op[4], store)] = None if store else values.pop()
+    return known, sites
+
+
+def scratch_bytes(p, funcs):
+    """The scratch bytes of ``p``'s run facts (stored before loaded by every call) that live
+    in no memory: outside the code run, every access of the lifted ``funcs`` that the facts
+    have reach them taking them at a constant address. An access at another address reaches
+    the bytes its instruction's facts give (every copy's), but for the pointer of a
+    ``(zp),Y`` its constant operand names."""
+    if p.proof is None or not p.proof.scratch:
+        return frozenset()
+    keep = set(p.proof.scratch) - set(np.flatnonzero(code_bytes(p.image, p.proof.executed)))
+    stored = {a for (_, store), at in p.proof.accesses.items() if store for a in at}
+    for fn in funcs:
+        rows = {q: row for row in fn.get("copy_pcs", ()) for q in row if q}
+        for op in emit.ops(fn):
+            if op[0] not in ("LOAD", "STORE") or op[2][0][0] == "c":
+                continue
+            if len(op) < 5:
+                return frozenset()
+            for q in rows.get(op[4], (op[4],)):
+                if q is not None:
+                    keep -= p.proof.addresses([q]) - _pointer(p.image, q, fn, stored)
+    return frozenset(keep)
+
+
+def _pointer(image, pc, fn, stored):
+    """The zero-page pointer bytes the ``(zp),Y`` at ``pc`` of a function no copies fold
+    reads at its operand, which no store of ``stored`` patches; none for any other
+    instruction."""
+    if fn.get("copies") or OPCODES[image[pc]][1] != "indy" or (pc + 1) & 0xFFFF in stored:
+        return set()
+    zp = image[(pc + 1) & 0xFFFF]
+    return {zp, (zp + 1) & 0xFF}
 
 
 def _files(funcs, parts, entries, unit_of, split):

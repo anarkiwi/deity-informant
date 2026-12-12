@@ -66,15 +66,17 @@ def run(prefix, argv, text):
     return done.stdout
 
 
-def optimize(text, prefix):
+def optimize(text, prefix, keep=frozenset()):
     """The generic-form text of MLIR ``text`` after :data:`PIPELINE`, rerun while a callee
-    marked ``no_inline`` is left with a single call site, which is then inlined."""
+    marked ``no_inline`` is left with a single call site, which is then inlined, but those
+    named in ``keep``."""
     out = run(prefix, ["mlir-opt", *PIPELINE], text)
     while True:
         sites = Counter(m.group(1) for m in _CALLEE.finditer(out))
         single = {m.group(1) for m in _CALLEE.finditer(out) if m.group(2)} & {
             n for n, k in sites.items() if k == 1
         }
+        single -= set(keep)
         if not single:
             return out
         out = _CALLEE.sub(

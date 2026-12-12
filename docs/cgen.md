@@ -319,7 +319,10 @@ steps in order, each deciding on the graph the earlier ones leave:
    (Minato-Morreale ISOP of the composed BDD).
 3. *Tail calls.* A node that only copies and calls lifted functions and returns, or continues
    into such a node, gets a copy per incoming edge, so each jump into a procedure prints in
-   place as a call then return (its provenance site is the instruction taking the edge).
+   place as a call then return (its provenance site is the instruction taking the edge),
+   unless every path from its immediate dominator reaches it or calls `trap`, some calling
+   it: those are noreturn exits, so the node is the join of the others and prints once after
+   them.
 4. *Entry selectors.* A cycle entered at two nodes, both from one two-way branch (Ghouls'
    sweeps, entered by a self-modified direction), gets a head choosing the entry by a
    selector variable: the branch's own condition, assigned once on entry, and the constant
@@ -429,6 +432,12 @@ every access the layout places (`state.py`):
   fields of one record, `V0_f00`, `V0_f01`); such an access's element is `(w - base) / k`
   of the byte `w`. Any access that may reach a record byte otherwise (an interval, a pointer,
   an unknown address) keeps all of them bytes of a region.
+- **Per-copy data.** With run facts (*Certified facts*), a data byte outside the code span (not
+  volatile, the stack page or a table) is a candidate too where an instance function's access
+  reaches one byte per copy and at least two over the copies: each voice's own byte of state
+  (a zero-page pointer pair a copy reads through, its pair at a stride of 2, is two fields of
+  one struct). Its families are a struct's fields as above, indexed by the copy index:
+  `V3_f00[v1]` and `V3_f01[v1]`, not `R0[v3]` and `R0[1 + v3]` with `v3 = K1[v1]`.
 - Any other byte stays a byte of its region (*Memory*), with the reason
   (`info["state"]`): an access touches it by an interval (`indexed`: an index, a copy's
   range, the run a bounded store writes), through a pointer whose address set holds it
@@ -748,12 +757,32 @@ Where a state's data lies, and how long it is, is in the header and never change
 An access with a constant base into a region the entries never store to (an `abs,X`/`abs,Y` operand,
 a constant address) reads the object at that base, `table<n>` (numbered by first use), indexed by
 the index the code computes: `table3[v]`, not `R7[0x7E + v]`. The header defines `table<n>_ORG` (the
-base), `table<n>_LEN` and `table<n>` as a constant pointer into its storage, so a read costs what the
-region's did. Bases are objects apart unless they are one address; the objects, their
+base), `table<n>_LEN` and `table<n>` as a pointer to the object's own constant bytes in its storage
+(`((const uint8_t *)(B0 + 145))`), no slice of the array holding it, so a read costs what the
+region's did. With run facts, a held span's bytes that no store writes are such objects too
+(`table2[v5]`, not `C2[C2_AT2F1 + v5]`), a view into the span (`C2 + (table2_ORG - C2_ORG)`);
+a table read through a region and a held span holding it is one object. Bases are objects
+apart unless they are one address; the objects, their
 numbers and which sites use which come from the lift of the union of the states, the same
 in every state's `.c`. Arrays the entries store to (their own variables, at the places their
 code fixes)
-keep their offsets.
+keep their offsets, but where run facts name them.
+
+With run facts (*Certified facts*), the bases of an indexed access (`Facts.bases`: the operand and
+each value of its index) name a data object: the addresses each base forms over its accesses,
+inside one region. It is `array<n>` (numbered by first use), defined as `table<n>` is but a
+pointer to bytes the `.c` writes (`((uint8_t *)(R0 + (array0_ORG - R0_ORG)))`), where some
+access formed from its base stores to it, every other access the facts give reaches it wholly
+inside, wholly over (a loop over a table of such objects, which keeps the region) or not at
+all, and it holds no other such object; an access the facts keep inside it reads or writes it
+by name: a voice's field at a stride, `array4[v1]` for `R0[0x30 + v1]`, a constant address in
+it `array4[7]`. The facts' slots and accesses alone decide it, so it holds no division: the
+index is the offset the code holds.
+
+A load at a 16-bit base plus a byte index (a patched operand, a pointer) whose base holds one
+value on every run, the one base the facts give it, and whose addresses the facts keep among
+those that base forms, reads the table at that base (`table<n>`, read-only as above) by the
+index alone: `table5[v2]`, not `R12[(uint16_t)(W_7D4 + v2 - R12_ORG)]`.
 
 With run facts (*Certified facts*, `Facts.states`: each state's accesses), each state's
 header holds of a data block only the bytes that state needs, packed in address order
@@ -761,7 +790,9 @@ header holds of a data block only the bytes that state needs, packed in address 
 
 - every byte of the arrays the `.c` names there otherwise than by its sites' offsets;
 - each object, and each array named only by its sites' offsets, from its origin to the last
-  byte its sites reach in that state's run (none where no site runs: `table<n>_LEN` 0);
+  byte its sites reach in that state's run (none where no site runs: `table<n>_LEN` 0); one
+  that a site of no instruction names (operations the lift fused, whose reads no fact places)
+  whole, an object from its origin to its region's end;
 - every other byte the state's run accesses there.
 
 The `.c` reads a block as `Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the
@@ -778,7 +809,7 @@ start states the objects are those of each state's sets (`packing.state_objects`
 state reads in one object share it in every state, and a site one state reads across objects
 farther apart is read through the block reader and its part search (`Bbr`). Each state's header gives each object
 its own `Ob_j_ORG` and `Ob_j_LEN` (its sites' hull in that state) and `Ob_j` as a view into the
-packed `Bb`: an object's original address is its `_ORG`, not `Bb_ORG` plus its offset in
+packed `Bb`, a pointer to constant bytes as `table<n>` is: an object's original address is its `_ORG`, not `Bb_ORG` plus its offset in
 `Bb`. Reads within a byte of each other form a table of the object, `Ob_j_t`, indexed by a
 byte.
 

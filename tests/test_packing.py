@@ -67,6 +67,17 @@ def test_views_sit_at_their_packed_position():
     assert packing.view(0, None, "R3", 0x2040) == "#define R3 (B0 + (R3_ORG - B0_ORG))"
 
 
+def test_a_typed_view_points_at_its_objects_own_bytes():
+    """An object's view is a pointer to constant bytes at its place: a table the ``.c`` only
+    reads, no slice of the block array holding it."""
+    runs = [(0x2004, 0x2008), (0x2040, 0x2041)]
+    typed = "#define table1 ((const uint8_t *)(B0 + 4))"
+    assert packing.view(0, runs, "table1", 0x2040, packing.CONST) == typed
+    assert packing.view(0, None, "O0_1", 0x2040, packing.CONST) == (
+        "#define O0_1 ((const uint8_t *)(B0 + (O0_1_ORG - B0_ORG)))"
+    )
+
+
 def test_named_finds_the_arrays_the_c_names():
     """The regions and held spans a ``.c`` names as arrays, by whole identifiers only: an
     origin alone (``R30_ORG``) is a number, holding no byte."""
@@ -99,3 +110,48 @@ def test_sites_each_state_reads_in_one_object_are_direct_and_join():
     extents, at = packing.state_objects(sets, per)
     assert at == {"a": 0, "b": 0, "c": None}
     assert extents == [(0x1000, far + 2)]
+
+
+def fused_mod(view_pcs, dobjs, ends):
+    """A module with one block over two regions, the ``.c`` naming the first as ``view_pcs`` has
+    it, holding the data objects ``dobjs``, and the last bytes ``ends`` sites of no instruction
+    reach; its memory."""
+    mem = type(
+        "Mem",
+        (),
+        {
+            "regions": [(0x2000, 0x40), (0x2080, 0x40)],
+            "held": [],
+            "blocks": [(0x2000, 0x20C0)],
+            "blocks_used": {0},
+            "block_of": lambda self, lo, hi: 0 if 0x2000 <= lo <= hi < 0x20C0 else None,
+        },
+    )()
+    mod = type(
+        "Mod",
+        (),
+        {
+            "whole_views": set(),
+            "view_pcs": view_pcs,
+            "view_ends": ends,
+            "dobjs": dobjs,
+            "block_objects": lambda self, b: ([], {}),
+        },
+    )()
+    return mem, mod
+
+
+def test_a_site_of_no_instruction_keeps_what_it_names_to_its_last_byte():
+    """A region the ``.c`` names at a site of no instruction (operations the lift fused, whose
+    reads no fact places) is held from its origin to the last byte that site may reach, and so
+    is a data object such a site reads; one named by its instructions' sites only to what they
+    reach."""
+    acc = {(0x10, False): frozenset({0x2004}), (0x11, True): frozenset({0x2090})}
+    text = "R0[4 + v1] array0[v1]"
+    for pcs, ends, want in (({0x10}, {}, 0x2005), ({0x10, None}, {"R0": 0x2010}, 0x2011)):
+        mem, mod = fused_mod({"R0": pcs}, {0x2088: ("array0", 1, {0x11})}, ends)
+        packs, _ = cgen._packs(mem, mod, text, acc)
+        assert packs[0][0] == (0x2000, want)
+    mem, mod = fused_mod({"R0": {0x10}}, {0x2088: ("array0", 1, {0x11, None})}, {"array0": 0x20A0})
+    packs, ext = cgen._packs(mem, mod, text, acc)
+    assert packs[0] == [(0x2000, 0x2005), (0x2088, 0x20A1)] and ext[0x2088] == (0x2088, 0x2091)

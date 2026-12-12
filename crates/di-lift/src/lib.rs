@@ -520,7 +520,9 @@ fn sites(
 /// device (a volatile range, or I/O under the bank map), one the interval analysis never
 /// reaches whatever the data, and with facts one whose page-1 access cannot be checked, is not planned (edges to
 /// it deopt). With a bank map an entry is entered
-/// in each configuration its calls were seen in.
+/// in each configuration its calls were seen in. The instruction starts of `given` are
+/// functions besides those `g`'s own calls and shared tails make.
+#[allow(clippy::too_many_arguments)]
 pub fn plan(
     img: &[u8; 0x10000],
     g: &analysis::Graph,
@@ -529,6 +531,7 @@ pub fn plan(
     bank: Option<&BankMap>,
     volatile: &[(u32, u32)],
     fold: bool,
+    given: &FxHashSet<u16>,
 ) -> Vec<func::Plan> {
     let starts: FxHashSet<u16> = facts.starts.iter().copied().collect();
     let banned: FxHashSet<u16> = g
@@ -567,7 +570,13 @@ pub fn plan(
             (pc, cs)
         })
         .collect();
-    func::plan_all(g, &roots, &func::Seen::new(facts, banned, bank), fold)
+    func::plan_all(
+        g,
+        &roots,
+        &func::Seen::new(facts, banned, bank),
+        fold,
+        given,
+    )
 }
 
 /// [`lift`] with options.
@@ -904,6 +913,39 @@ fn unran(uncut: &analysis::Graph, g: &analysis::Graph) -> FixedBitSet {
     c
 }
 
+/// Per instruction start, the transfers of `uncut` into it by a fall-through, a branch or a
+/// jump that are not among the run facts' `arms`, in no copy of a class of copies (`copies`)
+/// either: an arm any copy takes is the class's.
+fn joins(
+    uncut: &analysis::Graph,
+    arms: &FxHashSet<(u16, u16)>,
+    copies: &FxHashMap<u16, Vec<Option<u16>>>,
+) -> FxHashMap<u16, u32> {
+    let taken = |q: u16, t: u16| {
+        arms.contains(&(q, t))
+            || (copies.get(&q).zip(copies.get(&t))).is_some_and(|(a, b)| {
+                a.len() == b.len()
+                    && (a.iter().zip(b))
+                        .any(|e| matches!(e, (Some(x), Some(y)) if arms.contains(&(*x, *y))))
+            })
+    };
+    let mut out: FxHashMap<u16, u32> = FxHashMap::default();
+    for (&pc, vs) in &uncut.vars {
+        let mut to: Vec<u16> = (vs.iter())
+            .flat_map(|v| match &v.flow {
+                Flow::Next(_) | Flow::Br { .. } | Flow::Jmp(_) => analysis::flow_succs(&v.flow),
+                _ => Vec::new(),
+            })
+            .collect();
+        to.sort_unstable();
+        to.dedup();
+        for t in to.into_iter().filter(|&t| !taken(pc, t)) {
+            *out.entry(t).or_default() += 1;
+        }
+    }
+    out
+}
+
 /// A bit set over the address space holding `xs`.
 fn addr_bits(xs: impl IntoIterator<Item = u16>) -> FixedBitSet {
     let mut b = FixedBitSet::with_capacity(0x10000);
@@ -1138,6 +1180,14 @@ struct Runs {
     class_run: Vec<(u16, u16)>,
     /// The nodes of classes some of whose copies ran and some not.
     mixed: Vec<Vec<Option<u16>>>,
+    /// The entries of the functions `uncut` plans that ran: a branch arm no run takes leaves
+    /// the code where the machine code puts it, so the functions are the program's own.
+    entries: FxHashSet<u16>,
+    /// The call sites of each function `uncut` plans, by entry ([`Function::sites`]).
+    sites: FxHashMap<u16, u32>,
+    /// Per instruction of a class of copies, every copy's instruction (`None`: a copy without
+    /// it).
+    copies: FxHashMap<u16, Vec<Option<u16>>>,
 }
 
 impl Runs {
@@ -1150,12 +1200,33 @@ impl Runs {
             &FixedBitSet::with_capacity(0x10000),
             None,
         );
+        let plans = plan(
+            &uncut.img,
+            &uncut,
+            &cx.roots,
+            &cx.inp.facts,
+            cx.inp.bank,
+            cx.inp.volatile,
+            cx.fold(),
+            &FxHashSet::default(),
+        );
+        let entries = (plans.iter().skip(cx.roots.len()))
+            .filter(|p| p.inst.is_none() && ran.contains(p.pc as usize))
+            .map(|p| p.pc)
+            .collect();
+        let mut sites: FxHashMap<u16, u32> = FxHashMap::default();
+        for f in (plans.iter().filter(|p| p.inst.is_none())).flat_map(|p| p.callees()) {
+            *sites.entry(f.0).or_default() += 1;
+        }
         let mut runs = Runs {
             executed: ran.clone(),
             ran,
             uncut,
             class_run: Vec::new(),
             mixed: Vec::new(),
+            entries,
+            sites,
+            copies: FxHashMap::default(),
         };
         if cx.fold() && cx.inp.bank.is_none() {
             runs.classes(&cx.roots);
@@ -1173,6 +1244,9 @@ impl Runs {
             .collect();
         for c in inst::find(&self.uncut, roots, &calls) {
             for n in &c.nodes {
+                for p in n.pcs.iter().flatten() {
+                    self.copies.insert(*p, n.pcs.clone());
+                }
                 let ran = |p: &u16| self.ran.contains(*p as usize);
                 let pcs = n.pcs.iter().flatten();
                 if pcs.clone().all(ran) || !pcs.clone().any(ran) {
@@ -1193,7 +1267,9 @@ impl Runs {
     /// Gives `g` the run facts' arms, the code they cut off and the bounds of the addresses
     /// they record.
     fn apply(&self, g: &mut analysis::Graph, opts: &Opts) {
-        g.arms = Some(opts.ran_edges.iter().copied().collect());
+        let arms: FxHashSet<(u16, u16)> = opts.ran_edges.iter().copied().collect();
+        g.joins = joins(&self.uncut, &arms, &self.copies);
+        g.arms = Some(arms);
         g.unran = unran(&self.uncut, g);
         let own = ran_hulls(g, &opts.ran_accesses);
         for n in &self.mixed {
@@ -1231,7 +1307,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(cx: &Cx, g: analysis::Graph) -> Self {
+    fn new(cx: &Cx, g: analysis::Graph, given: &FxHashSet<u16>) -> Self {
         let (img, entries) = (&g.img, cx.inp.entries.len());
         let mut plans = plan(
             img,
@@ -1241,6 +1317,7 @@ impl Layout {
             cx.inp.bank,
             cx.inp.volatile,
             cx.fold(),
+            given,
         );
         let fidx: FxHashMap<(u16, u8), u32> = (plans.iter().enumerate().skip(entries))
             .filter(|(_, p)| p.inst.is_none())
@@ -1466,7 +1543,8 @@ fn layout(cx: &Cx, runs: Option<&Runs>) -> Layout {
             zeroed.extend(more);
             continue;
         }
-        let l = Layout::new(cx, g);
+        let none = FxHashSet::default();
+        let l = Layout::new(cx, g, runs.map_or(&none, |r| &r.entries));
         if l.private || !matched {
             return l;
         }
@@ -1614,6 +1692,12 @@ pub fn lift_banked(
         .map(|(i, p)| {
             let (mut f, n) = emit::emit(&sh, p, tested.get(i), entry_port(facts, p), i);
             why::imply(&mut f);
+            if p.inst.is_none() {
+                f.sites = runs
+                    .as_ref()
+                    .and_then(|r| r.sites.get(&p.pc))
+                    .map_or(0, |&n| n);
+            }
             stats.tally(&n);
             stats.emitted_ops += f.blocks.iter().map(|b| b.ops.len()).sum::<usize>();
             f

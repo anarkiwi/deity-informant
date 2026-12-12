@@ -413,6 +413,7 @@ impl<'a> Em<'a, '_> {
         let b = self.new_block(pc);
         self.blk.insert(key, b);
         if self.plan.nodes.contains_key(&key) {
+            self.f.blocks[b as usize].unrun_in = self.sh.g.joins.get(&pc).copied().unwrap_or(0);
             self.queue.push_back(key);
         } else if self.plan.tails.contains(&key) {
             let save = std::mem::replace(&mut self.cur, b as usize);

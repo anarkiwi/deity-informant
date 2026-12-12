@@ -5,8 +5,11 @@ import pickle
 
 import pytest
 
+import dataclasses
+
 import test_cgen as T
 import test_certified as C
+import test_runfacts as R
 from deity_informant import cgen, runfacts
 from deity_informant.cgen.facts import Facts, check
 
@@ -175,6 +178,7 @@ def test_the_join_holds_each_sides_slots_bases_cells_and_scratch():
         state_bases=({k: frozenset({(0x2000, 0)})},),
         cells={0x20: (1,)},
         scratch=frozenset({0x30}),
+        fetches={0x1004: (0x10,)},
     )
     b = Facts(
         slots={k: frozenset({0x21}), q: frozenset({0x40})},
@@ -182,6 +186,7 @@ def test_the_join_holds_each_sides_slots_bases_cells_and_scratch():
         state_slots=({k: frozenset({0x21})},),
         cells={0x20: (0, 1), 0x41: (7,)},
         scratch=frozenset({0x31}),
+        fetches={0x1004: (0x20,)},
     )
     j = a | b
     assert j.slots == {k: frozenset({0x20, 0x21}), q: frozenset({0x40})}
@@ -189,6 +194,21 @@ def test_the_join_holds_each_sides_slots_bases_cells_and_scratch():
     assert j.state_slots == ({k: frozenset({0x20, 0x21})},)
     assert j.state_bases == a.state_bases
     assert j.cells == {0x20: (0, 1), 0x41: (7,)} and j.scratch == {0x30, 0x31}
+    assert j.fetches == {0x1004: (0x10, 0x20)}
+
+
+def test_a_byte_the_other_side_reads_unbounded_is_dropped():
+    """Joined, a byte is scratch, or bounds its values, only where the other side holds it so
+    too or never reads it: a side that loads a byte as it finds it, or runs the instruction
+    holding a code byte, with no values of it, keeps it unbounded."""
+    a = Facts(
+        scratch=frozenset({0x30, 0x31}),
+        cells={0x30: (1,), 0x31: (2,)},
+        fetches={0x1001: (5,), 0x2001: (6,)},
+    )
+    b = Facts(accesses={(0x1000, False): frozenset({0x30})}, executed=frozenset({0x1000}))
+    for j in (a | b, b | a):
+        assert j.scratch == {0x31} and j.cells == {0x31: (2,)} and j.fetches == {0x2001: (6,)}
 
 
 def test_facts_an_older_version_pickled_load_with_the_fields_it_lacked_at_their_defaults():
@@ -202,3 +222,56 @@ def test_facts_an_older_version_pickled_load_with_the_fields_it_lacked_at_their_
     assert (loaded.slots, loaded.bases, loaded.cells, loaded.proven) == ({}, {}, {}, {})
     assert (loaded.states, loaded.state_slots, loaded.scratch) == ((), (), frozenset())
     assert (loaded | Facts(executed=frozenset({0x1003}))).executed == ran | {0x1003}
+
+
+@pytest.fixture(name="valued", scope="module")
+def fixture_valued():
+    """``(image, labels, facts)`` of :data:`test_runfacts.VALUED_JUMP`, certified with values."""
+    img, labels = R.W.assemble(R.VALUED_JUMP, 0x1000)
+    return bytes(img), labels, R.valued_facts()[0]
+
+
+def test_the_producers_values_hold(valued):
+    """Certified slots, bases, cells, fetches and scratch agree with the code."""
+    img, _, facts = valued
+    assert facts.slots and facts.bases and facts.cells and facts.fetches and facts.scratch
+    check(facts, [img])
+
+
+def _bad(facts, match, img, **fields):
+    with pytest.raises(ValueError, match=match):
+        check(dataclasses.replace(facts, **fields), [img])
+
+
+def test_slots_and_bases_the_code_cannot_make_are_refused(valued):
+    """A slot outside its instruction's accesses or past the accesses it makes, a base with
+    no slot, at an instruction forming none, or forming another address, and states' slots
+    that do not join to the slots, are refused."""
+    img, labels, facts = valued
+    rd, ind, tab = labels["rd"], labels["ind"], labels["tab"]
+    slots, bases = dict(facts.slots), dict(facts.bases)
+    _bad(facts, "not among", img, slots={**slots, (rd, False, 0): frozenset({0x20})})
+    _bad(facts, "no access 1", img, slots={**slots, (rd, False, 1): frozenset({tab})})
+    _bad(facts, "with no slot", img, bases={**bases, (rd, True, 0): frozenset({(tab, 0)})})
+    at = labels["play"]
+    _bad(
+        facts,
+        "forms no base",
+        img,
+        slots={**slots, (at, False, 0): frozenset({labels["flag"]})},
+        bases={**bases, (at, False, 0): frozenset({(labels["flag"], 0)})},
+    )
+    _bad(facts, "form no slot", img, bases={**bases, (rd, False, 0): frozenset({(tab + 1, 3)})})
+    _bad(facts, "form no slot", img, bases={**bases, (ind, False, 2): frozenset({(tab, 9)})})
+    _bad(facts, "states' slots", img, state_slots=({},))
+
+
+def test_values_the_code_cannot_hold_are_refused(valued):
+    """A fetch of a byte no instruction run holds, a data cell inside the code run or never
+    stored, and a scratch byte never loaded, are refused."""
+    img, labels, facts = valued
+    _bad(facts, "fetches of", img, fetches={labels["cur"]: (0,)})
+    _bad(facts, "cells of", img, cells={labels["jmp"] + 1: (0,)})
+    _bad(facts, "cells of", img, cells={labels["tab"]: (1,)})
+    _bad(facts, "cells of", img, cells={labels["cur"]: ()})
+    _bad(facts, "scratch", img, scratch=frozenset({labels["tab"]}))

@@ -224,6 +224,10 @@ pub struct Block {
     pub maxcyc: u32,
     /// Starts with a cycle-budget and stack-depth check (after an instruction that sets SP).
     pub check: bool,
+    /// Transfers into the block's instruction that the code makes and no run took
+    /// ([`crate::analysis::Graph::joins`]): the machine code joins there, so an extended basic
+    /// block ends before it.
+    pub unrun_in: u32,
     pub ops: Vec<LOp>,
 }
 
@@ -294,6 +298,9 @@ pub struct Function {
     /// The registers (bits below [`NREG`]) a call of it may write, through its own calls
     /// ([`crate::opt::summarize`]); None: every one.
     pub maydef: Option<u32>,
+    /// With run facts, the call sites (calls and tail calls) the program without them has of
+    /// the function: a site in code no run reached still makes it a procedure. 0 otherwise.
+    pub sites: u32,
 }
 
 impl Function {

@@ -1315,8 +1315,16 @@ fn port_arm(v: &Var, ctl: &Ctl, bank: Option<&BankMap>) -> bool {
 /// Plans for `entries` (outermost, entered in the configurations given per entry) and every
 /// callee they reach per entry configuration, entries first; the call targets are the static
 /// `JSR` targets whose plans are balanced, by a decreasing fixpoint. A `CALL` keeps its
-/// configuration unless its callee may write the port (a least fixpoint over the plans).
-pub fn plan_all(g: &Graph, entries: &[(u16, Vec<u8>)], seen: &Seen, fold: bool) -> Vec<Plan> {
+/// configuration unless its callee may write the port (a least fixpoint over the plans). The
+/// instruction starts of `given` are functions too, called or tail-called where entered at
+/// their entry height.
+pub fn plan_all(
+    g: &Graph,
+    entries: &[(u16, Vec<u8>)],
+    seen: &Seen,
+    fold: bool,
+    given: &FxHashSet<u16>,
+) -> Vec<Plan> {
     let _span = crate::prof::span("plan");
     // A computed `JSR`'s targets are arms of its dispatch function, which is called; a target
     // also called directly stays a function of its own.
@@ -1333,6 +1341,7 @@ pub fn plan_all(g: &Graph, entries: &[(u16, Vec<u8>)], seen: &Seen, fold: bool) 
         })
         .filter(|f| g.vars.contains_key(f))
         .chain(brk_handlers(g).into_iter().filter(|_| seen.bank.is_none()))
+        .chain(given.iter().copied().filter(|f| g.vars.contains_key(f)))
         .collect();
     let mut sites: FxHashMap<u16, usize> = FxHashMap::default();
     for v in g.vars.values().flatten() {

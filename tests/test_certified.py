@@ -468,8 +468,9 @@ VOICES = (
 
 def test_copies_share_what_any_of_them_ran(prefix):
     """Copies folded into one function share their facts: the count only the first voice
-    runs is the class's, so the copies still fold and no path traps; ``class_run`` names
-    each other copy's count, which a run of that voice would show."""
+    runs is the class's, so the copies still fold and no path traps, each copy's count a field
+    over the copies; ``class_run`` names each other copy's count, which a run of that voice
+    would show."""
     img, labels, loaded = T.assemble(VOICES)
     facts = proof(img, labels, ("entry",))[0]
     ents = [(labels["entry"], "entry")]
@@ -478,7 +479,9 @@ def test_copies_share_what_any_of_them_ran(prefix):
         for p in (None, facts)
     ]
     (c0, _, plain), (c, _, info) = out
-    assert c == c0 and "class_run" not in plain and not unrun_traps(info)
+    assert T.body_of(c, "entry") == T.body_of(c0, "entry") and "R0[v1] + 1;" in c0
+    assert "V0_f00[v1] = V0_f00[v1] + 1;" in c
+    assert "class_run" not in plain and not unrun_traps(info)
     assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
     assert info["class_run"] == [[labels["i1"], 1], [labels["i2"], 2]]
 
@@ -932,6 +935,19 @@ def test_reads_of_separate_tables_are_objects_read_directly(prefix, tmp_path):
     plays(tmp_path, img, labels, c, info, 12)
 
 
+def test_a_pointer_read_through_a_block_reads_its_object_by_a_typed_pointer(prefix, tmp_path):
+    """Each object a pointer read reaches through the data block is a pointer to its own
+    constant bytes in every state's header, no slice of the block array: the ``.c`` reads
+    ``O0_0[...]`` and ``O0_1[...]``, never the block itself. Both states replay."""
+    labels, img, c, info = objects_of(SPLIT, prefix)
+    names = sorted(set(re.findall(r"\b(O\d+_\d+)\[", c)))
+    assert len(names) == 2 and not re.search(r"\bB\d+\[", c)
+    for h in info["headers"].values():
+        for n in names:
+            assert re.search(rf"#define {n} \(\(const uint8_t \*\)\(B\d+ \+ \d+\)\)", h)
+    plays(tmp_path, img, labels, c, info, 12)
+
+
 def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_path):
     """``placed``: each object read is its ``Ob_j_AT``; each state's header puts each block,
     built with ``CGEN_PLACED``, at the address where its object lies at that object's origin,
@@ -947,7 +963,7 @@ def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_
         assert len(info["placed"][a]) == 2
         for b, at in info["placed"][a].items():
             o = at["object"]
-            [pos] = re.findall(rf"#define {o} \(B{b} \+ (\d+)\)", h)
+            [pos] = re.findall(rf"#define {o} \(\(const uint8_t \*\)\(B{b} \+ (\d+)\)\)", h)
             assert at["addr"] == org[o] - int(pos) and at["unfolded"] == {}
             assert f"#define B{b}_ADDR 0x{at['addr']:04X}" in h and h.count(f"B{b}[B{b}_LEN]") == 2
             assert f"#define B{b} ((uint8_t *)B{b}_ADDR)" in h
@@ -1180,3 +1196,410 @@ def test_an_indirect_reads_own_addresses_are_its_last_slots():
     assert own(mod, 0x10, True) == frozenset()
     acc[(0x30, False)] = frozenset({0xFC, 0x2000})
     assert own(mod, 0x30, False) == {0xFC, 0x2000}
+
+
+#: Each voice's flag bit 5 counts its byte up, then the flag is read again and written: no
+#: state sets the bit, so the count never runs.
+RELOAD = """
+init:   RTS
+play:   LDX #$02
+loop:   LDA flag,X
+        AND #$20
+br:     BEQ skip
+        INC flag,X
+skip:   LDA flag,X
+        STA $C000,X
+        DEX
+        BPL loop
+        RTS
+flag:   .byte 1,2,3
+end:
+"""
+
+
+def test_an_untaken_arm_keeps_the_reload_after_it(prefix, tmp_path):
+    """The flag is read again where the count's arm rejoins: with the arm a trap the two
+    reads still print as two, none of them a local of its own."""
+    labels, img, _, (c, _, info) = both(prefix, RELOAD)
+    body = T.body_of(c, "play")
+    assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
+    test = re.search(r"\(\((\w+\[[^\]]+\]) & 0x20\) != 0\)", body)
+    assert test, body
+    read = test.group(1)
+    assert body.count(read) == 2 and f"= {read};" not in body
+    plays(tmp_path, img, labels, c, info, 2)
+
+
+#: The entry calls a routine twice that falls into a tail it also branches to where the mode
+#: is set; no state sets it, so the branch is never taken. The tail calls a routine of two
+#: sites that falls into a second tail the first also reaches by a jump.
+SHARED = """
+init:   RTS
+play:   LDA mode
+br:     BNE tail
+        JSR sub
+        JSR sub
+        RTS
+sub:    LDA #$02
+        STA $C002
+tail:   LDA cnt
+        STA $C000
+        INC cnt
+        LDA cnt
+        CMP #$05
+        BCC more
+        JMP rest
+more:   LDA #$01
+        STA $C001
+rest:   LDA cnt
+        STA $C003
+        RTS
+mode:   .byte 0
+cnt:    .byte 0
+end:
+"""
+
+
+def entries(info):
+    """The entry PCs of ``info``'s printed functions, ascending."""
+    return sorted(f["entry"] for f in info["provenance"]["functions"].values())
+
+
+def test_an_untaken_arm_keeps_the_functions_the_code_makes(prefix, tmp_path):
+    """The tail the entry reaches only by its untaken arm is still a function of its own, as
+    without the facts: the C has the same functions, and the entry's arm traps."""
+    labels, img, (c0, _, plain), (c, _, info) = both(prefix, SHARED)
+    assert entries(info) == entries(plain)
+    assert labels["tail"] in entries(info)
+    assert unrun_traps(info) == [(labels["tail"], labels["br"])]
+    assert "goto" not in c
+    plays(tmp_path, img, labels, c, info, 6)
+
+
+#: Each mode's arm runs into a tail of calls; the set mode's arm also stores the flag where it
+#: is set, which no state does, so its store is a trap.
+TAILS = """
+init:   AND #$01
+        STA mode
+        RTS
+play:   JSR f2
+        LDA mode
+        BEQ zero
+        LDA #$01
+        STA $C001
+        LDX flag
+br:     BEQ tail
+        STX $C003
+        JMP tail
+zero:   LDA #$02
+        STA $C002
+tail:   JSR f1
+        JSR f1
+        JMP f2
+f1:     INC cnt
+        RTS
+f2:     LDA cnt
+        STA $C000
+        RTS
+mode:   .byte 0
+flag:   .byte 0
+cnt:    .byte 0
+end:
+"""
+
+
+def test_a_tail_every_path_reaches_or_traps_before_prints_once(prefix, tmp_path):
+    """The calls every arm runs into, but for the one that traps, print once after the arms
+    rather than at the end of each."""
+    labels, img, _, (c, _, info) = both(prefix, TAILS)
+    assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
+    funcs = info["provenance"]["functions"]
+    (f1,) = [n for n, f in funcs.items() if f["entry"] == labels["f1"]]
+    body = T.body_of(c, "play")
+    assert body.count(f"{f1}();") == 2 and "trap(" in body
+    assert body.rindex(f"{f1}();") > body.rindex("trap(")
+    plays(tmp_path, img, labels, c, info, 4)
+
+
+#: Play steps a counter and hands it to a subroutine through a byte it stores before every
+#: load of it, which the subroutine reads and steps; play reads it back.
+SCRATCH = """
+init:   RTS
+play:   LDA cnt
+        CLC
+        ADC #$01
+        AND #$03
+        STA cnt
+        STA tmp
+        JSR sub
+        LDA tmp
+        STA $C010
+        RTS
+sub:    LDA tmp
+        STA $C011
+        INC tmp
+        RTS
+tmp:    .byte 0
+cnt:    .byte 0
+end:
+"""
+
+
+def test_a_scratch_byte_lives_in_no_memory(prefix, tmp_path):
+    """The byte every call stores before loading it is the functions' own value, passed as a
+    register: no access reads or writes it, the device takes the counter's value and its
+    step, and both states replay."""
+    labels, img, (c0, h0, _), (c, h, info) = both(prefix, SCRATCH)
+    tmp, cnt = labels["tmp"], labels["cnt"]
+
+    def at(text, header, a):
+        org = int(re.search(r"#define R0_ORG 0x([0-9A-F]+)", header).group(1), 16)
+        return f"R0[{a - org}]" in text or f"R0[0x{a - org:X}]" in text
+
+    assert at(c0, h0, tmp) and at(c0, h0, cnt)
+    assert not at(c, h, tmp) and at(c, h, cnt)
+    assert "io_write(0xC011, v1)" in T.body_of(c, "play")
+    plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Play steps a counter and stores a mode it then tests from a table whose entries the counter
+#: reaches all hold 0, the one past them not.
+CONSTANT = """
+init:   RTS
+play:   LDA mode
+        BNE other
+        INC cnt
+        LDX cnt
+        CPX #$04
+        BNE keep
+        LDX #$00
+        STX cnt
+keep:   LDA tab,X
+        STA mode
+        STX $C010
+        RTS
+other:  LDA #$55
+        STA $C011
+        RTS
+mode:   .byte 0
+cnt:    .byte 0
+tab:    .byte 0,0,0,0,9
+end:
+"""
+
+
+def test_a_byte_holding_one_value_is_that_constant(prefix, tmp_path):
+    """The mode holds 0 on every run: its test, the arm it guards, the table read storing it
+    and the store are none, while the counter, holding several values, stays; both states
+    replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, CONSTANT)
+    plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
+    assert "0x55" in plain and "table0[" in plain and "R0[0]" in plain
+    assert "0x55" not in proven and "table0" not in proven and "R0[0]" not in proven
+    assert "R0[1] = v1 + 1;" in proven
+    plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Play steps a voice over three, compares it against its slot of a per-voice array init fills
+#: with 2, then stores 2 there.
+INDEXED_CONSTANT = """
+init:   LDA #$02
+        STA arr
+        STA arr+1
+        STA arr+2
+        RTS
+play:   LDX vox
+        INX
+        CPX #$03
+        BNE keep
+        LDX #$00
+keep:   STX vox
+        TXA
+        CMP arr,X
+        BNE ne
+        STA $C010
+        BEQ put
+ne:     STA $C011
+put:    LDA #$02
+        STA arr,X
+        RTS
+vox:    .byte 0
+arr:    .byte 0,0,0
+end:
+"""
+
+
+def test_an_indexed_access_to_bytes_holding_one_value_is_that_value(prefix, tmp_path):
+    """Every slot of the array holds 2 on every run: the indexed store is none and the indexed
+    compare takes 2, while the voice, holding several values, stays in memory."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, INDEXED_CONSTANT)
+    plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
+    assert "] = 2;" in plain and "!= R0[" in plain
+    assert "] = 2;" not in proven and "R0[1" not in proven and "v1 == 2" in proven
+    plays(tmp_path, img, labels, c, info, 9)
+
+
+def pair_voice(k, after):
+    """Voice ``k`` of :data:`PAIRS`: reads through its own zero-page pointer pair, rewinding
+    it at the terminator, flips its own byte, then steps the pointer and goes on to ``after``."""
+    lo, hi, own = 0x20 + 2 * k, 0x21 + 2 * k, 0x30 + k
+    return f"""v{k}:     LDY #0
+        LDA (${lo:02X}),Y
+        BPL s{k}
+        LDA #lo(dat)
+        STA ${lo:02X}
+        LDA #hi(dat)
+        STA ${hi:02X}
+        LDA #0
+s{k}:     STA $C00{k}
+        LDA ${own:02X}
+        EOR #1
+        STA ${own:02X}
+        STA $C01{k}
+        INC ${lo:02X}
+        BNE {after}
+        INC ${hi:02X}
+"""
+
+
+#: Three copies of one voice, each with its pointer pair two bytes past the last copy's and its
+#: own byte one past: init points every pair at the data.
+PAIRS = (
+    "init:   LDX #5\nil:     LDA ptrs,X\n        STA $20,X\n        DEX\n        BPL il\n"
+    + "        RTS\nplay:\n"
+    + "".join(pair_voice(k, f"v{k + 1}" if k < 2 else "done") for k in range(3))
+    + "done:   RTS\n"
+    + "ptrs:   .byte lo(dat),hi(dat),lo(dat),hi(dat),lo(dat),hi(dat)\n"
+    + "dat:    .byte 1,2,3,$FF\nend:\n"
+)
+
+
+def test_a_per_copy_pointer_pair_is_a_field_of_the_copies(prefix, tmp_path):
+    """With the facts, each copy's zero-page pointer pair is two fields over the copies and
+    its own byte a third, indexed by the copy index, not the zero page's region at an offset
+    a table of the copies gives; without them the region stays. Both states replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, PAIRS)
+    plain, proven = T.body_of(c0, "f1"), T.body_of(c, "f1")
+    assert re.search(r"R0\[1 \+ v\d+\]", plain) and "K0[v1]" in plain
+    assert "R0[" not in proven and "K0[" not in proven
+    assert re.search(r"\(\(uint16_t\)V0_f01\[v1\] << 8\) \| V0_f00\[v1\]", proven)
+    assert re.search(r"V1_f00\[v1\] \^ 1", proven)
+    plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Play steps a voice offset over 0, 7 and 14 and counts and flips each voice's two bytes of a
+#: record seven bytes long, indexed by the offset.
+RECORDS = """
+init:   RTS
+play:   LDA vox
+        CLC
+        ADC #7
+        CMP #21
+        BCC keep
+        LDA #0
+keep:   STA vox
+        TAX
+        LDA cnt,X
+        CLC
+        ADC #1
+        AND #3
+        STA cnt,X
+        STA $C010
+        LDA flag,X
+        EOR #1
+        STA flag,X
+        STA $C011
+        RTS
+vox:    .byte 0
+cnt:    .byte 0
+flag:   .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+end:
+"""
+
+
+def test_an_indexed_operand_the_facts_bases_name_is_an_array_of_its_own(prefix, tmp_path):
+    """With the facts, each operand a voice's offset indexes (its bases) is an array of its
+    own the code reads and writes by name, a pointer into the region at its origin; without
+    them the region is indexed at the operand's offset. Both states replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, RECORDS)
+    plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
+    assert re.search(r"R0\[1 \+ v\d+\]", plain) and re.search(r"R0\[2 \+ v\d+\]", plain)
+    assert not re.search(r"R0\[\d \+ v", proven)
+    assert re.search(r"array0\[v1\] = v\d+;", proven) and re.search(r"array1\[v1\] \^ 1", proven)
+    for h in info["headers"].values():
+        for n, at in (("array0", labels["cnt"]), ("array1", labels["flag"])):
+            assert f"#define {n}_ORG 0x{at:04X}" in h
+            assert f"#define {n} ((uint8_t *)(R0 + ({n}_ORG - R0_ORG)))" in h
+    plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Init points play's indexed read at its table by patching the read's operand; play steps the
+#: index over the table.
+PATCHED = """
+init:   LDA #lo(tab)
+        STA rd+1
+        LDA #hi(tab)
+        STA rd+2
+        RTS
+play:   LDX cnt
+rd:     LDA $FFFF,X
+        STA $C010
+        INX
+        CPX #4
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+cnt:    .byte 0
+tab:    .byte 1,2,3,4
+end:
+"""
+
+
+def test_a_read_at_a_patched_base_the_facts_name_is_its_table(prefix, tmp_path):
+    """The operand init patches holds one address on every run, which the facts' bases name:
+    the read is that table indexed by the index alone, not the region at the patched word
+    plus the index less its origin, and needs no check. Both states replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, PATCHED)
+    plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
+    assert re.search(r"\bW_\w+ \+ R0\[0\]", plain) and "R0[v1 - R0_ORG]" in plain
+    assert "io_write(0xC010, table0[R0[0]]);" in proven and "W_" not in proven
+    for h in info["headers"].values():
+        assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
+    plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Play reads a table that lies between its instructions, stepping the index over it.
+BETWEEN = """
+init:   RTS
+play:   LDX cnt
+        LDA tab,X
+        STA $C010
+        INX
+        CPX #4
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        JMP more
+tab:    .byte 1,2,3,4
+more:   LDA cnt
+        STA $C011
+        RTS
+cnt:    .byte 0
+end:
+"""
+
+
+def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
+    """With the facts, a table the code span holds that only loads read is a table of its own
+    at its base, a pointer to constant bytes into the array holding it, indexed by the index
+    alone; without them it is the held span at its placed offset. Both states replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, BETWEEN)
+    plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
+    assert re.search(r"C\d+\[C\d+_AT\w+ \+ R\d+\[0\]\]", plain)
+    assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\);", proven)
+    assert not re.search(r"\bC\d+\[", proven)
+    for h in info["headers"].values():
+        assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
+        assert re.search(r"#define table0 \(\(const uint8_t \*\)\([CR]\d+ \+ \(table0_ORG", h)
+    plays(tmp_path, img, labels, c, info, 9)
