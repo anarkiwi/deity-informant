@@ -287,3 +287,51 @@ def test_a_word_pairs_a_low_field_with_a_high_field_of_its_values():
     ]
     assert extents.words(fields) == [[1, 3], [4, 5]]
     assert extents.stem("SID_V_FREQ_HI") == ("SID_V_FREQ", 1) and extents.stem("index") is None
+
+
+#: A counter play compares before an indexed read, and a masked one it reads a second table by.
+GUARDED = """
+play:   LDX cnt
+        CPX #3
+        BCS skip
+gd:     LDA tab,X
+        STA $C010
+skip:   INX
+        CPX #5
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        LDA cnt
+        AND #1
+        TAY
+mk:     LDA two,Y
+        STA $C011
+        RTS
+cnt:    .byte 0
+tab:    .byte 1,2,3
+two:    .byte 4,5
+end:
+"""
+
+
+def test_a_compare_or_mask_limiting_the_index_bounds_a_table():
+    """An index the code compares with an immediate before the access, or masks, bounds the
+    table it reads: a guard proof where no other ends it and the guard meets its reach."""
+    lay, lb = layout_of(GUARDED)
+    got = extents.guards(lay.P)
+    assert got[(lb["gd"], False)][0] == 3 and got[(lb["mk"], False)][0] == 2
+    assert "compares X with #$03" in got[(lb["gd"], False)][1]
+    assert object_at(lay, lb["two"])["proof"]["kind"] == "guard"
+    assert lay.counts()["guard"] >= 1 and lay.counts()["disagreements"] == 0
+
+
+def test_a_guard_allowing_past_a_proven_end_is_a_disagreement():
+    """A masked index allowing entries past an end another proof gives is reported, not
+    chosen between."""
+    src = TYPED.replace(
+        "rd:     LDA lo,X", "        TXA\n        AND #7\n        TAX\nrd:     LDA lo,X"
+    )
+    lay, lb = layout_of(src)
+    [d] = lay.json()["disagreements"]
+    assert (d["proof"], d["end"], d["guard"]) == ("type", lb["hi"], lb["lo"] + 8)
+    assert lay.counts()["disagreements"] == 1

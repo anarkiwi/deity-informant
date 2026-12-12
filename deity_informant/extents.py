@@ -33,7 +33,7 @@ LOAD0, STORE0 = 0x10000, 0x20000
 #: The kinds of the sink tags that are no device register: address bytes, index, code.
 KINDS = {"alo": "lo", "ahi": "hi", "index": "index", "opcode": "opcode", "branch": "branch"}
 #: The proof kinds of an extent, in report order.
-PROOFS = ("parallel", "type", "code", "store", "loop", "none")
+PROOFS = ("parallel", "type", "code", "store", "loop", "guard", "none")
 
 
 def kind(tag):
@@ -475,6 +475,84 @@ def inductions(P):  # pylint: disable=too-many-locals
     return out
 
 
+def _cut(succ, sources, drop, target):
+    """Whether no path of ``succ`` from ``sources`` reaches ``target`` without edge ``drop``."""
+    seen, todo = set(sources), list(sources)
+    while todo:
+        a = todo.pop()
+        if a == target:
+            return False
+        for b in succ.get(a, ()):
+            if (a, b) != drop and b not in seen:
+                seen.add(b)
+                todo.append(b)
+    return True
+
+
+def _mask(P, pc, r, scale=1, depth=8):
+    """The greatest value location ``r`` may hold at ``pc`` by what defines it: an ``AND``
+    with an immediate, shifted left by ``ASL``, moved by transfers; None where none limits it."""
+    ds = P.reach(pc, r)
+    if not ds or depth == 0:
+        return None
+    got = []
+    for d in ds:
+        q, _ = P.defs[d]
+        if q is None or isinstance(q, tuple):
+            return None
+        v = P.insn[q][0]
+        if v["mn"] == "AND" and v["mode"] == "imm" and q + 1 not in P.stored:
+            got.append(P.mem[q + 1] * scale)
+        elif v["mn"] == "ASL" and v["mode"] == "acc":
+            got.append(_mask(P, q, "A", scale * 2, depth - 1))
+        elif v["mn"] in ("TAX", "TAY"):
+            got.append(_mask(P, q, "A", scale, depth - 1))
+        elif v["mn"] in ("TXA", "TYA"):
+            got.append(_mask(P, q, v["mn"][1], scale, depth - 1))
+        else:
+            return None
+    return None if None in got else min(max(got), 0xFF)
+
+
+def guards(P):
+    """``{(pc, store): (count, why)}``: indexed accesses whose index the code limits to
+    ``count`` values: an ``AND`` mask on every definition, or a compare with an immediate whose
+    lower branch every path from the index's definitions to the access takes."""
+    tests = collections.defaultdict(list)
+    for c, forms in P.insn.items():
+        v = forms[0]
+        if v["mn"] in ("CPX", "CPY") and v["mode"] == "imm" and c + 1 not in P.stored:
+            r = v["mn"][2]
+            for b in P.succ.get(c, ()):
+                w = P.insn.get(b, [{}])[0]
+                if w.get("mn") in ("BCS", "BCC") and set(P.reach(b, "C")) == {P.ids.get((c, "C"))}:
+                    taken = {t for t in P.succ.get(b, ()) if t != b + 2}
+                    low = b + 2 if w["mn"] == "BCS" else next(iter(taken), None)
+                    if low is not None:
+                        tests[r].append((c, b, low, P.mem[c + 1]))
+    out = {}
+    for (pc, store, _), _ in P.f.bases.items():
+        if pc not in P.insn or P.insn[pc][0]["mode"] not in INDEXED:
+            continue
+        r = "X" if P.insn[pc][0]["mode"] in ("absx", "zpx") else "Y"
+        m = _mask(P, pc, r)
+        best = (m + 1, f"{label(pc, store)} indexes by a value masked to ${m:02X}") if m else None
+        ds = P.reach(pc, r)
+        for c, b, low, n in tests[r]:
+            if ds and P.reach(c, r) == ds and (best is None or n < best[0]):
+                froms = [P.defs[d][0] for d in ds]
+                if any(q is None or isinstance(q, tuple) for q in froms):
+                    continue
+                if _cut(P.succ, [*P.entries, *froms], (b, low), pc):
+                    best = (
+                        n,
+                        f"${c:04X} compares {r} with #${n:02X}, ${b:04X} guards {label(pc, store)}",
+                    )
+        if best is not None:
+            out[(pc, store)] = best
+    return out
+
+
 @dataclass
 class Overrun:  # pylint: disable=too-many-instance-attributes
     """An access past its object's extent ``[start, end)``: its instruction, kind, base, the
@@ -544,6 +622,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         self._based()
         for j in range(len(self.tables)):
             self._end(j)
+        self._guarded()
         self._objects()
         self._types()
 
@@ -834,6 +913,34 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                 }
         return None
 
+    def _guarded(self):
+        """End each table no other proof ends, every site of which the code limits
+        (:func:`guards`), at the last guarded entry where its sites reach it; ``disagree`` the
+        guarded sites of tables another proof ends elsewhere, a diagnostic."""
+        bounds = guards(self.P)
+        self.disagree = []
+        for t in self.tables:
+            for k in sorted(t.sites):
+                if k in bounds and t.end is not None:
+                    at = self.site[k]["base"] + bounds[k][0]
+                    if at != t.end:
+                        self.disagree.append(
+                            {
+                                "site": label(*k),
+                                "end": t.end,
+                                "proof": t.proof["kind"],
+                                "guard": at,
+                                "detail": bounds[k][1],
+                            }
+                        )
+            got = [bounds.get(k) for k in t.sites]
+            if t.end is not None or None in got:
+                continue
+            end = max(self.site[k]["base"] + g[0] for k, g in zip(t.sites, got))
+            if end == t.reach:
+                detail = "; ".join(sorted({g[1] for g in got}))
+                t.end, t.proof = end, {"kind": "guard", "at": end, "detail": detail}
+
     def _objects(self):
         """``objects``: tables in address order, each absorbing the tables starting inside its
         extent, with their overruns."""
@@ -986,6 +1093,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             out[o["proof"]["kind"]] += 1
         out["overruns"] = len(self.overruns())
         out["blocks"] = len(self.block)
+        out["disagreements"] = len(self.disagree)
         return out
 
     def json(self):
@@ -1022,7 +1130,13 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             }
             for t in self.types
         ]
-        return {"objects": objs, "blocks": blocks, "types": types, "counts": self.counts()}
+        return {
+            "objects": objs,
+            "blocks": blocks,
+            "types": types,
+            "disagreements": self.disagree,
+            "counts": self.counts(),
+        }
 
 
 def stem(tag):
