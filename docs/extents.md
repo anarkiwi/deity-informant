@@ -96,9 +96,26 @@ every state's header ([cgen](cgen.md#table-extents)). An overrunning read indexe
 entry past the end, `table0[upto(i, K)]` (`upto` returns `i` up to `K`, else `K`); an
 overrunning store is made only inside, `if (i < N) array0[i] = v;`. Each overrunning site is
 an `info["overruns"]` site marked `extent`, its object the run `ok` and, for a read, `last` the
-address it reads past it, so a reference applying the sites reads what the C reads; the
-harness applies them under every overrun rule (`harness.rules`). An object is packed in a
+address it reads past it, so a reference applying the sites reads what the C reads. An object is packed in a
 state's header only where that state's runs read it. `info["extents"]` holds the objects with their proofs, the
 overruns, the overrunning sites no extent object prints (`unenforced`: these keep the
 original's reads, the target zero) and those the `.c` makes no access for (`unprinted`), and
 `counts`.
+
+## Against the original
+
+Under the trap rule the reference is the unmodified original (`harness.rules` is None), and the
+extent sites are the accepted ones (`harness.accepted`): a read past a proven end takes the
+last valid entry, a store past it is none. `harness.attribute` replays the translation against
+the original, each difference traced to them:
+
+- the translation makes exactly what the original makes with every accepted site's rule;
+  a call where it does not is a failure, a difference no accepted site makes;
+- `hits`: per accepted site the first call in which the original accesses past its object
+  (the sites it never overruns are absent);
+- `differ`: the calls and the volatile addresses whose accesses differ from the original's;
+- `by_site`: per difference the sites whose rule alone, applied to the original, makes it;
+  `joint` those only the rules together make, with the sites the original hit by then.
+
+`translate_and_replay` does so under the trap rule wherever accepted sites exist
+(`Replayed.attributed`).

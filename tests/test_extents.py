@@ -6,6 +6,7 @@ import re
 
 import pytest
 
+import cgenplay
 import test_cgen as T
 from test_certified import both, proof
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
@@ -141,12 +142,38 @@ def object_at(lay, addr):
     return o
 
 
-def replays(tmp_path, img, labels, c, info):
-    """Both states' replay of ``c`` against the reference applying the extent sites."""
+def attributed(tmp_path, img, labels, c, info):
+    """Per start state, the :class:`harness.Attributed` of ``c``'s replay of init and nine
+    play calls against the original, its differences traced to the accepted extent sites."""
+    out = []
+    calls = [("play", 0)] * 9
     for a in (0, 1):
-        calls = [("init", a)] + [("play", 0)] * 9
-        rules = harness.rules(info, "trap")
-        T.play(tmp_path / str(a), c, info["headers"], img, labels, calls, overruns=rules)
+        d = tmp_path / str(a)
+        d.mkdir(parents=True, exist_ok=True)
+        lib = T.compiled(d, c, info["headers"][a])
+        out.append(
+            harness.attribute(
+                lib,
+                img,
+                {n: labels[n] for n in ("init", "play")},
+                [("init", a), *calls],
+                [T.W.IO],
+                harness.accepted(info),
+                noarg=set(T.NOARG.findall(c)),
+                status=set(T.STATUS.findall(c)),
+            )
+        )
+    return out
+
+
+def explained(got):
+    """Whether each difference of :class:`harness.Attributed` ``got`` has its sites."""
+    every = {(n, a) for n, addrs in got.differ for a in addrs}
+    return (
+        every == set(got.by_site) | set(got.joint)
+        and all(got.by_site.values())
+        and all(got.joint.values())
+    )
 
 
 def test_parallel_arrays_end_at_the_next_and_share_its_domain():
@@ -230,7 +257,9 @@ def test_the_lift_reads_the_last_entry_and_makes_no_store_past_an_array(prefix, 
     assert ext["counts"]["enforced"] == 2 and not ext["unenforced"]
     for h in info["headers"].values():
         assert re.search(r"#define array\d+_LEN 3\b", h)
-    replays(tmp_path, img, labels, c, info)
+    for got in attributed(tmp_path, img, labels, c, info):
+        assert got.hits == {labels["rd"]: 4, labels["wr"]: 4} and explained(got)
+        assert got.differ and all(n >= 4 for n, _ in got.differ)
 
 
 def test_an_overrun_read_of_a_constant_table_takes_its_last_entry(prefix, tmp_path):
@@ -241,7 +270,8 @@ def test_an_overrun_read_of_a_constant_table_takes_its_last_entry(prefix, tmp_pa
     assert {labels["lo"], labels["hi"]} <= {o["pc"] for o in info["overruns"]}
     counts = info["extents"]["counts"]
     assert counts["parallel"] == 2 and counts["unenforced"] == counts["unprinted"] == 0
-    replays(tmp_path, img, labels, c, info)
+    for got in attributed(tmp_path, img, labels, c, info):
+        assert set(got.hits) == {labels["lo"], labels["hi"]} and explained(got)
 
 
 @pytest.mark.parametrize("src", [OFFSET, SWEEP])
@@ -251,13 +281,22 @@ def test_tables_no_access_overruns_have_no_overrun_sites(src):
     assert lay.json()["counts"]["overruns"] == 0
 
 
-def test_the_reference_applies_only_extent_sites_under_the_trap_rule():
-    """Under the trap rule the reference applies the extent sites alone; under another rule
-    every site."""
+def test_the_reference_is_the_original_under_the_trap_rule():
+    """Under the trap rule the reference applies no site, the extent sites the accepted ones;
+    under another rule it applies every site."""
     info = {"overruns": [{"pc": 1, "extent": True}, {"pc": 2}]}
-    assert harness.rules(info, "trap") == [{"pc": 1, "extent": True}]
+    assert harness.rules(info, "trap") is None
+    assert harness.accepted(info) == [{"pc": 1, "extent": True}]
     assert harness.rules(info, "zero") == info["overruns"]
-    assert harness.rules({"overruns": [{"pc": 2}]}, "trap") is None
+
+
+def test_differing_addresses_compare_each_ones_accesses_in_order():
+    """Two logs of one call differ at the addresses whose writes (or reads) differ in value,
+    order or number, whatever the other addresses' interleaving."""
+    got = [(1, 5, 1), (2, 6, 1), (3, 7, 1), (4, 1, 0)]
+    want = [(2, 6, 1), (1, 5, 1), (3, 8, 1), (3, 8, 1), (4, 2, 0)]
+    assert harness.differing(got, want) == [3, 4]
+    assert not harness.differing(got, got)
 
 
 #: Play stores its counter into an array one past its entries, then reloads it from there.
@@ -290,15 +329,26 @@ end:
 
 def test_a_store_made_only_inside_its_array_forwards_nothing_to_a_reload(prefix, tmp_path):
     """A store past its array is none, so a reload of its address reads memory, not the
-    value stored: the reload is made, past the array its last entry, and both states replay
-    against the reference applying the sites."""
+    value stored: the reload is made, past the array its last entry, and the translation
+    makes what the original does with the sites' rules, each difference from the original
+    one of theirs from the call the original first overruns: the byte past the array the
+    original overwrote differs from then on."""
     labels, img, _, (c, _, info) = both(prefix, RELOAD)
     body = T.body_of(c, "play")
     assert re.search(r"if \((.+?) < 3\) \{\s*array\d+\[\1\] = ", body)
-    assert re.search(r"io_write\(0xC000, array\d+\[upto\(.+, 2\)\]\)", body)
-    sites = {o["pc"] for o in info["overruns"] if o.get("extent")}
+    assert re.search(r"io_write\(0xC000, array\d+\[upto\(.+, 2\)\]\)", body) or re.search(
+        r"= array\d+\[upto\(.+, 2\)\];", body
+    )
+    sites = {o["pc"] for o in harness.accepted(info)}
     assert {labels["rd"], labels["wr"], labels["re"]} <= sites
-    replays(tmp_path, img, labels, c, info)
+    for got in attributed(tmp_path, img, labels, c, info):
+        assert got.hits == {labels["rd"]: 4, labels["wr"]: 4, labels["re"]: 4}
+        assert got.differ[0] == (4, [0xC000, 0xC001, 0xC002]) and explained(got)
+        assert all(d == [0xC001] for n, d in got.differ[1:] if n % 4 != 0)
+        assert got.by_site[(4, 0xC000)] == sorted([labels["wr"], labels["re"]])
+        assert got.by_site[(4, 0xC001)] == [labels["wr"]]
+        assert got.by_site[(4, 0xC002)] == [labels["rd"]] and not got.joint
+        assert got.report()["hits"] == {str(pc): 4 for pc in sorted(got.hits)}
 
 
 def test_parallel_arrays_are_fields_of_one_record_type_with_its_words():
@@ -383,3 +433,18 @@ def test_a_guard_allowing_past_a_proven_end_is_a_disagreement():
     [d] = lay.json()["disagreements"]
     assert (d["proof"], d["end"], d["guard"]) == ("type", lb["hi"], lb["lo"] + 8)
     assert lay.counts()["disagreements"] == 1
+
+
+def test_the_command_line_reports_the_differences_and_their_sites(prefix, tmp_path, capsys):
+    """``tools/cgenplay.py --proof`` replays a translation with extent sites against the
+    original, naming each accepted site with the call it first overruns in."""
+    img, labels, loaded = T.assemble(RELOAD)
+    assert prefix is not None
+    (tmp_path / "p.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
+    args = [str(tmp_path / "p.bin"), "--org", hex(loaded[0]), "--volatile", "0xC000-0xC100"]
+    args += ["--entry", f"{labels['init']}:init", "--entry", f"{labels['play']}:play"]
+    args += ["--init", "init", "--proof", "--calls", "init:0,play:0*9"]
+    assert cgenplay.main([*args, "-o", str(tmp_path / "play")]) == 0
+    out = capsys.readouterr().out
+    assert f"${labels['wr']:04X} from call 4" in out
+    assert "differ from the original" in out
