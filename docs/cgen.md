@@ -757,7 +757,8 @@ Where a state's data lies, and how long it is, is in the header and never change
 An access with a constant base into a region the entries never store to (an `abs,X`/`abs,Y` operand,
 a constant address) reads the object at that base, `table<n>` (numbered by first use), indexed by
 the index the code computes: `table3[v]`, not `R7[0x7E + v]`. The header defines `table<n>_ORG` (the
-base), `table<n>_LEN` and `table<n>` as a constant pointer into its storage, so a read costs what the
+base), `table<n>_LEN` and `table<n>` as a pointer to the object's own constant bytes in its storage
+(`((const uint8_t *)(B0 + 145))`), no slice of the array holding it, so a read costs what the
 region's did. Bases are objects apart unless they are one address; the objects, their
 numbers and which sites use which come from the lift of the union of the states, the same
 in every state's `.c`. Arrays the entries store to (their own variables, at the places their
@@ -787,7 +788,7 @@ start states the objects are those of each state's sets (`packing.state_objects`
 state reads in one object share it in every state, and a site one state reads across objects
 farther apart is read through the block reader and its part search (`Bbr`). Each state's header gives each object
 its own `Ob_j_ORG` and `Ob_j_LEN` (its sites' hull in that state) and `Ob_j` as a view into the
-packed `Bb`: an object's original address is its `_ORG`, not `Bb_ORG` plus its offset in
+packed `Bb`, a pointer to constant bytes as `table<n>` is: an object's original address is its `_ORG`, not `Bb_ORG` plus its offset in
 `Bb`. Reads within a byte of each other form a table of the object, `Ob_j_t`, indexed by a
 byte.
 

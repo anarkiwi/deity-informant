@@ -935,6 +935,19 @@ def test_reads_of_separate_tables_are_objects_read_directly(prefix, tmp_path):
     plays(tmp_path, img, labels, c, info, 12)
 
 
+def test_a_pointer_read_through_a_block_reads_its_object_by_a_typed_pointer(prefix, tmp_path):
+    """Each object a pointer read reaches through the data block is a pointer to its own
+    constant bytes in every state's header, no slice of the block array: the ``.c`` reads
+    ``O0_0[...]`` and ``O0_1[...]``, never the block itself. Both states replay."""
+    labels, img, c, info = objects_of(SPLIT, prefix)
+    names = sorted(set(re.findall(r"\b(O\d+_\d+)\[", c)))
+    assert len(names) == 2 and not re.search(r"\bB\d+\[", c)
+    for h in info["headers"].values():
+        for n in names:
+            assert re.search(rf"#define {n} \(\(const uint8_t \*\)\(B\d+ \+ \d+\)\)", h)
+    plays(tmp_path, img, labels, c, info, 12)
+
+
 def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_path):
     """``placed``: each object read is its ``Ob_j_AT``; each state's header puts each block,
     built with ``CGEN_PLACED``, at the address where its object lies at that object's origin,
@@ -950,7 +963,7 @@ def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_
         assert len(info["placed"][a]) == 2
         for b, at in info["placed"][a].items():
             o = at["object"]
-            [pos] = re.findall(rf"#define {o} \(B{b} \+ (\d+)\)", h)
+            [pos] = re.findall(rf"#define {o} \(\(const uint8_t \*\)\(B{b} \+ (\d+)\)\)", h)
             assert at["addr"] == org[o] - int(pos) and at["unfolded"] == {}
             assert f"#define B{b}_ADDR 0x{at['addr']:04X}" in h and h.count(f"B{b}[B{b}_LEN]") == 2
             assert f"#define B{b} ((uint8_t *)B{b}_ADDR)" in h

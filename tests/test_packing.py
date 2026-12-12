@@ -67,6 +67,17 @@ def test_views_sit_at_their_packed_position():
     assert packing.view(0, None, "R3", 0x2040) == "#define R3 (B0 + (R3_ORG - B0_ORG))"
 
 
+def test_a_typed_view_points_at_its_objects_own_bytes():
+    """An object's view is a pointer to constant bytes at its place: a table the ``.c`` only
+    reads, no slice of the block array holding it."""
+    runs = [(0x2004, 0x2008), (0x2040, 0x2041)]
+    typed = "#define table1 ((const uint8_t *)(B0 + 4))"
+    assert packing.view(0, runs, "table1", 0x2040, True) == typed
+    assert packing.view(0, None, "O0_1", 0x2040, True) == (
+        "#define O0_1 ((const uint8_t *)(B0 + (O0_1_ORG - B0_ORG)))"
+    )
+
+
 def test_named_finds_the_arrays_the_c_names():
     """The regions and held spans a ``.c`` names as arrays, by whole identifiers only: an
     origin alone (``R30_ORG``) is a number, holding no byte."""

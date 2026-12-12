@@ -420,12 +420,12 @@ def _objects_h(mem, dobjs, packs, extents, acc=None):
         if b in packs:
             ext = extents.get(base)
             out.append(f"#define {name}_LEN {0 if ext is None else ext[1] - base}")
-            out.append(packing.view(b, packs[b], name, base))
+            out.append(packing.view(b, packs[b], name, base, True))
             continue
         ext = None if acc is None else packing.extent((org, org + n), base, pcs, acc)
         size = org + n - base if acc is None else (0 if ext is None else ext[1] - base)
         out.append(f"#define {name}_LEN {size}")
-        out.append(f"#define {name} (R{k} + ({name}_ORG - R{k}_ORG))")
+        out.append(f"#define {name} {packing.typed_view(f'R{k} + ({name}_ORG - R{k}_ORG)')}")
     return out
 
 
@@ -544,7 +544,7 @@ def _block_objects_h(mem, mod, packs, extents):
         b, name = key[0], "O" + "_".join(map(str, key))
         lo, hi = _object_extent(mod, packs, extents, key)
         out += [f"#define {name}_ORG 0x{lo:04X}", f"#define {name}_LEN {hi - lo}"]
-        out.append(packing.view(b, packs.get(b), name, lo))
+        out.append(packing.view(b, packs.get(b), name, lo, True))
     return out
 
 

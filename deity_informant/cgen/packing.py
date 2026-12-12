@@ -204,10 +204,19 @@ def block_h(b, block, runs, init, direct=False, searched=True):
     ]
 
 
-def view(b, runs, name, org):
+def view(b, runs, name, org, typed=False):
     """The ``.h`` definition of array ``name`` from ``org`` in block ``b`` laid out as ``runs``
-    (None: whole)."""
+    (None: whole); where ``typed``, a pointer to the object's own constant bytes
+    (:func:`typed_view`)."""
     if runs is None:
-        return f"#define {name} (B{b} + ({name}_ORG - B{b}_ORG))"
-    pos = place(runs, org)
-    return f"#define {name} (B{b} + {0 if pos is None else pos})"
+        at = f"B{b} + ({name}_ORG - B{b}_ORG)"
+    else:
+        pos = place(runs, org)
+        at = f"B{b} + {0 if pos is None else pos}"
+    return f"#define {name} {typed_view(at) if typed else f'({at})'}"
+
+
+def typed_view(at):
+    """A data object's view at pointer expression ``at`` into the array holding it: a pointer
+    to its own bytes, which the ``.c`` reads and never writes."""
+    return f"((const uint8_t *)({at}))"
