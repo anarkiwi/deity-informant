@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from jennings import isa
 from jennings.dataflow import flow
 
-from .masks import within
+from . import masks
 
 __all__ = ["Layout", "Overrun", "Program", "layout", "KINDS", "PROOFS"]
 
@@ -141,7 +141,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
 
     def device(self, a):
         """Whether address ``a`` is volatile."""
-        return within(a, self.volatile)
+        return masks.within(a, self.volatile)
 
     @staticmethod
     def stack(a):
