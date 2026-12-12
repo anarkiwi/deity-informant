@@ -1180,3 +1180,126 @@ def test_an_indirect_reads_own_addresses_are_its_last_slots():
     assert own(mod, 0x10, True) == frozenset()
     acc[(0x30, False)] = frozenset({0xFC, 0x2000})
     assert own(mod, 0x30, False) == {0xFC, 0x2000}
+
+
+#: Each voice's flag bit 5 counts its byte up, then the flag is read again and written: no
+#: state sets the bit, so the count never runs.
+RELOAD = """
+init:   RTS
+play:   LDX #$02
+loop:   LDA flag,X
+        AND #$20
+br:     BEQ skip
+        INC flag,X
+skip:   LDA flag,X
+        STA $C000,X
+        DEX
+        BPL loop
+        RTS
+flag:   .byte 1,2,3
+end:
+"""
+
+
+def test_an_untaken_arm_keeps_the_reload_after_it(prefix, tmp_path):
+    """The flag is read again where the count's arm rejoins: with the arm a trap the two
+    reads still print as two, none of them a local of its own."""
+    labels, img, _, (c, _, info) = both(prefix, RELOAD)
+    body = T.body_of(c, "play")
+    assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
+    test = re.search(r"\(\((\w+\[[^\]]+\]) & 0x20\) != 0\)", body)
+    assert test, body
+    read = test.group(1)
+    assert body.count(read) == 2 and f"= {read};" not in body
+    plays(tmp_path, img, labels, c, info, 2)
+
+
+#: The entry calls a routine twice that falls into a tail it also branches to where the mode
+#: is set; no state sets it, so the branch is never taken. The tail calls a routine of two
+#: sites that falls into a second tail the first also reaches by a jump.
+SHARED = """
+init:   RTS
+play:   LDA mode
+br:     BNE tail
+        JSR sub
+        JSR sub
+        RTS
+sub:    LDA #$02
+        STA $C002
+tail:   LDA cnt
+        STA $C000
+        INC cnt
+        LDA cnt
+        CMP #$05
+        BCC more
+        JMP rest
+more:   LDA #$01
+        STA $C001
+rest:   LDA cnt
+        STA $C003
+        RTS
+mode:   .byte 0
+cnt:    .byte 0
+end:
+"""
+
+
+def entries(info):
+    """The entry PCs of ``info``'s printed functions, ascending."""
+    return sorted(f["entry"] for f in info["provenance"]["functions"].values())
+
+
+def test_an_untaken_arm_keeps_the_functions_the_code_makes(prefix, tmp_path):
+    """The tail the entry reaches only by its untaken arm is still a function of its own, as
+    without the facts: the C has the same functions, and the entry's arm traps."""
+    labels, img, (c0, _, plain), (c, _, info) = both(prefix, SHARED)
+    assert entries(info) == entries(plain)
+    assert labels["tail"] in entries(info)
+    assert unrun_traps(info) == [(labels["tail"], labels["br"])]
+    assert "goto" not in c
+    plays(tmp_path, img, labels, c, info, 6)
+
+
+#: Each mode's arm runs into a tail of calls; the set mode's arm also stores the flag where it
+#: is set, which no state does, so its store is a trap.
+TAILS = """
+init:   AND #$01
+        STA mode
+        RTS
+play:   JSR f2
+        LDA mode
+        BEQ zero
+        LDA #$01
+        STA $C001
+        LDX flag
+br:     BEQ tail
+        STX $C003
+        JMP tail
+zero:   LDA #$02
+        STA $C002
+tail:   JSR f1
+        JSR f1
+        JMP f2
+f1:     INC cnt
+        RTS
+f2:     LDA cnt
+        STA $C000
+        RTS
+mode:   .byte 0
+flag:   .byte 0
+cnt:    .byte 0
+end:
+"""
+
+
+def test_a_tail_every_path_reaches_or_traps_before_prints_once(prefix, tmp_path):
+    """The calls every arm runs into, but for the one that traps, print once after the arms
+    rather than at the end of each."""
+    labels, img, _, (c, _, info) = both(prefix, TAILS)
+    assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
+    funcs = info["provenance"]["functions"]
+    (f1,) = [n for n, f in funcs.items() if f["entry"] == labels["f1"]]
+    body = T.body_of(c, "play")
+    assert body.count(f"{f1}();") == 2 and "trap(" in body
+    assert body.rindex(f"{f1}();") > body.rindex("trap(")
+    plays(tmp_path, img, labels, c, info, 4)

@@ -105,7 +105,12 @@ recorded transfer takes (a branch taken one way only), leaves by its own trap of
 `trap_info[k]` has `pc`, the instruction not run, and `from`, the instruction left
 ([cgen](cgen.md#trap-metadata)). The value sets, regions, objects and checks are those of the
 code that ran. The code past it that the lift without the facts reaches stays the program's
-constant code too (`Program.unran`), so no data block, region or table holds it. Without
+constant code too (`Program.unran`), so no data block, region or table holds it. An arm no
+run takes is a noreturn exit, not a change to the code's shape: the functions are those the
+lift without the facts plans (its calls and shared tails, where they ran), each keeps the call
+sites it has there (`sites` of a lifted function), so one whose other caller never ran is still
+not inlined, and a transfer the code makes into an instruction that no run took still joins
+there, so a value read before the join is read again after it, as without the facts. Without
 `proof`, every reached instruction is lifted. A computed transfer (a jump through a table or a
 pushed address) keeps only the targets the code gives that ran: any other leaves through the
 transfer's one trap (`ind`) in place of a case per target that never ran. Copies of a class

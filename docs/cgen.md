@@ -319,7 +319,10 @@ steps in order, each deciding on the graph the earlier ones leave:
    (Minato-Morreale ISOP of the composed BDD).
 3. *Tail calls.* A node that only copies and calls lifted functions and returns, or continues
    into such a node, gets a copy per incoming edge, so each jump into a procedure prints in
-   place as a call then return (its provenance site is the instruction taking the edge).
+   place as a call then return (its provenance site is the instruction taking the edge),
+   unless every path from its immediate dominator reaches it or calls `trap`, some calling
+   it: those are noreturn exits, so the node is the join of the others and prints once after
+   them.
 4. *Entry selectors.* A cycle entered at two nodes, both from one two-way branch (Ghouls'
    sweeps, entered by a self-modified direction), gets a head choosing the entry by a
    selector variable: the branch's own condition, assigned once on entry, and the constant
