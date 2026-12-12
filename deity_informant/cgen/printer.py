@@ -2227,6 +2227,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
     def __init__(self, func, graph):
         self.f, self.g, self.mod = func, graph, func.mod
         self.name = None
+        #: The condition the store :meth:`mem_ref` last printed is made under, or None.
+        self.guard = None
         #: The blocks the graph holds, and those only returning that it returns in place of.
         self.owned = {it[1].name for its in graph.items.values() for it in its if it[0] == "ops"}
         self.owned |= {
@@ -2712,11 +2714,12 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         pcs = self.mod.copy_pcs.get(self.f.name, {}).get(o.pc, [o.pc])
         w = self.f.width(self.f.address(o))
         iv = self.f.addr_iv(o)
-        obj = None if held else self.mod.data_object(self.f, o, k)
+        ext = self.mod.extent_object(self.f, o, ("held", k) if held else k)
+        obj = ext or (None if held else self.mod.data_object(self.f, o, k))
         if obj is None and not held and w == 16:
             obj = self.mod.base_object(k, c & 0xFFFF, pcs, iv)
         based = None if obj is not None or held or w != 16 else self.based_table(o, k, pcs)
-        if held and w == 16 and rest is not None and self.mod.proof is not None:
+        if ext is None and held and w == 16 and rest is not None and self.mod.proof is not None:
             obj = self.mod.base_object(("held", k), c & 0xFFFF, pcs, iv)
             based = None if obj is None else (obj[0], clean(self.ex(rest), self.f.width(rest)))
         if based is not None:
@@ -2727,6 +2730,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         else:
             sub = self.sub(o, self.f.address(o), k, held)
         sub = clean(sub, 16) if sub.lo < 0 else sub
+        if ext is not None:
+            sub, self.guard = self.mod.extent_access(self.f, o, sub, ext[1])
         if held:
             self.mod.used.add("CODE")
             self.mod.spans_used.add(k)
@@ -2799,7 +2804,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             elif lo + c > top:
                 c -= top + 1
             off = c - org
-            if held and c and off >= 0 and self.mod.placed(c, org):
+            if held and at is None and c and off >= 0 and self.mod.placed(c, org):
                 sub = plus(self.mod.offset(name, o.pc, c, org), *rs)
             elif off < -0x100 or moved:
                 # A constant that is no address near the region (a pointer plus one): its
@@ -3439,9 +3444,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             out.append(cn.assign(ref.node, got.node if got else v))
             return
         if how[0] in ("region", "held", "barray"):
+            self.guard = None
             ref = self.block_ref(o, how[1]) if how[0] == "barray" else None
             ref = ref or self.mem_ref(o, how[1], how[0] == "held")
-            out.append(cn.assign(ref.node, v))
+            st = cn.assign(ref.node, v)
+            out.append(st if self.guard is None else c_ast.If(self.guard.node, st, None))
             return
         a = self.addr(self.f.address(o))
         if how[0] == "block":
@@ -4265,6 +4272,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: Per access helper reading 0 or storing nothing outside an object (:meth:`zero_fn`),
         #: its name.
         self.zero_fns = {}
+        #: The table extents of the run facts (:mod:`deity_informant.extents`); per object
+        #: origin its proven length; per ``(pc, store)`` printed in an extent object, where it
+        #: overruns ``(start, end, lo, hi, last)``: the object, its hull, a read's last entry.
+        self.extents, self.ext_len, self.ext_sites = None, {}, {}
+        #: The ``(pc, store)`` of every access :meth:`site_extent` was asked about.
+        self.ext_seen = set()
+        self.ext_upto = False
         #: The held spans whose bounds-checked readers find promoted cells' variables.
         self.var_spans, self.var_at = set(), []
         self.offsets, self.insn = {}, np.zeros(0x10000, dtype=bool)
@@ -4371,7 +4385,129 @@ class Module:  # pylint: disable=too-many-instance-attributes
         lo, hi = f.addr_iv(o)
         store = is_write(o)
         got = sorted(a for q in pcs for a in self.own_accesses(q, store) if lo <= a <= hi)
+        ext = self.site_extent(f, o)
+        if ext is not None and got:
+            start, end, last = ext
+            inside = [a for a in got if start <= a < end]
+            got = (
+                inside
+                if store
+                else sorted(set(inside) | ({last} if len(inside) < len(got) else set()))
+            )
         return got or None
+
+    def site_extent(self, f, o):
+        """``(origin, end, last)`` of the table object (:mod:`deity_informant.extents`) every
+        copy of access ``o`` of function ``f`` that ran indexes at its fixed operand: from its
+        base, or its start above it, to its end (exclusive); ``last`` the last valid entry."""
+        if self.extents is None or o.name not in ("memref.load", "memref.store"):
+            return None
+        store = is_write(o)
+        pcs = self.copies_of(f.name, o.pc)
+        self.ext_seen.update((q, store) for q in pcs)
+        got = {self.extents.extent(q, store) for q in pcs if self.proof.ran(q)}
+        if len(got) != 1 or None in got or any(self.extents.patched(q) for q in pcs):
+            return None
+        rest = f.split(f.address(o))[1]
+        d = f.defs.get(rest)
+        if (
+            rest is not None
+            and f.width(rest) == 16
+            and not (d is not None and d.name == "arith.extui" and f.width(d.args[0]) == 8)
+        ):
+            return None
+        start, end, _, last, base = got.pop()
+        return max(start, base), end, last
+
+    def extent_object(self, f, o, k):
+        """``(name, origin, length)`` of the table object access ``o`` of function ``f``
+        indexes (:meth:`site_extent`) where region (or held span) ``k`` holds it whole:
+        ``array<n>`` where a store may write it, else ``table<n>``; else None."""
+        ext = self.site_extent(f, o)
+        if ext is None:
+            return None
+        start, end, _ = ext
+        org, n = span_of(self.mem, k)
+        if not org <= start < end <= org + n or self.mem.moves(org, True) != self.mem.moves(start):
+            return None
+        if start not in self.dobjs:
+            if self.read_only is None:
+                may = self.stored()
+                self.read_only = np.zeros(0x10000, dtype=bool) if may is None else ~may
+            if self.read_only[start:end].all():
+                name = f"table{len(self.dobjs) - len(self.arrays)}"
+            else:
+                name = f"array{len(self.arrays)}"
+                self.arrays.add(name)
+            self.dobjs[start] = (name, k, set())
+            self.ext_len[start] = end - start
+        name, k0, pcs = self.dobjs[start]
+        if k0 != k or self.ext_len.get(start) != end - start:
+            return None
+        pcs.update(self.copies_of(f.name, o.pc))
+        if isinstance(k, tuple):
+            self.used.add("CODE")
+            self.spans_used.add(k[1])
+        else:
+            self.regions_used.add(k)
+        return name, start, end - start
+
+    def extent_access(self, f, o, sub, org):
+        """``(sub, guard)``: offset ``sub`` of access ``o`` of function ``f`` into its table
+        object at ``org``, a read past the object's end taking its last valid entry (``upto``,
+        :data:`deity_informant.cgen.UPTO`), and the condition a store past it is made under
+        (None where it makes every store)."""
+        start, end, last = self.site_extent(f, o)
+        store = is_write(o)
+        raw = sorted(a for q in self.copies_of(f.name, o.pc) for a in self.own_accesses(q, store))
+        past = [a for a in raw if not start <= a < end]
+        for q in self.copies_of(f.name, o.pc):
+            self.ext_sites.setdefault((q, store), None)
+        if not past:
+            return sub, None
+        for q in self.copies_of(f.name, o.pc):
+            self.ext_sites[(q, store)] = (start, end, raw[0], raw[-1], None if store else last)
+        k = lit(last - org, 16)
+        if store:
+            return sub, compare("<", sub, lit(end - org, 16))
+        self.ext_upto = True
+        i = sub.node.expr if cn.cast_type(sub.node) == "uint16_t" else sub.node
+        node = cn.call("upto", i, k.node)
+        return E(node, lo=min(sub.lo, k.lo), hi=min(sub.hi, k.hi), uns=sub.uns, **join(sub)), None
+
+    def extent_sites(self):
+        """The instructions of :attr:`ext_sites` that overrun, as ``info["overruns"]`` lists
+        them: a read past its object takes ``last``, its last valid entry (a run's entry of one
+        byte), a store past it writes nothing."""
+        out = {}
+        for (pc, _), v in sorted(self.ext_sites.items()):
+            if v is None:
+                continue
+            start, end, lo, hi, last = v
+            site = out.setdefault(
+                pc, {"pc": pc, "ok": [[start, end - 1]], "addr": [lo, hi], "extent": True}
+            )
+            site["addr"] = [min(lo, site["addr"][0]), max(hi, site["addr"][1])]
+            if last is not None:
+                site["last"] = [[last, 1]]
+        return list(out.values())
+
+    def extents_info(self):
+        """``info["extents"]``: the table objects with their proofs, the overrunning sites
+        (``overruns``), the sites the layout overruns that the ``.c`` makes outside an extent
+        object (``unenforced``) or not at all (``unprinted``), and the counts of each."""
+        out = self.extents.json()
+        made = {k for k, v in self.ext_sites.items() if v is not None}
+        lost = [r for r in self.extents.overruns() if (r.pc, r.store) not in made]
+        out["unenforced"] = [r.json() for r in lost if (r.pc, r.store) in self.ext_seen]
+        out["unprinted"] = [r.json() for r in lost if (r.pc, r.store) not in self.ext_seen]
+        out["counts"] = {
+            **out["counts"],
+            "enforced": len(made),
+            "unenforced": len(out["unenforced"]),
+            "unprinted": len(out["unprinted"]),
+        }
+        return out
 
     def own_accesses(self, pc, store):
         """The addresses the proven facts give instruction ``pc``'s data access of its kind: an
@@ -4983,6 +5119,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 unknown |= write and hi - lo >= regions.BOUNDED
                 if write and hi - lo < regions.BOUNDED:
                     writes.append((lo, hi))
+        # A table object the run facts prove is held whole, its bytes past its accesses too.
+        if self.extents is not None:
+            ranges.extend((x["start"], x["end"] - 1) for x in self.extents.objects)
         wide = []
         for f, o, hull, r in ptrs:
             sure = self.reach_of(f, o, "proven")

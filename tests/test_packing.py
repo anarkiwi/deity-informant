@@ -135,6 +135,7 @@ def fused_mod(view_pcs, dobjs, ends):
             "view_pcs": view_pcs,
             "view_ends": ends,
             "dobjs": dobjs,
+            "ext_len": {},
             "block_objects": lambda self, b: ([], {}),
         },
     )()

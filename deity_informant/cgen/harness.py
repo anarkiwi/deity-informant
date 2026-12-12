@@ -225,6 +225,14 @@ class Replayed:
     calls: int
 
 
+def rules(info, overrun):
+    """The overrun sites of ``info`` the reference applies: every one under the zero or last
+    rule, under the trap rule those of the proven table extents (``extent``), None if none."""
+    if overrun != "trap":
+        return info["overruns"]
+    return [o for o in info["overruns"] if o.get("extent")] or None
+
+
 def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     image,
     entries,
@@ -284,7 +292,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
         volatile,
         sensitive,
         progress,
-        overruns=info["overruns"] if overrun != "trap" else None,
+        overruns=rules(info, overrun),
         noarg={init} if init else set(),
         status=info["status"],
     )
