@@ -261,8 +261,7 @@ pats:   .byte 1,2,3,$FF""",
     )
     .replace(
         "end:",
-        FILLER
-        + """
+        FILLER + """
 pats2:  .byte 11,12,$FF
         .byte 13,14,15,$FF
         .byte 16,17,18,19,$FF
@@ -1045,8 +1044,7 @@ def test_a_read_within_a_byte_of_its_object_takes_a_byte_index(prefix, tmp_path)
 
 #: Each state's two pointers into one table: one walks 140 bytes from the state's start, the other
 #: reads a few bytes 20 on from it.
-TABLED = (
-    """
+TABLED = """
 init:   AND #1
         ASL A
         TAX
@@ -1079,10 +1077,7 @@ keep:   STY cnt
         RTS
 ptrs:   .byte lo(t1),hi(t1),lo(t1+130),hi(t1+130),lo(t1+20),hi(t1+20),lo(t1+150),hi(t1+150)
 t1:
-"""
-    + "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27
-    + "end:\n"
-)
+""" + "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27 + "end:\n"
 
 
 def test_a_narrow_read_inside_a_wide_object_takes_a_byte_index_into_its_table(prefix, tmp_path):

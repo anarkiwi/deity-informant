@@ -60,8 +60,8 @@ def _exclude(volatile):
 
 def certify(states, pc, volatile, limit=LIMIT):
     """The :class:`Facts` of entry ``pc`` called with ``A = 0`` from each of ``states``
-    (images of the whole address space), each certified and verified, with the values its certified calls give
-    (:func:`valued`)."""
+    (images of the whole address space), each certified and verified, with the values its
+    certified calls give (:func:`valued`)."""
     vol, states = masks.mask(volatile), [bytes(s) for s in states]
     edges, certs, own, got = set(), {}, {}, {}
     for state in tqdm(sorted(set(states)), desc="certify", unit="state"):
@@ -236,8 +236,9 @@ def stored(state, pc, cert, facts, volatile, calls=None):
 
 def observe(state, pc, volatile, calls=CODE_CALLS):
     """The :class:`Facts` of ``calls`` calls of entry ``pc`` with ``A = 0`` from ``state``,
-    an image of the whole address space, on the native core, as seen: no certificate, so no entry is proven by
-    them. :class:`Unproven` where a call does not return or loads a volatile address."""
+    an image of the whole address space, on the native core, as seen: no certificate, so no
+    entry is proven by them. :class:`Unproven` where a call does not return or loads a volatile
+    address."""
     vol = masks.mask(volatile)
     mpu = NativeMPU(memory=NativeMemory(bytes(state)[:0x10000]))
     acc, edges = {}, set()
