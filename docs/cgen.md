@@ -776,6 +776,11 @@ by name: a voice's field at a stride, `array4[v1]` for `R0[0x30 + v1]`, a consta
 it `array4[7]`. The facts' slots and accesses alone decide it, so it holds no division: the
 index is the offset the code holds.
 
+A load at a 16-bit base plus a byte index (a patched operand, a pointer) whose base holds one
+value on every run, the one base the facts give it, and whose addresses the facts keep among
+those that base forms, reads the table at that base (`table<n>`, read-only as above) by the
+index alone: `table5[v2]`, not `R12[(uint16_t)(W_7D4 + v2 - R12_ORG)]`.
+
 With run facts (*Certified facts*, `Facts.states`: each state's accesses), each state's
 header holds of a data block only the bytes that state needs, packed in address order
 (`deity_informant/cgen/packing.py`):

@@ -1531,3 +1531,39 @@ def test_an_indexed_operand_the_facts_bases_name_is_an_array_of_its_own(prefix, 
             assert f"#define {n}_ORG 0x{at:04X}" in h
             assert f"#define {n} ((uint8_t *)(R0 + ({n}_ORG - R0_ORG)))" in h
     plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Init points play's indexed read at its table by patching the read's operand; play steps the
+#: index over the table.
+PATCHED = """
+init:   LDA #lo(tab)
+        STA rd+1
+        LDA #hi(tab)
+        STA rd+2
+        RTS
+play:   LDX cnt
+rd:     LDA $FFFF,X
+        STA $C010
+        INX
+        CPX #4
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+cnt:    .byte 0
+tab:    .byte 1,2,3,4
+end:
+"""
+
+
+def test_a_read_at_a_patched_base_the_facts_name_is_its_table(prefix, tmp_path):
+    """The operand init patches holds one address on every run, which the facts' bases name:
+    the read is that table indexed by the index alone, not the region at the patched word
+    plus the index less its origin, and needs no check. Both states replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, PATCHED)
+    plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
+    assert re.search(r"\bW_\w+ \+ R0\[0\]", plain) and "R0[v1 - R0_ORG]" in plain
+    assert "io_write(0xC010, table0[R0[0]]);" in proven and "W_" not in proven
+    for h in info["headers"].values():
+        assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
+    plays(tmp_path, img, labels, c, info, 9)

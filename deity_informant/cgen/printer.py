@@ -2715,7 +2715,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         obj = None if held else self.mod.data_object(self.f, o, k)
         if obj is None and not held and w == 16:
             obj = self.mod.base_object(k, c & 0xFFFF, pcs, iv)
-        if obj is not None:
+        based = None if obj is not None or held or w != 16 else self.based_table(o, k, pcs)
+        if based is not None:
+            name, sub = based
+        elif obj is not None:
             name, org, n = obj
             sub = self.sub(o, self.f.address(o), k, held, (org, n))
         else:
@@ -2732,6 +2735,24 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             end = iv[1] + self.f.width(v) // 8 - 1
             self.mod.view_ends[name] = max(end, self.mod.view_ends.get(name, end))
         return E(cn.index(name, sub.node), 0, 255, False, True, sub.refs)
+
+    def based_table(self, o, k, pcs):
+        """``(name, index)`` of load ``o`` (instructions ``pcs``) in region ``k`` at a 16-bit
+        base plus a byte index, where the base holds one value on every run that the proven
+        facts' bases (:meth:`Module.formed`) give it too and the facts keep its addresses among
+        those it forms: the table at that base (:meth:`Module.base_object`) indexed by the
+        index alone, as a patched operand or a pointer holding one address reads it; else
+        None."""
+        bi = self.f.base_index(o)
+        if bi is None or o.name != "memref.load":
+            return None
+        lo, hi = self.f.iv(bi[0])
+        one = self.mod.formed(self.mod.copies_of(self.f.name, o.pc), False)
+        got = self.mod.proven_set(self.f, o)
+        if lo != hi or one is None or one[0] != lo or not got or not set(got) <= set(one[1]):
+            return None
+        obj = self.mod.base_object(k, lo, pcs, (got[0], got[-1]))
+        return None if obj is None else (obj[0], self.ex(bi[1]))
 
     def block_ref(self, o, b):
         """The element ``Bb[...]`` of block array ``b`` access ``o`` addresses."""
