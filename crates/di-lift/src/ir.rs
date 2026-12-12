@@ -224,6 +224,10 @@ pub struct Block {
     pub maxcyc: u32,
     /// Starts with a cycle-budget and stack-depth check (after an instruction that sets SP).
     pub check: bool,
+    /// Transfers into the block's instruction that the code makes and no run took
+    /// ([`crate::analysis::Graph::joins`]): the machine code joins there, so an extended basic
+    /// block ends before it.
+    pub unrun_in: u32,
     pub ops: Vec<LOp>,
 }
 

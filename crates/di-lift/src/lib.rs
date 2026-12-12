@@ -913,6 +913,39 @@ fn unran(uncut: &analysis::Graph, g: &analysis::Graph) -> FixedBitSet {
     c
 }
 
+/// Per instruction start, the transfers of `uncut` into it by a fall-through, a branch or a
+/// jump that are not among the run facts' `arms`, in no copy of a class of copies (`copies`)
+/// either: an arm any copy takes is the class's.
+fn joins(
+    uncut: &analysis::Graph,
+    arms: &FxHashSet<(u16, u16)>,
+    copies: &FxHashMap<u16, Vec<Option<u16>>>,
+) -> FxHashMap<u16, u32> {
+    let taken = |q: u16, t: u16| {
+        arms.contains(&(q, t))
+            || (copies.get(&q).zip(copies.get(&t))).is_some_and(|(a, b)| {
+                a.len() == b.len()
+                    && (a.iter().zip(b))
+                        .any(|e| matches!(e, (Some(x), Some(y)) if arms.contains(&(*x, *y))))
+            })
+    };
+    let mut out: FxHashMap<u16, u32> = FxHashMap::default();
+    for (&pc, vs) in &uncut.vars {
+        let mut to: Vec<u16> = (vs.iter())
+            .flat_map(|v| match &v.flow {
+                Flow::Next(_) | Flow::Br { .. } | Flow::Jmp(_) => analysis::flow_succs(&v.flow),
+                _ => Vec::new(),
+            })
+            .collect();
+        to.sort_unstable();
+        to.dedup();
+        for t in to.into_iter().filter(|&t| !taken(pc, t)) {
+            *out.entry(t).or_default() += 1;
+        }
+    }
+    out
+}
+
 /// A bit set over the address space holding `xs`.
 fn addr_bits(xs: impl IntoIterator<Item = u16>) -> FixedBitSet {
     let mut b = FixedBitSet::with_capacity(0x10000);
@@ -1152,6 +1185,9 @@ struct Runs {
     entries: FxHashSet<u16>,
     /// The call sites of each function `uncut` plans, by entry ([`Function::sites`]).
     sites: FxHashMap<u16, u32>,
+    /// Per instruction of a class of copies, every copy's instruction (`None`: a copy without
+    /// it).
+    copies: FxHashMap<u16, Vec<Option<u16>>>,
 }
 
 impl Runs {
@@ -1190,6 +1226,7 @@ impl Runs {
             mixed: Vec::new(),
             entries,
             sites,
+            copies: FxHashMap::default(),
         };
         if cx.fold() && cx.inp.bank.is_none() {
             runs.classes(&cx.roots);
@@ -1207,6 +1244,9 @@ impl Runs {
             .collect();
         for c in inst::find(&self.uncut, roots, &calls) {
             for n in &c.nodes {
+                for p in n.pcs.iter().flatten() {
+                    self.copies.insert(*p, n.pcs.clone());
+                }
                 let ran = |p: &u16| self.ran.contains(*p as usize);
                 let pcs = n.pcs.iter().flatten();
                 if pcs.clone().all(ran) || !pcs.clone().any(ran) {
@@ -1227,7 +1267,9 @@ impl Runs {
     /// Gives `g` the run facts' arms, the code they cut off and the bounds of the addresses
     /// they record.
     fn apply(&self, g: &mut analysis::Graph, opts: &Opts) {
-        g.arms = Some(opts.ran_edges.iter().copied().collect());
+        let arms: FxHashSet<(u16, u16)> = opts.ran_edges.iter().copied().collect();
+        g.joins = joins(&self.uncut, &arms, &self.copies);
+        g.arms = Some(arms);
         g.unran = unran(&self.uncut, g);
         let own = ran_hulls(g, &opts.ran_accesses);
         for n in &self.mixed {

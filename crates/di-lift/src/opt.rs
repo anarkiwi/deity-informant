@@ -1037,14 +1037,14 @@ fn below(hi: u32) -> u32 {
     u32::MAX >> hi.leading_zeros()
 }
 
-/// Extended-basic-block roots: the entry, blocks without exactly one predecessor, and
-/// `CALL` returns.
+/// Extended-basic-block roots: the entry, blocks without exactly one predecessor (counting
+/// the branch arms no run takes, [`crate::ir::Block::unrun_in`]), and `CALL` returns.
 fn roots(f: &Function) -> FixedBitSet {
     let p = preds(f);
     let mut root = FixedBitSet::with_capacity(f.blocks.len());
     root.insert(0);
     for (i, &c) in p.iter().enumerate() {
-        if c != 1 {
+        if c + f.blocks[i].unrun_in != 1 {
             root.insert(i);
         }
     }
