@@ -173,11 +173,23 @@ class Body:  # pylint: disable=too-many-instance-attributes
         return op[3] == "volatile" or isinstance(op[3], (tuple, list)) and op[3][1]
 
     def byte_at(self, at, k):
-        """The ``k``-th byte of the access at address varnode ``at``: a scratch byte's register
-        where ``at`` is a constant, else memory's."""
-        if at[0] == "c" and (at[1] + k) & 0xFFFF in self.ctx.scratch:
-            return ["r", SCRATCH + ((at[1] + k) & 0xFFFF), 1]
+        """The ``k``-th byte of the access at address varnode ``at`` where ``at`` is a
+        constant: a constant byte's value ``["c", value, 1]``, a scratch byte's register, else
+        None (memory's)."""
+        a = (at[1] + k) & 0xFFFF if at[0] == "c" else None
+        if a in self.ctx.constants:
+            return ["c", self.ctx.constants[a], 1]
+        if a in self.ctx.scratch:
+            return ["r", SCRATCH + a, 1]
         return None
+
+    @staticmethod
+    def site(op, at, width, store):
+        """The ``(pc, store)`` key of byte access ``op`` at address varnode ``at`` where it is
+        not a constant, else None."""
+        if at[0] == "c" or width != 1 or len(op) < 5:
+            return None
+        return op[4], store
 
     def load(self, op):
         """The value of a ``LOAD``: ``size`` bytes, least significant first."""
@@ -186,6 +198,9 @@ class Body:  # pylint: disable=too-many-instance-attributes
             assert out[2] == 1, op
             read = f"func.call @io_read({addr}) : (i16) -> i8"
             return self.unless(op, addr, read) if self.zero(op) else self.op(read)
+        site = self.site(op, op[2][0], out[2], False)
+        if site in self.ctx.folded:
+            return self.const(self.ctx.folded[site], 1)
         val, zero = None, self.zero(op)
         for k in range(out[2]):
             reg = self.byte_at(op[2][0], k)
@@ -213,6 +228,8 @@ class Body:  # pylint: disable=too-many-instance-attributes
             else:
                 self.put(write)
             return
+        if self.site(op, addr, val[2], True) in self.ctx.folded:
+            return
         zero = self.zero(op)
         for k in range(val[2]):
             part = value
@@ -222,7 +239,8 @@ class Body:  # pylint: disable=too-many-instance-attributes
             part = self.fit(part, val[2], 1)
             reg = self.byte_at(addr, k)
             if reg is not None:
-                self.write(reg, part)
+                if reg[0] == "r":
+                    self.write(reg, part)
                 continue
             self.put(f"memref.store {part}, %M[{self.index(a, k)}]{zero} : memref<65536xi8>")
 
@@ -447,7 +465,9 @@ class Context:  # pylint: disable=too-few-public-methods
     """What the functions of one program share: the register file, names and traps."""
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    def __init__(self, funcs, keep_dummy, symbols, dead=frozenset(), scratch=frozenset()):
+    def __init__(
+        self, funcs, keep_dummy, symbols, dead=frozenset(), scratch=frozenset(), constants=None
+    ):
         sizes = {r: {2 if r == 16 else 1} for r in (0, *ENTRY_REGS)}
         sizes.update({SCRATCH + a: {1} for a in scratch})
         for fn in funcs:
@@ -461,11 +481,14 @@ class Context:  # pylint: disable=too-few-public-methods
         self.names = names(funcs)
         self.traps, self.keep_dummy, self.symbols, self.funcs = {}, keep_dummy, symbols, funcs
         self.whys, self.dead, self.scratch = {}, frozenset(dead), frozenset(scratch)
+        self.constants, self.folded = constants or ({}, {})
         self.sites = Counter(op[3] for fn in funcs for op in ops(fn) if op[0] == "CALL")
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def emit(funcs, entries, keep_dummy, symbols, dead=frozenset(), scratch=frozenset()):
+def emit(
+    funcs, entries, keep_dummy, symbols, dead=frozenset(), scratch=frozenset(), constants=None
+):
     """The MLIR module of lifted ``funcs`` (sorted by entry PC), ``{trap key: index}``,
     ``{trap key: [(function index, index into its "whys")]}``, what each trap stands for, and
     the register file ``[(slot, size)]`` the functions pass.
@@ -475,8 +498,12 @@ def emit(funcs, entries, keep_dummy, symbols, dead=frozenset(), scratch=frozense
     ``.h`` names, which no pass folds; an instruction at a ``dead`` PC traps (``unrun``); a
     byte of ``scratch``, which every access takes at a constant address and every call
     stores before it loads, is a register (``SCRATCH`` plus its address) the functions pass
-    as they pass the others, so it lives in no memory."""
-    ctx = Context(funcs, keep_dummy, symbols, dead, scratch)
+    as they pass the others, so it lives in no memory; ``constants`` ``(bytes, sites)``: a byte
+    of ``bytes`` (``{addr: value}``), which holds that value on every run, is that value where
+    an access takes it at a constant address, its loads reading the value and its stores none,
+    and so is each access of ``sites`` (``{(pc, store): value}``, a load's value) at another
+    address."""
+    ctx = Context(funcs, keep_dummy, symbols, dead, scratch, constants)
     out = ["module {", '  memref.global "private" @M : memref<65536xi8>']
     if symbols:
         out.append(f'  memref.global "private" @G : memref<{symbols}xi8>')

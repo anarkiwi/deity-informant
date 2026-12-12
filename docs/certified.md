@@ -116,6 +116,12 @@ they pass `A`, `X` and `Y`, so it is an SSA value of each function, a parameter 
 where a call carries it, and no global. Its value is not kept in memory between calls, which
 no run reads.
 
+A data byte the facts bound to one value (`cells`) is that value (`cgen.constant_bytes`): an
+access taking it at a constant address reads the value and its store is none, and so is every
+byte access at another address whose instruction (every copy's) the facts have take only such
+bytes, a load reading their one value. Joined facts keep a byte's values only where the other
+side bounds it too or never reads it.
+
 The lift takes each access's proven addresses from `accesses` too: the addresses an
 instruction's site gives, kept to the part its access's own interval holds (an `LDA (zp),Y`'s
 pointer bytes apart from its data), bound that access as the lift's own proof does. So its

@@ -70,9 +70,9 @@ class Facts:
             union(self.bases, other.bases),
             per_state(self.state_slots, other.state_slots),
             per_state(self.state_bases, other.state_bases),
-            _values(self.cells, other.cells),
+            _values(self, other, "cells"),
             frozenset(_scratch(self, other) | _scratch(other, self)),
-            _values(self.fetches, other.fetches),
+            _values(self, other, "fetches"),
         )
 
     def __setstate__(self, state):
@@ -98,6 +98,12 @@ class Facts:
         """Whether a data access of the runs takes address ``a``."""
         return any(a in at for at in self.accesses.values())
 
+    def reads(self, a, fetched=False):
+        """Whether the runs may read byte ``a``: a data access takes it or, where ``fetched``,
+        an instruction run may hold it."""
+        held = fetched and any((a - k) & 0xFFFF in self.executed for k in range(3))
+        return held or self.touches(a)
+
     def ran(self, pc):
         """Whether instruction ``pc`` runs."""
         return pc in self.executed
@@ -119,9 +125,18 @@ def _scratch(a, b):
     return {x for x in a.scratch if x in b.scratch or not b.touches(x)}
 
 
-def _values(a, b):
-    """The value sets ``a`` and ``b`` (``{addr: values}``) together."""
-    return {x: tuple(sorted(set(a.get(x, ())) | set(b.get(x, ())))) for x in a.keys() | b.keys()}
+def _values(a, b, name):
+    """The value sets ``name`` (``cells`` or ``fetches``) of facts ``a`` and ``b`` together:
+    a byte one side bounds where the other bounds it too or never reads it (no data access
+    takes it, for ``fetches`` no instruction run may hold it)."""
+    x, y = getattr(a, name), getattr(b, name)
+    out = {}
+    for at in x.keys() | y.keys():
+        if at in x and at in y:
+            out[at] = tuple(sorted(set(x[at]) | set(y[at])))
+        elif not (b if at in x else a).reads(at, name == "fetches"):
+            out[at] = x.get(at, y.get(at))
+    return out
 
 
 def per_state(a, b):

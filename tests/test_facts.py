@@ -197,12 +197,18 @@ def test_the_join_holds_each_sides_slots_bases_cells_and_scratch():
     assert j.fetches == {0x1004: (0x10, 0x20)}
 
 
-def test_a_byte_another_side_loads_first_is_no_scratch():
-    """Joined, a byte is scratch only where each side stores it before loading it or never
-    accesses it: a side that loads it as it finds it keeps it."""
-    a = Facts(scratch=frozenset({0x30, 0x31}))
-    b = Facts(accesses={(0x1000, False): frozenset({0x30})})
-    assert (a | b).scratch == {0x31} and (b | a).scratch == {0x31}
+def test_a_byte_the_other_side_reads_unbounded_is_dropped():
+    """Joined, a byte is scratch, or bounds its values, only where the other side holds it so
+    too or never reads it: a side that loads a byte as it finds it, or runs the instruction
+    holding a code byte, with no values of it, keeps it unbounded."""
+    a = Facts(
+        scratch=frozenset({0x30, 0x31}),
+        cells={0x30: (1,), 0x31: (2,)},
+        fetches={0x1001: (5,), 0x2001: (6,)},
+    )
+    b = Facts(accesses={(0x1000, False): frozenset({0x30})}, executed=frozenset({0x1000}))
+    for j in (a | b, b | a):
+        assert j.scratch == {0x31} and j.cells == {0x31: (2,)} and j.fetches == {0x2001: (6,)}
 
 
 def test_facts_an_older_version_pickled_load_with_the_fields_it_lacked_at_their_defaults():

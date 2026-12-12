@@ -64,7 +64,7 @@ def _exclude(volatile):
 
 def certify(states, pc, volatile, limit=LIMIT):
     """The :class:`Facts` of entry ``pc`` called with ``A = 0`` from each of ``states``
-    (64 KiB images), each certified and verified, with the values its certified calls give
+    (images of the whole address space), each certified and verified, with the values its certified calls give
     (:func:`valued`)."""
     vol, states = masks.mask(volatile), [bytes(s) for s in states]
     edges, certs, own, got = set(), {}, {}, {}
@@ -112,7 +112,8 @@ def certify(states, pc, volatile, limit=LIMIT):
 
 
 def _certified(state, pc, volatile, limit):
-    """``(certificate, verdict)`` of entry ``pc`` from the 64 KiB ``state``, verified;
+    """``(certificate, verdict)`` of entry ``pc`` from ``state``, an image of
+    the whole address space, verified;
     :class:`Unproven` where it has none or its verdict is not clean."""
     try:
         cert = V.certify(state, pc, limit, max_cycles=MAX_CYCLES, exclude=_exclude(volatile))
@@ -195,7 +196,8 @@ class Valued:
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
 def valued(state, pc, cert, acc, volatile, limit=LIMIT):
-    """The :class:`Valued` of certificate ``cert`` of entry ``pc`` from the 64 KiB ``state``,
+    """The :class:`Valued` of certificate ``cert`` of entry ``pc`` from ``state``, an
+    image of the whole address space,
     ``acc`` its accesses ``{(pc, store): addresses}``: its calls replayed once each
     (jennings' :mod:`~jennings.coverage.facts` stages, each class's first call where a value
     is not asked for), the slots and pairs where they join to the certified accesses, the
@@ -264,8 +266,8 @@ def stored(state, pc, cert, facts, volatile):
 
 
 def observe(state, pc, volatile, calls=CODE_CALLS):
-    """The :class:`Facts` of ``calls`` calls of entry ``pc`` with ``A = 0`` from the 64 KiB
-    image ``state`` on the native core, as seen: no certificate, so no entry is proven by
+    """The :class:`Facts` of ``calls`` calls of entry ``pc`` with ``A = 0`` from ``state``,
+    an image of the whole address space, on the native core, as seen: no certificate, so no entry is proven by
     them. :class:`Unproven` where a call does not return or loads a volatile address."""
     vol = masks.mask(volatile)
     mpu = NativeMPU(memory=NativeMemory(bytes(state)[:0x10000]))

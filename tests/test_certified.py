@@ -1349,3 +1349,80 @@ def test_a_scratch_byte_lives_in_no_memory(prefix, tmp_path):
     assert not at(c, h, tmp) and at(c, h, cnt)
     assert "io_write(0xC011, v1)" in T.body_of(c, "play")
     plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Play steps a counter and stores a mode it then tests from a table whose entries the counter
+#: reaches all hold 0, the one past them not.
+CONSTANT = """
+init:   RTS
+play:   LDA mode
+        BNE other
+        INC cnt
+        LDX cnt
+        CPX #$04
+        BNE keep
+        LDX #$00
+        STX cnt
+keep:   LDA tab,X
+        STA mode
+        STX $C010
+        RTS
+other:  LDA #$55
+        STA $C011
+        RTS
+mode:   .byte 0
+cnt:    .byte 0
+tab:    .byte 0,0,0,0,9
+end:
+"""
+
+
+def test_a_byte_holding_one_value_is_that_constant(prefix, tmp_path):
+    """The mode holds 0 on every run: its test, the arm it guards, the table read storing it
+    and the store are none, while the counter, holding several values, stays; both states
+    replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, CONSTANT)
+    plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
+    assert "0x55" in plain and "table0[" in plain and "R0[0]" in plain
+    assert "0x55" not in proven and "table0" not in proven and "R0[0]" not in proven
+    assert "R0[1] = v1 + 1;" in proven
+    plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Play steps a voice over three, compares it against its slot of a per-voice array init fills
+#: with 2, then stores 2 there.
+INDEXED_CONSTANT = """
+init:   LDA #$02
+        STA arr
+        STA arr+1
+        STA arr+2
+        RTS
+play:   LDX vox
+        INX
+        CPX #$03
+        BNE keep
+        LDX #$00
+keep:   STX vox
+        TXA
+        CMP arr,X
+        BNE ne
+        STA $C010
+        BEQ put
+ne:     STA $C011
+put:    LDA #$02
+        STA arr,X
+        RTS
+vox:    .byte 0
+arr:    .byte 0,0,0
+end:
+"""
+
+
+def test_an_indexed_access_to_bytes_holding_one_value_is_that_value(prefix, tmp_path):
+    """Every slot of the array holds 2 on every run: the indexed store is none and the indexed
+    compare takes 2, while the voice, holding several values, stays in memory."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, INDEXED_CONSTANT)
+    plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
+    assert "] = 2;" in plain and "!= R0[" in plain
+    assert "] = 2;" not in proven and "R0[1" not in proven and "v1 == 2" in proven
+    plays(tmp_path, img, labels, c, info, 9)

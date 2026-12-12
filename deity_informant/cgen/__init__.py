@@ -1070,13 +1070,15 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if p.fixed is not None and p.fixed.size:
         funcs = copy.deepcopy(funcs)
         symbols = _guard_symbols(funcs, _reads_fixed(p.image, p.starts, p.fixed))
+    constants = constant_bytes(p, funcs)
     text, traps, whys, regfile = emit.emit(
         funcs,
         p.entries,
         bool(p.sensitive),
         len(symbols),
         dead_pcs(p, funcs),
-        scratch_bytes(p, funcs),
+        scratch_bytes(p, funcs) - constants[0].keys(),
+        constants,
     )
     run = mlir.runner(build=True) if prefix is None else prefix
     if run is None:
@@ -1366,6 +1368,32 @@ def dead_pcs(p, funcs):
     return frozenset(
         pc for pc in kept if not any(p.proof.ran(q) for q in rows.get(pc, [pc]) if q is not None)
     )
+
+
+def constant_bytes(p, funcs):
+    """``{addr: value}``: the data bytes ``p``'s run facts bound to one value (``cells``), which
+    every run's stores leave as they find it; and ``{(pc, store): value}`` of the byte accesses
+    of the lifted ``funcs`` at other than a constant address whose instructions (every copy's)
+    the facts have take only such bytes: a load reading one value, a store (value None)."""
+    if p.proof is None:
+        return {}, {}
+    known = {a: v[0] for a, v in p.proof.cells.items() if len(v) == 1}
+    sites = {}
+    for fn in funcs:
+        rows = {q: row for row in fn.get("copy_pcs", ()) for q in row if q}
+        for op in emit.ops(fn):
+            store = op[0] == "STORE"
+            width = (op[2][1] if store else op[1] or (0, 0, 0))[2]
+            if op[0] not in ("LOAD", "STORE") or op[2][0][0] == "c" or width != 1 or len(op) < 5:
+                continue
+            pcs = rows.get(op[4], (op[4],))
+            at = [p.proof.accesses.get((q, store)) for q in pcs]
+            if None in pcs or None in at:
+                continue
+            values = {known.get(a, -1) for a in frozenset().union(*at)}
+            if -1 not in values and (store or len(values) == 1):
+                sites[(op[4], store)] = None if store else values.pop()
+    return known, sites
 
 
 def scratch_bytes(p, funcs):
