@@ -665,6 +665,7 @@ impl Program {
             d.set_item("entry", f.top)?;
             d.set_item("recursive", f.recursive)?;
             d.set_item("continuation", f.cont.is_some())?;
+            d.set_item("sites", f.sites)?;
             d.set_item("copies", f.copies.clone())?;
             let maydef = f
                 .maydef

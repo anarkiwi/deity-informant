@@ -3,8 +3,9 @@
 Each lifted function is a private ``func.func`` taking and returning the register file; its
 registers, stack slots and block-crossing temporaries are ``alloca`` s for ``mem2reg``. Memory
 is the global ``@M``; volatile accesses, traps and code checks call external functions. A call
-of a function called from more than one site is ``no_inline``, unless the function holds the
-return address its call hands it (a continuation function): it is specialized to each.
+of a function called from more than one site (with run facts, or from more than one in the
+program without them) is ``no_inline``, unless the function holds the return address its call
+hands it (a continuation function): it is specialized to each.
 """
 
 from __future__ import annotations
@@ -341,7 +342,8 @@ class Body:  # pylint: disable=too-many-instance-attributes
         args, t = self.regs(), self.ctx.types
         res = self.new()
         name = self.ctx.names[callee]
-        keep = self.ctx.sites[callee] > 1 and not self.ctx.funcs[callee].get("continuation")
+        sites = max(self.ctx.sites[callee], self.ctx.funcs[callee].get("sites", 0))
+        keep = sites > 1 and not self.ctx.funcs[callee].get("continuation")
         # An instance call is no instruction's: its site (its copy's entry) is an attribute.
         site = self.pc if self.ctx.funcs[callee].get("copies") else None
         attrs = ["no_inline"] * keep + [f"site = {site} : i32"] * bool(site)
@@ -404,6 +406,26 @@ def exits(fn, op):
     return fn.get("exits", [])[op[5]] if len(op) > 5 else ()
 
 
+def names(funcs):
+    """The MLIR name of each of ``funcs``: ``f<j>`` by ascending entry PC."""
+    rank = sorted(range(len(funcs)), key=lambda i: funcs[i]["pc"])
+    out = [""] * len(funcs)
+    for j, i in enumerate(rank):
+        out[i] = f"f{j}"
+    return out
+
+
+def procedures(funcs):
+    """The names of ``funcs`` the program without the run facts calls from two or more sites
+    (``sites``), but continuation functions: they stay functions where the code that ran
+    calls them from one."""
+    return {
+        n
+        for n, fn in zip(names(funcs), funcs)
+        if fn.get("sites", 0) > 1 and not fn.get("continuation")
+    }
+
+
 class Context:  # pylint: disable=too-few-public-methods
     """What the functions of one program share: the register file, names and traps."""
 
@@ -417,10 +439,7 @@ class Context:  # pylint: disable=too-few-public-methods
         assert all(len(s) == 1 for s in sizes.values()), sizes
         self.regfile = [(r, next(iter(s))) for r, s in sorted(sizes.items())]
         self.types = ", ".join(ty(s) for _, s in self.regfile)
-        rank = sorted(range(len(funcs)), key=lambda i: funcs[i]["pc"])
-        self.names = [""] * len(funcs)
-        for j, i in enumerate(rank):
-            self.names[i] = f"f{j}"
+        self.names = names(funcs)
         self.traps, self.keep_dummy, self.symbols, self.funcs = {}, keep_dummy, symbols, funcs
         self.whys, self.dead = {}, frozenset(dead)
         self.sites = Counter(op[3] for fn in funcs for op in ops(fn) if op[0] == "CALL")

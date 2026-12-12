@@ -294,6 +294,9 @@ pub struct Function {
     /// The registers (bits below [`NREG`]) a call of it may write, through its own calls
     /// ([`crate::opt::summarize`]); None: every one.
     pub maydef: Option<u32>,
+    /// With run facts, the call sites (calls and tail calls) the program without them has of
+    /// the function: a site in code no run reached still makes it a procedure. 0 otherwise.
+    pub sites: u32,
 }
 
 impl Function {

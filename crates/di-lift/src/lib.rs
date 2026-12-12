@@ -520,7 +520,9 @@ fn sites(
 /// device (a volatile range, or I/O under the bank map), one the interval analysis never
 /// reaches whatever the data, and with facts one whose page-1 access cannot be checked, is not planned (edges to
 /// it deopt). With a bank map an entry is entered
-/// in each configuration its calls were seen in.
+/// in each configuration its calls were seen in. The instruction starts of `given` are
+/// functions besides those `g`'s own calls and shared tails make.
+#[allow(clippy::too_many_arguments)]
 pub fn plan(
     img: &[u8; 0x10000],
     g: &analysis::Graph,
@@ -529,6 +531,7 @@ pub fn plan(
     bank: Option<&BankMap>,
     volatile: &[(u32, u32)],
     fold: bool,
+    given: &FxHashSet<u16>,
 ) -> Vec<func::Plan> {
     let starts: FxHashSet<u16> = facts.starts.iter().copied().collect();
     let banned: FxHashSet<u16> = g
@@ -567,7 +570,13 @@ pub fn plan(
             (pc, cs)
         })
         .collect();
-    func::plan_all(g, &roots, &func::Seen::new(facts, banned, bank), fold)
+    func::plan_all(
+        g,
+        &roots,
+        &func::Seen::new(facts, banned, bank),
+        fold,
+        given,
+    )
 }
 
 /// [`lift`] with options.
@@ -1138,6 +1147,11 @@ struct Runs {
     class_run: Vec<(u16, u16)>,
     /// The nodes of classes some of whose copies ran and some not.
     mixed: Vec<Vec<Option<u16>>>,
+    /// The entries of the functions `uncut` plans that ran: a branch arm no run takes leaves
+    /// the code where the machine code puts it, so the functions are the program's own.
+    entries: FxHashSet<u16>,
+    /// The call sites of each function `uncut` plans, by entry ([`Function::sites`]).
+    sites: FxHashMap<u16, u32>,
 }
 
 impl Runs {
@@ -1150,12 +1164,32 @@ impl Runs {
             &FixedBitSet::with_capacity(0x10000),
             None,
         );
+        let plans = plan(
+            &uncut.img,
+            &uncut,
+            &cx.roots,
+            &cx.inp.facts,
+            cx.inp.bank,
+            cx.inp.volatile,
+            cx.fold(),
+            &FxHashSet::default(),
+        );
+        let entries = (plans.iter().skip(cx.roots.len()))
+            .filter(|p| p.inst.is_none() && ran.contains(p.pc as usize))
+            .map(|p| p.pc)
+            .collect();
+        let mut sites: FxHashMap<u16, u32> = FxHashMap::default();
+        for f in (plans.iter().filter(|p| p.inst.is_none())).flat_map(|p| p.callees()) {
+            *sites.entry(f.0).or_default() += 1;
+        }
         let mut runs = Runs {
             executed: ran.clone(),
             ran,
             uncut,
             class_run: Vec::new(),
             mixed: Vec::new(),
+            entries,
+            sites,
         };
         if cx.fold() && cx.inp.bank.is_none() {
             runs.classes(&cx.roots);
@@ -1231,7 +1265,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(cx: &Cx, g: analysis::Graph) -> Self {
+    fn new(cx: &Cx, g: analysis::Graph, given: &FxHashSet<u16>) -> Self {
         let (img, entries) = (&g.img, cx.inp.entries.len());
         let mut plans = plan(
             img,
@@ -1241,6 +1275,7 @@ impl Layout {
             cx.inp.bank,
             cx.inp.volatile,
             cx.fold(),
+            given,
         );
         let fidx: FxHashMap<(u16, u8), u32> = (plans.iter().enumerate().skip(entries))
             .filter(|(_, p)| p.inst.is_none())
@@ -1466,7 +1501,8 @@ fn layout(cx: &Cx, runs: Option<&Runs>) -> Layout {
             zeroed.extend(more);
             continue;
         }
-        let l = Layout::new(cx, g);
+        let none = FxHashSet::default();
+        let l = Layout::new(cx, g, runs.map_or(&none, |r| &r.entries));
         if l.private || !matched {
             return l;
         }
@@ -1614,6 +1650,12 @@ pub fn lift_banked(
         .map(|(i, p)| {
             let (mut f, n) = emit::emit(&sh, p, tested.get(i), entry_port(facts, p), i);
             why::imply(&mut f);
+            if p.inst.is_none() {
+                f.sites = runs
+                    .as_ref()
+                    .and_then(|r| r.sites.get(&p.pc))
+                    .map_or(0, |&n| n);
+            }
             stats.tally(&n);
             stats.emitted_ops += f.blocks.iter().map(|b| b.ops.len()).sum::<usize>();
             f
