@@ -19,12 +19,16 @@ the caller's claim, which it checks against the code before using them.
   `(pc, store, i) -> (base, index)` pairs each was formed from (the pointer word and `Y` of a
   `(zp),Y`, the operand and register of an indexed access); `state_slots` and `state_bases`
   each start state's own, in order;
-- `cells`: `addr -> values` each byte the runs stored held, and `scratch`: the bytes they store
-  before they load. The lift does not yet take these.
+- `cells`: `addr -> values`, every value each data byte the runs store held (its start value
+  included), of the bytes whose values the proof bounds; `fetches`: `addr -> values`, every
+  value each instruction byte the runs store held when an instruction fetched it as its opcode
+  or an operand, of the bytes the proof bounds; and `scratch`: the bytes every run stores before
+  it loads them. The lift does not yet take these.
 
 Facts an older version pickled load with the fields it lacked at their defaults.
 
-`|` joins two (the states elementwise, `state_slots` and `state_bases` as `states`). A code
+`|` joins two (the states elementwise, `state_slots` and `state_bases` as `states`; a byte
+stays scratch where each side holds it scratch or never accesses it). A code
 state (`code_states`) comes with its own facts, `(image, facts)`: what the entries do from it,
 joined with the start states'. `info["certified"]` reports the counts and the caller's records;
 `info["code_states"]` the code states and the instructions and edges they add.
@@ -42,7 +46,14 @@ joined with the start states'. `info["certified"]` reports the counts and the ca
 - an edge leaves an instruction that its bytes fix (not a return, `BRK` or `JMP (ind)`) other
   than to its successors;
 - two executed instructions overlap and an edge of the facts reaches only one (a run starting
-  inside another instruction; a skip over its bytes, which edges reach both, is code).
+  inside another instruction; a skip over its bytes, which edges reach both, is code);
+- a slot's addresses are not among its instruction's accesses, or its place is past the
+  accesses its instruction makes; a base has no slot, is of an instruction whose mode forms
+  none, or does not form the slot's addresses with its index (an `abs,X`/`abs,Y` or zero-page
+  indexed base is the operand); the states' own slots or bases do not join to them;
+- a fetch is of a byte no executed instruction holds or no store writes, a data cell of a byte
+  an executed instruction holds or no store writes, or a scratch byte is not both loaded and
+  stored.
 
 An instruction whose bytes an access of the facts stores, or that differ between the states, is
 self-modified code: it is taken as given, and may overlap another. The lift also refuses facts
@@ -62,7 +73,18 @@ machine's runs, which the zero rule's reads leave.
   preperiod and period, and every access and edge of the calls up to the feed's repeat), and
   `verify` replays it from the certificate alone and checks that the feed repeats byte for
   byte, that every call is tainted, and that nothing outside the feed set taints an address, a
-  control transfer or the feed set;
+  control transfer or the feed set. `valued` then replays the certificate's calls once each
+  for the rest, with the stages of `jennings.coverage.facts`: the slots and bases
+  (`slot_values`, an instruction whose slots do not join to its certified accesses left out of
+  every state's); the values each instruction byte a store may write held when fetched
+  (`cell_values`: a byte every fetch of which forms an address or a transfer, or that lies in
+  the feed, is bound; any other is left out); the bytes no call loads before storing
+  (`scratch`); and the values each data byte of the feed that a store writes held, from a replay
+  on the reference interpreter (`wholeprog.reference_values`; jennings' core observes no stored
+  value), whose calls must leave the native core's memory. The feed repeats from the
+  certificate's last call and nothing outside it steers it, so its bytes hold no value the
+  calls do not; a data byte outside the feed is left out of `cells`. Each certificate's record
+  counts what it bounds and names what it leaves open;
 - `observe` runs an entry from a code state a given number of calls (`CODE_CALLS`) and gives
   what it is seen to do;
 - `proven` does all three for a translation.

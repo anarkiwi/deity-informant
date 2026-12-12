@@ -89,3 +89,89 @@ def test_one_init_argument_per_replay(tmp_path):
     assert calls == [("init", 0), ("tick", 0), ("init", 1)]
     with pytest.raises(ValueError, match=r"one init argument per replay: .*\[0, 1\]"):
         harness.translate_and_replay(img, entries, [W.IO], calls, tmp_path / "t", init="init")
+
+
+#: Play steps a counter through a table (an indexed read), a pointer's table (an indirect read
+#: through $FB) and a patched jump's table, tests a flag it stores the value it holds, and
+#: stores a byte before loading it.
+VALUED = """
+play:   LDA flag
+        BNE skip
+        LDX cur
+rd:     LDA tab,X
+        STA tmp
+        LDA ptrs,X
+        STA $FB
+        LDA #hi(tab)
+        STA $FC
+        LDY #$01
+ind:    LDA ($FB),Y
+        ORA tmp
+        STA $C010
+        LDA jlo,X
+        STA jmp+1
+        LDA #$00
+        STA flag
+        INX
+        CPX #$04
+        BNE keep
+        LDX #$00
+keep:   STX cur
+skip:   RTS
+jmp:    JMP j0
+j0:     RTS
+j1:     RTS
+cur:    .byte 0
+flag:   .byte 0
+tmp:    .byte 0
+tab:    .byte 1,2,3,4,5
+ptrs:   .byte lo(tab),lo(tab)+1,lo(tab)+2,lo(tab)+3
+jlo:    .byte lo(j0),lo(j1),lo(j0),lo(j1)
+end:
+"""
+#: :data:`VALUED` jumping through the patched operand.
+VALUED_JUMP = VALUED.replace("keep:   STX cur\n", "keep:   STX cur\n        JSR jmp\n")
+
+
+def valued_facts(src=VALUED_JUMP):
+    """``(facts, labels)`` of ``src`` at $1000, play certified from the image."""
+    img, labels = W.assemble(src, 0x1000)
+    return runfacts.certify([bytes(img)], labels["play"], [W.IO]), labels
+
+
+def test_certified_slots_and_bases_place_each_access():
+    """An indexed read's slot is the table's four entries, each formed from the operand and
+    ``X``; an indirect read's data slot comes after its pointer's two bytes, formed from each
+    pointer word and ``Y``; the states' own slots join to them."""
+    facts, labels = valued_facts()
+    tab, rd, ind = labels["tab"], labels["rd"], labels["ind"]
+    assert facts.slots[(rd, False, 0)] == frozenset(range(tab, tab + 4))
+    assert facts.bases[(rd, False, 0)] == frozenset((tab, x) for x in range(4))
+    assert facts.slots[(ind, False, 0)] == frozenset({0xFB})
+    assert facts.slots[(ind, False, 1)] == frozenset({0xFC})
+    assert facts.slots[(ind, False, 2)] == frozenset(range(tab + 1, tab + 5))
+    assert facts.bases[(ind, False, 2)] == frozenset((tab + k, 1) for k in range(4))
+    assert facts.state_slots == (facts.slots,) and facts.state_bases == (facts.bases,)
+
+
+def test_certified_values_bound_the_feeds_cells_and_the_patched_code():
+    """The counter holds its four values and the flag only the one it is stored; the patched
+    jump's operand held the targets' low bytes when fetched; the bytes stored before they are
+    loaded (the pointer's and the scratch byte) are scratch, the counter and the flag are not."""
+    facts, labels = valued_facts()
+    assert facts.cells[labels["cur"]] == (0, 1, 2, 3)
+    assert facts.cells[labels["flag"]] == (0,)
+    lo = labels["jmp"] + 1
+    assert facts.fetches == {lo: tuple(sorted({labels["j0"] & 0xFF, labels["j1"] & 0xFF}))}
+    assert facts.scratch == {labels["tmp"], 0xFB, 0xFC}
+    rec = facts.certificates[0]
+    assert rec["fetches"] == 1 and rec["fetches_open"] == [] and rec["slots_open"] == []
+
+
+def test_a_byte_steering_nothing_is_no_cell():
+    """The scratch byte's value steers no address nor transfer: the certificate does not bound
+    its values, so it is no cell; never jumped through, the patched operand is no fetch."""
+    facts, labels = valued_facts(VALUED)
+    assert labels["tmp"] not in facts.cells and labels["flag"] in facts.cells
+    assert not facts.fetches
+    assert facts.certificates[0]["cells_open"] >= 1

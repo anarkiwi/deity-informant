@@ -218,6 +218,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(wholeprog::lift_many, m)?)?;
     m.add_function(wrap_pyfunction!(wholeprog::reference_call, m)?)?;
     m.add_function(wrap_pyfunction!(wholeprog::reference_calls, m)?)?;
+    m.add_function(wrap_pyfunction!(wholeprog::reference_values, m)?)?;
     m.add("UNIQUE_SIZE", di_pcode::UNIQUE_SIZE)?;
     m.add("NREG", di_lift::ir::NREG)?;
     Ok(())
