@@ -2723,7 +2723,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             name, sub = based
         elif obj is not None:
             name, org, n = obj
-            sub = self.sub(o, self.f.address(o), k, held, (org, n))
+            sub = self.sub(o, self.f.address(o), k, held, (org, n, name))
         else:
             sub = self.sub(o, self.f.address(o), k, held)
         sub = clean(sub, 16) if sub.lo < 0 else sub
@@ -2766,15 +2766,15 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def sub(self, o, a, k, held, at=None):
         """The offset of address value ``a`` of access ``o`` into region ``k`` (or held span
-        ``k``; ``at``: the ``(origin, length)`` of its object there): a constant inside it,
-        wherever the additions place it, relative to its origin (a ``.h`` name where the
-        layout decides the distance), plus the rest."""
+        ``k``; ``at``: the ``(origin, length, name)`` of its object there): a constant inside
+        it, wherever the additions place it, relative to its origin (a ``.h`` name, the
+        object's where it has one, where the layout decides the distance), plus the rest."""
         name = f"C{k}" if held else f"R{k}"
         mem, f = self.mod.mem, self.f
         org, n = mem.held[k] if held else mem.regions[k]
         n = n - org if held else n
-        org, n = at or (org, n)
-        sym = named(f"{name}_ORG", org, org, True)
+        org, n, origin = at or (org, n, name)
+        sym = named(f"{origin}_ORG", org, org, True)
         c, rest = self.f.split(a)
         top = (1 << f.width(a)) - 1
         c &= top

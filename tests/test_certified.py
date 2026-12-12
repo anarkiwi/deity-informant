@@ -1603,3 +1603,76 @@ def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
         assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
         assert re.search(r"#define table0 \(\(const uint8_t \*\)\([CR]\d+ \+ \(table0_ORG", h)
     plays(tmp_path, img, labels, c, info, 9)
+
+
+def scratch_program(entry_ops):
+    """A Program of one entry at $1000 whose run facts hold $FB and $FC scratch, the entry
+    function's first block ``entry_ops`` then its instruction storing and loading them."""
+    image = bytearray(0x10000)
+    image[0x1000:0x1006] = bytes([0x85, 0xFB, 0x85, 0xFC, 0xA5, 0xFB])
+    proof = cfacts.Facts(
+        {(0x1000, True): frozenset({0xFB}), (0x1002, True): frozenset({0xFC})},
+        frozenset({0x1000, 0x1002, 0x1004}),
+        scratch=frozenset({0xFB, 0xFC}),
+    )
+    body = [
+        ["STORE", None, [["c", 0xFB, 2], ["r", 0, 1]], None, 0x1000],
+        ["STORE", None, [["c", 0xFC, 2], ["r", 0, 1]], None, 0x1002],
+        ["LOAD", ["r", 0, 1], [["c", 0xFB, 2]], None, 0x1004],
+    ]
+    blocks = [{"pc": 0x1000, "ops": [*entry_ops, ["BRANCH", None, [], 1, 0]]}]
+    blocks.append({"pc": 0x1000, "ops": body})
+    p = types.SimpleNamespace(proof=proof, image=bytes(image), entries=[(0x1000, "play")])
+    return p, [{"pc": 0x1000, "blocks": blocks}]
+
+
+def test_a_byte_an_entry_check_reads_is_not_scratch():
+    """A pointer pair every run stores before loading is scratch, but where the entry checks
+    its window before the first instruction, reading the pair from memory, it lives there."""
+    p, funcs = scratch_program([])
+    assert cgen.scratch_bytes(p, funcs) == {0xFB, 0xFC}
+    check = ["LOAD", ["u", 0, 2], [["c", 0xFB, 2]], None, 0]
+    p, funcs = scratch_program([check])
+    assert not cgen.scratch_bytes(p, funcs)
+    p.entries = [(0x2000, "other")]
+    assert cgen.scratch_bytes(p, funcs) == {0xFB, 0xFC}
+
+
+#: Init points play's indexed store at an array, which lies past a byte play stores too, by
+#: patching the store's operand; play steps the index over the array.
+PATCHED_STORE = """
+init:   LDA #lo(arr)
+        STA wr+1
+        LDA #hi(arr)
+        STA wr+2
+        RTS
+play:   LDX cnt
+        INX
+        CPX #4
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        LDA arr,X
+        CLC
+        ADC #3
+wr:     STA $FFFF,X
+        STA $C010
+        STX pad+2
+        RTS
+cnt:    .byte 0
+pad:    .byte 9,9,9
+arr:    .byte 1,2,3,4
+end:
+"""
+
+
+def test_an_arrays_store_at_a_patched_base_is_offset_from_the_arrays_origin(prefix, tmp_path):
+    """The store through the patched operand reaches the array the facts' bases name, which
+    starts past its region's origin: its index is the address less the array's origin, not
+    the region's. Both states replay."""
+    labels, img, _, (c, h, info) = both(prefix, PATCHED_STORE)
+    proven = T.body_of(c, "play")
+    assert re.search(r"array0\[\(uint16_t\)\(W_\w+ \+ v\d+ - array0_ORG\)\] = ", proven)
+    assert f"#define array0_ORG 0x{labels['arr']:04X}" in h
+    assert not re.search(rf"#define R\d+_ORG 0x{labels['arr']:04X}", h)
+    plays(tmp_path, img, labels, c, info, 9)

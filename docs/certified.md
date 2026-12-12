@@ -108,15 +108,17 @@ The C generator (`printer.Module.proven_set`) gives an access the addresses its 
   static interval;
 - it reaches the one region or held span its addresses lie in unchecked;
 - inside a data object its instructions' bases name (`bases`: an operand and its index's
-  values), it reads or writes the object by name, `array<n>[x]`
+  values), it reads or writes the object by name, `array<n>[x]`, an address the code computes
+  (a patched operand plus its index) less the object's origin, `array<n>_ORG`
   ([cgen](cgen.md#data-objects));
 - in an instance function, a data byte its copies reach one each is a field over the copies
   ([cgen](cgen.md#state), *Per-copy data*).
 
 A scratch byte (`scratch`) outside the instructions run, which every access of the lifted
 functions the facts have reach it takes at a constant address (the pointer bytes of a
-`(zp),Y` outside an instance function count as such), lives in no memory
-(`cgen.scratch_bytes`): its loads and stores are a register of the functions, which pass it as
+`(zp),Y` outside an instance function count as such), and that no check an entry makes before
+its first instruction reads (an entry's pointer window check reads the pair from memory), lives
+in no memory (`cgen.scratch_bytes`): its loads and stores are a register of the functions, which pass it as
 they pass `A`, `X` and `Y`, so it is an SSA value of each function, a parameter or result
 where a call carries it, and no global. Its value is not kept in memory between calls, which
 no run reads.
