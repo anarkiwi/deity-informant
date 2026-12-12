@@ -20,7 +20,6 @@ __all__ = [
     "lift_many",
     "reference_call",
     "reference_calls",
-    "reference_values",
 ]
 
 #: Register-file indices of ``lift()`` registers by name.
@@ -188,13 +187,6 @@ def reference_calls(mem, pc, n, **kw):
     left (the first from ``reg``), ``port`` (when given) stored to $01 before each:
     ``(calls, cycles, halt)``, stopping after the first that does not return."""
     return _reference("reference_calls", mem, pc, n, **kw)
-
-
-def reference_values(mem, pc, n, cells, **kw):
-    """:func:`reference_calls` observing the values stored to ``cells`` (addresses):
-    ``(calls, halt, values)``, ``values`` per cell in order a 32-byte little-endian bitmap of
-    every value a store wrote to it."""
-    return _reference("reference_values", mem, pc, n, cells, **kw)
 
 
 def _reference(name, *args, **kw):

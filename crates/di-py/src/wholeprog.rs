@@ -9,7 +9,7 @@ use di_pcode::{reg as R, Bus, Cpu, Halt, Lead, Opc, RETURN};
 use indicatif::{ProgressBar, ProgressStyle};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList};
+use pyo3::types::{PyByteArray, PyDict, PyList};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -38,8 +38,6 @@ struct PyBus<'a> {
     boundary_bad: Option<usize>,
     /// Per address, whether the run stored to it (when asked for).
     written: Option<Vec<bool>>,
-    /// Per address, a bitmap of the values the run stored to it (when asked for).
-    values: Option<Vec<[u64; 4]>>,
 }
 
 /// An interrupt entry the machine took inside a call: entry `entry` runs as an interrupt with
@@ -90,7 +88,6 @@ impl<'a> PyBus<'a> {
             taken: 0,
             boundary_bad: None,
             written: None,
-            values: None,
         }
     }
     /// The call returned: interrupts taken after its last instruction run, any other not yet
@@ -143,16 +140,6 @@ impl<'a> PyBus<'a> {
         }
         cpu.pc = at.pc;
         *at = cpu;
-    }
-    /// Notes a store of `v` to `a` where the bus is asked to.
-    #[inline]
-    fn stored(&mut self, a: u16, v: u8) {
-        if let Some(w) = self.written.as_mut() {
-            w[a as usize] = true;
-        }
-        if let Some(s) = self.values.as_mut() {
-            s[a as usize][v as usize >> 6] |= 1 << (v & 63);
-        }
     }
     fn device(&mut self) -> &mut [u8; 0x10000] {
         self.dev.as_deref_mut().unwrap_or(self.mem)
@@ -226,7 +213,9 @@ impl Bus for PyBus<'_> {
     }
     #[inline]
     fn write(&mut self, a: u16, v: u8) {
-        self.stored(a, v);
+        if let Some(w) = self.written.as_mut() {
+            w[a as usize] = true;
+        }
         let vol = self.volatile(a);
         self.n += vol as u64;
         if let (Some(l), true) = (self.log.as_mut(), vol) {
@@ -242,7 +231,9 @@ impl Bus for PyBus<'_> {
     }
     #[inline]
     fn ram_write(&mut self, a: u16, v: u8) {
-        self.stored(a, v);
+        if let Some(w) = self.written.as_mut() {
+            w[a as usize] = true;
+        }
         self.mem[a as usize] = v;
     }
     #[inline]
@@ -1645,52 +1636,6 @@ pub fn reference_calls(
         }
         (n, cycles, "return")
     })
-}
-
-/// ``n`` :func:`reference_calls` of ``pc`` on ``mem`` from ``reg``, observing the values
-/// stored to ``cells``: ``(calls, halt, values)``, ``values`` per cell of ``cells`` in order a
-/// 32-byte little-endian bitmap of every value a store wrote to it, stopping after the first
-/// call that does not return.
-#[pyfunction]
-#[pyo3(signature = (mem, pc, n, cells, reg=None, max_cycles=10_000_000, volatile=vec![]))]
-#[allow(clippy::too_many_arguments)]
-pub fn reference_values<'py>(
-    py: Python<'py>,
-    mem: &Bound<'py, PyByteArray>,
-    pc: u16,
-    n: u64,
-    cells: Vec<u16>,
-    reg: Option<[u8; 16]>,
-    max_cycles: u64,
-    volatile: Vec<(u32, u32)>,
-) -> PyResult<(u64, &'static str, Bound<'py, PyBytes>)> {
-    let (calls, halt, seen) = with_mem(mem, |m| {
-        let (mut reg, mut seen) = (reg, Some(vec![[0u64; 4]; 0x10000]));
-        for i in 1..=n {
-            let mut cpu = cpu_of(reg, 0);
-            let mut bus = PyBus::new(m, &volatile, false, false);
-            bus.values = seen.take();
-            let h = reference_run(
-                &mut cpu,
-                &mut bus,
-                None,
-                true,
-                (pc, 0, None, false),
-                max_cycles,
-            );
-            (reg, seen) = (Some(cpu.reg()), bus.values.take());
-            if h != Halt::Sp {
-                return (i, halt_name(h), seen);
-            }
-        }
-        (n, "return", seen)
-    })?;
-    let seen = seen.unwrap_or_default();
-    let out: Vec<u8> = (cells.iter())
-        .flat_map(|&a| seen[a as usize])
-        .flat_map(|w| w.to_le_bytes())
-        .collect();
-    Ok((calls, halt, PyBytes::new(py, &out)))
 }
 
 /// Lift ``entries`` of the program in ``image`` (the whole address space at entry): ``entries`` as
