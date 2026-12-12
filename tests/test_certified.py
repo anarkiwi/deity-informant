@@ -261,7 +261,8 @@ pats:   .byte 1,2,3,$FF""",
     )
     .replace(
         "end:",
-        FILLER + """
+        FILLER
+        + """
 pats2:  .byte 11,12,$FF
         .byte 13,14,15,$FF
         .byte 16,17,18,19,$FF
@@ -1044,7 +1045,8 @@ def test_a_read_within_a_byte_of_its_object_takes_a_byte_index(prefix, tmp_path)
 
 #: Each state's two pointers into one table: one walks 140 bytes from the state's start, the other
 #: reads a few bytes 20 on from it.
-TABLED = """
+TABLED = (
+    """
 init:   AND #1
         ASL A
         TAX
@@ -1077,7 +1079,10 @@ keep:   STY cnt
         RTS
 ptrs:   .byte lo(t1),hi(t1),lo(t1+130),hi(t1+130),lo(t1+20),hi(t1+20),lo(t1+150),hi(t1+150)
 t1:
-""" + "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27 + "end:\n"
+"""
+    + "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27
+    + "end:\n"
+)
 
 
 def test_a_narrow_read_inside_a_wide_object_takes_a_byte_index_into_its_table(prefix, tmp_path):
@@ -1303,3 +1308,44 @@ def test_a_tail_every_path_reaches_or_traps_before_prints_once(prefix, tmp_path)
     assert body.count(f"{f1}();") == 2 and "trap(" in body
     assert body.rindex(f"{f1}();") > body.rindex("trap(")
     plays(tmp_path, img, labels, c, info, 4)
+
+
+#: Play steps a counter and hands it to a subroutine through a byte it stores before every
+#: load of it, which the subroutine reads and steps; play reads it back.
+SCRATCH = """
+init:   RTS
+play:   LDA cnt
+        CLC
+        ADC #$01
+        AND #$03
+        STA cnt
+        STA tmp
+        JSR sub
+        LDA tmp
+        STA $C010
+        RTS
+sub:    LDA tmp
+        STA $C011
+        INC tmp
+        RTS
+tmp:    .byte 0
+cnt:    .byte 0
+end:
+"""
+
+
+def test_a_scratch_byte_lives_in_no_memory(prefix, tmp_path):
+    """The byte every call stores before loading it is the functions' own value, passed as a
+    register: no access reads or writes it, the device takes the counter's value and its
+    step, and both states replay."""
+    labels, img, (c0, h0, _), (c, h, info) = both(prefix, SCRATCH)
+    tmp, cnt = labels["tmp"], labels["cnt"]
+
+    def at(text, header, a):
+        org = int(re.search(r"#define R0_ORG 0x([0-9A-F]+)", header).group(1), 16)
+        return f"R0[{a - org}]" in text or f"R0[0x{a - org:X}]" in text
+
+    assert at(c0, h0, tmp) and at(c0, h0, cnt)
+    assert not at(c, h, tmp) and at(c, h, cnt)
+    assert "io_write(0xC011, v1)" in T.body_of(c, "play")
+    plays(tmp_path, img, labels, c, info, 9)

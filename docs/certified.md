@@ -23,7 +23,7 @@ the caller's claim, which it checks against the code before using them.
   included), of the bytes whose values the proof bounds; `fetches`: `addr -> values`, every
   value each instruction byte the runs store held when an instruction fetched it as its opcode
   or an operand, of the bytes the proof bounds; and `scratch`: the bytes every run stores before
-  it loads them. The lift does not yet take these.
+  it loads them.
 
 Facts an older version pickled load with the fields it lacked at their defaults.
 
@@ -107,6 +107,14 @@ The C generator (`printer.Module.proven_set`) gives an access the addresses its 
 - the cells it touches, which promotion classifies, are its addresses, not the hull of its
   static interval;
 - it reaches the one region or held span its addresses lie in unchecked.
+
+A scratch byte (`scratch`) outside the instructions run, which every access of the lifted
+functions the facts have reach it takes at a constant address (the pointer bytes of a
+`(zp),Y` outside an instance function count as such), lives in no memory
+(`cgen.scratch_bytes`): its loads and stores are a register of the functions, which pass it as
+they pass `A`, `X` and `Y`, so it is an SSA value of each function, a parameter or result
+where a call carries it, and no global. Its value is not kept in memory between calls, which
+no run reads.
 
 The lift takes each access's proven addresses from `accesses` too: the addresses an
 instruction's site gives, kept to the part its access's own interval holds (an `LDA (zp),Y`'s

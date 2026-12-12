@@ -33,7 +33,7 @@ class Fn(Body):
     def __init__(self, fn, label, labels):  # pylint: disable=super-init-not-called
         self.fn, self.label, self.labels = fn, label, labels
         self.lines, self.n, self.env, self.block_id, self.pc, self.node = [], 0, {}, 0, 0, 0
-        self.ctx = SimpleNamespace(keep_dummy=True)
+        self.ctx = SimpleNamespace(keep_dummy=True, scratch=frozenset())
         self.reg_sizes, cross = {}, set()
         for b in fn["blocks"]:
             defined = set()

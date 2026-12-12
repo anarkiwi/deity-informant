@@ -1071,7 +1071,12 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         funcs = copy.deepcopy(funcs)
         symbols = _guard_symbols(funcs, _reads_fixed(p.image, p.starts, p.fixed))
     text, traps, whys, regfile = emit.emit(
-        funcs, p.entries, bool(p.sensitive), len(symbols), dead_pcs(p, funcs)
+        funcs,
+        p.entries,
+        bool(p.sensitive),
+        len(symbols),
+        dead_pcs(p, funcs),
+        scratch_bytes(p, funcs),
     )
     run = mlir.runner(build=True) if prefix is None else prefix
     if run is None:
@@ -1361,6 +1366,39 @@ def dead_pcs(p, funcs):
     return frozenset(
         pc for pc in kept if not any(p.proof.ran(q) for q in rows.get(pc, [pc]) if q is not None)
     )
+
+
+def scratch_bytes(p, funcs):
+    """The scratch bytes of ``p``'s run facts (stored before loaded by every call) that live
+    in no memory: outside the code run, every access of the lifted ``funcs`` that the facts
+    have reach them taking them at a constant address. An access at another address reaches
+    the bytes its instruction's facts give (every copy's), but for the pointer of a
+    ``(zp),Y`` its constant operand names."""
+    if p.proof is None or not p.proof.scratch:
+        return frozenset()
+    keep = set(p.proof.scratch) - set(np.flatnonzero(code_bytes(p.image, p.proof.executed)))
+    stored = {a for (_, store), at in p.proof.accesses.items() if store for a in at}
+    for fn in funcs:
+        rows = {q: row for row in fn.get("copy_pcs", ()) for q in row if q}
+        for op in emit.ops(fn):
+            if op[0] not in ("LOAD", "STORE") or op[2][0][0] == "c":
+                continue
+            if len(op) < 5:
+                return frozenset()
+            for q in rows.get(op[4], (op[4],)):
+                if q is not None:
+                    keep -= p.proof.addresses([q]) - _pointer(p.image, q, fn, stored)
+    return frozenset(keep)
+
+
+def _pointer(image, pc, fn, stored):
+    """The zero-page pointer bytes the ``(zp),Y`` at ``pc`` of a function no copies fold
+    reads at its operand, which no store of ``stored`` patches; none for any other
+    instruction."""
+    if fn.get("copies") or OPCODES[image[pc]][1] != "indy" or (pc + 1) & 0xFFFF in stored:
+        return set()
+    zp = image[(pc + 1) & 0xFFFF]
+    return {zp, (zp + 1) & 0xFF}
 
 
 def _files(funcs, parts, entries, unit_of, split):
