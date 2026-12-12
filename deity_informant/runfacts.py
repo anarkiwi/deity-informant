@@ -16,7 +16,7 @@ from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 from tqdm import tqdm
 
-from . import initruns, masks, wholeprog
+from . import initruns, masks
 from .cgen.facts import Facts, union
 
 __all__ = [
@@ -40,11 +40,7 @@ ASSUMED = (
     "carries state",
     "the host calls each entry but init with A = 0 only",
     "each start state is the one init leaves on the machine for its A",
-    "the reference interpreter is the machine where its calls leave the native core's memory",
 )
-#: The registers each certified call sequence starts from, as the native core's reset leaves
-#: them: A, X and Y 0, SP $FF, every flag clear (the reference interpreter's register file).
-RESET = (0, 0, 0, 0xFF) + (0,) * 12
 USAGE = """
   python -m deity_informant.runfacts IMAGE --org 0x1000 --entry 0x1003 --init 0x1000 \\
       --states 0,1 --volatile 0xC000-0xC020          # the facts' summary
@@ -205,6 +201,7 @@ def valued(state, pc, cert, acc, volatile, limit=LIMIT):
     data cell of the feed held, and the bytes dead at entry."""
     mine = F.Facts(acc, frozenset({pc} | {q for e in cert.edges for q in e}))
     ran = C.Calls(state, pc, max_cycles=MAX_CYCLES)
+    cells = stored(state, pc, cert, mine, volatile, ran)
     run = {"limit": limit, "max_cycles": MAX_CYCLES}
     passes = F.Passes(state, pc, cert, mine, **run)
     at, pairs, _, shut = F.slot_values(state, pc, cert, mine, **run, calls=ran, passes=passes)
@@ -215,7 +212,7 @@ def valued(state, pc, cert, acc, volatile, limit=LIMIT):
     fetched = {a: tuple(v) for a, v in fetched.items() if a not in left}
     return Valued(
         (at, pairs, set(shut)),
-        stored(state, pc, cert, mine, volatile),
+        cells,
         (fetched, set(left)),
         dead,
         live,
@@ -227,42 +224,14 @@ def _spans(volatile):
     return tuple((lo, hi) for lo, hi in volatile)
 
 
-def stored(state, pc, cert, facts, volatile):
-    """``(cells, open)``: of the bytes outside the stack page, ``volatile`` and the code run
-    that ``facts`` (jennings') stores, each in the certificate's feed with every value it held
-    over the certificate's calls, its value in ``state`` included, and the others. The feed's
-    values repeat from the certificate's last call, so its calls are every value it holds;
-    the replay is the reference interpreter's, checked to leave the native core's memory."""
-    _, written, code = F.footprint(facts, state)
-    written[C.STACK.start : C.STACK.stop] = False
-    for lo, hi in volatile:
-        written[lo : min(hi, 0x10000)] = False
-    written &= ~code
-    feed = np.zeros(0x10000, bool)
-    feed[[f for f in cert.feed if f < 0x10000]] = True
-    cells = np.flatnonzero(written & feed)
-    calls = int(cert.calls)
-    mem = bytearray(state)
-    n, halt, bits = wholeprog.reference_values(
-        mem,
-        pc,
-        calls,
-        cells.tolist(),
-        reg=list(RESET),
-        max_cycles=MAX_CYCLES,
-        volatile=list(volatile),
+def stored(state, pc, cert, facts, volatile, calls=None):
+    """``(cells, open)``: jennings' ``data_values`` of the bytes ``facts`` stores outside the
+    stack page, ``volatile`` and the code run: each of the certificate's feed with every value
+    it holds over its calls, in one native pass (``calls``' census run along), and the others."""
+    cells, left = F.data_values(
+        state, pc, cert, facts, volatile, max_cycles=MAX_CYCLES, calls=calls
     )
-    m = C.machine(state)
-    stop, _ = m.trajectory(pc, 0, MAX_CYCLES, calls, [])
-    same = np.frombuffer(bytes(m.memory), np.uint8) == np.frombuffer(bytes(mem), np.uint8)
-    same[C.STACK.start : C.STACK.stop] = True
-    if n != calls or halt != "return" or stop != "sp" or not same.all():
-        raise Unproven(f"entry ${pc:04X}: the reference interpreter's calls leave other memory")
-    bits = np.unpackbits(np.frombuffer(bits, np.uint8), bitorder="little").reshape(-1, 256)
-    out = {}
-    for i, a in enumerate(cells.tolist()):
-        out[a] = tuple(sorted({int(state[a]), *np.flatnonzero(bits[i]).tolist()}))
-    return out, set(np.flatnonzero(written & ~feed).tolist())
+    return cells, set(left)
 
 
 def observe(state, pc, volatile, calls=CODE_CALLS):

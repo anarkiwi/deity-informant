@@ -79,11 +79,11 @@ machine's runs, which the zero rule's reads leave.
   every state's); the values each instruction byte a store may write held when fetched
   (`cell_values`: a byte every fetch of which forms an address or a transfer, or that lies in
   the feed, is bound; any other is left out); the bytes no call loads before storing
-  (`scratch`); and the values each data byte of the feed that a store writes held, from a replay
-  on the reference interpreter (`wholeprog.reference_values`; jennings' core observes no stored
-  value), whose calls must leave the native core's memory. The feed repeats from the
-  certificate's last call and nothing outside it steers it, so its bytes hold no value the
-  calls do not; a data byte outside the feed is left out of `cells`. Each certificate's record
+  (`scratch`); and the values each data byte of the feed that a store writes held
+  (`data_values`, jennings' native observer of the values written, its census shared with the
+  slots' and scratch's). The feed repeats from the certificate's last call and nothing outside
+  it steers it, so its bytes hold no value the calls do not; a data byte outside the feed is
+  left out of `cells`. Each certificate's record
   counts what it bounds and names what it leaves open;
 - `observe` runs an entry from a code state a given number of calls (`CODE_CALLS`) and gives
   what it is seen to do;
