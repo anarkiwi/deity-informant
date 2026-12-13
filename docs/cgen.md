@@ -820,10 +820,14 @@ self-modified operand, [State](#state)), is *mirrored*: wherever play stores the
 redundant assign writes its new value to the view at its address,
 `V2_f00[v6] = v10 - 1; table5[0xD2 + v6] = V2_f00[v6];`, so a read past the extent reads what
 the original reads. The mirrors are the cells play stores among the bytes each clamped read
-may reach from its base (`printer.Module.mirror_spans`): by the code, and no further than its
-object's overrun entries reach, as the run facts of every state prove them, so the `.c` is
-still one for every state; each is written through the view of the nearest such read below
-it, whose length then holds it. A byte no proven index reaches is never mirrored.
+of an indexed instruction may reach from its base by its index's code range
+([index ranges](extents.md#index-ranges), the copies' lift interval where a copy has none),
+not only as far as the runs reach (`printer.Module.mirror_spans`); an instruction is indexed by
+its opcode where the code holds it constant, whatever runs. Each mirror is written through the
+view of the nearest such read below it (`printer.Module.mirror_of`), whose length then holds
+it: a song whose runs reach a cell through another read, or not at all, mirrors it in the same
+view. A store of a promoted cell stays wherever such a read may read it, though no song's runs
+do: the dead stores dropped are those of cells no read reaches by the code.
 A store of such a cell whose offset into the view the lift cannot name is a lift error, listed
 in `info["unmirrored"]` (its instruction), the target none.
 `info["extents"]` reports the layout with each object's overrun entries by kind, each indexed

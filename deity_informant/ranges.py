@@ -66,6 +66,7 @@ class Range:
 REG = L.Why(L.BYTES)
 STACK = L.Stack(REG, DEPTH)
 MEM = L.Map(REG, "top")
+LINKS = L.Links
 FLAT = L.Flat()
 TOPREG = (FULL, frozenset())
 EMPTY = frozenset()
@@ -146,7 +147,9 @@ class State(NamedTuple):
     """Before an instruction: each register's bytes and why; per branch flag (``C``, ``Z``,
     ``N``, ``V``) and register its preimages (``rel``: the bytes it holds where the flag is 0,
     and 1, :func:`pre`); the decimal flag's values; each flag's compare; the stack; per
-    constant address stored on every path its bytes and why; per register its table load."""
+    constant address stored on every path its bytes and why; per register its table load; the
+    :class:`.lattice.Links` of the registers (``"A"``, ``"X"``, ``"Y"``), stack items (``("s",
+    k)``, ``k`` from the bottom) and stored bytes (``("m", address)``)."""
 
     regs: tuple
     why: tuple
@@ -156,6 +159,7 @@ class State(NamedTuple):
     stack: tuple | None = ()
     mem: dict = {}  # pylint: disable=dangerous-default-value
     src: tuple = (None, None, None)
+    links: tuple = LINKS.top
 
     def reg(self, i, v, why):
         """Register ``i`` holding ``v`` for ``why`` (none where ``v`` is every byte)."""
@@ -163,10 +167,11 @@ class State(NamedTuple):
         regs[i], whys[i] = REG.of(v, why)
         return self._replace(regs=tuple(regs), why=tuple(whys))
 
-    def loaded(self, i, j, pc):
-        """Register ``i`` noted as loaded at ``pc`` from a table indexed by ``j``."""
+    def loaded(self, i, j, ats):
+        """Register ``i`` noted as loaded by one of the loads at ``ats`` from a table indexed by
+        ``j``."""
         src = list(self.src)
-        src[i] = (j, pc)
+        src[i] = (j, frozenset(ats))
         return self._replace(src=tuple(src))
 
     @property
@@ -178,7 +183,7 @@ class State(NamedTuple):
 class RegState:  # pylint: disable=too-few-public-methods
     """The lattice of :class:`State`, built from :mod:`.flow.lattice`'s: the registers, stack
     items and stored bytes :class:`.lattice.Why` of bytes, the preimages and the decimal flag
-    by union, the flag setters and table loads flat."""
+    by union, the flag setters and table loads flat, the links by :class:`.lattice.Links`."""
 
     bottom = None
 
@@ -199,8 +204,19 @@ class RegState:  # pylint: disable=too-few-public-methods
             ),
             a.stack if a.stack == b.stack else STACK.join(a.stack, b.stack),
             a.mem if a.mem == b.mem else MEM.join(a.mem, b.mem),
-            a.src if a.src == b.src else tuple(x if x == y else None for x, y in zip(a.src, b.src)),
+            a.src if a.src == b.src else tuple(_source(x, y) for x, y in zip(a.src, b.src)),
+            a.links if a.links == b.links else LINKS.join(a.links, b.links),
         )
+
+
+def _source(x, y):
+    """The table loads a register holds on either path: one index register's loads joined,
+    else none."""
+    if x == y:
+        return x
+    if x is None or y is None or x[0] != y[0]:
+        return None
+    return (x[0], x[1] | y[1])
 
 
 def top(stack=(), d=1):
@@ -420,27 +436,143 @@ def _flags(s, o, regs, sets):
     return _related(o.op, s.rel, s.regs, regs, sets), fsrc
 
 
+def _rooted(s, o, code):
+    """``s`` with each register ``o`` reads (an indexed table load's index among them) of more
+    than one byte and no link the root of its values at ``o``'s PC."""
+    names = [a for a in o.v.inputs if a in IX]
+    if o.r.mode in INDEXED and o.pc in code.memory.rows:
+        names.append(NAMES[INDEXED[o.r.mode]])
+    links = s.links
+    for a in names:
+        v = s.regs[IX[a]]
+        if a not in links[1] and v & (v - 1):
+            links = LINKS.root(links, a, (o.pc, a), v)
+    return s._replace(links=links)
+
+
+def _linked(s, o, a, code):
+    """``(root, entries)`` of input ``a`` of :class:`_Op` ``o`` in ``s``: a register's link,
+    ``M``'s of the stack item or stored byte it reads, or of a table load's index through its
+    entries; None where it has none."""
+    links = s.links[1]
+    if a in IX:
+        return links.get(a)
+    via = o.m[2]
+    if via == "stack":
+        return links.get(("s", len(s.stack) - 1))
+    if via == "mem":
+        at = (o.pc + 1) & 0xFFFF if o.r.mode == "imm" else o.opd
+        return links.get(("m", at))
+    rows = code.memory.rows.get(o.pc)
+    if via == "runs" and rows is not None and o.r.mode in INDEXED:
+        got = links.get(NAMES[INDEXED[o.r.mode]])
+        if got is not None:
+            return got[0], LINKS.mapped(got[1], rows.__getitem__)
+    return None
+
+
+#: Per operation, output, linked input, input sets and output bytes, the output's image of each
+#: byte set the linked input takes (:func:`_related_out`).
+_IMAGES = {}
+#: Per operation, output, linked input, input sets, output bytes, root values and entries
+#: object, ``(entries, out, acc)`` of :func:`_related_out`; entries are never changed in place.
+_OUTS = {}
+
+
+def _related_out(s, o, sets, n, v, code):
+    """``(root, entries, bytes)`` of output ``n`` of :class:`_Op` ``o`` from its inputs' value
+    ``sets`` in ``s``, within bytes ``v``: per value of the root its inputs linked to it share,
+    the operation's image of their bytes at that value, and their union; None where no input
+    it reads is linked."""
+    axes = o.v.outs.get(n)
+    if not axes:
+        return None
+    rid, linked = None, []
+    for k, a in enumerate(o.v.inputs):
+        if a not in axes:
+            continue
+        got = _linked(s, o, a, code)
+        if got is not None and (rid is None or got[0] == rid):
+            rid = got[0]
+            linked.append((k, got[1]))
+    if rid is None:
+        return None
+    live = s.links[0][rid]
+    if len(linked) == 1:
+        (k, entries), ins = linked[0], list(sets)
+        whole = (o.op, n, k, sets, v, live, id(entries))
+        hit = _OUTS.get(whole)
+        if hit is not None and hit[0] is entries:
+            return rid, *hit[1:]
+        if len(_OUTS) >= 1 << 14:
+            _OUTS.clear()
+        img = _IMAGES.get((o.op, n, k, sets, v))
+        if img is None:
+            if len(_IMAGES) >= 1 << 16:
+                _IMAGES.clear()
+            img = _IMAGES[(o.op, n, k, sets, v)] = {}
+        out, acc = {}, 0
+        for r, x in entries.items():
+            if x and live >> r & 1:
+                got = img.get(x)
+                if got is None:
+                    ins[k] = x
+                    got = img[x] = _image(o.op, tuple(ins))[0][n] & v
+                out[r] = got
+                acc |= got
+        _OUTS[whole] = (entries, out, acc)
+        return rid, out, acc
+    groups = {}
+    first, rest = linked[0][1], [e for _, e in linked[1:]]
+    for r, x in first.items():
+        if not (x and live >> r & 1):
+            continue
+        got = (x, *(e.get(r, 0) for e in rest))
+        if all(got):
+            groups[got] = groups.get(got, 0) | 1 << r
+    out, acc = {}, 0
+    for got, rs in groups.items():
+        ins = list(sets)
+        for (k, _), x in zip(linked, got):
+            ins[k] = x
+        img = _image(o.op, tuple(ins))[0][n] & v
+        acc |= img
+        for r in BYTES.members(rs):
+            out[r] = img
+    return rid, out, acc
+
+
 def _registers(s, o, code):
     """The state after :class:`_Op` ``o`` from state ``s`` but its stack and memory, and the
     values of its outputs."""
+    s = _rooted(s, o, code)
     d = s.d if code.decimal else 1
     sets = _sets(s, o, d)
     got = _image(o.op, sets)
     outs = got[0]
     written = _shape(o.op)[2]
-    regs, why, src = list(s.regs), list(s.why), s.src
+    regs, why, src, links = list(s.regs), list(s.why), s.src, s.links
     for i, _ in written:
         regs[i] = outs[NAMES[i]]
+        got = _related_out(s, o, sets, NAMES[i], regs[i], code)
+        links = LINKS.link(links, NAMES[i], got and got[:2])
+        if got is not None:
+            regs[i] = got[2]
         why[i] = EMPTY if regs[i] == FULL else _whys(s, o, regs[i], NAMES[i])
         if any(src):
             src = tuple(None if j == i or (x and x[0] == i) else x for j, x in enumerate(src))
+    narrower = any(regs[i] != outs[NAMES[i]] for i, _ in written)
+    if narrower:
+        outs = {**outs, **{NAMES[i]: regs[i] for i, _ in written}}
     rel, fsrc = _flags(s, o, tuple(regs), sets)
+    if narrower:
+        rel = _consistent(rel & sum(x * k for x, k in zip(regs, SPREAD)))
     if code.decimal and "D" in outs:
         d = outs["D"]
-    out = State(tuple(regs), tuple(why), rel, d, fsrc, s.stack, s.mem, src)
+    out = State(tuple(regs), tuple(why), rel, d, fsrc, s.stack, s.mem, src, links)
     if o.r.value in ("load", "lax") and o.pc in code.memory.rows:
         for i, _ in written:
-            out = out.loaded(i, INDEXED[o.r.mode], o.pc)
+            out = out.loaded(i, INDEXED[o.r.mode], (o.pc,))
     elif o.r.value == "move":
         a, b = IX[o.r.arg[0]], IX[o.r.arg[1]]
         if s.src[a] and s.src[a][0] != b:
@@ -485,7 +617,9 @@ def _memory(s, o, mem, stored):
 
 
 def apply(s, pc, form, code):
-    """The state after the instruction at ``pc`` of ``form`` from state ``s`` in ``code``."""
+    """The state after the instruction at ``pc`` of ``form`` from state ``s`` in ``code``, None
+    where no value runs it: a store of a register keeps it to the bytes the bytes it writes
+    hold (:attr:`.flow.memory.CodeOnly.stores`)."""
     if form[0] == "?":
         return top(None, code.unknown_d)._replace(mem={})
     r = of(form[0], form[1])
@@ -498,10 +632,42 @@ def apply(s, pc, form, code):
         return s
     o = _Op(pc, r, v, op, form[2], _operand(s, form, v, code.memory, pc))
     out, outs = _registers(s, o, code)
+    held = code.memory.stores.get(pc)
+    src = v.slots.get("S")
+    if held is not None and src is not None and src[0] == "in" and src[1] in IX:
+        why = f"${pc:04X} stores {src[1]} where the runs hold its values"
+        before = out.regs
+        out = narrow(out, IX[src[1]], held, why, code.memory.rows)
+        if out is None:
+            return None
+        out = settle(out, before)
+        outs = {**outs, "S": out.regs[IX[src[1]]]}
     stored = None
     if v.outs.get("S") is not None:
-        stored = (outs["S"], _whys(s, o, outs["S"], "S"))
-    return out._replace(stack=_stack(s, o, outs), mem=_memory(s, o, code.memory, stored))
+        stored = (outs["S"], _whys(out, o, outs["S"], "S"))
+    out = out._replace(stack=_stack(out, o, outs), mem=_memory(out, o, code.memory, stored))
+    return _relink(out, o, src, s)
+
+
+def _relink(s, o, src, before):
+    """``s`` after :class:`_Op` ``o`` from state ``before`` with its stack items' and stored
+    bytes' links: a pushed or stored copy of a register linked as the register, every other
+    slot ``o`` left without its bytes unlinked; ``src`` the input the stored byte copies."""
+    n = len(s.stack) if s.stack else 0
+    links = s.links
+    lost = n < (len(before.stack) if before.stack else 0)
+    if o.r.stores or s.mem is not before.mem or lost:
+        links = LINKS.drop(
+            links,
+            lambda k: k in IX or (k[0] == "s" and k[1] < n) or (k[0] == "m" and k[1] in s.mem),
+        )
+    copy = src[1] if src is not None and src[0] == "in" and src[1] in IX else None
+    if o.r.stack == "push" and n:
+        links = LINKS.link(links, ("s", n - 1), links[1].get(copy))
+    elif o.r.stores and o.r.mode in ("abs", "zp") and o.opd is not None:
+        got = links[1].get(copy) if o.opd in s.mem else None
+        links = LINKS.link(links, ("m", o.opd), got)
+    return s._replace(links=links)
 
 
 def _why(s, f, pc, r, on):
@@ -530,22 +696,97 @@ def refine(s, pc, r, taken, rows=None):
     if not on:
         return s._replace(rel=s.rel & KEEP_VALUE[f][want])
     why = _why(s, f, pc, r, on)
+    s = s._replace(rel=s.rel & KEEP_VALUE[f][want])
     for i in on:
-        v = per[i][want]
-        if v != s.regs[i]:
-            s = s.reg(i, v, s.why[i] | {why})
-        if s.src[i] and rows and s.src[i][1] in rows:
-            j, at = s.src[i]
-            row = rows[at]
-            keep = sum(1 << y for y in BYTES.values(s.regs[j]) if row[y] & v)
-            if not keep:
+        s = narrow(s, i, per[i][want], why, rows)
+        if s is None:
+            return None
+    return settle(s, before)
+
+
+def _get(s, slot):
+    """The bytes ``slot`` holds in ``s``, None where the state holds no such slot."""
+    if slot in IX:
+        return s.regs[IX[slot]]
+    if slot[0] == "s":
+        return s.stack[slot[1]][0] if s.stack and slot[1] < len(s.stack) else None
+    got = s.mem.get(slot[1])
+    return None if got is None else got[0]
+
+
+def _put(s, slot, v, why):
+    """``s`` with ``slot`` holding bytes ``v``, ``why`` added to its reasons."""
+    if slot in IX:
+        i = IX[slot]
+        return s.reg(i, v, s.why[i] | {why})
+    if slot[0] == "s":
+        stack = list(s.stack)
+        stack[slot[1]] = REG.of(v, stack[slot[1]][1] | {why})
+        return s._replace(stack=tuple(stack))
+    mem = dict(s.mem)
+    mem[slot[1]] = REG.of(v, mem[slot[1]][1] | {why})
+    return s._replace(mem=mem)
+
+
+def narrow_slot(s, slot, v, why, rows=None):
+    """State ``s`` with ``slot`` kept to bytes ``v`` for ``why``, None where it holds none of
+    them: every slot linked to it keeps the values its root still allows, and a register a
+    table of ``rows`` filled keeps its index register to the indexes whose entries it may still
+    hold. The preimages are left to :func:`settle`."""
+    cur = _get(s, slot)
+    if cur is None:
+        return s
+    v &= cur
+    if not v:
+        return None
+    if v != cur:
+        s = _put(s, slot, v, why)
+    got = LINKS.narrow(s.links, slot, v)
+    if got is None:
+        return None
+    s = s._replace(links=got[0])
+    for k, b in got[1].items():
+        if k != slot:
+            s = narrow_slot(s, k, b, why, rows)
+            if s is None:
                 return None
-            if keep != s.regs[j]:
-                s = s.reg(j, keep, s.why[j] | {f"{why}: the entries ${at:04X} loads"})
-    rel = s.rel & KEEP_VALUE[f][want]
-    if s.regs != before:
-        rel = _consistent(rel & sum(x * k for x, k in zip(s.regs, SPREAD)))
-    return s._replace(rel=rel)
+    if slot not in IX:
+        return s
+    i = IX[slot]
+    if s.src[i] and rows and all(at in rows for at in s.src[i][1]):
+        j, ats = s.src[i]
+        keep = sum(1 << y for y in BYTES.values(s.regs[j]) if any(rows[at][y] & v for at in ats))
+        at = ", ".join(f"${a:04X}" for a in sorted(ats))
+        s = narrow_slot(s, NAMES[j], keep, f"{why}: the entries {at} loads", rows)
+        return None if s is None else reload(s, i, rows)
+    return s
+
+
+def narrow(s, i, v, why, rows=None):
+    """:func:`narrow_slot` of register ``i``."""
+    return narrow_slot(s, NAMES[i], v, why, rows)
+
+
+def reload(s, i, rows):
+    """State ``s`` with register ``i``, which a table of ``rows`` filled, kept to the entries
+    its index register's values select."""
+    if not s.src[i] or not rows or not all(at in rows for at in s.src[i][1]):
+        return s
+    j, ats = s.src[i]
+    got = 0
+    for y in BYTES.values(s.regs[j]):
+        for at in ats:
+            got |= rows[at][y]
+    v = s.regs[i] & got
+    return s if v == s.regs[i] else s.reg(i, v, s.why[i])
+
+
+def settle(s, before):
+    """State ``s`` with its preimages kept to the registers it holds, where they changed from
+    ``before``."""
+    if s.regs == before:
+        return s
+    return s._replace(rel=_consistent(s.rel & sum(x * k for x, k in zip(s.regs, SPREAD))))
 
 
 def _transfer(code):
@@ -560,20 +801,53 @@ def _transfer(code):
                 yield "return", s
                 continue
             post = apply(s, pc, form, code)
+            if post is None:
+                continue
             if ctrl == "jsr":
                 post = post._replace(stack=STACK.push(STACK.push(post.stack, TOPREG), TOPREG))
             elif ctrl in ("rts", "rti"):
-                post = post._replace(stack=STACK.pop(post.stack, 2 if ctrl == "rts" else 3))
+                post = _trim(post._replace(stack=STACK.pop(post.stack, 2 if ctrl == "rts" else 3)))
             yield form, post
 
     return transfer
 
 
+def _trim(s):
+    """``s`` without the links of stack items it no longer holds."""
+    n = len(s.stack) if s.stack else 0
+    return s._replace(links=LINKS.drop(s.links, lambda k: k in IX or k[0] != "s" or k[1] < n))
+
+
+def patched(s, pc, form, q, rows=None):
+    """State ``s`` on the edge to ``q`` of the jump or branch at ``pc`` of ``form`` whose
+    operand a store patches (``form[2]`` None), None where no value takes it: the operand bytes
+    the code stored hold the target's; a branch to other than the next instruction is taken."""
+    r = of(form[0], form[1])
+    if form[1] == "abs" and r.ctrl[0] == "jmp":
+        want = ((pc + 1, q & 0xFF), (pc + 2, q >> 8))
+    elif form[1] == "rel" and q != (pc + 2) & 0xFFFF:
+        want = (((pc + 1) & 0xFFFF, (q - pc - 2) & 0xFF),)
+    else:
+        return s
+    why = f"${pc:04X} {r.mn} reaches ${q:04X}"
+    for at, b in want:
+        if at in s.mem:
+            s = narrow_slot(s, ("m", at), 1 << b, why, rows)
+            if s is None:
+                return None
+    if form[1] == "rel":
+        s = refine(s, pc, r, True, rows)
+    return s if s is None else settle(s, None)
+
+
 def _refine(code):
-    """The analysis' edge refinement: a branch's edge keeps the values taking it."""
+    """The analysis' edge refinement: a branch's edge keeps the values taking it, a patched
+    jump's or branch's the values its operand takes there (:func:`patched`)."""
     rows = code.memory.rows
 
     def edge(pc, form, q, post, _):
+        if form[2] is None and form[1] in ("abs", "rel"):
+            return patched(post, pc, form, q, rows)
         if form[1] != "rel":
             return post
         taken = branch_target(pc, form[2])
@@ -584,20 +858,49 @@ def _refine(code):
     return edge
 
 
+def _returned(s, e, may):
+    """The links after a call from ``s`` whose callee exits in ``e``: the callee's of the
+    registers (those it may not write hold the caller's values) and of the stored bytes, the
+    caller's of the registers the callee leaves unlinked and of its stack items, but those
+    linked to a root the callee's are."""
+    mine = {k: v for k, v in e.links[1].items() if k in IX or k[0] == "m"}
+    rids = {rid for rid, _ in mine.values()}
+    theirs = {
+        k: v
+        for k, v in s.links[1].items()
+        if v[0] not in rids and ((k in IX and IX[k] not in may) or k[0] == "s")
+    }
+    roots = {rid: e.links[0][rid] for rid in rids}
+    roots.update((rid, s.links[0][rid]) for rid, _ in theirs.values())
+    return roots, {**theirs, **mine}
+
+
 def _calls(code):
     """Calls by summary: a callee starts from its callers' states with an empty stack; a call
     returns the callee's registers its ``maydef`` holds, the caller's others, and the callee's
-    flags, each preimage of a register the callee keeps within the caller's values."""
+    flags, each preimage of a register the callee keeps within the caller's values; a register
+    a table load filled keeps it where the call leaves its index register."""
 
     def leave(s, e, f):
         may = code.graph.maydef.get(f, (0, 1, 2))
         regs = tuple(e.regs[i] if i in may else s.regs[i] for i in range(3))
         why = tuple(e.why[i] if i in may else s.why[i] for i in range(3))
         rel = e.rel & sum(x * k for x, k in zip(regs, SPREAD))
-        return State(regs, why, _consistent(rel), e.d, e.fsrc, s.stack, e.mem)
+        src = tuple(
+            (e.src[i] if i in may else s.src[i] if s.src[i] and s.src[i][0] not in may else None)
+            for i in range(3)
+        )
+        out = State(regs, why, rel, e.d, e.fsrc, s.stack, e.mem, src, _returned(s, e, may))
+        for i in range(3):
+            if i not in may and NAMES[i] in e.links[1]:
+                kept = narrow(out, i, s.regs[i], f"the call keeps {NAMES[i]}", code.memory.rows)
+                out = out if kept is None else kept
+        for i in range(3):
+            out = reload(out, i, code.memory.rows)
+        return settle(out, None)
 
     return Summaries(
-        enter=lambda s: s._replace(stack=()),
+        enter=lambda s: _trim(s._replace(stack=())),
         leave=leave,
         unknown=lambda s: top(s.stack, code.unknown_d),
     )

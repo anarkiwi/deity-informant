@@ -14,7 +14,7 @@ from .graph import operand
 from .lattice import ByteSet
 from .semantics import of
 
-__all__ = ["CodeOnly", "Facts", "check", "held", "held_values", "operand_values"]
+__all__ = ["CodeOnly", "Facts", "check", "held", "held_values", "operand_values", "stored_values"]
 
 INDEXED = {"absx": 1, "zpx": 1, "absy": 2, "zpy": 2}
 
@@ -31,7 +31,7 @@ class CodeOnly:
     def __init__(self, consts=None, volatile=()):
         self.consts = dict(consts or {})
         self.volatile = tuple(tuple(r) for r in volatile)
-        self.values, self.rows = {}, {}
+        self.values, self.rows, self.stores = {}, {}, {}
 
     def held(self, a):
         """Whether the analysis follows the byte at ``a``."""
@@ -40,12 +40,14 @@ class CodeOnly:
 
 class Facts(CodeOnly):
     """The certified runs :class:`deity_informant.extents.Program` ``P``: per memory operand
-    the bytes it holds in the runs, per indexed load per index its entry's (:func:`operand_values`).
+    the bytes it holds in the runs, per indexed load per index its entry's (:func:`operand_values`),
+    per store the bytes the bytes it writes hold (:func:`stored_values`).
     """
 
     def __init__(self, P):
         super().__init__({}, P.volatile)
         self.values, self.rows = operand_values(P)
+        self.stores = stored_values(P)
 
 
 def held_values(P, a, img):
@@ -122,6 +124,31 @@ def operand_values(P):  # pylint: disable=too-many-locals
             if table is not None:
                 rows[pc] = [table[y] if y in seen else ByteSet.top for y in range(256)]
     return out, rows
+
+
+def stored_values(P):
+    """``{pc: bytes}`` of the runs ``P``: per executed store of one form, not to the stack, the
+    bytes every byte it writes holds in the runs (:func:`held_values`), so the byte it stores
+    is one of them; absent where some byte it writes is unbounded."""
+    out = {}
+    for pc, fs in P.insn.items():
+        r = of(fs[0]["mn"], fs[0]["mode"])
+        if len(fs) > 1 or not r.stores or r.stack:
+            continue
+        at = set()
+        for _, store, got in P.accesses(pc):
+            if store:
+                at |= got
+        acc = 0
+        for a in at:
+            v = held_values(P, a, None) if a in P.stored else None
+            if v is None:
+                break
+            acc |= v
+        else:
+            if at:
+                out[pc] = acc
+    return out
 
 
 def check(ranges, observed):

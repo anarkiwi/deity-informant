@@ -7,7 +7,7 @@ holds the lattices, :mod:`.graph` the program graphs, :mod:`.solve` the fixpoint
 
 from .graph import Graph, UnionFind
 from .lattice import BYTES, NOTHING, Bits, ByteSet, Flat, Interval, Map, MustSet, Product, Stack
-from .lattice import Tags, Why
+from .lattice import Links, Tags, Why
 from .memory import CodeOnly, Facts, check
 from .semantics import Role, deps, instance, role, roles
 from .solve import Result, Summaries, solve
@@ -21,6 +21,7 @@ __all__ = [
     "Flat",
     "Graph",
     "Interval",
+    "Links",
     "Map",
     "MustSet",
     "NOTHING",
