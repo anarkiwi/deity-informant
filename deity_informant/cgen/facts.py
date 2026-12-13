@@ -322,24 +322,24 @@ def _formed(mode, operand, base, index):
 def _values_check(facts, code, stored):
     """Raise ValueError where the values of ``facts`` contradict the code: a fetch of a byte
     no executed instruction holds or no store writes, a data cell no store writes or that an
-    executed instruction holds, a scratch byte not both loaded and stored."""
+    executed instruction holds and no load reads, a scratch byte not both loaded and stored."""
     held = np.zeros(0x10000, bool)
     for pc in facts.executed:
         for k in range(max(int(LEN[code.mem[pc]]), 1)):
             held[(pc + k) & 0xFFFF] = True
-    for name, inside in (("fetches", True), ("cells", False)):
-        for a, values in sorted(getattr(facts, name).items()):
-            if (
-                not stored[a]
-                or held[a] != inside
-                or not values
-                or not 0 <= min(values) <= max(values) <= 0xFF
-            ):
-                raise ValueError(f"facts: {name} of ${a:04X} that no run of it holds")
     loaded = np.zeros(0x10000, bool)
     for (_, store), at in facts.accesses.items():
         if not store:
             loaded[list(at)] = True
+    for name, inside in (("fetches", True), ("cells", False)):
+        for a, values in sorted(getattr(facts, name).items()):
+            if (
+                not stored[a]
+                or (held[a] != inside and not (held[a] and loaded[a]))
+                or not values
+                or not 0 <= min(values) <= max(values) <= 0xFF
+            ):
+                raise ValueError(f"facts: {name} of ${a:04X} that no run of it holds")
     bad = sorted(a for a in facts.scratch if not (stored[a] and loaded[a]))
     if bad:
         raise ValueError(f"facts: scratch ${bad[0]:04X} is not both loaded and stored")

@@ -20,7 +20,8 @@ the caller's claim, which it checks against the code before using them.
   `(zp),Y`, the operand and register of an indexed access); `state_slots` and `state_bases`
   each start state's own, in order;
 - `cells`: `addr -> values`, every value each data byte the runs store held (its start value
-  included), of the bytes whose values the proof bounds; `fetches`: `addr -> values`, every
+  included), of the bytes whose values the proof bounds, an instruction byte a load reads
+  among them; `fetches`: `addr -> values`, every
   value each instruction byte the runs store held when an instruction fetched it as its opcode
   or an operand, of the bytes the proof bounds; and `scratch`: the bytes every run stores before
   it loads them.

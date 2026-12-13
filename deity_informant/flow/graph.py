@@ -188,6 +188,55 @@ class Graph:  # pylint: disable=too-many-instance-attributes
         )
         return g
 
+    def called(self):
+        """This graph of executed edges with its calls modelled: each ``JSR`` of one executed
+        target a call of it returning past it, each ``RTS`` its bodies reach a return, where
+        every edge the runs take from each such return reaches a return node of a caller of a
+        callee reaching it (else that callee's calls stay edges); each callee's ``maydef`` the
+        registers its body and its callees' may write."""
+        forms, succ = self.forms, self.succ
+
+        def ctrl(pc):
+            kinds = {of(mn, mode).ctrl[0] for mn, mode, _ in forms.get(pc, ())}
+            return kinds.pop() if len(kinds) == 1 else None
+
+        rts = {pc for pc in self.nodes if ctrl(pc) == "rts"}
+        calls = {
+            pc: ([opd], (pc + 3) & 0xFFFF)
+            for pc in self.nodes
+            if ctrl(pc) == "jsr"
+            and len(forms[pc]) == 1
+            and (opd := forms[pc][0][2]) is not None
+            and list(succ.get(pc, ())) == [opd]
+        }
+        while True:
+            g = Graph(
+                self.nodes,
+                {pc: [] if pc in rts or pc in calls else qs for pc, qs in succ.items()},
+                self.entries,
+                forms,
+                calls,
+            )
+            g.rets = _returns(g, {})
+            if any(pc not in rts for pc in g.rets):
+                bad = {f for pc in g.rets if pc not in rts for f in g.rets[pc]}
+            else:
+                bad = {
+                    f
+                    for pc, fs in g.rets.items()
+                    if not set(succ.get(pc, ()))
+                    <= {calls[q][1] for q in calls if calls[q][0][0] in fs}
+                    for f in fs
+                }
+            if not bad:
+                break
+            calls = {q: c for q, c in calls.items() if c[0][0] not in bad}
+        for pc in rts - set(g.rets):
+            g.succ[pc] = list(succ.get(pc, ()))
+        g.maydef = _maydef(g)
+        g.exits = self.exits
+        return g
+
     @classmethod
     def of_ir(cls, fn):
         """The block graph of lifted function ``fn`` (``fn["blocks"]``, :mod:`.cgen.emit`):
@@ -251,6 +300,37 @@ def _returns(g, jumps):
                     seen.add(q)
                     todo.append(q)
     return dict(rets)
+
+
+def _maydef(g):
+    """``{callee: registers}`` of ``g``'s calls: the indexes (A 0, X 1, Y 2) of the registers
+    an instruction its body reaches, or a callee it calls, may write."""
+    body = {}
+    for f in {f for callees, _ in g.calls.values() for f in callees}:
+        seen, todo, regs, inner = {f}, [f], set(), set()
+        while todo:
+            pc = todo.pop()
+            if pc in g.calls:
+                inner.update(g.calls[pc][0])
+                nxt = [g.calls[pc][1]]
+            else:
+                for mn, mode, _ in g.forms.get(pc, ()):
+                    regs |= {i for i, r in enumerate("AXY") if r in of(mn, mode).writes}
+                nxt = g.succ.get(pc, ())
+            for q in nxt:
+                if q not in seen:
+                    seen.add(q)
+                    todo.append(q)
+        body[f] = (regs, inner)
+    may = {f: set(regs) for f, (regs, _) in body.items()}
+    changed = True
+    while changed:
+        changed = False
+        for f, (_, inner) in body.items():
+            got = may[f].union(*(may.get(c, {0, 1, 2}) for c in inner))
+            if got != may[f]:
+                may[f], changed = got, True
+    return may
 
 
 class UnionFind:

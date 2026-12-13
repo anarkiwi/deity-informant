@@ -649,6 +649,6 @@ def of_lift(
 
 def of_facts(P):
     """:class:`Code` of the value flow of the certified runs
-    :class:`deity_informant.extents.Program` ``P``: its graph ``P.graph``, each memory operand
-    its values in the runs."""
-    return Code(P.graph, oracles.Facts(P))
+    :class:`deity_informant.extents.Program` ``P``: its graph ``P.graph`` with its calls
+    (:meth:`.flow.graph.Graph.called`), each memory operand its values in the runs."""
+    return Code(P.graph.called(), oracles.Facts(P))

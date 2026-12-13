@@ -95,8 +95,14 @@ A `Graph` holds nodes in order with their `forms` and successors, its `entries`,
 heads), `block(n)`/`blocks` (straight runs) and `reversed()` follow. `Graph.of_lift` reads a
 lift's instruction starts, `Graph.of_facts` the certified runs' executed instructions and edges
 (its `exits` the returns with no edge), `Graph.of_ir` a lifted function's blocks. The facts'
-graph is built once (`extents.Program.graph`) and shared by the value flow, the reaching
-definitions and the copies; the code ranges are the lift's (`Graph.of_lift`).
+graph is built once (`extents.Program.graph`) and shared by the reaching definitions and the
+copies; the value flow runs over its `called()` copy, whose calls are the `JSR`s of one
+executed target and whose returns the `RTS`s their bodies reach, wherever every edge the runs
+take from such a return reaches a return node of a caller (a routine whose return the runs
+take elsewhere, having pushed another address, keeps its calls as edges), each callee's
+`maydef` the registers its body and its callees' may write; so a register a routine never
+writes keeps each caller's values across its call. The code ranges are the lift's
+(`Graph.of_lift`).
 
 ## Solving
 

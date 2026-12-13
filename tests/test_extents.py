@@ -580,6 +580,32 @@ tab:    .byte 1,2,3
 pad:    .byte 9,9,9,9
 end:
 """
+#: A cursor the song steps from 0 to 2 indexes a table through a routine called twice, past
+#: one ``INY``: the routine keeps ``Y``, so each call's index is its caller's.
+CALLED = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDY cnt
+        JSR get
+        INY
+        JSR get
+        LDY cnt
+        INY
+        CPY #3
+        BNE keep
+        LDY #0
+keep:   STY cnt
+        RTS
+get:
+rd:     LDA tab,Y
+        STA $C000
+        RTS
+cnt:    .byte 0
+tab:    .byte 1,2,3,4
+pad:    .byte 9,9,9,9
+end:
+"""
 #: Records of three bytes, two fields read, the last record cut by the next table.
 RECORD = """
 init:   LDA #0
@@ -679,6 +705,49 @@ def test_an_index_the_song_loads_is_bounded_by_the_values_it_loads(prefix, tmp_p
     assert not lay.disagree and lay.counts()["flow"] == 1
     labels, img, _, (c, _, info) = both(prefix, FLOW)
     assert replays(tmp_path, img, labels, c, info)
+
+
+def test_a_routine_called_with_its_callers_index_takes_each_callers_values():
+    """The value flow returns from a call the caller's registers the routine never writes, so
+    an index stepped between two calls of a routine stays the song's cursor and one past it."""
+    lay, lb = layout_of(CALLED, ("init", "play"))
+    assert lay.values((lb["rd"], False), flow=True) == [0, 1, 2, 3]
+    g = lay.P.graph.called()
+    assert g.maydef == {lb["get"]: {0}} and lb["get"] + 6 in g.rets
+    assert lay.reach((lb["rd"], False)) == lb["pad"]
+
+
+#: A routine that pulls its return address and pushes another's: its ``RTS`` jumps.
+JUMPS = """
+play:   JSR sub
+        LDX #1
+        JMP rd
+sub:    PLA
+        PLA
+        LDA #HI
+        PHA
+        LDA #LO
+        PHA
+        RTS
+tgt:    LDX #2
+rd:     LDA tab,X
+        STA $C000
+        RTS
+tab:    .byte 1,2,3
+end:
+"""
+
+
+def test_a_return_the_runs_take_elsewhere_keeps_its_edges():
+    """A routine whose return the runs take to no return node of its callers (it pushed
+    another address) is no call: its call and return stay the runs' edges."""
+    lb = T.assemble(JUMPS.replace("HI", "0").replace("LO", "0"))[1]
+    src = JUMPS.replace("HI", f"${(lb['tgt'] - 1) >> 8:02X}")
+    src = src.replace("LO", f"${(lb['tgt'] - 1) & 0xFF:02X}")
+    lay, lb = layout_of(src)
+    g = lay.P.graph.called()
+    assert not g.calls and not g.rets and g.succ[lb["tgt"] - 1] == [lb["tgt"]]
+    assert lay.values((lb["rd"], False), flow=True) == [2]
 
 
 def test_a_record_the_next_table_cuts_keeps_its_fields_before_it(prefix, tmp_path):
