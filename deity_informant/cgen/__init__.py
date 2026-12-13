@@ -1337,6 +1337,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         "overruns": sorted([*p.overruns, *mod.extent_sites()], key=lambda o: o["pc"]),
         "unbounded": [u for u in p.unbounded() if u[0] not in mod.traced_proved],
         "traced_bounds": sorted(mod.traced_proved),
+        "unmirrored": sorted(mod.unmirrored),
         "certified": None if p.proof is None else p.proof.summary(),
         "code_states": p.observed,
         "runtime_traps": {OOB_TRAP: "unheld"} if helpers & OOB_HELPERS else {},

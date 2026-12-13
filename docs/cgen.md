@@ -819,6 +819,8 @@ redundant assign writes its new value to the view at its address,
 the original reads. The code decides the mirrors (`printer.Module.mirror_spans`): the bytes
 each clamped read's index may reach from its base by the code, the cells of those its stores
 write, each through the view of the nearest such read below it, whose length then holds it.
+A store of such a cell whose offset into the view the lift cannot name is a lift error, listed
+in `info["unmirrored"]` (its instruction), the target none.
 `info["extents"]` reports the layout with each object's overrun entries by kind, each indexed
 access's clamp (`clamps`) and the counts of the clamped and unclamped.
 
