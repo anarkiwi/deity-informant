@@ -275,8 +275,16 @@ version = "0.75.0"
 dependencies = [
  "di-lift",
  "di-pcode",
+ "di-sem",
  "indicatif",
  "pyo3",
+]
+
+[[package]]
+name = "di-sem"
+version = "0.74.0"
+dependencies = [
+ "di-pcode",
 ]
 
 [[package]]
