@@ -25,10 +25,10 @@ register at an address) types device stores.
 
 ## Dataflow
 
-`Program` decodes each executed instruction in each form its fetches held (jennings
-`dataflow.flow`), with its accesses at the locations the facts give, and finds reaching
-definitions over the executed edges as bitsets, an exit reaching each entry through memory
-only. A branch on a register's zero takes the edge where it is zero with that register a
+`Program` decodes each executed instruction in each form its fetches held
+(`flow.semantics.instance`), with its accesses at the locations the facts give, and finds
+reaching definitions over the executed edges as bitsets ([flow](flow.md#solving)), an exit
+reaching each entry through memory only. A branch on a register's zero takes the edge where it is zero with that register a
 literal zero.
 
 Values are typed by the sinks they reach (`Flow`, `classes`): a device register (its name, of

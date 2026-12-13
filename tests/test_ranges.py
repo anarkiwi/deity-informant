@@ -314,7 +314,7 @@ def test_a_call_keeps_what_its_callee_may_not_write():
     the caller's of the others; a callee of no summary may write every one."""
     code, lb = code_of(CALLS)
     assert ranges.index_ranges(code)[lb["site"]].values == (3, 9)
-    code.maydef = {lb["keepx"]: {2}, lb["setx"]: {1}}
+    code.graph.maydef = {lb["keepx"]: {2}, lb["setx"]: {1}}
     assert ranges.index_ranges(code)[lb["site"]].values == (9,)
 
 
