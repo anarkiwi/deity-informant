@@ -969,17 +969,10 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     ran_accesses = (
         () if given is None else sorted((*k, sorted(at)) for k, at in given[0].accesses.items())
     )
-    layout = None
-    if given is not None and tables != table_extents.NONE:
-        images = [image] if state is None else [x.tobytes() for x in state.states]
-        args = (given[0], images, [q for q, _ in played], volatile, _register_names(devices))
-        layout = (
-            table_extents.layout(*args) if tables is None else table_extents.declared(*args, tables)
-        )
-    guarded = () if layout is None else sorted({r.pc for r in layout.overruns() if r.store})
 
-    def entries_lift(held):
-        """The lift of the entries but init, the bytes ``held`` constant (:func:`_fixed`)."""
+    def entries_lift(held, guarded=()):
+        """The lift of the entries but init, the bytes ``held`` constant (:func:`_fixed`), the
+        stores ``guarded`` made only inside their objects."""
         return wholeprog.lift(
             image,
             [q for q, _ in played],
@@ -1004,6 +997,29 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         fixed = _fixed(prog, other)
         prog = entries_lift(fixed) if fixed else prog
     funcs, _ = _ranked([prog])
+    layout = code = None
+    if given is not None and tables != table_extents.NONE:
+        code = ranges.index_ranges(
+            ranges.of_lift(
+                image,
+                prog.starts,
+                prog.code,
+                prog.jumps,
+                prog.sets,
+                funcs,
+                [q for q, _ in played],
+                volatile,
+            )
+        )
+        images = [image] if state is None else [x.tobytes() for x in state.states]
+        args = (given[0], images, [q for q, _ in played], volatile, _register_names(devices), code)
+        layout = (
+            table_extents.layout(*args) if tables is None else table_extents.declared(*args, tables)
+        )
+        guarded = sorted({r.pc for r in layout.overruns() if r.store})
+        if guarded:
+            prog = entries_lift(fixed, guarded)
+            funcs, _ = _ranked([prog])
     starts = set(prog.starts)
     p = Program(funcs, played, image, starts, [tuple(v) for v in volatile])
     p.constant, p.jumps, p.written = frozenset(prog.code), dict(prog.jumps), list(prog.written)
@@ -1022,20 +1038,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.pdefs = [_pdefs(prog)]
     if given is not None:
         p.proof, p.observed = given
-        p.extents = layout
-    if layout is not None:
-        code = ranges.of_lift(
-            image,
-            prog.starts,
-            prog.code,
-            p.jumps,
-            prog.sets,
-            funcs,
-            [q for q, _ in played],
-            volatile,
-        )
-        p.ranges = ranges.index_ranges(code)
-        layout.code_ranges(p.ranges)
+        p.extents, p.ranges = layout, code
     p.stores = {"entries": trapinfo.stores(prog)}
     p.names = None if devices is None else devices.names
     if state is not None:

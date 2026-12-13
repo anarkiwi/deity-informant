@@ -1,10 +1,13 @@
-"""Opcode roles and dependences from the P-Code (``deity_informant.flow.semantics``), checked
-against jennings' per-instruction data flow and the mnemonic tables they replace."""
+"""Opcode roles, dependences and values from the P-Code (``deity_informant.flow.semantics``),
+checked against jennings' per-instruction data flow, the mnemonic tables they replace and a
+concrete run of the 6510 SLEIGH module's P-Code."""
 
 import random
 
+import numpy as np
 import pytest
 from jennings import dataflow, isa
+from pcode_eval import Machine
 
 from deity_informant.flow import semantics
 
@@ -153,3 +156,128 @@ def test_a_role_reads_and_writes_its_registers():
     assert len(semantics.roles()) == 256
     outs, addrs = semantics.deps(0x8D)
     assert list(outs) == [("S", 0)] and outs[("S", 0)] == {"A"} and addrs[0][0]
+
+
+#: Opcodes with an output of modelled value.
+MODELLED = [
+    op for op in range(256) if any(d is not None for d in semantics.values(op).outs.values())
+]
+#: Where the concrete runs place the data byte ``M``: an indirect mode's pointer at every
+#: zero-page byte (and the byte after, which SLEIGH reads unwrapped), its data after it;
+#: every other mode's at every address it may read. ``B`` reads 1, as a pushed status has it.
+POINTER = 0x3030
+LANES = 256
+
+
+def _concrete(ctx6510, op, env):
+    """Per output of ``op`` its values over the input arrays ``env`` by running the SLEIGH
+    module's P-Code (``tests/pcode_eval.py``) one immediate at a time."""
+    mode = isa.OPCODES[op][1]
+    reg = {k: v.offset for k, v in ctx6510.registers.items()}
+    if mode == "imm":
+        groups = [(env["M"] == m, bytes([op, m])) for m in np.unique(env["M"])]
+    else:
+        groups = [(np.ones(LANES, bool), bytes([op, 0x10, 0x20])[: isa.MODE_LEN[mode]])]
+    got = {}
+    for lanes, code in groups:
+        ops = ctx6510.translate(code, 0x1000, 0, 0, 1).ops
+        n = int(lanes.sum())
+        vm = Machine(n)
+        regs, ram = vm.spaces["register"], vm.spaces["RAM"]
+        for k in ("A", "X", "Y", "N", "V", "D", "I", "Z", "C"):
+            regs[reg[k]] = env[k][lanes].astype(np.uint64)
+        regs[reg["S"]], regs[reg["SH"]] = env["SP"][lanes].astype(np.uint64), np.ones(n)
+        regs[reg["B"]] = np.ones(n, np.uint64)
+        m = env["M"][lanes].astype(np.uint64)
+        if mode in semantics.INDIRECT:
+            for a in range(0x101):
+                ram[a] = np.full(n, POINTER >> 8, np.uint64)
+            data = range(POINTER, POINTER + 0x100)
+        else:
+            data = [*range(0x201), *range(0x2010, 0x2110)]
+        for a in data:
+            ram[a] = m
+        assert (vm.run(ops) == len(ops)).all()
+        out = {k: regs[reg[k]] for k in ("A", "X", "Y", "C", "Z", "I", "D", "V", "N")}
+        out["SP"], out["S"] = regs[reg["S"]], getattr(vm, "stored", np.zeros(n, np.uint64))
+        for k, v in out.items():
+            got.setdefault(k, np.zeros(LANES, np.int64))[lanes] = np.asarray(v, np.int64) & 0xFF
+    return got
+
+
+@pytest.mark.parametrize("op", MODELLED, ids=lambda op: f"{op:02X}")
+def test_each_value_table_agrees_with_a_concrete_run_of_its_p_code(ctx6510, op):
+    """Each modelled output of an opcode's compiled tables (:func:`semantics.table`, else
+    :func:`semantics.evaluate`) equals what its SLEIGH P-Code computes from the same
+    registers, flags (the decimal mode among them) and data byte, every data byte taken."""
+    rng = np.random.default_rng(op)
+    env = {k: rng.integers(0, 256, LANES) for k in ("A", "X", "Y", "SP")}
+    env |= {k: rng.integers(0, 2, LANES) for k in semantics.FLAG_INPUTS}
+    env["M"] = rng.permutation(LANES)
+    want = _concrete(ctx6510, op, env)
+    v = semantics.values(op)
+    for o, axes in v.outs.items():
+        if axes is None:
+            continue
+        t = semantics.table(op, o)
+        if t is None:
+            g = semantics.evaluate(op, {a: env[a] for a in axes})[o]
+        else:
+            g = t[tuple(env[a] for a in axes)] if axes else np.full(LANES, t)
+        g = np.broadcast_to(g, (LANES,))
+        if semantics.SIZE.get(o, 256) == 2:
+            assert ((g != 0) == (want[o] != 0)).all(), o
+        else:
+            assert (g == want[o]).all(), o
+
+
+def _byteset(vals):
+    return sum(1 << v for v in vals)
+
+
+@pytest.mark.parametrize(
+    "mn,mode,sets,flag,reg,zero,one",
+    [
+        ("CPX", "imm", {"X": range(0x21), "M": [0x10]}, "C", "X", range(0x10), range(0x10, 0x21)),
+        ("DEX", "impl", {"X": range(3)}, "N", "X", [0, 1], [0xFF]),
+        ("DEX", "impl", {"X": range(3)}, "Z", "X", [0xFF, 1], [0]),
+        ("LDA", "imm", {"M": [0, 5]}, "Z", "A", [5], [0]),
+        (
+            "SBX",
+            "imm",
+            {"A": [0x62], "X": [0, 0x31, 0x62], "M": [0x31]},
+            "N",
+            "X",
+            [0x31],
+            [0xCF, 0xEF],
+        ),
+        ("CMP", "abs", {"A": [1, 2, 3], "M": range(256)}, "C", "A", [1, 2, 3], [1, 2, 3]),
+        ("CMP", "abs", {"A": [1, 2, 3], "M": [2]}, "C", "A", [1], [2, 3]),
+        ("BIT", "abs", {"A": [1, 2], "M": [1]}, "Z", "A", [1], [2]),
+    ],
+)
+def test_a_branch_flag_s_preimages_are_the_register_s_values_taking_each_side(
+    mn, mode, sets, flag, reg, zero, one
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    """:func:`semantics.image` gives, per branch flag and register an opcode relates, the
+    register's values after it where the flag ends 0 and where it ends 1."""
+    op = semantics.opcode(mn, mode)
+    v = semantics.values(op)
+    given = tuple(_byteset(sets[a]) if a in sets else semantics.top(a) for a in v.inputs)
+    _, rel = semantics.image(op, given)
+    assert rel[(flag, reg)] == (_byteset(zero), _byteset(one))
+
+
+def test_an_image_past_its_limit_or_of_no_values_is_every_or_no_value():
+    """An image of more input combinations than :data:`semantics.LIMIT` gives every value of
+    each output and no relation; one of an empty input set gives none."""
+    sbx = semantics.opcode("SBX", "imm")
+    every = tuple(semantics.top(a) for a in semantics.values(sbx).inputs)
+    outs, rel = semantics.image(sbx, every)
+    assert outs["X"] == semantics.top("X") and outs["N"] == 3 and rel == {}
+    small = (1 << 0x62, 1 << 0x62, 1 << 0x31)
+    assert semantics.image(sbx, small)[0]["X"] == 1 << 0x31
+    adc = semantics.opcode("ADC", "abs")
+    v = semantics.values(adc)
+    outs, rel = semantics.image(adc, tuple(0 if a == "M" else semantics.top(a) for a in v.inputs))
+    assert all(x == 0 for x in outs.values()) and rel == {}

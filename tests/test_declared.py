@@ -25,8 +25,9 @@ def declared_of(src, tables):
     """``(Declared, labels)`` of ``src``'s certified play runs over ``tables(labels)``."""
     img, labels, _ = T.assemble(src)
     facts, _ = proof(img, labels, ("play",), accs=[0])
+    code = TE.code_ranges(src)
     lay = extents.declared(
-        facts, [bytes(img)], [labels["play"]], [T.W.IO], TE.names, tables(labels)
+        facts, [bytes(img)], [labels["play"]], [T.W.IO], TE.names, code, tables(labels)
     )
     return lay, labels
 

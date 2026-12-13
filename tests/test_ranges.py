@@ -7,7 +7,7 @@ from jennings import isa
 
 import test_cgen as T
 import test_extents as TE
-from test_certified import translated
+from test_certified import lifted, translated
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import ranges
 
@@ -105,6 +105,65 @@ site:   LDA tab,X
 """,
         (0, 1, 2, 3),
     ),
+    "decimal": (
+        """
+        SED
+        LDA #$09
+        CLC
+        ADC #$01
+        CLD
+        AND #$0F
+        TAX
+site:   LDA tab,X
+        STA $C010
+""",
+        (0,),
+    ),
+    "shifted-memory": (
+        """
+        LDA #1
+        STA $10
+        ASL $10
+        LDY $10
+site:   LDA tab,Y
+        STA $C010
+""",
+        (2,),
+    ),
+    "sbx": (
+        """
+        LDA cnt
+        AND #1
+        TAX
+        .byte $CB,$FF
+site:   LDA tab,X
+        STA $C010
+""",
+        (1, 2),
+    ),
+    "lxa": (
+        """
+        LDA #2
+        .byte $AB,2
+site:   LDA tab,X
+        STA $C010
+""",
+        (2,),
+    ),
+    "callee-compare": (
+        """
+        JMP go
+chk:    LDY tab+1
+        CPY #4
+        RTS
+go:     JSR chk
+        BCS skip
+site:   LDA tab,Y
+        STA $C010
+skip:
+""",
+        (0, 1, 2, 3),
+    ),
     "transfers": (
         """
         LDY #2
@@ -138,7 +197,8 @@ def site_range(info, pc, store=False):
 
 @pytest.mark.parametrize("kind", sorted(KINDS))
 def test_an_index_the_code_bounds_inside_its_table_reads_it_plainly(prefix, tmp_path, kind):
-    """A read whose index each kind of definition keeps inside its table reads it with a plain
+    """A read whose index each kind of definition keeps inside its table (decimal adds, shifted
+    memory, the undocumented opcodes and a callee's compare among them) reads it with a plain
     index, the range and its reasons in ``info["extents"]``; it replays against the original."""
     body, want = KINDS[kind]
     labels, img, (c, _, info) = translated(prefix, program(body), {})
@@ -216,6 +276,34 @@ def test_a_run_outside_a_range_is_a_contradiction():
     assert out["counts"]["contradicted"] == 1 and out["counts"]["ranged"] == 1
 
 
+#: A path the runs never take sets the index to two.
+UNTAKEN = """
+init:   RTS
+play:   LDX #0
+        LDA flag
+        BEQ site
+        LDX #2
+site:   LDA tab,X
+        STA $C010
+        RTS
+flag:   .byte 0
+tab:    .byte 1,2,3,4
+end:
+"""
+
+
+def test_a_layout_s_code_ranges_are_the_lift_s():
+    """A layout's one code range per site is the lift's (``Program.ranges``), over every path
+    of the code: a value only an untaken path gives is in it, though the runs' value flow, from
+    the executed edges, has only the taken path's."""
+    p, lb = lifted(UNTAKEN)
+    lay = p.extents
+    assert lay.code == p.ranges and lay.code[lb["site"]].values == (0, 2)
+    [r] = [r for r in lay.json()["ranges"] if r["pc"] == lb["site"]]
+    assert (r["lo"], r["hi"], r["count"]) == (0, 2, 2)
+    assert lay.flowed[lb["site"]].values == (0,) and lay.json()["contradicted"] == []
+
+
 def code_of(src, entry="play", stop="data", patched=()):
     """``(Code, labels)`` of ``src``'s instructions from ``entry`` up to ``stop``, decoded in
     order, every byte but those at labels ``patched`` constant."""
@@ -258,6 +346,15 @@ def values_at(src, **kw):
         ("LDX $C000\n CPX #4\n BEQ out\n CPX #3\n BNE out", [3]),
         ("LDX $C000\n BNE out", [0]),
         ("LDA $C000\n LSR A\n BCC out\n LDA #0\n ADC #0\n TAX", [1]),
+        ("LDX #4\n STX $10\n ASL $10\n LDX $10", [8]),
+        ("SED\n LDA #1\n ADC #1\n TAX", [2, 3]),
+        ("SED\n LDA #9\n CLC\n ADC #1\n TAX", [0x10]),
+        ("LDX #1\n .byte $CB,0", [0, 1]),
+        ("LDX #1\n .byte $AB,9", [8, 9]),
+        ("LDA $C000\n AND #$F0\n TAX\n .byte $CB,$31\n BMI out", range(0xF, 0x80, 0x10)),
+        ("LDA $C000\n AND $C001\n TAX\n CPX #$10\n BCS out", range(0x10)),
+        ("LDA $C000\n CMP #$40\n BCS out\n ADC $C001\n TAX", range(0x100)),
+        ("LDA $C000\n BIT $C001\n BEQ out\n TAX", range(1, 0x100)),
     ],
 )
 def test_each_operation_maps_its_values(body, want):
@@ -275,18 +372,14 @@ def test_each_operation_maps_its_values(body, want):
         "LDX #1\n TSX",
         "LDA $C000\n ADC $C001\n TAX",
         "LDX #0\n PLA\n TAX",
-        "SED\n LDA #1\n ADC #1\n TAX",
-        "LDX #1\n .byte $CB,0",
-        "LDX #1\n .byte $AB,9",
         "LDX #4\n STX $10\n LDY #2\n STA $0E,Y\n LDX $10",
         "LDX #4\n STX $10\n STA ($20),Y\n LDX $10",
-        "LDX #4\n STX $10\n ASL $10\n LDX $10",
     ],
 )
 def test_what_the_code_does_not_bound_is_every_byte(body):
     """A load of a byte the code did not store, a stack pointer, an add of memory, a pull of
-    what the routine did not push, an add in decimal mode, an operation of no modelled value
-    and a load of a byte an indexed, indirect or shifting store may have changed: any byte."""
+    what the routine did not push and a load of a byte an indexed or indirect store may have
+    changed: any byte."""
     src = f"play: {body}\nsite: LDA tab,X\n RTS\ndata:\ntab: .byte 0\nend:\n"
     assert len(values_at(src)) == 256
 

@@ -86,22 +86,24 @@ operation over the tables it covers, not an overrun: it belongs to no table.
 
 `deity_informant.ranges` finds, from the code alone, the bytes each indexed instruction's index
 may hold (`index_ranges`, a `Range`: the values, their stride and why). It is a forward value-set
-analysis of `A`, `X` and `Y` over every path from the entries, each instruction in each form
-its opcode cell may hold:
+analysis of `A`, `X`, `Y`, the flags and the decimal mode over every path from the entries,
+each instruction in each form its opcode cell may hold:
 
-- an immediate gives its byte; transfers copy; `INX`/`DEX` and the like step; `AND`, `ORA` and
-  `EOR` with an immediate, the shifts and rotates (through the carry) and `ADC`/`SBC` with an
-  immediate (the carry `CLC`/`SEC` or a branch leaves, else either; any byte in decimal mode)
-  map each value;
-- the edges of a branch keep the values taking them: a compare with an immediate (`CPX #n`,
-  `CPY #n`, `CMP #n`) for `BCC`/`BCS`/`BEQ`/`BNE`/`BMI`/`BPL`, or the register whose value set
-  `N` and `Z` (`DEX` + `BPL`, `LDY` + `BEQ`, ...). An edge no value takes is not taken: an
-  instruction only such edges reach has no range and runs never;
+- every opcode maps its inputs' value sets by its P-Code's value tables
+  ([flow](flow.md#values)): an immediate gives its byte, transfers copy, steps, logic, shifts
+  and rotates through the carry, `ADC`/`SBC` in either mode and the undocumented opcodes of
+  modelled value are exact over the values they take; a value from a byte the code does not
+  model is any byte;
+- the edges of a branch keep the values taking them: the preimages of the flag it tests give
+  each register the flag's setter relates to it (`CPX #n` + `BCC`, `DEX` + `BPL`, `LDY` +
+  `BEQ`, `TXA` + `SBX #n` + `BMI`, ...), and a call's return keeps the relations its callee
+  leaves. An edge no value takes is not taken: an instruction only such edges reach has no
+  range and runs never;
 - a byte at a constant address the code stored on every path since the entry gives what it
-  stored there, an immediate a store patches included; a byte of an instruction no store writes
-  gives its value. Any other load gives every byte: song data and what init leaves are no
-  bound. An indexed store forgets the bytes its index reaches, an indirect one every byte;
-  the volatile ranges and the stack page are never known;
+  stored there, an immediate a store patches included, a read-modify-write's result too; a
+  byte of an instruction no store writes gives its value. Any other load gives every byte:
+  song data and what init leaves are no bound. An indexed store forgets the bytes its index
+  reaches, an indirect one every byte; the volatile ranges and the stack page are never known;
 - `PHA`/`PLA` within a routine carry the value; a pull past what the routine pushed is any byte;
 - a `JSR` is a call: the callee starts from every call's state, and a call returns the
   callee's values (joined over its returns) of the registers its lifted function's `maydef`
@@ -109,12 +111,13 @@ its opcode cell may hold:
   resolves it; an instruction no modelled edge reaches starts knowing nothing.
 
 `ranges.of_lift` reads a lift (its instruction starts, constant bytes, opcode cells, resolved
-transfers and functions), `ranges.of_facts` the certified runs' executed instructions and edges
-(starts and `range` ends; with `flow`, the value flow of [Ends](#ends)). With a layout the lift computes the code's ranges
-(`cgen.Program.ranges`) and gives them to it (`Layout.code_ranges`): each site's in
-`json()["ranges"]` (`lo`, `hi`, `count`, `stride`, `why`), and each site a run indexes outside
-its range in `json()["contradicted"]`, a lift error; `counts()` has `ranged` (the sites the code
-bounds) and `contradicted`. The ranges decide where the `.c` clamps
+transfers and functions): its ranges are the only code ranges. `ranges.of_facts` reads the
+certified runs' executed instructions and edges with the value flow of [Ends](#ends). The lift
+computes the code's ranges first (`cgen.Program.ranges`) and builds the layout from them
+(`layout(..., code)`, `Layout.code_ranges`): each site's in `json()["ranges"]` (`lo`, `hi`,
+`count`, `stride`, `why`), and each site a run indexes outside its range in
+`json()["contradicted"]` (`flow.memory.check`), a lift error; `counts()` has `ranged` (the
+sites the code bounds) and `contradicted`. The ranges decide where the `.c` clamps
 ([cgen](cgen.md#table-extents)), so the run facts only check them.
 
 ## Record types
