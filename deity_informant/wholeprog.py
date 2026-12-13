@@ -73,6 +73,7 @@ def lift(
     alias=(),
     once=False,
     held=(),
+    hold=False,
     devices=None,
     holds=(),
     checked=False,
@@ -80,7 +81,6 @@ def lift(
     driven=None,
     started=False,
     overrun="trap",
-    played=None,
     ran=None,
     ran_edges=(),
     ran_accesses=(),
@@ -101,7 +101,10 @@ def lift(
     (from init's run's provenance); ``once=True`` runs each entry once from ``image``
     (a host's init): a store into code makes cells only of the instructions that may run after
     it in the same call, and needs no code check (``docs/wholeprog.md``, *Init*); ``held`` the
-    bytes such an init stored that hold one value on every run, the image's; ``devices`` a
+    bytes such an init stored that hold one value on every run, the image's; ``hold=True``
+    holds besides every byte of ``free`` of one value on every run that no store of the lift
+    may write, and both bytes of a pointer pair or neither (``known`` and ``driven``, where
+    given, its other bytes of one value; ``Program.held`` those it holds); ``devices`` a
     :class:`deity_informant.devices.Model` of what the volatile addresses answer; ``holds``
     ``[(lo, hi)]`` runs past the program the host holds as data besides those the lift's
     stores write (another lift's stores: a pointer object's loads may read them,
@@ -116,9 +119,7 @@ def lift(
     state's data stay in its data block (*Machine model*); ``overrun="zero"`` that an access
     the memory map bounds reads 0 (a load) or does nothing (a store) where its address leaves
     its object,
-    instead of trapping (``"trap"``), ``"last"`` the last entry of the run below it; ``played``
-    ``{addr: values}`` the values of ``free`` in the start states alone, what a pointer of
-    the entries holds at an entry (*Pointer regions*; None: ``free``'s); ``ran`` the
+    instead of trapping (``"trap"``); ``ran`` the
     instruction starts the run facts show ran, any other lifted as a deopt (kind ``unrun``;
     None: every reached instruction lifted), ``ran_edges`` ``[(from, to)]`` the transfers
     they record, a branch arm none records a deopt of the same kind, and ``ran_accesses``
@@ -142,6 +143,7 @@ def lift(
         alias=[tuple(a) for a in alias],
         once=once,
         held=sorted(set(held)),
+        hold=hold,
         devices=None if devices is None else devices.lower(_ranges(volatile)),
         holds=sorted((int(a), int(b)) for a, b in holds),
         checked=checked,
@@ -153,7 +155,6 @@ def lift(
         ),
         started=started,
         overrun=overrun,
-        played=sorted((int(a), [int(x) for x in v]) for a, v in (played or {}).items()),
         ran=None if ran is None else sorted(int(a) for a in ran),
         ran_edges=sorted((int(a), int(b)) for a, b in ran_edges),
         ran_accesses=sorted((int(p), bool(s), sorted(map(int, at))) for p, s, at in ran_accesses),

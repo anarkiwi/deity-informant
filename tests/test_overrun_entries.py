@@ -1,0 +1,262 @@
+"""Overrun entries (``docs/extents.md``, *Overruns*; ``docs/cgen.md``, *Table extents*): a
+read past a table reads on plainly into the bytes the original holds there, song data,
+unchanging code, a variable or a self-modified operand, each of the last two mirrored into the
+table wherever play stores it; a store past its object does nothing. Each replays exactly as
+the original."""
+
+import re
+
+import test_cgen as T
+import test_extents as TE
+from test_certified import both
+from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from deity_informant.cgen import harness
+
+pytestmark = T.pytestmark
+
+#: A table among the code a counter reads two past its entries, into the instruction after it.
+CODE = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDX cnt
+rd:     LDA tab,X
+        STA $C010
+        INX
+        CPX #5
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        JMP more
+tab:    .byte 1,2,3
+more:   LDA cnt
+        STA $C011
+        RTS
+cnt:    .byte 0
+end:
+"""
+#: Three parallel tables among the code a counter reads two past their entries: the second's
+#: reads reach the variable between it and the third, which play counts and sends.
+VARIABLE = """
+init:   LDA #0
+        STA cnt
+        STA tick
+        RTS
+play:   INC tick
+        LDA tick
+        STA $C001
+        LDX cnt
+        LDA lo,X
+        STA $C000
+rd:     LDA hi,X
+        STA $C002
+        LDA tail,X
+        STA $C003
+        JMP more
+lo:     .byte 1,2,3
+hi:     .byte 4,5,6
+tick:   .byte 0
+tail:   .byte 7,8,9
+pad:    .byte 10,11
+more:   INX
+        CPX #5
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+cnt:    .byte 0
+end:
+"""
+#: Parallel tables among the code indexed by a byte an indexed store writes, masked to four
+#: entries: the variable between the second and third is in the code's reach of the second's
+#: reads, not the runs'.
+SEQUENCED = """
+init:   LDA #0
+        STA tick
+        STA cnt
+        STA buf
+        STA buf+1
+        RTS
+play:   INC tick
+        LDA tick
+        STA $C001
+        LDY cnt
+        TYA
+        STA buf,Y
+        LDA buf
+        AND #3
+        TAX
+        LDA lo,X
+        STA $C000
+rd:     LDA hi,X
+        STA $C002
+        LDA tail,X
+        STA $C003
+        JMP more
+lo:     .byte 1,2,3
+hi:     .byte 4,5,6
+tick:   .byte 0
+tail:   .byte 7,8,9
+pad:    .byte 10,11
+more:   LDA cnt
+        EOR #1
+        STA cnt
+        RTS
+cnt:    .byte 0
+buf:    .byte 0,0
+end:
+"""
+#: A counter reads a table among the code one past its entries, into an immediate operand
+#: play rewrites each call.
+SMC = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDX cnt
+rd:     LDA tab,X
+        STA $C010
+        INX
+        CPX #5
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        TXA
+        STA opnd+1
+        JMP opnd
+tab:    .byte 1,2,3
+opnd:   LDA #0
+        STA $C011
+        RTS
+cnt:    .byte 0
+end:
+"""
+#: A counter stores itself one past an array, into the parallel table's entry holding the
+#: same value, and reads both.
+STORE = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDX cnt
+        TXA
+wr:     STA arr,X
+        LDA arr,X
+        STA $C000
+        LDA nxt,X
+        STA $C001
+        INX
+        CPX #3
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+cnt:    .byte 0
+arr:    .byte 7,7
+nxt:    .byte 2,5
+pad:    .byte 6
+end:
+"""
+
+
+def lifted(prefix, src):
+    """``(labels, img, c, info)`` of ``src`` lifted with its run facts."""
+    labels, img, _, (c, _, info) = both(prefix, src)
+    return labels, img, c, info
+
+
+def entries(info, start):
+    """The overrun entries of the extent object starting at ``start``."""
+    [o] = [o for o in info["extents"]["objects"] if o["start"] == start]
+    return o["entries"]
+
+
+def exact(tmp_path, img, labels, c, info):
+    """Whether both start states' replays make exactly the original's accesses, the
+    accepted sites' hits aside."""
+    return all(not got.differ for got in TE.attributed(tmp_path, img, labels, c, info))
+
+
+def headers(info, pattern):
+    """Whether ``pattern`` matches every state's header."""
+    return all(re.search(pattern, h) for h in info["headers"].values())
+
+
+def test_an_overrun_into_song_data_reads_the_next_tables_bytes(prefix, tmp_path):
+    """Two parallel tables a counter reads one past their entries: the first's overrun entry
+    is the second's first byte, the second's the byte after it, song data the views hold
+    plainly; no site is a rule and the reads are plain."""
+    labels, img, c, info = lifted(prefix, TE.PARALLEL)
+    ahi, pad = labels["ahi"], labels["pad"]
+    assert entries(info, labels["alo"]) == [[ahi, ahi, "data"]]
+    assert entries(info, ahi) == [[pad, pad, "data"]]
+    assert info["extents"]["counts"]["entries_data"] == 2 and not info["overruns"]
+    assert re.search(r"io_write\(0xC000, table0\[R\d+\[0\]\]\)", T.body_of(c, "play"))
+    assert headers(info, r"#define table0_LEN 4\b") and headers(info, r"table0_OVERRUN 0x03\b")
+    assert exact(tmp_path, img, labels, c, info)
+
+
+def test_an_overrun_into_unchanging_code_reads_its_instruction_bytes(prefix, tmp_path):
+    """A table among the code read two past its entries reaches the instruction after it,
+    code no run writes: the view holds its bytes as initial entries and reads them plainly."""
+    labels, img, c, info = lifted(prefix, CODE)
+    more = labels["more"]
+    assert entries(info, labels["tab"]) == [[more, more + 1, "code"]]
+    assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\)", T.body_of(c, "play"))
+    assert headers(info, r"#define table0_LEN 5\b") and headers(info, r"table0_OVERRUN 0x03\b")
+    assert not re.search(r"table0\[.+\] =", c)
+    assert exact(tmp_path, img, labels, c, info)
+
+
+def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
+    """The second table's reads reach the variable after it, which the ``.c`` holds as a
+    scalar of its own: where play stores it, a redundant assign writes its new value to the
+    table's overrun entry, so the read past the table reads what the original reads."""
+    labels, img, c, info = lifted(prefix, VARIABLE)
+    hi, tick = labels["hi"], labels["tick"]
+    assert entries(info, hi) == [[tick, tick, "variable"], [tick + 1, tick + 1, "data"]]
+    assert info["extents"]["counts"]["entries_variable"] == 1 and not info["unmirrored"]
+    body = T.body_of(c, "play")
+    m = re.search(r"(S_\w+) = v\d+ \+ 1;\n  (table\d+)\[3\] = \1;", body)
+    assert m and re.search(rf"io_write\(0xC002, {m[2]}\[R\d+\[0\]\]\)", body)
+    assert headers(info, rf"#define {m[2]}_ORG 0x{hi:04X}\b")
+    assert headers(info, rf"#define {m[2]} \(\(uint8_t \*\)")
+    assert exact(tmp_path, img, labels, c, info)
+
+
+def test_a_variable_no_proven_index_reaches_is_not_mirrored(prefix, tmp_path):
+    """Parallel tables indexed by a byte an indexed store writes: the code alone lets the
+    index reach the variable after the second, but the run facts bound it to the values
+    stored there, so the second has no overrun entries and play's stores of the variable are
+    not mirrored."""
+    labels, img, c, info = lifted(prefix, SEQUENCED)
+    assert entries(info, labels["hi"]) == []
+    assert info["extents"]["counts"]["entries_variable"] == 0 and not info["unmirrored"]
+    assert not re.search(r"table\d+\[3\] =", T.body_of(c, "play"))
+    assert exact(tmp_path, img, labels, c, info)
+
+
+def test_an_overrun_into_a_self_modified_operand_mirrors_its_patch(prefix, tmp_path):
+    """A table among the code read two past its entries reaches the opcode after it, code,
+    and the immediate operand play patches, self-modified: the patch is mirrored into the
+    table where play makes it."""
+    labels, img, c, info = lifted(prefix, SMC)
+    opnd = labels["opnd"]
+    assert entries(info, labels["tab"]) == [[opnd, opnd, "code"], [opnd + 1, opnd + 1, "smc"]]
+    assert info["extents"]["counts"]["entries_smc"] == 1 and not info["unmirrored"]
+    body = T.body_of(c, "play")
+    assert re.search(r"(S_\w+) = v\d+;\n  table0\[4\] = \1;", body)
+    assert headers(info, r"#define table0 \(\(uint8_t \*\)")
+    assert exact(tmp_path, img, labels, c, info)
+
+
+def test_a_store_outside_its_object_does_nothing(prefix, tmp_path):
+    """A counter's store past its array is made only inside it: past it, into the parallel
+    table's first entry, it does nothing, the one accepted site; as the original's store there
+    writes the byte it holds, the replay is exact though the original's store is made."""
+    labels, img, c, info = lifted(prefix, STORE)
+    wr, arr = labels["wr"], labels["arr"]
+    assert re.search(r"if \(R\d+\[0\] < array0_END\) \{\s*array0\[", T.body_of(c, "play"))
+    assert headers(info, r"#define array0_END 0x02\b")
+    assert [o["pc"] for o in harness.accepted(info)] == [wr]
+    assert harness.accepted(info)[0]["ok"] == [[arr, arr + 1]]
+    for got in TE.attributed(tmp_path, img, labels, c, info):
+        assert got.hits == {wr: 3} and not got.differ

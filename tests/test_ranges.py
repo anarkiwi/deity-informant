@@ -256,14 +256,14 @@ JOINED = TE.PARALLEL.replace(
 
 def test_a_join_with_an_index_from_memory_keeps_the_clamp(prefix, tmp_path):
     """Where one definition reaching the read is the counter play loads from memory, the range
-    is every byte and the read stays clamped to its table's last entry, replaying against the
-    original under its overrun rule."""
+    is every byte and the read stays clamped, a plain read into its table's overrun entry
+    the value flow reaches, replaying exactly as the original."""
     labels, img, (c, _, info) = translated(prefix, JOINED, {})
     assert site_range(info, labels["lo"])["count"] == 256
-    assert TE.bounded(T.body_of(c, "play"), info, TE.LAST, 2)
+    assert TE.bounded(T.body_of(c, "play"), info, TE.OVER, 3, "_OVERRUN")
     assert info["extents"]["counts"]["clamped"] >= 1
     for r in TE.attributed(tmp_path, img, labels, c, info):
-        assert TE.explained(r)
+        assert not r.hits and not r.differ
 
 
 def test_a_run_outside_a_range_is_a_contradiction():

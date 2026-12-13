@@ -43,12 +43,12 @@ end:
 
 #: Values moved through registers into a cell.
 def lifted(src, accs=1):
-    """``(program, labels)`` of ``init`` and ``play`` of ``src`` under the last-entry rule with
-    init run for ``accs`` values of ``A``, the bytes past the program none of its own."""
+    """``(program, labels)`` of ``init`` and ``play`` of ``src`` with init run for ``accs``
+    values of ``A``, the bytes past the program none of its own."""
     img, labels, loaded = T.assemble(src)
     img[labels["end"] : labels["end"] + 0x200] = bytes(range(0x80, 0x100)) * 4
     ents, states, name = T.starts(img, labels, ("init", "play"), 0, range(accs))
-    kw = {"loaded": loaded, "states": states, "prologue": name, "overrun": "last"}
+    kw = {"loaded": loaded, "states": states, "prologue": name}
     p, _ = cgen.lift(img, ents, [T.W.IO], **kw)
     return p, labels
 

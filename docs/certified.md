@@ -20,7 +20,8 @@ the caller's claim, which it checks against the code before using them.
   `(zp),Y`, the operand and register of an indexed access); `state_slots` and `state_bases`
   each start state's own, in order;
 - `cells`: `addr -> values`, every value each data byte the runs store held (its start value
-  included), of the bytes whose values the proof bounds; `fetches`: `addr -> values`, every
+  included), of the bytes whose values the proof bounds, an instruction byte a load reads
+  among them; `fetches`: `addr -> values`, every
   value each instruction byte the runs store held when an instruction fetched it as its opcode
   or an operand, of the bytes the proof bounds; and `scratch`: the bytes every run stores before
   it loads them.
@@ -71,18 +72,21 @@ machine's runs, which the zero rule's reads leave.
 - `certify` proves an entry called again and again with `A = 0` from each:
   `jennings.coverage.certificate.certify` gives a certificate (the feed locations, their
   preperiod and period, and every access and edge of the calls up to the feed's repeat), and
-  `verify` replays it from the certificate alone and checks that the feed repeats byte for
-  byte, that every call is tainted, and that nothing outside the feed set taints an address, a
-  control transfer or the feed set. `valued` then replays the certificate's calls once each
+  `verify` replays it from the certificate alone and checks that the feed repeats (each
+  location on the bits of its mask, where the certificate masks it: a counter read only as
+  `AND #$07` repeats every 8 calls), that every call is tainted, and that nothing outside the
+  feed set, nor a bit outside a mask, taints an address, a control transfer or the feed set. `valued` then replays the certificate's calls once each
   for the rest, with the stages of `jennings.coverage.facts`: the slots and bases
   (`slot_values`, an instruction whose slots do not join to its certified accesses left out of
   every state's); the values each instruction byte a store may write held when fetched
   (`cell_values`: a byte every fetch of which forms an address or a transfer, or that lies in
   the feed, is bound; any other is left out); the bytes no call loads before storing
   (`scratch`); and the values each data byte of the feed that a store writes held
-  (`data_values`, jennings' native observer of the values written, its census shared with the
-  slots' and scratch's). The feed repeats from the certificate's last call and nothing outside
-  it steers it, so its bytes hold no value the calls do not; a data byte outside the feed is
+  (`data_values`, observed in the same native pass as the fetched cells and the pairs, which
+  runs the census the slots and scratch share; a masked byte holds every value that agrees
+  with one of them on its mask). The feed repeats from the certificate's last call and
+  nothing outside it steers it, so its bytes hold no value the calls do not; a data byte
+  outside the feed is
   left out of `cells`. Each certificate's record
   counts what it bounds and names what it leaves open;
 - `observe` runs an entry from a code state a given number of calls (`CODE_CALLS`) and gives
@@ -106,7 +110,8 @@ code.
 
 The C generator (`printer.Module.proven_set`) gives an access the addresses its instructions
 (every copy's) take, of its kind, met with its address interval, kept to its table's proven
-extent ([extents](extents.md): a read past it takes the last valid entry, a store past it none).
+extent ([extents](extents.md): a store past it is none; a read past it reads the table's
+overrun entries, those of its addresses no promoted cell holds).
 Where an access has them:
 
 - the cells it touches, which promotion classifies, are its addresses, not the hull of its
@@ -137,7 +142,7 @@ names; the `.c` is decided by the code:
 
 - **Every arm is kept.** The lift does not cut code no run took: a branch arm, a computed
   jump's target, a copy's instruction or a function no run reached keeps its code, as without
-  the facts. The overrun rule's last-entry reads and no-op stores are a separate mechanism
+  the facts. A store past its table's extent doing nothing is a separate mechanism
   ([extents](extents.md)).
 - **Objects are the code's.** An indexed access at a constant base plus a byte index is a
   view of the region or held span its code reach lies in, `array<n>` where some store takes
@@ -145,9 +150,11 @@ names; the `.c` is decided by the code:
   access is clamped (`printer.Module.clamped`) where its index, by the code's
   [index ranges](extents.md#index-ranges), may reach the next base an absolute instruction of
   the code names (consecutive bases, or bases within the index's stride, are fields of one
-  record); the facts only check the ranges; its bound is the `.h`'s `<name>_LAST` (a read,
-  `upto`) or `<name>_END` (a store's guard), the extent where the facts give one, else the
-  code reach up to the first instruction byte. A data block is one object per read site in
+  record); the facts only check the ranges; a store's bound is the `.h`'s `<name>_END`, the
+  extent where the facts give one, else the code reach up to the first instruction byte. A
+  read is plain, its view as long as its proven reach (the `.h`'s `_LEN`), and a promoted
+  cell some clamped read's code reach holds is mirrored into the view at its every store
+  ([cgen](cgen.md#table-extents)). A data block is one object per read site in
   code order, each read by a 16-bit offset, whatever packing saves. Device names come from
   the lift's address sets, and regions from the accesses of the code: a table object the
   facts prove adds no region bytes of its own.

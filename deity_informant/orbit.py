@@ -20,18 +20,11 @@ LEARN = 4096
 
 def sources(site):
     """Per address, what a data access by overrun ``site``'s instruction there reads (as
-    ``info["overruns"]`` gives it): -1 the address itself, -2 0, else the address of the same
-    byte of the last entry of the run below it (the first run's where none is)."""
+    ``info["overruns"]`` gives it): -1 the address itself, -2 0."""
     out = np.full(0x10000, -1, np.int64)
     out[site["addr"][0] : site["addr"][1] + 1] = -2
     for lo, hi in site["ok"]:
         out[lo : hi + 1] = -1
-    last, at = site.get("last"), np.flatnonzero(out == -2)
-    if last and at.size:
-        first, step = np.array(last, np.int64).reshape(-1, 2).T
-        ends = np.array([hi for _, hi in site["ok"]], np.int64)
-        i = np.maximum(np.searchsorted(ends, at) - 1, 0)
-        out[at] = first[i] + (at - first[i]) % step[i]
     return out
 
 
@@ -80,12 +73,12 @@ def _cover(image, pc, vol, limit, remap, max_cycles, start=None):
     learned, seen = min(LEARN, limit), set()
     try:
         comps = components.learn(image, pc, learned, exclude=exclude, **kw)
-        while (comps.feed, learned) not in seen:
-            seen.add((comps.feed, learned))
+        while _key(comps, learned) not in seen:
+            seen.add(_key(comps, learned))
             ran = start and start(comps.persistent)
             start = None
             ran = ran or components.Calls(image, pc, comps.persistent, **kw)
-            calls = ran.repeat(comps.feed, limit, learned)
+            calls = ran.repeat(comps.feed, limit, learned, comps.masks)
             got = None if calls is None else _seen(ran, calls, vol)
             if got is None:
                 return None
@@ -107,12 +100,18 @@ def _cover(image, pc, vol, limit, remap, max_cycles, start=None):
                 learned = min(limit, max(8 * learned, 2 * calls))
                 comps = components.learn(image, pc, learned, exclude=exclude, **kw)
                 continue
-            if n == calls and wider.feed == comps.feed:
+            if n == calls and wider.feed == comps.feed and wider.masks == comps.masks:
                 return calls, *got, ran
             learned, comps = max(learned, wider.calls), wider
     except RuntimeError:
         pass
     return None
+
+
+def _key(comps, learned):
+    """What a round of :func:`_cover` repeats on: the feed cells, their masks and the calls
+    learned."""
+    return comps.feed, frozenset(comps.masks.items()), learned
 
 
 _LOAD, _STORE = components.ACCESSES.index("load"), components.ACCESSES.index("store")

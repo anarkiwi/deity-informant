@@ -81,9 +81,8 @@ def entry_regs(a):
 class Overruns(PcodeVM):
     """The reference with the overrun rule of ``overruns`` (``info["overruns"]``): a data
     access by one of their instructions (not the pointer fetch of ``(zp),Y`` or ``(zp,X)``) at
-    an address of its ``addr`` hull outside its ``ok`` runs writes nothing and reads 0, or with
-    ``last`` (per run the first byte of its last entry and its size) the same byte of the last
-    entry of the run below it (the first run's when none is). Only the rules of ``applied``
+    an address of its ``addr`` hull outside its ``ok`` runs writes nothing and reads 0. Only
+    the rules of ``applied``
     (instructions; None: every one) are made, the others' accesses as the machine makes them;
     ``hits`` holds per instruction of ``overruns`` the first call (counted from 0) in which it
     made such an access. Each access of the ``volatile`` ranges is logged as ``(addr, value,
@@ -94,7 +93,7 @@ class Overruns(PcodeVM):
     def __init__(self, image, overruns, volatile, applied=None):
         super().__init__(image)
         self.at, self.log, self.fetch, self.hits, self.calls = None, [], 0, {}, 0
-        self.rules = {o["pc"]: (o["addr"], o["ok"], o.get("last")) for o in overruns}
+        self.rules = {o["pc"]: (o["addr"], o["ok"]) for o in overruns}
         self.applied = set(self.rules) if applied is None else set(applied)
         self.io = volatile
 
@@ -111,20 +110,11 @@ class Overruns(PcodeVM):
         self.hits.setdefault(self.at, self.calls)
         return self.at in self.applied
 
-    def instead(self, a):
-        """The byte a skipped read of ``a`` reads by the current instruction's rule."""
-        _, ok, last = self.rules[self.at]
-        if not last:
-            return 0
-        i = max([k for k, (_, hi) in enumerate(ok) if hi < a] or [0])
-        first, size = last[i]
-        return self.mem[first + (a - first) % size]
-
     def _rd(self, addr, sz):
         val = 0
         for i in range(sz):
             a = (addr + i) & 0xFFFF
-            b = self.instead(a) if self.skipped(a) else self.mem[a]
+            b = 0 if self.skipped(a) else self.mem[a]
             if within(a, self.io):
                 self.log.append((a, b, 0))
             val |= b << (8 * i)
@@ -355,15 +345,16 @@ class Replayed:  # pylint: disable=too-many-instance-attributes
 
 
 def rules(info, overrun):
-    """The overrun sites of ``info`` the reference applies: every one under the zero or last
-    rule; None under the trap rule, whose reference is the original (:func:`attribute` traces
+    """The overrun sites of ``info`` the reference applies: every one under the zero rule;
+    None under the trap rule, whose reference is the original (:func:`attribute` traces
     its differences to the proven table extents' sites)."""
     return info["overruns"] if overrun != "trap" else None
 
 
 def accepted(info):
     """The overrun sites of the proven table extents (``extent``) in ``info["overruns"]``: a
-    read past a proven end takes the last valid entry, a store past it is none."""
+    store past a proven end is none (a read past it reads the table's overrun entries, as the
+    original does)."""
     return [o for o in info["overruns"] if o.get("extent")]
 
 
@@ -382,7 +373,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     devices=None,
     progress=True,
 ):
-    """Translate the 64 KiB ``image``'s ``entries`` ``[(pc, name)]``, write ``out.c`` and
+    """Translate the address-space ``image``'s ``entries`` ``[(pc, name)]``, write ``out.c`` and
     ``out.h``, build them with the harness and replay ``calls`` ``[(name, a)]``: the
     :class:`Replayed`, AssertionError at the first call that differs. ``init`` names the
     prologue entry: it is run on the machine for the one value of ``A`` the calls give it and

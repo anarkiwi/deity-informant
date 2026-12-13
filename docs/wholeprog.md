@@ -936,9 +936,8 @@ the facts, so a proof holds on every execution that stays in lifted code.
   through those calls. `Program.pdefs` lists them by id (`(loc, at, byte, by)`: `loc` `"w"` the word at
   `at`, `"x"` or `"y"` the register of the run starting at `at`, `"a"`, `"x"` or `"y"` with
   `at` `0xFFFFFFFF` the register's value; `byte` 0 or 1; `by` the writer), `pdefs_at` the ids
-  reaching each access's instruction, `pdefs_past` those of a word reaching past each
-  instruction writing it and each anchor of a walk's check, `pdefs_values` those of `A`, `X`
-  and `Y` as values reaching each instruction.
+  reaching each access's instruction, and `pdefs_past` those of a word reaching past each
+  instruction writing it and each anchor of a walk's check.
 - **Computed jumps** (`dispatch.rs`). A `JMP (ind)` whose pointer bytes are tagged on every
   path into it, a `JMP`/`JSR` whose cell operand bytes are (a byte that is not a cell is a
   constant), and an `RTS`/`RTI` whose return-address bytes are pushed so on every path, goes
@@ -1031,55 +1030,6 @@ the facts, so a proof holds on every execution that stays in lifted code.
   the code after it. A static lift meets each guarded access's interval, a load's proven hull
   (`Program.proven`) and a store's run (`Program.bounded`) with the addresses the guard's
   range gives.
-- **Last-entry tables** (`tables.rs`, `Opts::overrun_last`, Python `overrun="last"`). Each
-  table an absolute-indexed instruction of the entries reads is bounded to its own extent and
-  a load past it reads its last entry. A site's index is constant data where every value it
-  may hold comes, through registers and arithmetic, from immediates and bytes no store writes
-  (a pointer's read stays in the state's data, *Machine model*): it reads fixed entries and
-  makes no base. Every other site starts its operand's table at the operand plus the least
-  index any of its sites takes, with entries of the greatest common divisor of its index
-  values' differences. Two sites read at one index value (the register unchanged between
-  them along the flow) one entry apart are one table: the lower reads the upper's. A table
-  runs to the first start at least one entry past its own, the first instruction byte or the
-  end of the held bytes; columns read at one index value further apart than an entry are one
-  record table, each taking the least entries of them. A load whose addresses may leave its
-  table is a memory-map access of the table's object (`Program.owned`, `Program.last`),
-  reading the same byte of the last entry outside it (`exec`, the JIT and the C alike).
-- **Pointer regions** (`pcells.rs`, with *Last-entry tables* in entries lifted from init's states). A
-  *pointer cell* is the pair an access forms its address from: a `(zp),Y` pair, the pairs
-  `X` selects for `(zp,X)`, or the operand bytes of an absolute instruction the program
-  stores. Along the definitions reaching the access (*Pointer definitions*; a store through
-  a pointer cell writes none, as under the rule it stays in its region), each store of its
-  high byte is classified by the value it stores: a byte of a table read at one index value
-  with the low byte's partner store (two loads whose index register has the same
-  definitions; the table's extent clamps each index past it to its last entry), each plus a
-  base word of constants or of bytes the entries never write (init's, run by run); a
-  constant, with the constant the low byte's add takes (`ADC #lo(tab)` beside `LDA
-  #hi(tab); ADC #0`); a copy of another pair's high byte (that pair where it was read, an
-  offset added or not); a byte read through another pointer cell (that cell where it was
-  read); the cell's own byte or a read-modify-write of it (an add: `CLC; ADC lo; STA lo; BCC;
-  INC hi`, `LDA hi; ADC #0; STA hi`, `INC lo; BNE; INC hi`), which keeps its bases. A table
-  of pointers the entries write, indexed by a byte (a return stack, per-voice copies), is a
-  cell of its own: init's words and every store into it. At an entry the cell holds init's
-  words and what any store of it leaves. Its *bases* are the words found; a zero high byte is
-  a null pointer, never read through. Its *region* is the run of the data block
-  (*Machine model*: no instruction, cell or variable of the entries) holding every base: an
-  access through it reads the region at the pointer plus its index, past it the region's
-  last byte (a store there writes nothing), so its address is bounded by construction while
-  the pointer is not (`Program.regions`). A pointer with no bases, or bases in several runs
-  or outside them, has no region (`Program.region_notes` gives why, each base with the store
-  giving it). A pointer is exact at an access where it holds one of its bases on every path
-  (`Program.exact`: the least and greatest base). The facts are computed with `overrun="last"`
-  in a lift from init's states (`Opts::played`, Python `played`: the values of `free` on init's
-  runs for the declared values of `A`) and change no lifted code.
-  `Program.ptr_cells` lists, per pair one access reads through with every access in one
-  region and no read of unknown address reaching its bytes, each store of its high byte
-  (its low byte's store in one straight run with it, and its kind: a zipped word with its
-  tables, load sites and base; a constant word only when both bytes are immediates; a copy,
-  a read through a pointer, an add, or other), its low byte's stores, each access (exact,
-  the low and high byte's definitions reaching it, whether a word init leaves is a base,
-  the index's interval), every other read of its bytes with the definitions of the bytes it
-  reads, and the definitions reaching the entries' returns.
 - **Stack extent** (`lib.rs`). With `entry_sp` declared, the stack bytes the program can hold
   are `[$100 + s + 1 - D, $1FF]`, `D` the deepest byte a push or an elided `CALL`'s return
   address reaches through the plans' call chains (all of page 1 for a recursive plan or an

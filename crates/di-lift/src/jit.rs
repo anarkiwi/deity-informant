@@ -541,19 +541,7 @@ impl<'a, 'b> Fb<'a, 'b> {
                 self.b.ins().jump(cont, &[]);
                 self.b.switch_to_block(skipped);
                 if o.opc == Opc::Load && o.osz != 0 {
-                    let rs = self.x.last.get(mem::obj(o.aux) as usize).cloned();
-                    let z = match rs {
-                        Some(rs) => {
-                            let at = self.clamp(&rs, p);
-                            let at = self.b.ins().band_imm_u(at, 0xffff);
-                            let v = self.load(&plain, at);
-                            let lo = self.x.objects[mem::obj(o.aux) as usize].0 as i64;
-                            let below = self.b.ins().icmp_imm_u(IntCC::UnsignedLessThan, p, lo);
-                            let zero = self.b.ins().iconst(i32t, 0);
-                            self.b.ins().select(below, zero, v)
-                        }
-                        None => self.b.ins().iconst(i32t, 0),
-                    };
+                    let z = self.b.ins().iconst(i32t, 0);
                     self.set(o.out, z);
                 }
                 self.b.ins().jump(cont, &[]);
@@ -756,35 +744,6 @@ impl<'a, 'b> Fb<'a, 'b> {
                 self.b.inst_results(c)[0]
             }
         }
-    }
-
-    /// The address a load outside an object of runs' last entries `rs` reads at `p` above its
-    /// first run ([`crate::exec::Exec::clamp`]).
-    fn clamp(&mut self, rs: &[(u32, u32, u32)], p: Value) -> Value {
-        let (_, first, s) = rs[0];
-        let mut t = self.entry_at(p, first, s);
-        for &(hi, first, s) in rs {
-            let at = self.entry_at(p, first, s);
-            let past = self
-                .b
-                .ins()
-                .icmp_imm_u(IntCC::UnsignedGreaterThan, p, hi as i64);
-            t = self.b.ins().select(past, at, t);
-        }
-        t
-    }
-
-    /// The byte of `p`'s offset in an entry of `s` bytes in the entry at `first`.
-    fn entry_at(&mut self, p: Value, first: u32, s: u32) -> Value {
-        if s == 1 {
-            return self.b.ins().iconst(types::I32, first as i64);
-        }
-        let d = self
-            .b
-            .ins()
-            .iadd_imm_s(p, 0x10000 * s as i64 - first as i64);
-        let m = self.b.ins().urem_imm_u(d, s as i64);
-        self.b.ins().iadd_imm_s(m, first as i64)
     }
 
     /// Whether pointer value `p` lies outside object `j`.

@@ -67,7 +67,7 @@ index the song loads, the values it loads. What one run reached never bounds a t
 An object's end is its tables' latest. A site whose code range ends past its table's end, as
 far as the code lets it read, is a diagnostic (`disagreements`), not a choice between them.
 
-**Value flow.** `ranges.of_facts(P, flow=True)` gives a load from memory the values the bytes it
+**Value flow.** `ranges.of_facts(P)` gives a load from memory the values the bytes it
 reads hold over every song's certified orbit: a byte play may write the values the facts' cells
 give it, any other byte its value in the start state's image, the volatile ranges and the stack
 page every byte; each start state's own, then joined. An index loaded from a table and the
@@ -136,13 +136,31 @@ Families of a wider stride index arrays of records already and make no type.
 
 ## Overruns
 
-An access of a site past its object's end overruns it. A read takes the last valid entry, the
-same field of the object's last record holding it (`Layout.last`); a store does nothing. `Layout.extent(pc,
-store)` gives a site's object start, end, stride and last valid entry; `Layout.overruns()` every
-overrunning site; `Layout.counts()` the objects per proof kind (`anchor`, `parallel`, `range`,
-`flow`, `executed`, `written`, `volatile`, `none`) and start kind (`begin_<kind>`), the joined
-tables, the overruns and block operations. `json()` gives each object's `proof`, `begin` and
-`joined`, and each table's `start` and `end`.
+An access of a site past its object's end overruns it. A store past it does nothing. A read
+past it reads what the original reads there: the object's *overrun entries*, from its end to
+the furthest byte its read sites' proven indexes reach (`Layout.reach`: the base plus the
+greatest index of the code's range or, where less, the value flow's over its copies; the
+latter is song data). Each overrun entry has a kind by the run facts (`Layout.kind`,
+`ENTRIES`):
+
+| Kind | Byte |
+| --- | --- |
+| `data` | song data: no run executes or writes it (another table's bytes) |
+| `code` | unchanging code: executed, never written |
+| `variable` | written by play |
+| `smc` | self-modified code: executed and written |
+| `volatile` | I/O or the stack page: a diagnostic, likely a wrong fact |
+
+`Layout.entries(o)` gives an object's overrun entries as runs `[lo, hi, kind]`; data and code
+are the table's initial bytes, a variable or self-modified byte the lift mirrors
+([In the lift](#in-the-lift)). `Layout.extent(pc, store)` gives a site's object start, end,
+stride and reach; `Layout.overruns()` every overrunning site (its `past` the addresses the
+runs access past the end, its `reach`); `Layout.counts()` the objects per proof kind
+(`anchor`, `parallel`, `range`, `flow`, `executed`, `written`, `volatile`, `none`) and start
+kind (`begin_<kind>`), the joined tables, the overruns and block operations, the overrun
+entries per kind (`entries_<kind>`) and the objects some of whose entries are volatile
+(`volatile_entries`). `json()` gives each object's `proof`, `begin`, `joined` and `entries`,
+each table's `start` and `end`, and the `volatile_entries`.
 
 A store past its object may be made or not, so no load takes the value it stores: the lift is
 given every overrunning store (`wholeprog.lift`'s `guarded`), and a later load of its address,
@@ -151,13 +169,16 @@ by another site or the same index, reads memory.
 ## In the lift
 
 With run facts, a site printed in its object reads and writes it by name: `table<n>` where no
-store may write it, else `array<n>`, from the object's start, its `_LEN` the proven extent in
-every state's header ([cgen](cgen.md#table-extents)). An overrunning read indexes the last valid
-entry past the end, `table0[upto(i, K)]` (`upto` returns `i` up to `K`, else `K`); an
-overrunning store is made only inside, `if (i < N) array0[i] = v;`. Each overrunning site is
-an `info["overruns"]` site marked `extent`, its object the run `ok` and, for a read, `last` the
-address it reads past it, so a reference applying the sites reads what the C reads. An object is packed in a
-state's header only where that state's runs read it. `info["extents"]` holds the objects with their proofs, the
+store may write it, else `array<n>`, from the object's start, its `_LEN` the proven extent with
+its overrun entries in every state's header ([cgen](cgen.md#table-extents)). A read is a plain
+index, `table0[i]`: the view holds the overrun entries in memory order, and wherever play
+stores a byte of them the `.c` holds apart (a promoted variable or self-modified operand) a
+redundant assign writes the view's entry too, so reads stay plain and the changing state of
+overrun memory is explicit. An overrunning store is made only inside,
+`if (i < N) array0[i] = v;`, and is an `info["overruns"]` site marked `extent`, its object the
+run `ok`, so a reference applying the sites does what the C does; a read is none, as it reads
+what the original reads. An object is packed in a state's header only where that state's runs
+read it. `info["extents"]` holds the objects with their proofs, the
 overruns, the overrunning sites no extent object prints (`unenforced`: these keep the
 original's reads, the target zero) and those the `.c` makes no access for (`unprinted`), and
 `counts`.
@@ -165,8 +186,8 @@ original's reads, the target zero) and those the `.c` makes no access for (`unpr
 ## Against the original
 
 Under the trap rule the reference is the unmodified original (`harness.rules` is None), and the
-extent sites are the accepted ones (`harness.accepted`): a read past a proven end takes the
-last valid entry, a store past it is none. `harness.attribute` replays the translation against
+extent sites are the accepted ones (`harness.accepted`): a store past a proven end is none (a
+read past it reads the overrun entries). `harness.attribute` replays the translation against
 the original, each difference traced to them:
 
 - the translation makes exactly what the original makes with every accepted site's rule;
@@ -213,7 +234,7 @@ start in its declared table and pass its end indexes it; any other site indexes 
 holding its lowest access, else its base, in the narrowest view of it holding its base where
 the table does, else its lowest access. Each such table or view is one object, its proof
 `declared`. A site's accesses past its object's end overrun it, by the rule of *Overruns*: a
-read takes the same field of the object's last record holding it, a store does nothing.
+read reads the object's overrun entries, a store does nothing.
 
 `Layout.json()["diagnostics"]` (counted in `counts()["diagnostics"]`) reports, never drops:
 

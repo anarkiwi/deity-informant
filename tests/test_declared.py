@@ -87,37 +87,32 @@ def test_a_detected_layout_declares_itself():
     assert not again.overruns() and not again.diagnostics
 
 
-def test_a_shorter_declared_table_overruns_into_its_last_entry(prefix, tmp_path):
-    """A first array declared one entry short has its read past it take its new last entry,
-    and a second declared one entry long none: the lift reads so, and replays against the
-    original applying the declared sites' rules."""
+def test_a_shorter_declared_table_reads_on_into_its_overrun_entries(prefix, tmp_path):
+    """A first array declared one entry short has its read past it read on plainly into its
+    overrun entries, the song data the original reads, and a second declared one entry long
+    none: no site is a rule, and both states replay exactly as the original."""
 
     def short(lb):
         return {"tables": [table(lb["alo"], lb["alo"] + 2), table(lb["ahi"], lb["ahi"] + 4)]}
 
     labels, img, [(c, _, info)] = translations(prefix, TE.PARALLEL, short)
     lo, ahi = labels["alo"], labels["ahi"]
-    over = {o["pc"]: o for o in info["overruns"]}
-    assert set(over) == {labels["lo"]}
-    assert over[labels["lo"]]["ok"] == [[lo, lo + 1]] and over[labels["lo"]]["last"] == [
-        [lo + 1, 1]
-    ]
-    assert TE.bounded(T.body_of(c, "play"), info, TE.LAST, 1)
-    assert [(o["start"], o["end"]) for o in info["extents"]["objects"]] == [
-        (lo, lo + 2),
-        (ahi, ahi + 4),
-    ]
-    for got in TE.attributed(tmp_path, img, labels, c, info):
-        assert set(got.hits) == {labels["lo"]} and TE.explained(got)
+    assert not info["overruns"]
+    assert TE.bounded(T.body_of(c, "play"), info, TE.OVER, 2, "_OVERRUN")
+    objs = info["extents"]["objects"]
+    assert [(o["start"], o["end"]) for o in objs] == [(lo, lo + 2), (ahi, ahi + 4)]
+    assert objs[0]["entries"] == [[lo + 2, ahi, "data"]]
+    assert TE.replays(tmp_path, img, labels, c, info)
 
 
-def test_a_record_table_takes_the_same_field_of_its_last_record():
-    """A table of two-byte records read past its end takes the read's field of the last
-    record."""
+def test_a_record_table_reads_on_past_its_last_record():
+    """A table of two-byte records read past its end reaches the byte its index reaches past
+    the last record, its overrun entry song data."""
     lay, lb = declared_of(TE.TYPED, lambda lb: {"tables": [table(lb["cnt"], lb["hi"], stride=2)]})
     [r] = lay.overruns()
     assert (r.pc, r.past, r.start, r.end) == (lb["rd"], [lb["hi"]], lb["cnt"], lb["hi"])
-    assert r.last == lb["cnt"] + 3 and lay.extent(lb["rd"], False)[2] == 2
+    assert r.reach == lb["hi"] + 1 and lay.extent(lb["rd"], False)[2] == 2
+    assert lay.json()["objects"][0]["entries"] == [[lb["hi"], lb["hi"], "data"]]
 
 
 def test_a_site_takes_the_narrowest_view_holding_its_base():
@@ -140,7 +135,7 @@ def test_a_site_takes_the_narrowest_view_holding_its_base():
         },
     )
     [r] = lay.overruns()
-    assert (r.start, r.end, r.last) == (lb["lo"], lb["hi"], lb["lo"] + 2)
+    assert (r.start, r.end, r.reach) == (lb["lo"], lb["hi"], lb["hi"] + 1)
     assert lay.json()["objects"][0]["name"] == "lo"
     flat, _ = declared_of(TE.TYPED, lambda lb: {"tables": [table(lb["lo"], lb["end"])]})
     assert not flat.overruns() and flat.counts()["declared"] == 1
@@ -275,13 +270,12 @@ def test_the_json_form_round_trips_names_fields_and_views():
 
 def test_no_detection_lifts_with_no_extent_objects(prefix):
     """With no table detection the lift with run facts makes no extent object: the ``.c`` of
-    no declared tables, none of detection's last-entry reads or guarded stores, no
-    ``info["extents"]``."""
+    no declared tables, none of detection's guarded stores, no ``info["extents"]``."""
     _, _, [(c0, _, i0), (c1, h1, i1), (c2, h2, _)] = translations(
         prefix, TE.STORES, None, extents.NONE, {"tables": []}
     )
     assert c1 == c2 and h1 == h2 and c1 != c0
-    assert "upto(" in c0 and "upto(" not in c1 and "extents" not in i1 and "extents" in i0
+    assert "_END" in c0 and "_END" not in c1 and "extents" not in i1 and "extents" in i0
     assert not any(o.get("extent") for o in i1["overruns"])
 
 
@@ -340,41 +334,39 @@ def partial_tables(lb):
     }
 
 
-def test_a_field_of_a_partial_last_record_bounds_at_that_record():
-    """A field the partial last record holds takes that record's entry as its last valid one,
-    also read past the table from the next record's base; a field past the partial record's
-    end takes the record before it."""
+def test_a_field_past_a_partial_last_record_reaches_the_next_table():
+    """A field the partial last record holds reads inside it; a field past its end, and the
+    next record's field read from its base, reach the next table's bytes, the records' overrun
+    entries song data."""
     lay, lb = declared_of(PARTIAL, partial_tables)
     v = lb["voice"]
-    assert lay.extent(lb["in"], False)[3] == v + 7
-    assert lay.extent(lb["past"], False)[3] == v + 5
-    assert [(r.pc, r.past, r.last) for r in lay.overruns()] == [
-        (lb["past"], [v + 8], v + 5),
-        (lb["nxt"], [v + 10], v + 7),
+    assert [lay.extent(lb[k], False)[3] for k in ("in", "past", "nxt")] == [v + 8, v + 9, v + 11]
+    assert [(r.pc, r.past, r.reach) for r in lay.overruns()] == [
+        (lb["past"], [v + 8], v + 9),
+        (lb["nxt"], [v + 10], v + 11),
     ]
+    assert lay.json()["objects"][0]["entries"] == [[v + 8, v + 10, "data"]]
 
 
 def test_a_partial_last_record_lifts_and_replays_as_the_original(prefix, tmp_path):
-    """Lifted over the declared records, each read clamped, the read inside the partial last
-    record reaches it, the next record's read past the table takes it, and the read past its
-    end takes the record before: both states replay against the original, the differences
-    the overrunning sites'."""
+    """Lifted over the declared records, every read is plain, the records' view holding its
+    overrun entries up to the furthest the reads reach: both states replay exactly as the
+    original."""
     labels, img, [(c, _, info)] = translations(prefix, PARTIAL, partial_tables)
-    v, past, nxt = labels["voice"], labels["past"], labels["nxt"]
-    over = {o["pc"]: o["last"] for o in info["overruns"]}
-    assert over == {past: [[v + 5, 1]], nxt: [[v + 7, 1]]}
-    bounds = re.findall(r"table\d+\[upto\(.+, (\w+_LAST\w*)\)\]", T.body_of(c, "play"))
-    assert len(bounds) == 4
+    assert not info["overruns"] and "upto" not in c
+    names = set(re.findall(r"\b(table\d+)\[", T.body_of(c, "play")))
     for h in info["headers"].values():
-        got = [int(re.search(rf"#define {b} 0x(\w+)", h)[1], 16) for b in bounds]
-        assert got == [6, 6, 3, 3]
-    for got in TE.attributed(tmp_path, img, labels, c, info):
-        assert set(got.hits) == {past, nxt} and TE.explained(got)
+        over = {
+            n: int(m[1], 16) for n in names if (m := re.search(rf"#define {n}_OVERRUN 0x(\w+)", h))
+        }
+        lens = {n: int(re.search(rf"#define {n}_LEN (\d+)", h)[1]) for n in over}
+        assert over and all(lens[n] > over[n] for n in over)
+    assert TE.replays(tmp_path, img, labels, c, info)
 
 
 def test_a_detected_partial_last_record_declares_itself():
-    """Detection ends PARTIAL's records at the partial third one, each field's last valid
-    entry in the last record holding it; its declaration keeps that end and the same entries."""
+    """Detection ends PARTIAL's records at the partial third one, each field reaching on past
+    it; its declaration keeps that end and the same reaches."""
     lay, lb = TE.layout_of(PARTIAL)
     v = lb["voice"]
     decl = extents.declaration(lay)
@@ -382,4 +374,4 @@ def test_a_detected_partial_last_record_declares_itself():
     again, _ = declared_of(PARTIAL, lambda _: decl)
     for k in ("in", "past", "nxt"):
         assert again.extent(lb[k], False) == lay.extent(lb[k], False)
-    assert [lay.extent(lb[k], False)[3] for k in ("in", "past", "nxt")] == [v + 7, v + 5, v + 7]
+    assert [lay.extent(lb[k], False)[3] for k in ("in", "past", "nxt")] == [v + 8, v + 9, v + 11]

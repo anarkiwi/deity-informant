@@ -684,10 +684,6 @@ pub struct Graph {
     /// Per `(zp),Y` access whose pointer pair holds a set of words on every path, the words
     /// ([`crate::vsa::St::pw`]).
     pub ptr_sets: FxHashMap<u16, BTreeSet<u16>>,
-    /// Per indexed load of the last-entry rule, the table it owns ([`crate::tables`]).
-    pub owned: FxHashMap<(u16, u8, usize), crate::tables::Table>,
-    /// Per access through a pointer cell, its region ([`crate::pcells`]).
-    pub regions: crate::pcells::Regions,
 }
 
 /// Stack-pointer effect of a `Next` instruction: pushes and pulls by count, `None` for an
@@ -983,6 +979,114 @@ pub fn discover(
         }
         fix.failed.extend(failed);
     }
+}
+
+/// The bytes a lift from start states holds constant (*Init*): of the bytes of `free`, those
+/// holding one value in every state that no store of the program may write (its address set,
+/// else its address interval). A pair of bytes an instruction reads as one address is
+/// constant as a whole or not at all: one of its bytes a variable keeps the other a variable.
+#[derive(Clone, Debug)]
+pub struct Hold {
+    /// The variables the host's init leaves, every one with its values per run.
+    pub free: Vec<(u16, Vec<u8>)>,
+    /// The bytes held constant.
+    pub held: FixedBitSet,
+}
+
+impl Hold {
+    /// Every byte of `free` holding one value in every run held.
+    pub fn new(free: &[(u16, Vec<u8>)]) -> Self {
+        let mut held = FixedBitSet::with_capacity(0x10000);
+        held.extend(
+            (free.iter())
+                .filter(|(_, v)| v.windows(2).all(|w| w[0] == w[1]))
+                .map(|e| e.0 as usize),
+        );
+        Hold {
+            free: free.to_vec(),
+            held,
+        }
+    }
+
+    /// The variables left: `free` but the bytes held.
+    pub fn free(&self) -> Vec<(u16, Vec<u8>)> {
+        (self.free.iter())
+            .filter(|e| !self.held.contains(e.0 as usize))
+            .cloned()
+            .collect()
+    }
+
+    /// The bytes of `free` holding one value in every run but not held, each with that value:
+    /// what the entries' first call starts from whatever the state.
+    pub fn known(&self) -> Vec<(u16, Vec<u8>)> {
+        (self.free.iter())
+            .filter(|(a, v)| !self.held.contains(*a as usize) && v.windows(2).all(|w| w[0] == w[1]))
+            .map(|(a, v)| (*a, v[..1].to_vec()))
+            .collect()
+    }
+
+    /// Lets go of the held bytes a store of `g` may write ([`stored`]), and of both bytes of
+    /// each pointer pair of its instructions one byte of which is held and a variable the
+    /// other; whether it let go of any.
+    pub fn settle(&mut self, g: &Graph) -> bool {
+        let mut var = stored(g);
+        let n = self.held.count_ones(..);
+        self.held.difference_with(&var);
+        for (a, _) in &self.free {
+            if !self.held.contains(*a as usize) {
+                var.insert(*a as usize);
+            }
+        }
+        let pairs = pointer_pairs(&g.img, g.vars.keys().copied());
+        loop {
+            let held = &self.held;
+            let split: Vec<(u16, u16)> = (pairs.iter())
+                .filter(|&&(lo, hi)| {
+                    held.contains(lo as usize) != held.contains(hi as usize)
+                        && (var.contains(lo as usize) || var.contains(hi as usize))
+                })
+                .copied()
+                .collect();
+            if split.is_empty() {
+                break;
+            }
+            for (lo, hi) in split {
+                for b in [lo, hi] {
+                    self.held.set(b as usize, false);
+                    var.insert(b as usize);
+                }
+            }
+        }
+        self.held.count_ones(..) < n
+    }
+}
+
+/// The byte pairs the instructions at `starts` of `img` read as one address, but those of
+/// page 1: three-byte operands, the zero-page pointers of `(zp,X)` (`X` 0) and `(zp),Y`, the
+/// pointer of `JMP (ind)` and the `BRK` vector.
+fn pointer_pairs(img: &[u8; 0x10000], starts: impl Iterator<Item = u16>) -> Vec<(u16, u16)> {
+    let mut out = Vec::new();
+    for pc in starts {
+        let op = img[pc as usize];
+        let b1 = img[pc.wrapping_add(1) as usize];
+        if op == 0x00 {
+            out.push((0xfffe, 0xffff));
+        }
+        if Template::of(op).len == 3 {
+            out.push((pc.wrapping_add(1), pc.wrapping_add(2)));
+        }
+        if op & 0x1d == 0x01 || op & 0x1d == 0x11 {
+            out.push((b1 as u16, b1.wrapping_add(1) as u16));
+        }
+        if op == 0x6c {
+            let w = u16::from_le_bytes([b1, img[pc.wrapping_add(2) as usize]]);
+            out.push((w, di_pcode::ind_hi(w)));
+        }
+    }
+    out.retain(|p| p.0 >> 8 != 1);
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// The bytes a store of `g` may write: its address set where it has one, else its address
@@ -1503,8 +1607,6 @@ impl Fixpoint<'_> {
                 }
                 let mut extents: FxHashMap<u16, Vec<crate::why::Extent>> = FxHashMap::default();
                 let g = Graph {
-                    owned: FxHashMap::default(),
-                    regions: Default::default(),
                     reach: FxHashMap::default(),
                     bases: FxHashMap::default(),
                     proven: FxHashMap::default(),
