@@ -1441,8 +1441,7 @@ class Declared(Layout):
         self._sites()
         self.code_ranges(code)
         self.loops, self.disagree, self.types, self.spans, self.diagnostics = {}, [], [], [], []
-        self.coded = ranges.index_ranges(ranges.of_facts(P))
-        self.flowed = ranges.index_ranges(ranges.of_facts(P, flow=True))
+        self.flowed = ranges.index_ranges(ranges.of_facts(P))
         self.copies = copies(P, self.site)
         self.block = {k for k in self.site if self._sweeps(self.addresses(k))}
         homes = collections.defaultdict(list)
