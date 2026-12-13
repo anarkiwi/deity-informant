@@ -79,7 +79,7 @@ Families of a wider stride index arrays of records already and make no type.
 ## Overruns
 
 An access of a site past its object's end overruns it. A read takes the last valid entry, the
-same field of the object's last record (`Layout.last`); a store does nothing. `Layout.extent(pc,
+same field of the object's last record holding it (`Layout.last`); a store does nothing. `Layout.extent(pc,
 store)` gives a site's object start, end, stride and last valid entry; `Layout.overruns()` every
 overrunning site; `Layout.counts()` the objects per proof kind, the overruns and block
 operations.
@@ -153,7 +153,7 @@ start in its declared table and pass its end indexes it; any other site indexes 
 holding its lowest access, else its base, in the narrowest view of it holding its base where
 the table does, else its lowest access. Each such table or view is one object, its proof
 `declared`. A site's accesses past its object's end overrun it, by the rule of *Overruns*: a
-read takes the same field of the object's last whole record, a store does nothing.
+read takes the same field of the object's last record holding it, a store does nothing.
 
 `Layout.json()["diagnostics"]` (counted in `counts()["diagnostics"]`) reports, never drops:
 
