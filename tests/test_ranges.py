@@ -441,3 +441,130 @@ def test_a_range_reports_its_hull_and_stride():
     r = ranges.Range((0, 7, 14), ("why",))
     assert r.json() == {"lo": 0, "hi": 14, "count": 3, "stride": 7, "why": ["why"]}
     assert r.bounded and ranges.Range((), ()).json()["lo"] is None
+
+
+#: Two bytes play steps together, loaded apart: their difference, stored and read back the
+#: next call, is always zero.
+STORED = """
+init:   RTS
+play:   LDX diff
+        LDA tab,X
+        STA $C011
+        LDA cnt
+        SEC
+        SBC cpy
+        STA diff
+        TAY
+site:   LDA tab,Y
+        STA $C010
+        LDX cnt
+        INX
+        CPX #4
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        STX cpy
+        RTS
+cnt:    .byte 0
+cpy:    .byte 0
+diff:   .byte 0
+tab:    .byte 1,2,3,4,5,6,7,8
+end:
+"""
+
+
+def test_a_stored_register_holds_what_the_runs_store_there():
+    """A register a store copies holds only the bytes the runs give the bytes it writes: the
+    difference of two loads the value flow takes apart is the one value its store's byte
+    holds."""
+    p, lb = lifted(STORED)
+    assert p.extents.flowed[lb["site"]].values == (0,)
+
+
+#: A routine loading a sequence entry by Y from one of two lists; a $FF entry is followed by
+#: the position to go on from, which indexes the table.
+SEQUENCE = """
+init:   RTS
+play:   LDY pos
+        JSR get
+        CMP #$FF
+        BNE out
+        INY
+        JSR get
+        TAY
+site:   LDA tab,Y
+        STA $C010
+out:    LDX pos
+        INX
+        CPX #3
+        BNE keep
+        LDX #0
+keep:   STX pos
+        RTS
+get:    CPY #2
+        BCS high
+        LDA seq,Y
+        RTS
+high:   LDA seq2,Y
+        RTS
+pos:    .byte 0
+seq:    .byte 9,8
+seq2:   .byte 7,6,$FF,0,5
+tab:    .byte 1,2,3,4,5,6,7,8,9,10
+end:
+"""
+
+
+def test_a_callee_s_table_load_keeps_its_index_across_the_return():
+    """A register a callee fills from one of its tables by an index it leaves keeps that index
+    to the entries taking each branch after the return: past the $FF entry the next entry is
+    the one position the lists hold there."""
+    p, lb = lifted(SEQUENCE)
+    assert p.extents.flowed[lb["site"]].values == (0,)
+
+
+#: A byte whose high nibble selects, through a table of branch offsets play patches in, the
+#: routine its low nibble goes to.
+DISPATCH = """
+init:   RTS
+play:   LDX cnt
+        INX
+        CPX #3
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        LDA vals,X
+        PHA
+        LSR A
+        LSR A
+        LSR A
+        LSR A
+        TAY
+        LDA offs,Y
+        STA br+1
+        PLA
+        AND #$0F
+        CLC
+br:     .byte $90,$00
+        RTS
+        RTS
+        RTS
+        RTS
+        TAY
+site:   LDA tab,Y
+        STA $C010
+        RTS
+cnt:    .byte 0
+vals:   .byte $10,$21,$32
+offs:   .byte 0,1,2,4
+tab:    .byte 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16
+end:
+"""
+
+
+def test_a_patched_branch_keeps_the_values_related_to_its_offset():
+    """Values derived from one byte (pushed, shifted, transferred, a table's entry stored as a
+    branch offset, pulled, masked) stay related: the edge the patched offset takes keeps the
+    byte to those selecting it, and with it its low nibble."""
+    p, lb = lifted(DISPATCH)
+    assert p.extents.flowed[lb["site"]].values == (2,)

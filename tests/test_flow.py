@@ -16,6 +16,7 @@ from deity_informant.flow import (
     Flat,
     Graph,
     Interval,
+    Links,
     Map,
     MustSet,
     NOTHING,
@@ -53,6 +54,16 @@ SAMPLES = {
     "closed": (Map(Bits(), "bottom"), [{}, {1: 3}, {1: 4, 2: 1}]),
     "stack": (Stack(Bits(), 3), [NOTHING, None, (), (1,), (2,), (1, 4)]),
     "product": (Product(Bits(), MustSet()), [(0, None), (1, frozenset({1})), (2, frozenset())]),
+    "links": (
+        Links(),
+        [
+            None,
+            Links.top,
+            Links.root(Links.top, "A", "r", 0b110),
+            Links.root(Links.root(Links.top, "A", "r", 0b110), "Y", "q", 0b11),
+            ({"r": 0b10}, {"A": ("r", {1: 0b10, 2: 0b100}), "Y": ("r", {3: 0b10})}),
+        ],
+    ),
 }
 
 
@@ -73,6 +84,23 @@ def test_each_lattice_joins_as_a_semilattice(name):
         assert lat.leq(m, a) and lat.leq(m, b)
         w = lat.widen(a, b)
         assert w is lat.top or lat.leq(ab, w) or lat.leq(lat.join(a, b), w)
+
+
+def test_links_narrow_every_slot_of_a_root():
+    """Slots linked to one root hold one root value's entries together: narrowing one keeps
+    the root to the values it allows and every other slot to their entries, nothing where none
+    is left; a new root of the same name unlinks the slots of the old one."""
+    a = Links.root(Links.top, "A", "r", 0b1110)
+    a = Links.link(a, "Y", ("r", Links.mapped(a[1]["A"][1], lambda v: 1 << (v * 10))))
+    assert Links.values(a, "Y") == 1 << 10 | 1 << 20 | 1 << 30
+    b, changed = Links.narrow(a, "Y", 1 << 20 | 1 << 30)
+    assert Links.values(b, "A") == 0b1100 and changed == {"A": 0b1100, "Y": 1 << 20 | 1 << 30}
+    assert Links.narrow(a, "Y", 1 << 5) is None
+    assert Links.narrow(a, "X", 0) == (a, {}) and Links.values(a, "X") is None
+    c = Links.root(a, "X", "r", 0b1)
+    assert set(c[1]) == {"X"} and Links.values(c, "X") == 0b1
+    assert Links.drop(a, lambda k: k == "A")[1].keys() == {"A"}
+    assert Links.link(a, "Q", None) is a
 
 
 def test_a_byteset_maps_its_bytes():

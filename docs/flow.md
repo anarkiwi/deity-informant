@@ -8,7 +8,7 @@ types and copies of table extents (`extents`), and the stored-first bytes of the
 | Module | What it holds |
 | --- | --- |
 | `flow.semantics` | each opcode's roles and dependences, compiled from its P-Code |
-| `flow.lattice` | the lattices: `ByteSet`, `Bits`, `Interval`, `MustSet`, `Tags`, `Flat`, `Why`, `Map`, `Stack`, `Product` |
+| `flow.lattice` | the lattices: `ByteSet`, `Bits`, `Interval`, `MustSet`, `Tags`, `Flat`, `Why`, `Map`, `Stack`, `Product`, `Links` |
 | `flow.graph` | `Graph` (`of_lift`, `of_facts`, `of_ir`) and `UnionFind` |
 | `flow.solve` | `solve`, its `Result` and `Summaries` |
 | `flow.memory` | the memory oracles `CodeOnly` and `Facts`, and `check` |
@@ -87,6 +87,16 @@ channel carrying the reason strings. `Map(L)` holds an element per key (a missin
 bottom), `Stack(L, depth)` a bounded stack, `Product` tuples. `ranges.RegState` builds the
 index-range state from them.
 
+`Links` relates values through shared roots: `(roots, links)`, each root the bytes it may hold
+and each linked slot (a register, a stack item, a stored byte) per byte it may hold the root
+values it holds it with. The slots linked to one root hold together the entries of one of its
+values, so narrowing one slot (`narrow`) keeps the root to the values it allows and every other
+slot to their entries; a slot of no link holds its values independently. `root` starts a root
+at a slot, unlinking the slots of an earlier one of the same name; `mapped` carries entries
+through a function of the byte. Two states join the links both hold to one root, entry by
+entry: the join is sound whichever instance of the root each path holds, since each state's
+values are those of some root value.
+
 ## Graphs
 
 A `Graph` holds nodes in order with their `forms` and successors, its `entries`, its `calls`
@@ -135,6 +145,8 @@ The clients:
 
 Run facts reach an analysis only through a memory oracle: `CodeOnly(consts, volatile)` knows
 the code's constant bytes and the bytes it follows (none of the stack page or the volatile
-ranges); `Facts(P)` adds the value flow, per memory operand the bytes it holds in the runs and
-per indexed load a row of its entries' bytes per index (`operand_values`). `check(ranges,
+ranges); `Facts(P)` adds the value flow, per memory operand the bytes it holds in the runs,
+per indexed load a row of its entries' bytes per index (`operand_values`), and per store
+the bytes the bytes it writes hold (`stored_values`, the facts' cells): a store's byte is one
+of them. `check(ranges,
 observed)` lists the sites a run indexes outside their code range.
