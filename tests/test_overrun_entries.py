@@ -67,6 +67,45 @@ keep:   STX cnt
 cnt:    .byte 0
 end:
 """
+#: Parallel tables among the code indexed by a byte an indexed store writes, masked to four
+#: entries: the variable between the second and third is in the code's reach of the second's
+#: reads, not the runs'.
+SEQUENCED = """
+init:   LDA #0
+        STA tick
+        STA cnt
+        STA buf
+        STA buf+1
+        RTS
+play:   INC tick
+        LDA tick
+        STA $C001
+        LDY cnt
+        TYA
+        STA buf,Y
+        LDA buf
+        AND #3
+        TAX
+        LDA lo,X
+        STA $C000
+rd:     LDA hi,X
+        STA $C002
+        LDA tail,X
+        STA $C003
+        JMP more
+lo:     .byte 1,2,3
+hi:     .byte 4,5,6
+tick:   .byte 0
+tail:   .byte 7,8,9
+pad:    .byte 10,11
+more:   LDA cnt
+        EOR #1
+        STA cnt
+        RTS
+cnt:    .byte 0
+buf:    .byte 0,0
+end:
+"""
 #: A counter reads a table among the code one past its entries, into an immediate operand
 #: play rewrites each call.
 SMC = """
@@ -180,6 +219,18 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert m and re.search(rf"io_write\(0xC002, {m[2]}\[R\d+\[0\]\]\)", body)
     assert headers(info, rf"#define {m[2]}_ORG 0x{hi:04X}\b")
     assert headers(info, rf"#define {m[2]} \(\(uint8_t \*\)")
+    assert exact(tmp_path, img, labels, c, info)
+
+
+def test_a_variable_no_proven_index_reaches_is_not_mirrored(prefix, tmp_path):
+    """Parallel tables indexed by a byte an indexed store writes: the code alone lets the
+    index reach the variable after the second, but the run facts bound it to the values
+    stored there, so the second has no overrun entries and play's stores of the variable are
+    not mirrored."""
+    labels, img, c, info = lifted(prefix, SEQUENCED)
+    assert entries(info, labels["hi"]) == []
+    assert info["extents"]["counts"]["entries_variable"] == 0 and not info["unmirrored"]
+    assert not re.search(r"table\d+\[3\] =", T.body_of(c, "play"))
     assert exact(tmp_path, img, labels, c, info)
 
 

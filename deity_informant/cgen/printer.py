@@ -4668,10 +4668,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def mirror_spans(self):
         """``[(lo, hi, (func, load))]``: per indexed load clamped by the code
-        (:meth:`clamped`), the bytes from its base its index may reach by the code (``hi``
-        inclusive). A store of play to such a byte that the ``.c`` holds apart, a promoted
-        cell's, is mirrored in the load's view (:meth:`CFunc.mirrors`); the code alone
-        decides them."""
+        (:meth:`clamped`), the bytes from its base its index may reach (``hi`` inclusive):
+        by the code, and no further than its table object's overrun entries reach
+        (:meth:`site_extent`). A store of play to such a byte that the ``.c`` holds apart, a
+        promoted cell's, is mirrored in the load's view (:meth:`CFunc.mirrors`)."""
         if self.spans is not None:
             return self.spans
         self.spans = []
@@ -4683,6 +4683,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 if not self.clamped(f, o):
                     continue
                 top = c + f.iv(f.split(f.address(o))[1])[1]
+                ext = self.site_extent(f, o)
+                if ext is not None:
+                    top = min(top, ext[2] - 1)
                 if top <= 0xFFFF:
                     self.spans.append((c, top, (f, o)))
         self.spans.sort(key=lambda s: (s[0], -s[1]))
