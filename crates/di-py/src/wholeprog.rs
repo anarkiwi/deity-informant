@@ -903,59 +903,10 @@ impl Program {
         self.prog.objects.clone()
     }
 
-    /// With ``overrun="last"``, per object its runs' last entries ascending: ``[(last byte,
-    /// first byte of the last entry, entry size)]`` (else empty).
-    #[getter]
-    fn last(&self) -> Vec<Vec<(u32, u32, u32)>> {
-        self.prog.last.clone()
-    }
-
-    /// With ``overrun="last"``, per indexed load its table: ``[(pc, lo, hi, entry size)]``,
-    /// bytes inclusive (the last-entry rule's extents).
-    #[getter]
-    fn owned(&self) -> Vec<(u16, u32, u32, u32)> {
-        self.prog.owned.clone()
-    }
-
-    /// Per access through a pointer cell, its region: ``[(pc, lo, hi)]``, bytes inclusive; a
-    /// load past it reads its last byte, a store there writes nothing.
-    #[getter]
-    fn regions(&self) -> Vec<(u16, u32, u32)> {
-        self.prog.regions.clone()
-    }
-
-    /// Per pointer access with no region, why: ``[(pc, text)]``.
-    #[getter]
-    fn region_notes(&self) -> Vec<(u16, String)> {
-        self.prog.region_notes.clone()
-    }
-
-    /// Per instruction start whose pointer accesses are all exact, holding one of their bases
-    /// on every path: ``[(pc, least base, greatest base)]``.
-    #[getter]
-    fn exact(&self) -> Vec<(u16, u32, u32)> {
-        self.prog.exact.clone()
-    }
-
-    /// Per pointer pair one access reads through, every access in one region and no read of
-    /// unknown address reaching its bytes: ``[(low byte, (lo, hi), stores, low stores,
-    /// accesses, reads, exits)]``: each store of its high byte ``(pc, low byte's mate pc or None,
-    /// kind, operands)`` (kind ``zip``: low and high table, their loads' pcs, the bases added;
-    /// ``const``: the word; ``copy``/``data``: the pair's low byte; ``add``; ``other``), each
-    /// store of its low byte ``(pc, high byte's mate pc or None)``, each access ``(pc, exact,
-    /// low byte's defs, high byte's defs, a word init leaves is a base, (least, greatest
-    /// index))``, each other read of its bytes ``(pc, low byte's defs, high byte's defs)``, and
-    /// ``exits`` the low and high byte's defs reaching the returns out of the program; a def
-    /// the pc of a store or None: what the entry holds.
-    #[getter]
-    fn ptr_cells(&self) -> Vec<di_lift::ir::PtrCell> {
-        self.prog.ptr_cells.clone()
-    }
-
     /// The pointer definitions (``deity_informant.wholeprog`` *Pointer definitions*), by id:
     /// ``[(loc, at, byte, by)]``, ``loc`` ``"w"`` the word at ``at`` and the byte past it,
     /// ``"x"`` or ``"y"`` a register indexing the run of data bytes starting at ``at``, ``"a"``,
-    /// ``"x"`` or ``"y"`` with ``at`` ``0xFFFFFFFF`` the register's value (``pdefs_values``);
+    /// ``"x"`` or ``"y"`` with ``at`` ``0xFFFFFFFF`` the register's value;
     /// ``byte`` 0 the low byte (or the register), 1 the high; ``by`` the instruction writing
     /// it, ``None`` the value an entry starts with.
     #[getter]
@@ -983,13 +934,6 @@ impl Program {
     #[getter]
     fn pdefs_past(&self) -> HashMap<u16, Vec<u32>> {
         self.prog.pdefs.past.iter().cloned().collect()
-    }
-
-    /// Per instruction start, the ids of the definitions of ``A``, ``X`` and ``Y`` as values
-    /// reaching it: ``{pc: [id, ...]}``.
-    #[getter]
-    fn pdefs_values(&self) -> HashMap<u16, Vec<u32>> {
-        self.prog.pdefs.values.iter().cloned().collect()
     }
 
     /// The runs of each object of several (a data block): ``{j: [(lo, hi), ...]}``, ``hi``
@@ -1045,9 +989,8 @@ impl Program {
     }
 
     /// Per planned instruction start of the memory map's accesses (every copy's of an instance
-    /// function), ascending: ``[(pc, [(lo, hi)], (lo, hi), [(first, size)])]``, the inclusive
-    /// runs of the objects they are checked against, the hull of the addresses they may take
-    /// and, with ``overrun="last"``, per run the first byte of its last entry and its size.
+    /// function), ascending: ``[(pc, [(lo, hi)], (lo, hi))]``, the inclusive runs of the
+    /// objects they are checked against and the hull of the addresses they may take.
     #[getter]
     fn overruns(&self) -> Vec<di_lift::ir::Overrun> {
         self.prog.overruns.clone()
@@ -1660,9 +1603,7 @@ pub fn reference_calls(
 /// ``[(addr, values)]``, where the host calls the entries in a loop after its init, what init
 /// leaves whatever the data (``Program.exit`` of its lift); ``started=True`` that the entries are
 /// lifted from start states; ``overrun="zero"`` that an access the memory map bounds reads 0 or stores nothing
-/// outside its object instead of deopting (``"trap"``), ``"last"`` that such a load reads the
-/// last entry of the run below it and each table an indexed load reads is its own object;
-/// ``played`` ``[(addr, values)]`` the values of ``free`` in the start states alone (a pointer cell's words at an entry; empty: ``free``'s).
+/// outside its object instead of deopting (``"trap"``);
 /// ``ran`` the instruction starts the run facts show ran: any other is lifted as a deopt
 /// (kind ``unrun``, naming the instruction a path to it leaves); None: every reached one;
 /// ``ran_edges`` ``[(from, to)]`` with ``ran`` the transfers the facts record, a branch arm
@@ -1673,7 +1614,7 @@ pub fn reference_calls(
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", played=vec![], ran=None, ran_edges=vec![], ran_accesses=vec![], guarded=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", ran=None, ran_edges=vec![], ran_accesses=vec![], guarded=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1699,19 +1640,17 @@ pub fn lift_program(
     driven: Option<Vec<(u16, Vec<u8>)>>,
     started: bool,
     overrun: &str,
-    played: Vec<(u16, Vec<u8>)>,
     ran: Option<Vec<u16>>,
     ran_edges: Vec<(u16, u16)>,
     ran_accesses: Vec<(u16, bool, Vec<u16>)>,
     guarded: Vec<u16>,
 ) -> PyResult<Program> {
-    let (overrun_zero, overrun_last) = match overrun {
-        "trap" => (false, false),
-        "zero" => (true, false),
-        "last" => (true, true),
+    let overrun_zero = match overrun {
+        "trap" => false,
+        "zero" => true,
         _ => {
             return Err(pyo3::exceptions::PyValueError::new_err(
-                "overrun is \"trap\", \"zero\" or \"last\"",
+                "overrun is \"trap\" or \"zero\"",
             ))
         }
     };
@@ -1737,8 +1676,6 @@ pub fn lift_program(
         driven,
         started,
         overrun_zero,
-        overrun_last,
-        played,
         ran,
         ran_edges,
         ran_accesses,

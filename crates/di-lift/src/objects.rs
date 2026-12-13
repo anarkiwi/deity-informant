@@ -1666,19 +1666,6 @@ impl<H: Fn(Iv) -> bool> Machine<'_, H> {
             if is_stack_op(op) || a.dummy || a.addr.value().is_some() {
                 continue;
             }
-            // A table load past its table's extent reads its last entry there (the last-entry
-            // rule, [`crate::tables`]): its table is its object.
-            if let Some(t) = g.owned.get(&key) {
-                let run = Iv { lo: t.lo, hi: t.hi };
-                if !t.holds(a.addr) {
-                    let obj = object_id(out, run.lo as u16, run.hi as u16, [pc].into_iter());
-                    out.stride.insert(obj, t.stride);
-                    out.machine.insert(key, (obj, run));
-                    out.taken.insert(key, a.addr);
-                }
-                proven.push((key, (crate::vsa::meet(a.addr, run).unwrap_or(run), base)));
-                continue;
-            }
             // An access proven already is a plain access into the state's data block where its
             // pointer is the state's and its proven hull lies in the held bytes.
             if done.contains(&key) {
@@ -2266,35 +2253,6 @@ pub(crate) fn writes(op: u8, r: usize) -> bool {
         .ops()
         .iter()
         .any(|o| o.out.space() == Space::Reg && o.out.off() as usize == r)
-}
-
-/// The data block of entries lifted from start states: the data bytes of the held run `run`,
-/// none an instruction's,
-/// a cell, or a variable (a byte one of the entries' stores writes at an address it names or
-/// one of its address set's), as `[lo, hi)` runs.
-pub(crate) fn data_block(g: &Graph, run: Iv) -> Vec<(u32, u32)> {
-    let mut code = g.cells.clone();
-    code.grow(0x10000);
-    for (&pc, vs) in &g.vars {
-        let n = vs
-            .iter()
-            .map(|v| di_pcode::Template::of(v.op).len)
-            .max()
-            .unwrap_or(1);
-        code.insert_range(pc as usize..(pc as usize + n as usize).min(0x10000));
-    }
-    let mut state = FixedBitSet::with_capacity(0x10000);
-    state.extend(g.aimed.values().flatten().map(|&a| a as usize));
-    for a in g.vars.values().flatten().flat_map(|v| &v.acc) {
-        if let Some(x) = a.addr.value().filter(|_| a.store && !a.dummy) {
-            state.insert(x as usize);
-        }
-    }
-    crate::runs(
-        (g.runs.iter())
-            .flat_map(|&(a, b)| a.max(run.lo)..b.min(run.hi + 1))
-            .filter(|&x| !code.contains(x as usize) && !state.contains(x as usize)),
-    )
 }
 
 #[cfg(test)]

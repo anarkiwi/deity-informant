@@ -1512,13 +1512,13 @@ end:
 
 def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
     """With the facts, a table the code span holds that only loads read is a table of its own
-    at its base, a pointer to constant bytes into the array holding it, indexed by the index
-    up to its last entry (its index may reach the code after it); without them it is the
-    held span at its placed offset. Both states replay."""
+    at its base, a pointer to constant bytes into the array holding it, indexed plainly by
+    the index (its value flow ends the table before the code after it); without them it is
+    the held span at its placed offset. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, BETWEEN)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"C\d+\[C\d+_AT\w+ \+ R\d+\[0\]\]", plain)
-    assert re.search(r"io_write\(0xC010, table0\[upto\(R\d+\[0\], table0_LAST\)\]\);", proven)
+    assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\);", proven)
     assert not re.search(r"\bC\d+\[", proven)
     for h in info["headers"].values():
         assert f"#define table0_ORG 0x{labels['tab']:04X}" in h

@@ -151,7 +151,7 @@ def test_lifted_program_reads_zero_and_skips_the_store():
     img, labels, loaded = pushread()
     kw = {"entry_sp": cgen.emit.ENTRY_REGS[3], "loaded": loaded, "fold": True}
     prog = wholeprog.lift(img, [labels["entry"]], [T.W.IO], overrun="zero", **kw)
-    rules = [{"pc": p, "ok": ok, "addr": a} for p, ok, a, _ in prog.overruns]
+    rules = [{"pc": p, "ok": ok, "addr": a} for p, ok, a in prog.overruns]
     assert {o["pc"] for o in rules} == {labels["put"], labels["rd"], labels["cmp"]}
     ref, mem = harness.Overruns(img, rules, [T.W.IO]), bytearray(img)
     for a in ARGS:
@@ -294,82 +294,6 @@ def test_unbounded_lists_the_checked_accesses(prefix):
     exact = "entry: LDX #2\n LDA tab,X\n STA $C010\n RTS\ntab: .byte 1,2,3\nend:\n"
     img, labels, loaded = T.assemble(exact)
     assert zero(prefix, img, labels, loaded)[2]["unbounded"] == []
-
-
-#: Tables read by runtime indexes: a split record (``lo``, ``hi`` at ``X``), a difference of
-#: adjacent entries (``vib``, ``vib-1`` at ``Y``), a lookup at a constant byte (``hi+1,Y``) and
-#: a table ending ``hi`` (``tail``, at ``X`` changed).
-TABLES = """
-entry:  TAX
-        LDY konst
-cst:    LDA hi+1,Y
-        STA $C013
-lo_rd:  LDA lo,X
-        STA $C010
-hi_rd:  LDA hi,X
-        STA $C011
-        TXA
-        LSR A
-        TAY
-vib_rd: LDA vib,Y
-        SEC
-inner:  SBC vib-1,Y
-        STA $C012
-        INX
-tl_rd:  LDA tail,X
-        STA $C014
-        RTS
-konst:  .byte 1
-vib:    .byte 10,20,30
-lo:     .byte 1,2,3,4,5
-hi:     .byte 6,7,8
-tail:   .byte 9,9
-end:
-"""
-
-
-def last(prefix, img, labels, loaded):
-    """``(c, h, info)`` of the program translated with ``overrun="last"``."""
-    return rule(prefix, img, labels, loaded, "last")
-
-
-def test_last_entry_tables(prefix, tmp_path):
-    """Each table is its own extent: the split record's columns take the least entries, of
-    two bases one entry apart neither of which is read alone the lower is the table's, a
-    lookup at a constant byte ends no table; a read past one reads its last entry in the C,
-    in the lift's interpreter and in the rule's reference alike, which the plain reference
-    does not."""
-    img, labels, loaded = padded(TABLES, bytes(range(0x80, 0x100)) * 4)
-    c, h, info = last(prefix, img, labels, loaded)
-    got = {o["pc"]: (o["ok"], o["last"]) for o in info["overruns"]}
-    lo, hi, vib, tail = (labels[n] for n in ("lo", "hi", "vib", "tail"))
-    assert got[labels["lo_rd"]] == ([[lo, lo + 2]], [[lo + 2, 1]])
-    assert got[labels["hi_rd"]] == ([[hi, hi + 2]], [[hi + 2, 1]])
-    assert got[labels["vib_rd"]] == got[labels["inner"]] == ([[vib - 1, lo - 1]], [[lo - 1, 1]])
-    assert got[labels["tl_rd"]][0] == [[tail, labels["end"] - 1]]
-    assert labels["cst"] not in got and not info["unbounded"]
-    assert {t[0] for t in info["tables"]} >= set(got)
-    calls = [("entry", a) for a in (0, 1, 2, 3, 4, 7, 40, 200, 255)]
-    assert replay(tmp_path / "last", c, h, img, labels, calls, info["overruns"]) == len(calls)
-    with pytest.raises(AssertionError):
-        replay(
-            tmp_path / "zero",
-            c,
-            h,
-            img,
-            labels,
-            calls,
-            [{**o, "last": None} for o in info["overruns"]],
-        )
-    kw = {"entry_sp": cgen.emit.ENTRY_REGS[3], "loaded": loaded, "fold": True}
-    prog = wholeprog.lift(img, [labels["entry"]], [T.W.IO], overrun="last", **kw)
-    rules = [{"pc": p, "ok": ok, "addr": a, "last": e} for p, ok, a, e in prog.overruns]
-    ref, mem = harness.Overruns(img, rules, [T.W.IO]), bytearray(img)
-    for _, a in calls:
-        o = prog.call(mem, 0, a=a, reg=harness.entry_regs(a), log=True)
-        want = [(x, v, w) for x, v, w in ref.call(labels["entry"], a) if w]
-        assert [(x, v, int(w)) for x, v, _c, w in o["log"] if w] == want, a
-        assert not o["deopt"], a
 
 
 #: :data:`PUSHREAD` with its push index fixed: called with ``A`` 0, the table read stays in it.

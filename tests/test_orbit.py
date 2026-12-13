@@ -78,23 +78,17 @@ end:
 
 
 def test_orbit_under_the_overrun_rule():
-    """Under a site of the last-entry rule the read past the table reads its last entry, so
-    the read it indexes takes that entry's address, not the byte past the table's."""
+    """Under an overrun site the read past the table reads 0, so the read it indexes takes the
+    other table's first byte, not the byte the original's read gives."""
     img, labels, _ = T.assemble(PAST)
     tab = labels["tab"]
-    site = {
-        "pc": labels["rd"],
-        "addr": [tab, tab + 0xFF],
-        "ok": [[tab, tab + 2]],
-        "last": [[tab + 2, 1]],
-    }
+    site = {"pc": labels["rd"], "addr": [tab, tab + 0xFF], "ok": [[tab, tab + 2]]}
     src = orbit.sources(site)
-    assert src[tab + 5] == tab + 2 and src[tab + 1] == -1 and src[tab + 0x100] == -1
+    assert src[tab + 5] == -2 and src[tab + 1] == -1 and src[tab + 0x100] == -1
     key = (labels["use"], False)
     assert orbit.orbit(bytes(img), labels["play"], [T.W.IO], 5)[1][key] == [labels["other"] + 7]
     got = orbit.orbit(bytes(img), labels["play"], [T.W.IO], 5, [site])
-    assert got[1][key] == [labels["other"] + 2]
-    assert orbit.sources({**site, "last": None})[tab + 5] == -2
+    assert got[1][key] == [labels["other"]]
 
 
 #: :data:`STEP` with a 24-bit count the calls add one to and write out: memory as a whole
@@ -151,12 +145,11 @@ def test_runs_reuse_where_the_sites_change_no_access():
     runs = orbit.Runs(labels["play"], [T.W.IO], "cover")
     plain = runs(img)
     assert runs(img, [{**site, "ok": [[tab, tab + 5]]}]) == plain and runs.ran == 1
-    redirected = runs(img, [{**site, "last": [[tab + 2, 1]]}])
-    assert runs.ran == 2 and redirected[1][(labels["use"], False)] == [labels["other"] + 2]
+    redirected = runs(img, [site])
+    assert runs.ran == 2 and redirected[1][(labels["use"], False)] == [labels["other"]]
     img, labels, _ = T.assemble(LATE)
     tab = labels["tab"]
     sites = [{"pc": labels["rd"], "addr": [tab, tab + 0xFF], "ok": [[tab, tab + 4]]}]
-    sites[0]["last"] = [[tab + 4, 1]]
     runs = orbit.Runs(labels["play"], [T.W.IO], "cover")
     plain = runs(img)
     ((old, ran),) = runs.census[bytes(img)]
@@ -173,7 +166,7 @@ def test_runs_reuse_where_a_site_spans_the_pointer():
     so the run of :data:`STEP`, whose reads stay inside the rows, is not made again."""
     img, labels, _ = T.assemble(STEP)
     rows = labels["rows"]
-    site = {"pc": labels["rd"], "addr": [0, 0xFFFF], "ok": [[rows, rows + 10]], "last": None}
+    site = {"pc": labels["rd"], "addr": [0, 0xFFFF], "ok": [[rows, rows + 10]]}
     runs = orbit.Runs(labels["play"], [T.W.IO], "cover")
     plain = runs(img)
     assert runs(img, [site]) == plain and runs.ran == 1

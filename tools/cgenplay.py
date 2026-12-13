@@ -31,9 +31,7 @@ def main(argv=None):
     ap.add_argument("--calls", default="", help="NAME:A*N,...")
     ap.add_argument("--init", help="NAME of the entry called once, first")
     ap.add_argument("-o", "--out", default=".", help="directory for the .c, .h and library")
-    ap.add_argument(
-        "--overrun", choices=("trap", "zero", "last"), default="trap", help="cgen overrun"
-    )
+    ap.add_argument("--overrun", choices=("trap", "zero"), default="trap", help="cgen overrun")
     ap.add_argument(
         "--proof", action="store_true", help="certify the entries' run facts and lift with them"
     )

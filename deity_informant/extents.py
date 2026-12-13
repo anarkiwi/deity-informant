@@ -15,7 +15,7 @@ from .flow.graph import Graph, UnionFind, branch_target
 from .flow.lattice import Bits, Tags
 from .flow.solve import solve
 
-__all__ = ["Layout", "Overrun", "Program", "layout", "KINDS", "PROOFS"]
+__all__ = ["Layout", "Overrun", "Program", "layout", "KINDS", "PROOFS", "ENTRIES"]
 
 #: Indexed absolute and zero-page modes.
 INDEXED = frozenset({"absx", "absy", "zpx", "zpy"})
@@ -36,6 +36,10 @@ PROOFS = ("anchor", "parallel", "range", "flow", "executed", "written", "volatil
 BEGINS = ("base", "range", "executed", "claimed")
 #: The fewest instructions of a basic block whose copies share their sites' value flow.
 COPY = 4
+#: The kinds of an overrun entry, the byte past its table a site's proven index reaches: song
+#: data, unchanging code (executed, never written), a variable (play writes it), a
+#: self-modified code byte (executed and written), a volatile or stack byte (a diagnostic).
+ENTRIES = ("data", "code", "variable", "smc", "volatile")
 
 
 def kind(tag):
@@ -446,13 +450,14 @@ def inductions(P):  # pylint: disable=too-many-locals
 @dataclass
 class Overrun:  # pylint: disable=too-many-instance-attributes
     """An access past its object's extent ``[start, end)``: its instruction, kind, base, the
-    addresses past it and the last valid entry a read takes in their place."""
+    addresses the runs access past it, and ``reach`` past the last byte its proven index
+    reaches."""
 
     pc: int
     store: bool
     base: int
     past: list
-    last: int
+    reach: int
     start: int
     end: int
 
@@ -463,7 +468,7 @@ class Overrun:  # pylint: disable=too-many-instance-attributes
             "store": self.store,
             "base": self.base,
             "past": [self.past[0], self.past[-1], len(self.past)],
-            "last": self.last,
+            "reach": self.reach - 1,
             "extent": [self.start, self.end - 1],
         }
 
@@ -1076,14 +1081,38 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         t = self.tables[self.owner[k]]
         return o["start"], min(o["end"], t.end if t.end is not None else o["end"])
 
-    def last(self, k, o):
-        """The last valid entry of site ``k`` in object ``o``: the same field of the last
-        record of its table holding it."""
-        st = self.tables[self.owner[k]].stride
-        start, end = self.view(k, o)
-        b = self.site[k]["base"] + min(self.site[k]["ix"]) % st
-        last = b + ((end - 1 - b) // st) * st
-        return last if last >= start else end - 1
+    def reach(self, k):
+        """Past the last byte site ``k`` may access: its base plus the greatest index its
+        proven ranges give, the code's or, where less, the value flow's over its copies (song
+        data, :meth:`values`)."""
+        return self.site[k]["base"] + min(self.values(k)[-1], self.values(k, flow=True)[-1]) + 1
+
+    def kind(self, a):
+        """The :data:`ENTRIES` kind of byte ``a`` by the run facts: volatile (or the stack
+        page), self-modified code (executed and written), a variable (written), unchanging
+        code (executed), else data."""
+        P = self.P
+        if P.device(a) or P.stack(a):
+            return "volatile"
+        w, x = a in P.stored, a in P.code
+        return "smc" if w and x else "variable" if w else "code" if x else "data"
+
+    def entries(self, o):
+        """``[[lo, hi, kind]]`` (``hi`` inclusive): object ``o``'s overrun entries, from its
+        end to the furthest byte its read sites' proven ranges reach (:meth:`reach`; a store
+        outside it does nothing), in runs of one :data:`ENTRIES` kind."""
+        ks = [
+            k for j in o["tables"] for k in self.tables[j].sites if not k[1] and k not in self.block
+        ]
+        top = min(max((self.reach(k) for k in ks), default=0), 0x10000)
+        out = []
+        for a in range(o["end"], top):
+            kind_ = self.kind(a)
+            if out and out[-1][2] == kind_:
+                out[-1][1] = a
+            else:
+                out.append([a, a, kind_])
+        return out
 
     def _overruns(self, o):
         """The accesses of object ``o``'s tables outside the bytes each indexes."""
@@ -1095,7 +1124,9 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                 past = sorted(a for a in t.at[k] if not start <= a < end)
                 if past:
                     b = self.site[k]["base"]
-                    out.append(Overrun(k[0], k[1], b, past, self.last(k, o), start, end))
+                    reach = max(self.reach(k), past[-1] + 1)
+                    out.append(Overrun(k[0], k[1], b, past, reach, start, end))
+        o["entries"] = self.entries(o)
         return out
 
     def overruns(self):
@@ -1105,9 +1136,9 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         )
 
     def extent(self, pc, store):
-        """``(start, end, stride, last, base)`` of the bytes site ``(pc, store)`` indexes
-        (:meth:`view`; ``end`` exclusive, ``last`` its last valid entry), None where it is no
-        site of an object."""
+        """``(start, end, stride, reach, base)`` of the bytes site ``(pc, store)`` indexes
+        (:meth:`view`; ``end`` exclusive, ``reach`` past the last byte it may access and at
+        least ``end``, :meth:`reach`), None where it is no site of an object."""
         k = (pc, store)
         n = self.of_site.get(k)
         if n is None:
@@ -1118,7 +1149,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             start,
             end,
             self.tables[self.owner[k]].stride,
-            self.last(k, o),
+            max(end, self.reach(k)),
             self.site[k]["base"],
         )
 
@@ -1164,12 +1195,37 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                 out[f"begin_{o['begin']['kind']}"] += 1
         out["joined"] = sum(len(o.get("joined", ())) for o in self.objects)
         out["overruns"] = len(self.overruns())
+        out |= self.entry_counts()
         out["blocks"] = len(self.block)
         out["disagreements"] = len(self.disagree)
         return out | self.range_counts()
 
+    def entry_counts(self):
+        """``entries_<kind>``: the overrun entries of each :data:`ENTRIES` kind, and
+        ``volatile_entries`` the objects some of whose entries are volatile (a diagnostic)."""
+        out = {f"entries_{k}": 0 for k in ENTRIES}
+        for o in self.objects:
+            for lo, hi, k in o.get("entries", ()):
+                out[f"entries_{k}"] += hi - lo + 1
+        out["volatile_entries"] = len(self.volatile_entries())
+        return out
+
+    def volatile_entries(self):
+        """The objects whose overrun entries hold a volatile or stack byte: a site's proven
+        index reaching I/O is likely a wrong fact (``{"start", "end", "entries"}``)."""
+        return [
+            {
+                "start": o["start"],
+                "end": o["end"],
+                "entries": [e for e in o["entries"] if e[2] == "volatile"],
+            }
+            for o in self.objects
+            if any(e[2] == "volatile" for e in o.get("entries", ()))
+        ]
+
     def json(self):
-        """The layout as JSON-ready data: objects with their proofs and overruns, blocks."""
+        """The layout as JSON-ready data: objects with their proofs, overruns and overrun
+        entries, blocks."""
         objs = []
         for o in self.objects:
             tables = [
@@ -1192,6 +1248,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                     "joined": o.get("joined", []),
                     "tables": tables,
                     "overruns": [r.json() for r in o["overruns"]],
+                    "entries": o.get("entries", []),
                 }
             )
         blocks = []
@@ -1212,6 +1269,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             "blocks": blocks,
             "types": types,
             "disagreements": self.disagree,
+            "volatile_entries": self.volatile_entries(),
             "ranges": self.range_json(),
             "contradicted": self.contradicted,
             "counts": self.counts(),
@@ -1383,6 +1441,9 @@ class Declared(Layout):
         self._sites()
         self.code_ranges(code)
         self.loops, self.disagree, self.types, self.spans, self.diagnostics = {}, [], [], [], []
+        self.coded = ranges.index_ranges(ranges.of_facts(P))
+        self.flowed = ranges.index_ranges(ranges.of_facts(P, flow=True))
+        self.copies = copies(P, self.site)
         self.block = {k for k in self.site if self._sweeps(self.addresses(k))}
         homes = collections.defaultdict(list)
         for k in sorted(self.site):
@@ -1483,25 +1544,21 @@ class Declared(Layout):
             r = over[k]
             self._diagnose("undeclared", k, f"accesses past ${r.start:04X}..${r.end - 1:04X}")
 
-    def last(self, k, o):
-        """The same field as site ``k``'s lowest access of the last record of ``o`` holding
-        it."""
-        t = self.tables[self.owner[k]]
-        f = (min(t.at[k]) - o["start"]) % t.stride
-        n = -(-(o["end"] - o["start"] - f) // t.stride)
-        return o["start"] + (n - 1) * t.stride + f if n > 0 else o["end"] - 1
-
     def counts(self):
         """``{proof kind: objects}`` (all ``declared``), with ``overruns``, ``blocks`` and
         ``diagnostics``."""
-        return {
-            **dict.fromkeys(PROOFS, 0),
-            "declared": len(self.objects),
-            "overruns": len(self.overruns()),
-            "blocks": len(self.block),
-            "disagreements": 0,
-            "diagnostics": len(self.diagnostics),
-        } | self.range_counts()
+        return (
+            {
+                **dict.fromkeys(PROOFS, 0),
+                "declared": len(self.objects),
+                "overruns": len(self.overruns()),
+                "blocks": len(self.block),
+                "disagreements": 0,
+                "diagnostics": len(self.diagnostics),
+            }
+            | self.entry_counts()
+            | self.range_counts()
+        )
 
     def json(self):
         """:meth:`Layout.json` with each object's name and the ``diagnostics``."""

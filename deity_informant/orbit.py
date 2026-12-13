@@ -20,18 +20,11 @@ LEARN = 4096
 
 def sources(site):
     """Per address, what a data access by overrun ``site``'s instruction there reads (as
-    ``info["overruns"]`` gives it): -1 the address itself, -2 0, else the address of the same
-    byte of the last entry of the run below it (the first run's where none is)."""
+    ``info["overruns"]`` gives it): -1 the address itself, -2 0."""
     out = np.full(0x10000, -1, np.int64)
     out[site["addr"][0] : site["addr"][1] + 1] = -2
     for lo, hi in site["ok"]:
         out[lo : hi + 1] = -1
-    last, at = site.get("last"), np.flatnonzero(out == -2)
-    if last and at.size:
-        first, step = np.array(last, np.int64).reshape(-1, 2).T
-        ends = np.array([hi for _, hi in site["ok"]], np.int64)
-        i = np.maximum(np.searchsorted(ends, at) - 1, 0)
-        out[at] = first[i] + (at - first[i]) % step[i]
     return out
 
 

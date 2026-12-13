@@ -42,7 +42,7 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `devices` | what the volatile addresses answer (*Devices*; default `None`: any byte) |
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
 | `proof` | the run facts of every start state (`cgen.facts.Facts`; default none), checked against the code ([certified](certified.md)) |
-| `overrun` | `"trap"` (the default), `"zero"` or `"last"`: an access the memory map bounds outside its object traps, or reads 0 (or with `"last"` the last entry of the run below it, each indexed table its own object) and stores nothing (*Memory*; CLI `--overrun`) |
+| `overrun` | `"trap"` (the default) or `"zero"`: an access the memory map bounds outside its object traps, or reads 0 and stores nothing (*Memory*; CLI `--overrun`) |
 
 `info` holds the stage times (`lift`, `mlir`, `layout`, `structure`, `print`), the native lift's
 phase times (`phase_times`: `{phase: seconds}` for `discover`, `vsa`, `inst.find`, `plan`,
@@ -719,14 +719,6 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   the inclusive runs of the object its accesses are checked against and the hull of the
   addresses they may take (an access's pointer fetch, the zero-page pair of `(zp),Y` or
   `(zp,X)`, is no data access and is never skipped); in trap mode the same sites trap.
-- With `overrun="last"` a load past a run of its object reads the same byte of the last
-  entry of the run below it instead of 0 (one below every run still reads 0), and every table an
-  absolute-indexed load reads is its own object (wholeprog's *Last-entry tables*): a load whose
-  index may pass its table's extent is such an access, its helper reading the last entry
-  there (`cgen_lastj(a)` where the object has several runs or entries of several bytes).
-  Each `info["overruns"]` site then has `last`, per run of `ok` the first byte of its last
-  entry and the entry size, as `tools/cgenplay.py` applies them; `info["tables"]` lists
-  `[pc, lo, hi, size]` per indexed load.
   `info["unbounded"]` lists `[pc, why, object]` for each pointer or memory-map access no address
   set bounds (`Program.unbounded`): `"checked"` where the memory map checks it, else `"no set"`,
   with the index of the object serving it or None.
@@ -810,15 +802,25 @@ index, by the code's [index ranges](extents.md#index-ranges), may reach the next
 absolute instruction names, consecutive bases and those within the index's stride being fields
 of one record, and of an index stepping over records (a stride over one) a field the code names
 in every record it reaches being that record's. An index the code bounds short of the next
-base reads and writes its view plainly. A clamped read takes its view up to
-its last valid entry, `table3[upto(i, table3_LAST)]` (`upto` a header helper returning `i` up
-to `K`, else `K`); a clamped store is made only inside, `if (i < array0_END) array0[i] = v;`.
-The bounds are the header's: the proven extent, else the code reach up to the first
-instruction byte, a table being data; a bound of a site at another base than the view's has
-the offset as suffix (`_LAST_10`, `_LAST_M32` below it). Such a site with addresses past its
-extent is an `info["overruns"]` site with its object as `ok` and a read's `last` entry;
-`info["extents"]` reports the layout, with each indexed access's clamp (`clamps`) and the
-counts of the clamped and unclamped.
+base reads and writes its view plainly. A clamped store is made only inside,
+`if (i < array0_END) array0[i] = v;`, the bound the header's (the proven extent, else the code
+reach up to the first instruction byte; a bound of a site at another base than the view's has
+the offset as suffix, `_END_10`, `_END_M32` below it); such a store with addresses past its
+extent is an `info["overruns"]` site with its object as `ok`.
+
+A read is a plain index, `table3[i]`, clamped or not: its view holds its ordinary entries and
+its *overrun entries*, the bytes past its extent its proven index reaches
+([extents](extents.md#overruns)), in memory order (the view's `_LEN`; `<name>_OVERRUN` the
+first overrun entry, where it has any). Song data and unchanging code there are the view's
+initial bytes. A byte the `.c` holds apart from the view, a promoted cell (a variable or a
+self-modified operand, [State](#state)), is *mirrored*: wherever play stores the cell, a
+redundant assign writes its new value to the view at its address,
+`V2_f00[v6] = v10 - 1; table5[0xD2 + v6] = V2_f00[v6];`, so a read past the extent reads what
+the original reads. The code decides the mirrors (`printer.Module.mirror_spans`): the bytes
+each clamped read's index may reach from its base by the code, the cells of those its stores
+write, each through the view of the nearest such read below it, whose length then holds it.
+`info["extents"]` reports the layout with each object's overrun entries by kind, each indexed
+access's clamp (`clamps`) and the counts of the clamped and unclamped.
 
 `translate(..., tables=...)` chooses the layout: `None` (the default) the one
 [extents](extents.md) detects; a declared layout (`extents.Declaration` or its JSON form,
@@ -1036,7 +1038,7 @@ a fresh image, each state's header packing only the block bytes its run facts re
 
 `deity_informant.cgen.harness` does the same for any image: `build` compiles a translation
 with the harness, `replay` makes `[(name, a)]` calls of the library and of the reference
-(`Overruns`: the reference under the zero and last overrun rules) and stops at the first that
+(`Overruns`: the reference under the zero overrun rule) and stops at the first that
 differs, and `translate_and_replay` translates, writes, builds and replays (its init called
 once, first, for the one value of `A` its calls give). `tools/cgenplay.py` is its command line
 (`--init`; `--loaded LO-HI` names the program's bytes in a raw 64 KiB state, as a memory dump
