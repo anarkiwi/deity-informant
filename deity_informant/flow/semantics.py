@@ -6,9 +6,11 @@ an operand byte; :func:`instance` binds them at an instruction (docs/flow.md, *S
 
 from __future__ import annotations
 
+import math
 from functools import lru_cache
 from typing import NamedTuple
 
+import numpy as np
 from jennings import isa
 
 from .. import lifter
@@ -309,10 +311,8 @@ def _mstep(t):
 @lru_cache(maxsize=None)
 def of(mn, mode):
     """The :class:`Role` of the opcodes of mnemonic ``mn`` in ``mode`` (``?``: unknown)."""
-    for op in range(256):
-        if isa.OPCODES[op] == (mn, mode):
-            return role(op)
-    return UNKNOWN
+    op = opcode(mn, mode)
+    return UNKNOWN if op is None else role(op)
 
 
 def roles():
@@ -324,3 +324,328 @@ def roles():
 UNKNOWN = Role(
     "?", "impl", 1, frozenset(), frozenset(), 0, 0, False, None, ("next",), "?", None, False, None
 )
+
+
+#: The value inputs of :func:`values`: registers, ``M`` the data byte, flags.
+BYTE_INPUTS = ("A", "X", "Y", "SP", "M")
+FLAG_INPUTS = ("C", "Z", "I", "D", "V", "N")
+INPUTS = BYTE_INPUTS + FLAG_INPUTS
+#: The value outputs: registers, flags and ``S`` the stored byte.
+OUTPUTS = ("A", "X", "Y", "SP", "C", "Z", "I", "D", "V", "N", "S")
+SIZE = {**dict.fromkeys(BYTE_INPUTS + ("S",), 256), **dict.fromkeys(FLAG_INPUTS, 2)}
+#: The most entries an output's table holds.
+TABLE = 1 << 18
+INDIRECT = ("indx", "indy", "ind")
+_NP = {
+    "INT_ADD": np.add,
+    "INT_SUB": np.subtract,
+    "INT_AND": np.bitwise_and,
+    "INT_OR": np.bitwise_or,
+    "INT_XOR": np.bitwise_xor,
+    "INT_LEFT": np.left_shift,
+    "INT_RIGHT": np.right_shift,
+    "INT_EQUAL": np.equal,
+    "INT_NOTEQUAL": np.not_equal,
+    "INT_LESS": np.less,
+    "INT_LESSEQUAL": np.less_equal,
+}
+
+
+class Values(NamedTuple):
+    """An opcode's value semantics compiled from its P-Code (docs/flow.md, *Values*): ``outs``
+    ``{output: inputs}`` (None: unmodelled, any value), ``m`` where ``M`` comes from (``imm``
+    the operand byte, ``load`` the data load, ``stack`` the pulled byte, None none), ``steps``
+    the compiled ops and ``inputs`` the inputs some output reads, in :data:`INPUTS` order."""
+
+    inputs: tuple
+    outs: dict
+    m: str | None
+    steps: tuple
+    slots: dict
+
+
+def _vkey(vn):
+    return (vn[0], vn[1])
+
+
+@lru_cache(maxsize=None)
+def values(op):  # pylint: disable=too-many-locals,too-many-branches
+    """The :class:`Values` of opcode ``op``, compiled from its P-Code (:func:`lifter.template`)."""
+    t = lifter.template(op)
+    dummy = lifter.bus_only(t.ops)
+    mode = isa.OPCODES[op][1]
+    env, dep, steps, loads, stores = {}, {}, [], [], []
+    nslot = 0
+
+    def slot():
+        nonlocal nslot
+        nslot += 1
+        return nslot - 1
+
+    def read(vn, at):
+        """``(operand, inputs)`` of varnode ``vn`` read at ``at``."""
+        if vn[0] == "c":
+            if at in t.prov:
+                srcs, fn = t.prov[at]
+                name = "M" if mode == "imm" and srcs == (1,) and fn == "id" else "O"
+                return ("in", name), frozenset((name,))
+            return ("k", vn[1] & ((1 << (8 * vn[2])) - 1)), frozenset()
+        k = _vkey(vn)
+        if k in env:
+            return env[k], dep[k]
+        if vn[0] == "r":
+            name = _name(vn[1])
+            return ("in", name), frozenset((name,))
+        return ("k", 0), frozenset()
+
+    for i, (mn, dst, ins) in enumerate(t.ops):
+        if i in dummy:
+            continue
+        if mn == "STORE":
+            stores.append(read(ins[1], (i, 1)))
+            continue
+        if mn == "LOAD":
+            _, adeps = read(ins[0], (i, 0))
+            name = f"L{len(loads)}"
+            loads.append((name, adeps))
+            got, d = ("in", name), frozenset((name,))
+        elif mn in ("COPY", "INT_ZEXT"):
+            got, d = read(ins[0], (i, 0))
+        else:
+            a, da = read(ins[0], (i, 0))
+            b, db = read(ins[1], (i, 1))
+            s = slot()
+            steps.append((s, mn, a, b, ins[0][2], dst[2]))
+            got, d = ("v", s), da | db
+        env[_vkey(dst)], dep[_vkey(dst)] = got, d
+    outs = {}
+    for k, v in env.items():
+        if k[0] == "r" and _name(k[1]) in OUTPUTS:
+            outs[_name(k[1])] = (v, dep[k])
+    if len(stores) == 1:
+        outs["S"] = stores[0]
+    m = "imm" if mode == "imm" else None
+    rename = {}
+    if loads:
+        if mode in INDIRECT:
+            data = [n for n, ad in loads if any(x[0] == "L" for x in ad)]
+        else:
+            data = [n for n, _ in loads]
+        if len(data) == 1:
+            rename[data[0]] = "M"
+            m = "stack" if "SP" in dict(loads)[data[0]] else "load"
+    compiled, slots = {}, {}
+    for o, (v, d) in outs.items():
+        d = frozenset(rename.get(x, x) for x in d)
+        if not d <= set(INPUTS):
+            compiled[o] = None
+            continue
+        compiled[o] = tuple(x for x in INPUTS if x in d)
+        slots[o] = v if v[0] != "in" else ("in", rename.get(v[1], v[1]))
+    used = {x for d in compiled.values() if d for x in d}
+    steps, slots = _live(
+        [(s, mn, _renamed(a, rename), _renamed(b, rename), i, o) for s, mn, a, b, i, o in steps],
+        slots,
+    )
+    if not any(x == "M" for d in compiled.values() if d for x in d):
+        m = None
+    return Values(tuple(x for x in INPUTS if x in used), compiled, m, steps, slots)
+
+
+def _live(steps, slots):
+    """``steps`` and ``slots`` with only the steps some slot needs, numbered in order, so two
+    opcodes of one value semantics compile alike."""
+    need = {v[1] for v in slots.values() if v[0] == "v"}
+    for s, _, a, b, _, _ in reversed(steps):
+        if s in need:
+            need.update(x[1] for x in (a, b) if x[0] == "v")
+    num = {s: k for k, s in enumerate(s for s, *_ in steps if s in need)}
+
+    def renum(x):
+        return ("v", num[x[1]]) if x[0] == "v" else x
+
+    kept = tuple((num[s], mn, renum(a), renum(b), i, o) for s, mn, a, b, i, o in steps if s in need)
+    return kept, {o: renum(v) for o, v in slots.items()}
+
+
+def _renamed(x, rename):
+    return ("in", rename.get(x[1], x[1])) if x[0] == "in" else x
+
+
+def evaluate(op, env, outs=None):
+    """``{output: array}`` of opcode ``op``'s modelled outputs (or of ``outs``) over the input
+    arrays ``env`` ``{input: array}`` (broadcast together), by its compiled P-Code (:func:`values`).
+    """
+    v = values(op)
+    want = [o for o, d in v.outs.items() if d is not None and (outs is None or o in outs)]
+    return _run(v.steps, {o: v.slots[o] for o in want}, env)
+
+
+def _run(steps, slots, env):
+    """Per output of ``slots`` its value from running ``steps`` over the input arrays ``env``."""
+    vals = {}
+
+    def get(x):
+        if x[0] == "k":
+            return np.int32(x[1])
+        if x[0] == "in":
+            return np.asarray(env.get(x[1], 0), dtype=np.int32)
+        return vals[x[1]]
+
+    for s, mn, a, b, insize, outsize in steps:
+        x, y = get(a), get(b)
+        if mn == "INT_CARRY":
+            got = (x + y) >= (1 << (8 * insize))
+        else:
+            got = _NP[mn](x, y)
+        vals[s] = np.asarray(got, dtype=np.int32) & ((1 << (8 * outsize)) - 1)
+    return {o: get(x) for o, x in slots.items()}
+
+
+@lru_cache(maxsize=None)
+def _tables(op):
+    """Per output of ``op`` whose inputs span at most :data:`TABLE` combinations its table."""
+    v = values(op)
+    small = tuple(
+        (o, axes, v.slots[o])
+        for o, axes in v.outs.items()
+        if axes is not None and math.prod(SIZE[a] for a in axes) <= TABLE
+    )
+    return _compiled(v.steps, small)
+
+
+@lru_cache(maxsize=None)
+def _compiled(steps, small):
+    """The tables of the outputs ``small`` ``((output, axes, slot))`` of ``steps``, shared by
+    the opcodes of one value semantics."""
+    axes = tuple(a for a in INPUTS if any(a in d for _, d, _ in small))
+    grid = dict(zip(axes, np.indices([SIZE[a] for a in axes], sparse=True)))
+    got = _run(steps, {o: x for o, _, x in small}, grid)
+    out = {}
+    for o, d, _ in small:
+        g = np.broadcast_to(got[o], [SIZE[a] for a in axes])
+        index = tuple(slice(None) if a in d else 0 for a in axes)
+        out[o] = np.ascontiguousarray(g[index], dtype=np.uint8)
+    return out
+
+
+def table(op, out):
+    """Output ``out`` of opcode ``op`` over every member of its inputs: an array with one axis
+    per input (``values(op).outs[out]``, each :data:`SIZE` long); None where unmodelled or
+    larger than :data:`TABLE`."""
+    return _tables(op).get(out)
+
+
+#: The most input combinations :func:`image` enumerates; past it every output is any value.
+LIMIT = 1 << 20
+#: The flags a branch tests, and the registers they may be related to.
+BRANCH_FLAGS = ("C", "Z", "N", "V")
+DATA_REGS = DATA
+
+
+def members(name, s):
+    """The members of value set ``s`` of input ``name``: a byte set's bytes, a flag's values
+    (bit ``w`` of ``s`` for value ``w``)."""
+    if SIZE[name] == 2:
+        return np.array([w for w in (0, 1) if s >> w & 1], dtype=np.intp)
+    b = np.frombuffer(s.to_bytes(32, "little"), dtype=np.uint8)
+    return np.flatnonzero(np.unpackbits(b, bitorder="little"))
+
+
+def top(name):
+    """Every value of output or input ``name``."""
+    return 3 if SIZE[name] == 2 else (1 << 256) - 1
+
+
+def _bits(m):
+    """The set of the indexes where boolean array ``m`` is true."""
+    return int.from_bytes(np.packbits(m, bitorder="little").tobytes(), "little")
+
+
+def _set(name, g):
+    """The value set of output ``name`` over the values ``g``."""
+    if SIZE[name] == 2:
+        return int((g == 0).any()) | int((g != 0).any()) << 1
+    return _bits(np.bincount(np.ravel(g), minlength=256) > 0)
+
+
+def _gather(op, out, axes, mem, inputs):
+    """Output ``out`` over the members ``mem`` of its ``axes``, one axis per of ``inputs``."""
+    t = table(op, out)
+    if t is not None:
+        g = t
+        for k, a in enumerate(axes):
+            if len(mem[a]) < SIZE[a]:
+                g = np.take(g, mem[a], axis=k)
+    else:
+        g = np.broadcast_to(
+            evaluate(op, dict(zip(axes, np.ix_(*(mem[a] for a in axes)))))[out],
+            [len(mem[a]) for a in axes],
+        )
+    return np.reshape(g, [len(mem[a]) if a in axes else 1 for a in inputs])
+
+
+@lru_cache(maxsize=None)
+def _kin(op):
+    """The first opcode of ``op``'s value semantics (its inputs, outputs and compiled steps)."""
+    key, mn = _semantics(op), isa.OPCODES[op][0]
+    return next(k for k in range(256) if isa.OPCODES[k][0] == mn and _semantics(k) == key)
+
+
+@lru_cache(maxsize=None)
+def _semantics(op):
+    """The value semantics of ``op`` as a key: its inputs, outputs and compiled steps."""
+    v = values(op)
+    return v.inputs, tuple(v.outs.items()), v.steps, tuple(v.slots.items())
+
+
+def image(op, sets):
+    """``(outs, rel)`` of opcode ``op`` from the value sets ``sets`` of its inputs
+    (``values(op).inputs``; a byte's a 256-bit set, a flag's two bits): ``outs`` per output its
+    values, ``rel`` per written branch flag ``F`` and register ``R`` it depends on with ``R``,
+    ``(P0, P1)`` the values ``R`` holds after it where ``F`` is 0 and 1 (the flag's preimage)."""
+    return _image(_kin(op), sets)
+
+
+@lru_cache(maxsize=1 << 16)
+def _image(op, sets):  # pylint: disable=too-many-locals
+    """:func:`image` of the first opcode ``op`` of its value semantics."""
+    v = values(op)
+    mem = {a: members(a, s) for a, s in zip(v.inputs, sets)}
+    if any(m.size == 0 for m in mem.values()):
+        return {o: 0 for o in v.outs}, {}
+    if math.prod(len(m) for m in mem.values()) > LIMIT:
+        return {o: top(o) for o in v.outs}, {}
+    got, outs = {}, {}
+    for o, axes in v.outs.items():
+        if axes is None:
+            outs[o] = top(o)
+            continue
+        got[o] = _gather(op, o, axes, mem, v.inputs)
+        outs[o] = _set(o, got[o])
+    rel = {}
+    for f in BRANCH_FLAGS:
+        if f not in got:
+            continue
+        for r in DATA_REGS:
+            if r in v.outs:
+                if r not in got or not set(v.outs[r]) & set(v.outs[f]):
+                    continue
+                g = got[r]
+            elif r in v.outs[f]:
+                g = np.reshape(mem[r], [len(mem[a]) if a == r else 1 for a in v.inputs])
+            else:
+                continue
+            key = (np.asarray(g, np.intp) << 1) | (got[f] != 0)
+            seen = np.bincount(key.ravel(), minlength=512) > 0
+            rel[(f, r)] = (_bits(seen[0::2]), _bits(seen[1::2]))
+    return outs, rel
+
+
+@lru_cache(maxsize=None)
+def opcode(mn, mode):
+    """The first opcode of mnemonic ``mn`` in ``mode``, None for none."""
+    for op in range(256):
+        if isa.OPCODES[op] == (mn, mode):
+            return op
+    return None

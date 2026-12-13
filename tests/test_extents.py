@@ -11,7 +11,7 @@ import pytest
 
 import cgenplay
 import test_cgen as T
-from test_certified import both, proof
+from test_certified import both, lifted, proof
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import extents
 from deity_informant.cgen import harness
@@ -145,11 +145,18 @@ def names(a):
     return {0xC000: Named("V_LO", None, 0xC000), 0xC001: Named("V_HI", None, 0xC001)}.get(a)
 
 
+def code_ranges(src):
+    """The index ranges of ``src``'s lift (:func:`deity_informant.ranges.index_ranges`)."""
+    labels = T.assemble(src)[1]
+    return lifted(src, tuple(e for e in ("init", "play") if e in labels))[0].ranges
+
+
 def layout_of(src, entries=("play",)):
-    """``(Layout, labels)`` of ``src``'s certified runs."""
+    """``(Layout, labels)`` of ``src``'s certified runs, its code ranges its lift's."""
     img, labels, _ = T.assemble(src)
     facts, _ = proof(img, labels, entries, accs=[0])
-    return extents.layout(facts, [bytes(img)], [labels["play"]], [T.W.IO], names), labels
+    code = code_ranges(src)
+    return extents.layout(facts, [bytes(img)], [labels["play"]], [T.W.IO], names, code), labels
 
 
 def object_at(lay, addr):
@@ -429,7 +436,7 @@ def test_a_compare_or_mask_limiting_the_index_bounds_a_table():
     """An index the code compares with an immediate before the access, or masks, bounds the
     table it reads: its code index range ends it where no anchor comes first."""
     lay, lb = layout_of(GUARDED)
-    gd, mk = lay.coded[lb["gd"]], lay.coded[lb["mk"]]
+    gd, mk = lay.code[lb["gd"]], lay.code[lb["mk"]]
     assert gd.values[-1] + 1 == 3 and mk.values[-1] + 1 == 2
     assert any("compares X with #$03" in w for w in gd.why)
     assert object_at(lay, lb["tab"])["proof"]["kind"] == "anchor"

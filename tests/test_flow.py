@@ -108,7 +108,7 @@ def _gen(n, s):
     return [(None, s | 1 << n)]
 
 
-@pytest.mark.parametrize("order", ["rpo", "fifo", "lifo", "rounds"])
+@pytest.mark.parametrize("order", ["rpo", "fifo", "lifo"])
 def test_a_forward_solve_reaches_the_least_fixpoint_in_any_order(order):
     """Each node sees the nodes on some path to it, in every order the solver takes."""
     res = solve(LOOP, Bits(), _gen, {0: 0}, order=order)

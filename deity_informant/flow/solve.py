@@ -167,33 +167,6 @@ class _Run:  # pylint: disable=too-many-instance-attributes
                 self.put(n, orphan)
 
 
-def _rounds(
-    g, lattice, transfer, refine, init
-):  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    """Round-robin in :attr:`Graph.rpo`, each node's state recomputed from its predecessors'
-    edges, until a round changes no out-state."""
-    IN, out, stats = collections.defaultdict(lambda: lattice.bottom), {}, collections.Counter()
-    pred = g.pred
-    for n in g.rpo:
-        out[n] = [(None, lattice.bottom)]
-    changed = True
-    while changed:
-        changed = False
-        for q in g.rpo:
-            stats[q] += 1
-            s = init.get(q, lattice.bottom)
-            for n in pred.get(q, ()):
-                for tag, o in out[n]:
-                    e = refine(n, tag, q, o, IN[n])
-                    if e is not None:
-                        s = lattice.join(s, e)
-            IN[q] = s
-            o = list(transfer(q, s))
-            if o != out[q]:
-                out[q], changed = o, True
-    return IN, stats
-
-
 def solve(  # pylint: disable=too-many-arguments
     graph,
     lattice,
@@ -209,13 +182,10 @@ def solve(  # pylint: disable=too-many-arguments
 ):
     """The fixpoint (:class:`Result`) of ``transfer`` over ``graph`` from ``init`` ``{node:
     state}``, ``direction`` forward or backward, ``calls`` :class:`Summaries`, ``widen`` at
-    loop heads, ``order`` rpo, fifo, lifo or rounds, ``orphans`` the state of unreached nodes."""
+    loop heads, ``order`` rpo, fifo or lifo, ``orphans`` the state of unreached nodes."""
     if direction == "backward":
         graph = graph.reversed()
     refine = _same if refine is None else refine
-    if order == "rounds":
-        IN, stats = _rounds(graph, lattice, transfer, refine, init)
-        return Result(IN, {}, stats, transfer, refine, lattice.join)
     run = _Run(graph, lattice, transfer, refine, calls, order, widen)
     run.run(init, orphans)
     return Result(run.IN, run.exit, run.stats, transfer, refine, lattice.join)

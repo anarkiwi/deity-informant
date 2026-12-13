@@ -137,7 +137,7 @@ class ByteSet(Bits):
     @classmethod
     def values(cls, s):
         """The bytes of ``s``, ascending."""
-        return tuple(int(v) for v in cls.array(s))
+        return tuple(cls.array(s).tolist())
 
     @classmethod
     def image(cls, s, lut):
@@ -232,27 +232,31 @@ class MustSet(_Base):
 
 
 class Tags(_Base):
-    """``{tag: why}``: union joins, each tag keeping the first why it was given."""
+    """``{tag: why}``: union joins, each tag keeping its least why (whys order-comparable), so
+    the join is order-independent."""
 
     bottom = {}
 
     @staticmethod
     def join(a, b):
-        """``a`` with ``b``'s tags it lacks, after its own in ``b``'s order."""
-        out = dict(a)
+        """``a`` with ``b``'s tags it lacks or holds for a lesser why."""
+        out = None
         for t, w in b.items():
-            out.setdefault(t, w)
-        return a if len(out) == len(a) else out
+            if t not in a or w < a[t]:
+                if out is None:
+                    out = dict(a)
+                out[t] = w
+        return a if out is None else out
 
     @staticmethod
     def meet(a, b):
-        """The tags of both, with ``a``'s whys."""
-        return {t: a[t] for t in a.keys() & b.keys()}
+        """The tags of both, each with the greater why."""
+        return {t: max(a[t], b[t]) for t in a.keys() & b.keys()}
 
     @staticmethod
     def leq(a, b):
-        """Whether ``b`` has every tag of ``a``."""
-        return a.keys() <= b.keys()
+        """Whether ``b`` has every tag of ``a``, each for a why no greater."""
+        return all(t in b and b[t] <= w for t, w in a.items())
 
 
 class _Nothing:  # pylint: disable=too-few-public-methods

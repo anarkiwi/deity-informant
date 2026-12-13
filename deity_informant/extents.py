@@ -80,7 +80,7 @@ class Flow:
 
     def types(self, tagged):
         """Give each node the tags reachable from it, from ``tagged`` ``{node: {tag: pc}}``: a
-        backward :class:`.flow.lattice.Tags` solve, each tag's first instruction kept."""
+        backward :class:`.flow.lattice.Tags` solve, each tag's least instruction kept."""
         nodes = dict.fromkeys([*self.succ, *(b for bs in self.succ.values() for b in bs)])
         nodes.update(dict.fromkeys(tagged))
         back = Graph(nodes, self.succ, ()).reversed()
@@ -186,7 +186,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
 
     def _reaching(self):  # pylint: disable=too-many-locals,too-many-branches
         """Reaching definitions as bitsets: ``ids`` ``{(pc, loc): id}``, ``defs`` ``[(pc, loc)]``
-        (``pc`` None at an entry), ``IN`` per instruction."""
+        (``pc`` None at an entry), ``IN`` per instruction: a plain solve, then one whose zero
+        edges (:meth:`_zeroed`) are those the plain solve's definitions confirm."""
         self.ids, self.defs = {}, []
         self.bylock = collections.defaultdict(int)
 
@@ -233,26 +234,44 @@ class Program:  # pylint: disable=too-many-instance-attributes
             for pc in self.insn
         }
 
-        def edge(pc, _, q, add, pre):
-            if pc in self.exits and q in heads:
-                add &= memmask
-            for r, (zd_r, lit) in zero.get((pc, q), ()):
-                rd = pre & self.bylock[r]
-                zd = pre & self.bylock["Z"]
-                same = {self.defs[d][0] for d in bits(rd)} == {self.defs[d][0] for d in bits(zd)}
-                if rd and rd & ~zd_r == 0 and same:
-                    add = (add & ~self.bylock[r]) | lit
-            return add
+        graph = Graph(self.insn, succ, self.entries)
 
-        res = solve(
-            Graph(self.insn, succ, self.entries),
-            Bits,
-            lambda q, i: [(None, gen[q] | (i & ~kill[q]))],
-            {h: entry for h in heads},
-            refine=edge,
-            order="rounds",
-        )
-        self.IN = res.IN
+        def flow(zeros):
+            def edge(pc, _, q, add, _pre):
+                if pc in self.exits and q in heads:
+                    add &= memmask
+                for r, lit in zeros.get((pc, q), ()):
+                    add = (add & ~self.bylock[r]) | lit
+                return add
+
+            return solve(
+                graph,
+                Bits,
+                lambda q, i: [(None, gen[q] | (i & ~kill[q]))],
+                {h: entry for h in heads},
+                refine=edge,
+            ).IN
+
+        IN = flow({})
+        zeros = self._zeroed(zero, IN)
+        if zeros:
+            IN = flow(zeros)
+        self.IN = IN
+
+    def _zeroed(self, zero, IN):
+        """``{(branch, target): [(reg, literal)]}``: the edges of :meth:`_zero_edges` where the
+        definitions ``IN`` gives the branch say the register is zero, every one of its reaching
+        definitions setting Z from it and Z's reaching definitions the same instructions'."""
+        out = {}
+        for (pc, q), regs in zero.items():
+            pre = IN.get(pc, 0)
+            zd = pre & self.bylock["Z"]
+            at = {self.defs[d][0] for d in bits(zd)}
+            for r, (zd_r, lit) in regs:
+                rd = pre & self.bylock[r]
+                if rd and rd & ~zd_r == 0 and {self.defs[d][0] for d in bits(rd)} == at:
+                    out.setdefault((pc, q), []).append((r, lit))
+        return out
 
     def _zero_edges(self, did):
         """``{(branch, target): [(reg, (defs, literal))]}``: the edges a branch takes where a
@@ -485,14 +504,11 @@ def copies(P, keys):
 class Layout:  # pylint: disable=too-many-instance-attributes
     """The tables, objects, block operations and overruns of the certified runs ``P``."""
 
-    #: Per site the code's index range and the sites the runs contradict (:meth:`code_ranges`).
-    index: dict = {}
-    contradicted: list = []
-
-    def __init__(self, P):
+    def __init__(self, P, code):
         self.P = P
-        self.tables, self.starts, self.owner = [], [], {}
         self._sites()
+        self.code_ranges(code)
+        self.tables, self.starts, self.owner = [], [], {}
         self.flow = Flow()
         for (_, store), st in self.site.items():
             if store:
@@ -502,8 +518,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         classes(P, self.flow)
         self.tags, self.tagwhy = self.flow.tags, self.flow.tagwhy
         self.loops = inductions(P)
-        self.coded = ranges.index_ranges(ranges.of_facts(P))
-        self.flowed = ranges.index_ranges(ranges.of_facts(P, flow=True))
+        self.flowed = ranges.index_ranges(ranges.of_facts(P))
         self.copies = copies(P, self.site)
         self.joined, self.disagree = {}, []
         self._tables()
@@ -660,12 +675,12 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         return out
 
     def values(self, k, flow=False):
-        """The index values site ``k`` may take, ascending, with the runs': the code's range,
-        or with ``flow`` the value flow's over every copy of its instruction (:func:`copies`);
-        every byte where the code gives none."""
+        """The index values site ``k`` may take, ascending, with the runs': the code's range
+        (:meth:`code_ranges`), or with ``flow`` the value flow's over every copy of its
+        instruction (:func:`copies`); every byte where the code gives none."""
         got = set(self.site[k]["ix"])
         for q in self.copies.get(k, [k]) if flow else [k]:
-            r = (self.flowed if flow else self.coded).get(q[0]) or self.coded.get(q[0])
+            r = (self.flowed.get(q[0]) if flow else None) or self.code.get(q[0])
             got |= set(range(256)) if r is None or not r.values else set(r.values)
             got |= self.site[q]["ix"]
         return sorted(got)
@@ -1001,7 +1016,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                 v = self.values(k)
                 at = self.site[k]["base"] + v[-1] + 1
                 if len(v) < 256 and at > t.end:
-                    r = self.coded.get(k[0])
+                    r = self.code.get(k[0])
                     self.disagree.append(
                         {
                             "site": label(*k),
@@ -1113,8 +1128,10 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         return any(pc + k in self.P.stored for k in range(1, n))
 
     def code_ranges(self, got):
-        """Take ``got``, the code's index ranges (:func:`ranges.index_ranges`), for the sites:
-        ``index`` each site's, ``contradicted`` those a run's index lies outside of."""
+        """Take ``got``, the lift's index ranges (:func:`ranges.index_ranges`), the one code
+        range of each instruction: ``code`` them, ``index`` each site's, ``contradicted`` the
+        sites a run's index lies outside of (:func:`.flow.memory.check`)."""
+        self.code = dict(got)
         self.index = {k: got[k[0]] for k in sorted(self.site) if k[0] in got}
         observed = {k: s["ix"] for k, s in self.site.items()}
         self.contradicted = [
@@ -1243,10 +1260,11 @@ def words(fields):
     return sorted(out)
 
 
-def layout(facts, images, entries, volatile=(), names=None):
+def layout(facts, images, entries, volatile, names, code):
     """The :class:`Layout` of run ``facts`` of ``entries`` from the start ``images``,
-    ``volatile`` the device ranges and ``names`` the device register at an address."""
-    return Layout(Program(facts, images, entries, volatile, names))
+    ``volatile`` the device ranges, ``names`` the device register at an address and ``code``
+    the lift's index ranges (:func:`ranges.index_ranges`)."""
+    return Layout(Program(facts, images, entries, volatile, names), code)
 
 
 #: ``cgen.translate``'s ``tables`` for no table detection: the lift uses no extent objects.
@@ -1360,9 +1378,10 @@ class Declared(Layout):
     table's end its overruns; ``diagnostics`` the sites and declarations the facts contradict."""
 
     # pylint: disable=super-init-not-called
-    def __init__(self, P, decl):
+    def __init__(self, P, decl, code):
         self.P, self.decl = P, decl
         self._sites()
+        self.code_ranges(code)
         self.loops, self.disagree, self.types, self.spans, self.diagnostics = {}, [], [], [], []
         self.block = {k for k in self.site if self._sweeps(self.addresses(k))}
         homes = collections.defaultdict(list)
@@ -1494,8 +1513,8 @@ class Declared(Layout):
         return out
 
 
-def declared(facts, images, entries, volatile, names, tables):
-    """The :class:`Declared` layout of run ``facts`` (as :func:`layout`) over ``tables``, a
-    :class:`Declaration` or its JSON form."""
+def declared(facts, images, entries, volatile, names, code, tables):
+    """The :class:`Declared` layout of run ``facts`` (as :func:`layout`, ``code`` the lift's
+    index ranges) over ``tables``, a :class:`Declaration` or its JSON form."""
     decl = tables if isinstance(tables, Declaration) else Declaration.from_json(tables)
-    return Declared(Program(facts, images, entries, volatile, names), decl)
+    return Declared(Program(facts, images, entries, volatile, names), decl, code)

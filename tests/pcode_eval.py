@@ -74,9 +74,39 @@ class Machine:
     def write(self, vn, value, act):
         mem = self.spaces[vn.space.name]
         value = np.asarray(value, np.uint64)
+        if vn.space.name == "RAM":
+            self.stored = np.where(
+                act, value, getattr(self, "stored", np.zeros(self.lanes, np.uint64))
+            )
         for i in range(vn.size):
             byte = value >> np.uint64(8 * i) & np.uint64(0xFF)
             mem[vn.offset + i] = np.where(act, byte, mem[vn.offset + i])
+
+    def _space(self, sp):
+        """The space a LOAD or STORE's first input names."""
+        return self.spaces[sp.getSpaceFromConst().name]
+
+    def load(self, sp, addr, size):
+        """Per lane the ``size`` bytes at ``addr`` of space ``sp``."""
+        mem, out = self._space(sp), np.zeros(self.lanes, np.uint64)
+        for i in range(size):
+            at = (addr + np.uint64(i)) & np.uint64(0xFFFF)
+            for a in np.unique(at):
+                hit = at == a
+                out[hit] |= np.asarray(mem[int(a)], np.uint64)[hit] << np.uint64(8 * i)
+        return out
+
+    def store(self, sp, addr, value, size, act):
+        """Store ``value`` (``size`` bytes) at ``addr`` of space ``sp`` in the lanes ``act``;
+        ``stored`` keeps each lane's last stored value."""
+        mem = self._space(sp)
+        for i in range(size):
+            at = (addr + np.uint64(i)) & np.uint64(0xFFFF)
+            byte = value >> np.uint64(8 * i) & np.uint64(0xFF)
+            for a in np.unique(at[act]):
+                hit = act & (at == a)
+                mem[int(a)] = np.where(hit, byte, mem[int(a)])
+        self.stored = np.where(act, value, getattr(self, "stored", np.zeros(self.lanes, np.uint64)))
 
     def run(self, ops):
         at = np.zeros(self.lanes, np.int64)
@@ -95,7 +125,13 @@ class Machine:
                 continue
             if name == "IMARK":
                 continue
+            if name == "STORE":
+                self.store(ins[0], self.read(ins[1]), self.read(ins[2]), ins[2].size, act)
+                continue
             out = op.output
+            if name == "LOAD":
+                self.write(out, self.load(ins[0], self.read(ins[1]), out.size), act)
+                continue
             if name in ("COPY", "INT_ZEXT"):
                 v = self.read(ins[0])
             elif name == "INT_SEXT":
