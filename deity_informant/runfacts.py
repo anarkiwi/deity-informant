@@ -201,9 +201,9 @@ def valued(state, pc, cert, acc, volatile, limit=LIMIT):
     data cell of the feed held, and the bytes dead at entry."""
     mine = F.Facts(acc, frozenset({pc} | {q for e in cert.edges for q in e}))
     ran = C.Calls(state, pc, max_cycles=MAX_CYCLES)
-    cells = stored(state, pc, cert, mine, volatile, ran)
     run = {"limit": limit, "max_cycles": MAX_CYCLES}
-    passes = F.Passes(state, pc, cert, mine, **run)
+    passes = F.Passes(state, pc, cert, mine, **run, calls=ran)
+    cells = stored(state, pc, cert, mine, volatile, passes)
     at, pairs, _, shut = F.slot_values(state, pc, cert, mine, **run, calls=ran, passes=passes)
     fetched, _, left = F.cell_values(state, pc, cert, mine, **run, passes=passes)
     dead, live = F.scratch(
@@ -224,12 +224,13 @@ def _spans(volatile):
     return tuple((lo, hi) for lo, hi in volatile)
 
 
-def stored(state, pc, cert, facts, volatile, calls=None):
+def stored(state, pc, cert, facts, volatile, passes):
     """``(cells, open)``: jennings' ``data_values`` of the bytes ``facts`` stores outside the
     stack page, ``volatile`` and the code run: each of the certificate's feed with every value
-    it holds over its calls, in one native pass (``calls``' census run along), and the others."""
+    it holds over its calls, in the first of ``passes`` (jennings' ``Passes``), and the
+    others."""
     cells, left = F.data_values(
-        state, pc, cert, facts, volatile, max_cycles=MAX_CYCLES, calls=calls
+        state, pc, cert, facts, volatile, max_cycles=MAX_CYCLES, passes=passes
     )
     return cells, set(left)
 

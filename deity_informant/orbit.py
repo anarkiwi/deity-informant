@@ -80,12 +80,12 @@ def _cover(image, pc, vol, limit, remap, max_cycles, start=None):
     learned, seen = min(LEARN, limit), set()
     try:
         comps = components.learn(image, pc, learned, exclude=exclude, **kw)
-        while (comps.feed, learned) not in seen:
-            seen.add((comps.feed, learned))
+        while _key(comps, learned) not in seen:
+            seen.add(_key(comps, learned))
             ran = start and start(comps.persistent)
             start = None
             ran = ran or components.Calls(image, pc, comps.persistent, **kw)
-            calls = ran.repeat(comps.feed, limit, learned)
+            calls = ran.repeat(comps.feed, limit, learned, *_masks(comps))
             got = None if calls is None else _seen(ran, calls, vol)
             if got is None:
                 return None
@@ -107,12 +107,25 @@ def _cover(image, pc, vol, limit, remap, max_cycles, start=None):
                 learned = min(limit, max(8 * learned, 2 * calls))
                 comps = components.learn(image, pc, learned, exclude=exclude, **kw)
                 continue
-            if n == calls and wider.feed == comps.feed:
+            if n == calls and wider.feed == comps.feed and _masks(wider) == _masks(comps):
                 return calls, *got, ran
             learned, comps = max(learned, wider.calls), wider
     except RuntimeError:
         pass
     return None
+
+
+def _masks(comps):
+    """``(masks,)`` of the bits of each feed cell a repeat takes, where jennings' components
+    have them; ``()`` where every bit."""
+    masks = getattr(comps, "masks", None)
+    return () if masks is None else (masks,)
+
+
+def _key(comps, learned):
+    """What a round of :func:`_cover` repeats on: the feed cells, their masks and the calls
+    learned."""
+    return comps.feed, frozenset(getattr(comps, "masks", {}).items()), learned
 
 
 _LOAD, _STORE = components.ACCESSES.index("load"), components.ACCESSES.index("store")
