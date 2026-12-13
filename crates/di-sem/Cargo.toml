@@ -8,4 +8,4 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-di-pcode = { path = "../di-pcode", version = "0.74.0" }
+di-pcode = { path = "../di-pcode" }
