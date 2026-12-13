@@ -36,6 +36,7 @@ c, h, info = cgen.translate(image, [(0x1003, "tick")], volatile=[(0xC000, 0xC020
 | `cgen.facts`, `runfacts`, `initruns` | run facts the C generator is given, their producer, and the start states and provenance of an init's runs | [certified](docs/certified.md) |
 | `cgen.harness` | compiling a translation with a host harness and replaying it against the reference | [cgen](docs/cgen.md#validation) |
 | `extents`, `ranges` | table extents and overruns from run facts; index ranges from the code | [extents](docs/extents.md) |
+| `flow/` | the dataflow framework: opcode semantics from P-Code, lattices, graphs, solver, memory oracles | [flow](docs/flow.md) |
 | `layout` | memory layout recovery | [layout](docs/layout.md) |
 | `tools/pcode2c.py` and others | a lift as C, MLIR and structured C | [structured](docs/structured.md) |
 | `smc/` | self-modifying code scenarios, machine descriptions and oracles | [smc-scenarios](docs/smc-scenarios.md) |

@@ -429,9 +429,9 @@ def test_a_compare_or_mask_limiting_the_index_bounds_a_table():
     """An index the code compares with an immediate before the access, or masks, bounds the
     table it reads: its code index range ends it where no anchor comes first."""
     lay, lb = layout_of(GUARDED)
-    got = extents.guards(lay.P)
-    assert got[(lb["gd"], False)][0] == 3 and got[(lb["mk"], False)][0] == 2
-    assert "compares X with #$03" in got[(lb["gd"], False)][1]
+    gd, mk = lay.coded[lb["gd"]], lay.coded[lb["mk"]]
+    assert gd.values[-1] + 1 == 3 and mk.values[-1] + 1 == 2
+    assert any("compares X with #$03" in w for w in gd.why)
     assert object_at(lay, lb["tab"])["proof"]["kind"] == "anchor"
     two = object_at(lay, lb["two"])
     assert two["end"] == lb["two"] + 2 and two["proof"]["kind"] == "range"

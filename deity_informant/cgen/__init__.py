@@ -21,6 +21,9 @@ from pycparser import c_ast
 from wayward_eagle.c import format_c
 
 from .. import extents as table_extents, masks, ranges, wholeprog
+from ..flow.graph import Graph
+from ..flow.lattice import MustSet
+from ..flow.solve import solve
 from ..trace import Facts
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
@@ -796,9 +799,6 @@ class Program:  # pylint: disable=too-many-instance-attributes
     #: Per lift (the entries'), its pointer definitions and where they reach
     #: (``Program.pdefs``, ``pdefs_at``, ``pdefs_past``).
     pdefs: list = ()
-    #: Per instruction start of the entries' lift, the ids into its ``pdefs`` definitions of
-    #: ``A``, ``X`` and ``Y`` as values reaching it (``Program.pdefs_values``).
-    pvalues: dict | None = None
     #: The register named at an address (``devices.Model.names``), or None: none named.
     names: Callable | None = None
 
@@ -1020,7 +1020,6 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.regions, p.region_notes = list(prog.regions), list(prog.region_notes)
     p.exact, p.ptr_cells = list(prog.exact), list(prog.ptr_cells)
     p.pdefs = [_pdefs(prog)]
-    p.pvalues = dict(prog.pdefs_values)
     if given is not None:
         p.proof, p.observed = given
         p.extents = layout
@@ -1430,17 +1429,25 @@ def scratch_bytes(p, funcs):
 def stored_first(funcs, entries):
     """The bytes every path through each of lifted functions ``entries`` (indices into
     ``funcs``, callees followed) stores at a constant address before it loads one there,
-    which some load takes: a path ends at a return or a trap. The checks a function makes
-    on entry (:func:`_entry_ops`) load no byte."""
+    which some load takes; a path ends at a return or a trap, entry checks load no byte."""
     summary = {i: (set(), None) for i in range(len(funcs))}
-    for _ in range(len(funcs) + 1):
-        changed = False
-        for i, fn in enumerate(funcs):
-            got = _first_accesses(fn, summary)
-            changed |= got != summary[i]
+    graphs = [Graph.of_ir(fn) for fn in funcs]
+    callers = collections.defaultdict(set)
+    for i, fn in enumerate(funcs):
+        for op in emit.ops(fn):
+            if op[0] == "CALL":
+                callers[op[3]].add(i)
+    work = collections.deque(range(len(funcs)))
+    queued = set(work)
+    while work:
+        i = work.popleft()
+        queued.discard(i)
+        got = _first_accesses(funcs[i], summary, graphs[i])
+        if got != summary[i]:
             summary[i] = got
-        if not changed:
-            break
+            for c in sorted(callers[i] - queued):
+                queued.add(c)
+                work.append(c)
     loaded, exposed = set(), set()
     for fn in funcs:
         checks = {id(op) for op in _entry_ops(fn)}
@@ -1450,63 +1457,61 @@ def stored_first(funcs, entries):
     return loaded - exposed
 
 
-def _first_accesses(fn, summary):
+def _walk(fn, b, must, summary, checks):
+    """``(edges, exposed, returned)`` of block ``b`` of lifted function ``fn`` entered with the
+    bytes ``must`` stored: ``[(successor, stored)]``, the bytes it loads before storing, and
+    the stored bytes at a return (None: none)."""
+    must, exposed, ret, edges = set(must), set(), None, []
+    for op in fn["blocks"][b]["ops"]:
+        name = op[0]
+        if name in ("LOAD", "STORE") and op[2][0][0] == "c":
+            width = (op[2][1] if name == "STORE" else op[1])[2]
+            at = {(op[2][0][1] + k) & 0xFFFF for k in range(width)}
+            if name == "LOAD" and id(op) not in checks:
+                exposed |= at - must
+            else:
+                must |= at
+        elif name == "CALL":
+            callee, stored = summary.get(op[3], (set(), None))
+            exposed |= callee - must
+            if stored is None:
+                return edges, exposed, ret
+            must |= stored
+        elif name in ("BRANCH", "CBRANCH"):
+            edges.append((op[3], frozenset(must)))
+            if name == "BRANCH":
+                return edges, exposed, ret
+        elif name == "BRANCHIND":
+            edges += [(blk, frozenset(must)) for _, blk in fn["tables"][op[3]]]
+            return edges, exposed, ret
+        elif name == "RETURN":
+            return edges, exposed, frozenset(must)
+        elif name == "CALLOTHER" and op[3] not in ("codechk", "objchk"):
+            return edges, exposed, ret
+    edges.append((b + 1, frozenset(must)))
+    return edges, exposed, ret
+
+
+def _first_accesses(fn, summary, graph=None):
     """``(exposed, stored)`` of lifted function ``fn``: the bytes some path loads at a
     constant address before storing there, and those every path to a return stores (None:
     no path returns), with ``summary`` the callees' (indexed as ``funcs``)."""
-    blocks, checks = fn["blocks"], {id(op) for op in _entry_ops(fn)}
-    into = {0: frozenset()}
-    exposed, done, ret = set(), set(), None
-    todo = [0]
-    while todo:
-        b = todo.pop()
-        if b in done or b >= len(blocks):
-            continue
-        done.add(b)
-        must, ends = set(into[b]), False
-        succ = []
-        for op in blocks[b]["ops"]:
-            name = op[0]
-            if name in ("LOAD", "STORE") and op[2][0][0] == "c":
-                width = (op[2][1] if name == "STORE" else op[1])[2]
-                at = {(op[2][0][1] + k) & 0xFFFF for k in range(width)}
-                if name == "LOAD" and id(op) not in checks:
-                    exposed |= at - must
-                else:
-                    must |= at
-            elif name == "CALL":
-                callee, stored = summary.get(op[3], (set(), None))
-                exposed |= callee - must
-                if stored is None:
-                    ends = True
-                    break
-                must |= stored
-            elif name in ("BRANCH", "CBRANCH"):
-                succ.append((op[3], frozenset(must)))
-                if name == "BRANCH":
-                    ends = True
-                    break
-            elif name == "BRANCHIND":
-                succ += [(blk, frozenset(must)) for _, blk in fn["tables"][op[3]]]
-                ends = True
-                break
-            elif name == "RETURN":
-                ret = set(must) if ret is None else ret & must
-                ends = True
-                break
-            elif name == "CALLOTHER" and op[3] not in ("codechk", "objchk"):
-                ends = True
-                break
-        if not ends:
-            succ.append((b + 1, frozenset(must)))
-        for t, at in succ:
-            if t not in into:
-                into[t] = at
-                todo.append(t)
-            elif into[t] - at:
-                into[t] = into[t] & at
-                done.discard(t)
-                todo.append(t)
+    graph = Graph.of_ir(fn) if graph is None else graph
+    checks = {id(op) for op in _entry_ops(fn)}
+
+    def transfer(b, must):
+        return _walk(fn, b, must, summary, checks)[0]
+
+    def edge(_, to, q, must, __):
+        return must if q == to else None
+
+    IN = solve(graph, MustSet, transfer, {0: frozenset()}, refine=edge).IN
+    exposed, ret = set(), None
+    for b, must in IN.items():
+        _, more, got = _walk(fn, b, must, summary, checks)
+        exposed |= more
+        if got is not None:
+            ret = set(got) if ret is None else ret & got
     return exposed, ret
 
 

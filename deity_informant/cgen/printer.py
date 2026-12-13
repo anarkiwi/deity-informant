@@ -4298,7 +4298,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.ext_seen = set()
         #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`), and
         #: per indexed access asked about (:meth:`clamped`) whether it is clamped.
-        self.ranges, self.clamps, self.contra = None, {}, None
+        self.ranges, self.clamps, self.contra, self.nexts = None, {}, None, {}
         self.ext_upto = False
         #: The held spans whose bounds-checked readers find promoted cells' variables.
         self.var_spans, self.var_at = set(), []
@@ -4459,6 +4459,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         the run of consecutive bases holding it, the bases between being its records' fields.
         Of an index ``values`` a stride over 1 apart, a byte one reaches from a field that only
         an ``abs`` instruction names is that field of a later record, no next table."""
+        key = (base, stride, tuple(values))
+        if key in self.nexts:
+            return self.nexts[key]
         bases = self.operands()
         start = end = base
         while end + 1 in bases:
@@ -4470,10 +4473,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         def own(b):
             return b not in self.ix_indexed and any(b - f in steps for f in range(start, end + 1))
 
-        return min(
+        self.nexts[key] = min(
             (b for b in bases if b >= max(base + stride, end + 1) and not own(b)),
             default=0x10000,
         )
+        return self.nexts[key]
 
     def contradicted(self):
         """The instructions whose index a run takes outside the code's range."""

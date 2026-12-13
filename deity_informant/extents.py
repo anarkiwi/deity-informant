@@ -9,10 +9,11 @@ from __future__ import annotations
 import collections
 from dataclasses import dataclass, field
 
-from jennings import isa
-from jennings import dataflow
-
 from . import masks, ranges
+from .flow import memory, semantics
+from .flow.graph import Graph, UnionFind, branch_target
+from .flow.lattice import Bits, Tags
+from .flow.solve import solve
 
 __all__ = ["Layout", "Overrun", "Program", "layout", "KINDS", "PROOFS"]
 
@@ -22,16 +23,8 @@ REGS = ("A", "X", "Y")
 FLAGS = ("N", "Z", "C")
 #: Locations that hold no data value.
 NONVALUE = frozenset({"N", "Z", "C", "V", "D", "I", "B", "SP", "PC"})
-#: Operations whose result is a new value, not a copy of an input's.
-DERIVED = frozenset(
-    {"AND", "ORA", "EOR", "ASL", "LSR", "ROL", "ROR", "BIT"}
-    | {"ANC", "ALR", "ARR", "SBX", "SLO", "SRE", "RLA", "RRA"}
-)
-COMPARE = frozenset({"CMP", "CPX", "CPY", "DCP"})
-#: Operations a loop induction steps by.
-STEPS = frozenset({"INX", "INY", "DEX", "DEY", "TAX", "TAY", "TXA", "TYA", "ADC", "SBC"})
-EXITS = frozenset({"RTS", "RTI", "BRK"})
-LOAD0, STORE0 = 0x10000, 0x20000
+DERIVED = semantics.DERIVED
+ZFLAG = next(o for o, n in semantics.REGISTERS.items() if n == "Z")
 #: The kinds of the sink tags that are no device register: address bytes, index, code.
 KINDS = {"alo": "lo", "ahi": "hi", "index": "index", "opcode": "opcode", "branch": "branch"}
 #: The proof kinds of an extent's end, in report order: the next table's start or a pointer's
@@ -53,14 +46,7 @@ def kind(tag):
     return "lo" if tag.endswith("_LO") else "hi" if tag.endswith("_HI") else "ctl"
 
 
-def bits(b):
-    """The positions of the set bits of ``b``."""
-    out = []
-    while b:
-        low = b & -b
-        out.append(low.bit_length() - 1)
-        b ^= low
-    return out
+bits = Bits.members
 
 
 def label(pc, store):
@@ -93,30 +79,21 @@ class Flow:
             self.succ[a].add(b)
 
     def types(self, tagged):
-        """Give each node the tags reachable from it, from ``tagged`` ``{node: {tag: pc}}``."""
-        pred = collections.defaultdict(set)
-        for a, bs in self.succ.items():
-            for b in bs:
-                pred[b].add(a)
-        tags = collections.defaultdict(dict)
-        for n, ts in tagged.items():
-            tags[n].update(ts)
-        work = list(tagged)
-        while work:
-            n = work.pop()
-            for p in pred[n]:
-                new = {t: w for t, w in tags[n].items() if t not in tags[p]}
-                if new:
-                    tags[p].update(new)
-                    work.append(p)
+        """Give each node the tags reachable from it, from ``tagged`` ``{node: {tag: pc}}``: a
+        backward :class:`.flow.lattice.Tags` solve, each tag's first instruction kept."""
+        nodes = dict.fromkeys([*self.succ, *(b for bs in self.succ.values() for b in bs)])
+        nodes.update(dict.fromkeys(tagged))
+        back = Graph(nodes, self.succ, ()).reversed()
+        init = {n: dict(ts) for n, ts in tagged.items()}
+        tags = solve(back, Tags, lambda n, s: [(None, s)], init, order="lifo").IN
         self.tagwhy = tags
         self.tags = {n: set(ts) for n, ts in tags.items()}
 
 
 class Program:  # pylint: disable=too-many-instance-attributes
     """The certified runs as a dataflow problem: each executed instruction's forms and their
-    dependences (jennings ``flow``), and reaching definitions over the executed edges, an exit
-    reaching each entry through memory."""
+    dependences (:func:`.flow.semantics.instance`), its graph (``graph``), and reaching
+    definitions over the executed edges, an exit reaching each entry through memory."""
 
     def __init__(self, facts, images, entries, volatile=(), names=None):
         self.f, self.mem = facts, bytes(images[0])
@@ -141,9 +118,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
         self.succ = collections.defaultdict(set)
         for a, b in facts.edges:
             self.succ[a].add(b)
-        self.exits = {
-            pc for pc, v in self.insn.items() if not self.succ[pc] and v[0]["mn"] in EXITS
-        }
+        self.graph = Graph.of_facts(self)
+        self.exits = self.graph.exits
         self._reaching()
 
     def device(self, a):
@@ -186,45 +162,22 @@ class Program:  # pylint: disable=too-many-instance-attributes
     def _decode(self, pc):
         """The forms of the instruction at ``pc``, one per opcode its fetches held."""
         acc = self.accesses(pc)
-        loads = [(i, at) for i, s, at in acc if not s]
+        loads = [self.loc(pc, i, at) for i, s, at in acc if not s]
         stores = [(i, at) for i, s, at in acc if s]
-
-        def loc(x):
-            if isinstance(x, int) and x >= STORE0:
-                return self.loc(pc, *stores[x - STORE0])
-            if isinstance(x, int) and x >= LOAD0:
-                return self.loc(pc, *loads[x - LOAD0])
-            return x
-
+        at = [self.loc(pc, i, a) for i, a in stores]
         forms = []
         for op in sorted(self.f.fetches.get(pc, ())) or [self.mem[pc]]:
-            mn, mode = isa.OPCODES[op]
-            n = isa.MODE_LEN[mode]
-            image = bytearray(self.mem)
-            image[pc] = op
-            operands = {k: pc + k for k in range(1, n) if pc + k in self.stored}
-            adr = []
-            out = dataflow.flow(
-                bytes(image),
-                pc,
-                [LOAD0 + k for k in range(len(loads))],
-                [STORE0 + k for k in range(len(stores))],
-                operands,
-                adr,
-                addressed=False,
-            )
-            addrs = []
-            for _, _, ins in adr:
-                ptr = sorted(x for x in ins if isinstance(x, int) and LOAD0 <= x < STORE0)
-                addrs.append(({loc(x) for x in ins}, [loc(x) for x in ptr]))
-            defs = {loc(o): {loc(x) for x in ins} for o, ins in out.items()}
+            r = semantics.role(op)
+            operands = {k: pc + k for k in range(1, r.len) if pc + k in self.stored}
+            defs, adr = semantics.instance(op, loads, at, operands)
             forms.append(
                 {
-                    "mn": mn,
-                    "mode": mode,
-                    "len": n,
+                    "op": op,
+                    "mn": r.mn,
+                    "mode": r.mode,
+                    "len": r.len,
                     "defs": defs,
-                    "addrs": addrs,
+                    "addrs": [(ins, ptr) for _, _, ins, ptr in adr],
                     "operands": operands,
                     "stores": stores,
                 }
@@ -279,45 +232,27 @@ class Program:  # pylint: disable=too-many-instance-attributes
             ]
             for pc in self.insn
         }
-        pred = collections.defaultdict(list)
-        for pc, qs in succ.items():
-            for q in qs:
-                pred[q].append(pc)
-        order, seen = [], set(heads)
-        for h in self.entries:
-            stack = [(h, iter(succ.get(h, ())))]
-            while stack:
-                pc, it = stack[-1]
-                q = next(it, None)
-                if q is None:
-                    order.append(pc)
-                    stack.pop()
-                elif q not in seen:
-                    seen.add(q)
-                    stack.append((q, iter(succ[q])))
-        order = order[::-1] + [pc for pc in self.insn if pc not in seen]
-        self.IN = collections.defaultdict(int)
-        out = {pc: 0 for pc in self.insn}
-        changed = True
-        while changed:
-            changed = False
-            for q in order:
-                i = entry if q in heads else 0
-                for pc in pred[q]:
-                    add = out[pc] & memmask if pc in self.exits and q in heads else out[pc]
-                    for r, (zd_r, lit) in zero.get((pc, q), ()):
-                        rd = self.IN[pc] & self.bylock[r]
-                        zd = self.IN[pc] & self.bylock["Z"]
-                        same = {self.defs[d][0] for d in bits(rd)} == {
-                            self.defs[d][0] for d in bits(zd)
-                        }
-                        if rd and rd & ~zd_r == 0 and same:
-                            add = (add & ~self.bylock[r]) | lit
-                    i |= add
-                self.IN[q] = i
-                o = gen[q] | (i & ~kill[q])
-                if o != out[q]:
-                    out[q], changed = o, True
+
+        def edge(pc, _, q, add, pre):
+            if pc in self.exits and q in heads:
+                add &= memmask
+            for r, (zd_r, lit) in zero.get((pc, q), ()):
+                rd = pre & self.bylock[r]
+                zd = pre & self.bylock["Z"]
+                same = {self.defs[d][0] for d in bits(rd)} == {self.defs[d][0] for d in bits(zd)}
+                if rd and rd & ~zd_r == 0 and same:
+                    add = (add & ~self.bylock[r]) | lit
+            return add
+
+        res = solve(
+            Graph(self.insn, succ, self.entries),
+            Bits,
+            lambda q, i: [(None, gen[q] | (i & ~kill[q]))],
+            {h: entry for h in heads},
+            refine=edge,
+            order="rounds",
+        )
+        self.IN = res.IN
 
     def _zero_edges(self, did):
         """``{(branch, target): [(reg, (defs, literal))]}``: the edges a branch takes where a
@@ -334,12 +269,11 @@ class Program:  # pylint: disable=too-many-instance-attributes
                 ):
                     zdefs[r] |= 1 << self.ids[(w, r)]
         for pc, forms in self.insn.items():
-            v = forms[0]
-            if v["mn"] not in ("BEQ", "BNE") or len(forms) > 1:
+            ctrl = semantics.role(forms[0]["op"]).ctrl
+            if ctrl[:2] != ("br", ZFLAG) or len(forms) > 1:
                 continue
-            off = self.mem[(pc + 1) & 0xFFFF]
-            taken = (pc + 2 + (off - 256 if off > 127 else off)) & 0xFFFF
-            q = taken if v["mn"] == "BEQ" else pc + 2
+            taken = branch_target(pc, self.mem[(pc + 1) & 0xFFFF])
+            q = taken if ctrl[2] else pc + 2
             for r in REGS:
                 out[(pc, q)].append((r, (zdefs[r], 1 << did(("zero", pc), r))))
         return out
@@ -435,7 +369,10 @@ def inductions(P):  # pylint: disable=too-many-locals
             if o in REGS:
                 deps[P.ids[(pc, o)]] = (v, [s for x in ins if x in REGS for s in P.reach(pc, x)])
     step = {
-        d for d, (v, _) in deps.items() if v["mn"] in STEPS and v["mode"] in ("impl", "imm", "acc")
+        d
+        for d, (v, _) in deps.items()
+        if semantics.role(v["op"]).value in ("step", "move", "arith")
+        and v["mode"] in ("impl", "imm", "acc")
     }
 
     def ring(d):
@@ -468,7 +405,7 @@ def inductions(P):  # pylint: disable=too-many-locals
                 if q is None or isinstance(q, tuple):
                     continue
                 w = P.insn[q][0]
-                if w["mn"] in COMPARE and w["mode"] != "imm":
+                if semantics.role(w["op"]).compares and w["mode"] != "imm":
                     continue
                 own = {P.ids.get((q, r)) for r in REGS}
                 tests.append(
@@ -484,24 +421,6 @@ def inductions(P):  # pylint: disable=too-many-locals
             ix = [x for _, x in pairs]
             lo, hi = out.get((pc, store), (min(ix), max(ix)))
             out[(pc, store)] = (min(lo, *ix), max(hi, *ix))
-    return out
-
-
-def guards(P):
-    """``{(pc, store): (count, why)}``: indexed accesses whose index the code of the runs ``P``
-    limits to its first ``count`` values (:func:`ranges.index_ranges` over the executed edges)."""
-    got = ranges.index_ranges(ranges.of_facts(P))
-    out = {}
-    for (pc, store, _), _ in P.f.bases.items():
-        r = got.get(pc)
-        if (
-            pc in P.insn
-            and P.insn[pc][0]["mode"] in INDEXED
-            and r is not None
-            and r.values
-            and r.bounded
-        ):
-            out[(pc, store)] = (r.values[-1] + 1, f"{label(pc, store)}: {'; '.join(r.why)}")
     return out
 
 
@@ -551,30 +470,12 @@ class Table:  # pylint: disable=too-many-instance-attributes
 
 def copies(P, keys):
     """``{key: [key]}``: the sites ``keys`` (``(pc, store)``) whose instructions are copies, at
-    one place of basic blocks of the same opcodes (of at least :data:`COPY` instructions) and
-    one store kind, each with every copy of it."""
-    pred = collections.defaultdict(set)
-    for a, qs in P.succ.items():
-        for q in qs:
-            pred[q].add(a)
-
-    def straight(a, b):
-        return P.succ.get(a) == {b} and pred[b] == {a}
-
+    one place of straight runs (:meth:`.flow.graph.Graph.block`) of the same opcodes (of at
+    least :data:`COPY` instructions) and one store kind, each with every copy of it."""
     sig = collections.defaultdict(list)
     for k in keys:
         pc = k[0]
-        head = pc
-        while len(pred[head]) == 1 and straight(next(iter(pred[head])), head):
-            head = next(iter(pred[head]))
-            if head == pc:
-                break
-        block, q = [head], head
-        while len(P.succ.get(q, ())) == 1 and straight(q, next(iter(P.succ[q]))):
-            q = next(iter(P.succ[q]))
-            if q == head:
-                break
-            block.append(q)
+        block = P.graph.block(pc)
         if len(block) >= COPY and pc in block:
             ops = tuple(P.mem[a] for a in block)
             sig[(ops, block.index(pc), k[1])].append(k)
@@ -793,19 +694,17 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         table the tables another array of one of its families holds, ``same`` those an array
         holding it holds; ``spans`` the starts of the one-byte-stride families' arrays."""
         fams = [(self.arrays(rng, ks), ks) for _, rng, ks in self.families()]
-        root = {}
+        uf, items = UnionFind(), {}
 
         def find(b):
-            while root.setdefault(b, b) != b:
-                b = root[b]
-            return b
+            return uf.find(b)[0]
 
         for arrs, _ in fams:
             for a in arrs:
                 for b in a[1]:
-                    root[find(b)] = find(a[1][0])
+                    items[b] = uf.union(a[1][0], b)
         start = collections.defaultdict(lambda: 1 << 17)
-        for b in list(root):
+        for b in items:
             for k in self.bybase[b]:
                 if k not in self.block:
                     start[find(b)] = min(start[find(b)], self.tables[self.owner[k]].start)
@@ -930,13 +829,8 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         index family whose starts nothing lies between), unless the two share an index family
         as other arrays."""
         n = len(self.tables)
-        root = list(range(n))
+        uf = UnionFind()
         members = {j: {j} for j in range(n)}
-
-        def find(j):
-            while root[j] != j:
-                j = root[j]
-            return j
 
         self.joined = {}
         clean = set()
@@ -967,12 +861,12 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                 tu = self.tables[u]
                 same = tu.start == t.start
                 inside = t.start < tu.start < reach and u not in anchored
-                a, b = find(j), find(u)
+                a, b = uf.find(j)[0], uf.find(u)[0]
                 if a == b or not (same or inside):
                     continue
                 if any(x in self.partner[y] for x in members[a] for y in members[b]):
                     continue
-                root[b] = a
+                uf.union(a, b)
                 members[a] |= members.pop(b)
                 if inside and why is not None:
                     self.joined[u] = {
@@ -1123,24 +1017,19 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         no other table between them are fields of one type, and families sharing an array one
         type (no other object starting between); ``words`` the low and high byte fields of
         one value of the same records."""
-        root = {}
-
-        def find(a):
-            while root.setdefault(a, a) != a:
-                a = root[a]
-            return a
-
+        uf, items = UnionFind(), {}
         domain, objs = {}, [o["start"] for o in self.objects]
         for starts, _ in self.spans:
             n = min(b - a for a, b in zip(starts, starts[1:]))
             for s0, s1 in zip(starts, starts[1:]):
                 if not any(s0 < s < s1 for s in objs):
-                    root[find(s1)] = find(s0)
+                    uf.union(s0, s1)
+                    items.update(dict.fromkeys((s0, s1)))
                     domain[s0] = min(domain.get(s0, n), n)
                     domain[s1] = min(domain.get(s1, n), n)
         groups = collections.defaultdict(list)
-        for s in root:
-            groups[find(s)].append(s)
+        for s in items:
+            groups[uf.find(s)[0]].append(s)
         self.types = []
         for fields in sorted(sorted(g) for g in groups.values() if len(g) > 1):
             out = []
@@ -1226,15 +1115,11 @@ class Layout:  # pylint: disable=too-many-instance-attributes
     def code_ranges(self, got):
         """Take ``got``, the code's index ranges (:func:`ranges.index_ranges`), for the sites:
         ``index`` each site's, ``contradicted`` those a run's index lies outside of."""
-        self.index, self.contradicted = {}, []
-        for k, s in sorted(self.site.items()):
-            r = got.get(k[0])
-            if r is None:
-                continue
-            self.index[k] = r
-            out = sorted(set(s["ix"]) - set(r.values))
-            if out:
-                self.contradicted.append({"site": label(*k), "outside": out})
+        self.index = {k: got[k[0]] for k in sorted(self.site) if k[0] in got}
+        observed = {k: s["ix"] for k, s in self.site.items()}
+        self.contradicted = [
+            {"site": label(*k), "outside": out} for k, out in memory.check(got, observed)
+        ]
 
     def range_counts(self):
         """``ranged``: the sites whose code limits their index; ``contradicted``: those a

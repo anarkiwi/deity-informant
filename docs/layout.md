@@ -33,7 +33,7 @@ analysis; stride 0 for one value) and `bits`, a hexadecimal bit set of the latti
 
 ## Constraints
 
-Regions are merged by union-find with offsets (`layout.UnionFind`), in the style of Aggregate
+Regions are merged by union-find with offsets (`flow.UnionFind`), in the style of Aggregate
 Structure Identification (Ramalingam, Field and Tip, POPL 1999) and DIVINE (Balakrishnan and
 Reps, VMCAI 2007). The constraints:
 

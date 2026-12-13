@@ -10,47 +10,13 @@ from __future__ import annotations
 from collections import defaultdict
 from math import gcd
 
+from .flow.graph import UnionFind
 from .masks import within
 from .trace import EA, Facts
 
 __all__ = ["UnionFind", "address_bytes", "build", "elements", "pointer_uses", "table_entries"]
 
 _REG = {"zpx": "x", "absx": "x", "indx": "x", "zpy": "y", "absy": "y", "indy": "y"}
-
-
-class UnionFind:
-    """Union-find with offsets: ``find(v)`` is ``(root, d)`` with ``v`` at offset ``d`` of the
-    root's region; ``union(a, b, d)`` places ``b`` at offset ``d`` of ``a``."""
-
-    def __init__(self):
-        self.parent = {}
-
-    def find(self, v):
-        p, d = self.parent.get(v, (v, 0))
-        if p == v:
-            return v, 0
-        r, e = self.find(p)
-        self.parent[v] = (r, d + e)
-        return r, d + e
-
-    def union(self, a, b, d=0):
-        """Merge; False when ``b`` is already in ``a``'s region at another offset."""
-        (ra, da), (rb, db) = self.find(a), self.find(b)
-        if ra == rb:
-            return db - da == d
-        if da + d - db >= 0:
-            self.parent[rb] = (ra, da + d - db)
-        else:
-            self.parent[ra] = (rb, db - da - d)
-        return True
-
-    def groups(self, items):
-        """``{root: {item: offset}}`` over ``items``."""
-        out = defaultdict(dict)
-        for v in items:
-            r, d = self.find(v)
-            out[r][v] = d
-        return dict(out)
 
 
 class _Values:
