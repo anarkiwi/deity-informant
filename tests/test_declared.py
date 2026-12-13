@@ -3,6 +3,7 @@ place of the detected one, its sites placed and its overruns computed from the r
 the lift with no table detection at all."""
 
 import json
+import re
 
 import pytest
 
@@ -110,7 +111,7 @@ def test_a_shorter_declared_table_overruns_into_its_last_entry(prefix, tmp_path)
 
 
 def test_a_record_table_takes_the_same_field_of_its_last_record():
-    """A table of two-byte records read past its end takes the read's field of the last whole
+    """A table of two-byte records read past its end takes the read's field of the last
     record."""
     lay, lb = declared_of(TE.TYPED, lambda lb: {"tables": [table(lb["cnt"], lb["hi"], stride=2)]})
     [r] = lay.overruns()
@@ -292,3 +293,92 @@ def test_declared_tables_need_run_facts():
         cgen.lift(img, ents, [T.W.IO], tables={"tables": []})
     p, _ = cgen.lift(img, ents, [T.W.IO], tables=extents.NONE)
     assert p.extents is None
+
+
+#: Three-byte records, two whole and a third of two bytes: play sends each record's three
+#: fields, the second inside the partial record and the third past its end, the next record's
+#: second field, and a record of the table after them.
+PARTIAL = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDX cnt
+        LDA voice,X
+        STA $C000
+in:     LDA voice+1,X
+        STA $C001
+past:   LDA voice+2,X
+        STA $C010
+nxt:    LDA voice+4,X
+        STA $C011
+        LDA after,X
+        STA $C012
+        INX
+        INX
+        INX
+        CPX #9
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+cnt:    .byte 0
+voice:  .byte 1,2,3,4,5,6,7,8
+after:  .byte 9,10,11,12,13,14,15
+end:
+"""
+
+
+def partial_tables(lb):
+    """PARTIAL's records declared up to the end of the partial third one, and the table after
+    them."""
+    return {
+        "tables": [
+            table(lb["voice"], lb["after"], stride=3, name="voice"),
+            table(lb["after"], lb["end"], stride=3),
+        ]
+    }
+
+
+def test_a_field_of_a_partial_last_record_bounds_at_that_record():
+    """A field the partial last record holds takes that record's entry as its last valid one,
+    also read past the table from the next record's base; a field past the partial record's
+    end takes the record before it."""
+    lay, lb = declared_of(PARTIAL, partial_tables)
+    v = lb["voice"]
+    assert lay.extent(lb["in"], False)[3] == v + 7
+    assert lay.extent(lb["past"], False)[3] == v + 5
+    assert [(r.pc, r.past, r.last) for r in lay.overruns()] == [
+        (lb["past"], [v + 8], v + 5),
+        (lb["nxt"], [v + 10], v + 7),
+    ]
+
+
+def test_a_partial_last_record_lifts_and_replays_as_the_original(prefix, tmp_path):
+    """Lifted over the declared records, each read clamped, the read inside the partial last
+    record reaches it, the next record's read past the table takes it, and the read past its
+    end takes the record before: both states replay against the original, the differences
+    the overrunning sites'."""
+    labels, img, [(c, _, info)] = translations(prefix, PARTIAL, partial_tables)
+    v, past, nxt = labels["voice"], labels["past"], labels["nxt"]
+    over = {o["pc"]: o["last"] for o in info["overruns"]}
+    assert over == {past: [[v + 5, 1]], nxt: [[v + 7, 1]]}
+    bounds = re.findall(r"table\d+\[upto\(.+, (\w+_LAST\w*)\)\]", T.body_of(c, "play"))
+    assert len(bounds) == 4
+    for h in info["headers"].values():
+        got = [int(re.search(rf"#define {b} 0x(\w+)", h)[1], 16) for b in bounds]
+        assert got == [6, 6, 3, 3]
+    for got in TE.attributed(tmp_path, img, labels, c, info):
+        assert set(got.hits) == {past, nxt} and TE.explained(got)
+
+
+def test_a_detected_partial_last_record_declares_itself():
+    """Detection ends PARTIAL's records at the partial third one, each field's last valid
+    entry in the last record holding it; its declaration keeps that end and the same entries."""
+    lay, lb = TE.layout_of(PARTIAL)
+    v = lb["voice"]
+    decl = extents.declaration(lay)
+    assert (decl.tables[0].start, decl.tables[0].end, decl.tables[0].stride) == (v, v + 8, 3)
+    again, _ = declared_of(PARTIAL, lambda _: decl)
+    for k in ("in", "past", "nxt"):
+        assert again.extent(lb[k], False) == lay.extent(lb[k], False)
+    assert [lay.extent(lb[k], False)[3] for k in ("in", "past", "nxt")] == [v + 7, v + 5, v + 7]

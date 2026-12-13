@@ -1414,11 +1414,12 @@ class Declared(Layout):
             self._diagnose("undeclared", k, f"accesses past ${r.start:04X}..${r.end - 1:04X}")
 
     def last(self, k, o):
-        """The same field of the last whole record of ``o`` as site ``k``'s lowest access."""
+        """The same field as site ``k``'s lowest access of the last record of ``o`` holding
+        it."""
         t = self.tables[self.owner[k]]
-        n = (o["end"] - o["start"]) // t.stride
         f = (min(t.at[k]) - o["start"]) % t.stride
-        return o["start"] + (n - 1) * t.stride + f if n else o["end"] - 1
+        n = -(-(o["end"] - o["start"] - f) // t.stride)
+        return o["start"] + (n - 1) * t.stride + f if n > 0 else o["end"] - 1
 
     def counts(self):
         """``{proof kind: objects}`` (all ``declared``), with ``overruns``, ``blocks`` and
