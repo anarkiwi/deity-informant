@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from jennings import isa
 from jennings.dataflow import flow
 
-from . import masks
+from . import masks, ranges
 
 __all__ = ["Layout", "Overrun", "Program", "layout", "KINDS", "PROOFS"]
 
@@ -480,81 +480,21 @@ def inductions(P):  # pylint: disable=too-many-locals
     return out
 
 
-def _cut(succ, sources, drop, target):
-    """Whether no path of ``succ`` from ``sources`` reaches ``target`` without edge ``drop``."""
-    seen, todo = set(sources), list(sources)
-    while todo:
-        a = todo.pop()
-        if a == target:
-            return False
-        for b in succ.get(a, ()):
-            if (a, b) != drop and b not in seen:
-                seen.add(b)
-                todo.append(b)
-    return True
-
-
-def _mask(P, pc, r, scale=1, depth=8):
-    """The greatest value location ``r`` may hold at ``pc`` by what defines it: an ``AND``
-    with an immediate, shifted left by ``ASL``, moved by transfers; None where none limits it."""
-    ds = P.reach(pc, r)
-    if not ds or depth == 0:
-        return None
-    got = []
-    for d in ds:
-        q, _ = P.defs[d]
-        if q is None or isinstance(q, tuple):
-            return None
-        v = P.insn[q][0]
-        if v["mn"] == "AND" and P.immediate(q):
-            got.append(P.mem[q + 1] * scale)
-        elif v["mn"] == "ASL" and v["mode"] == "acc":
-            got.append(_mask(P, q, "A", scale * 2, depth - 1))
-        elif v["mn"] in ("TAX", "TAY"):
-            got.append(_mask(P, q, "A", scale, depth - 1))
-        elif v["mn"] in ("TXA", "TYA"):
-            got.append(_mask(P, q, v["mn"][1], scale, depth - 1))
-        else:
-            return None
-    return None if None in got else min(max(got), 0xFF)
-
-
 def guards(P):
-    """``{(pc, store): (count, why)}``: indexed accesses whose index the code limits to
-    ``count`` values: an ``AND`` mask on every definition, or a compare with an immediate whose
-    lower branch every path from the index's definitions to the access takes."""
-    tests = collections.defaultdict(list)
-    for c, forms in P.insn.items():
-        v = forms[0]
-        if v["mn"] in ("CPX", "CPY") and P.immediate(c):
-            r = v["mn"][2]
-            for b in P.succ.get(c, ()):
-                w = P.insn.get(b, [{}])[0]
-                if w.get("mn") in ("BCS", "BCC") and set(P.reach(b, "C")) == {P.ids.get((c, "C"))}:
-                    taken = {t for t in P.succ.get(b, ()) if t != b + 2}
-                    low = b + 2 if w["mn"] == "BCS" else next(iter(taken), None)
-                    if low is not None:
-                        tests[r].append((c, b, low, P.mem[c + 1]))
+    """``{(pc, store): (count, why)}``: indexed accesses whose index the code of the runs ``P``
+    limits to its first ``count`` values (:func:`ranges.index_ranges` over the executed edges)."""
+    got = ranges.index_ranges(ranges.of_facts(P))
     out = {}
     for (pc, store, _), _ in P.f.bases.items():
-        if pc not in P.insn or P.insn[pc][0]["mode"] not in INDEXED:
-            continue
-        r = "X" if P.insn[pc][0]["mode"] in ("absx", "zpx") else "Y"
-        m = _mask(P, pc, r)
-        best = (m + 1, f"{label(pc, store)} indexes by a value masked to ${m:02X}") if m else None
-        ds = P.reach(pc, r)
-        for c, b, low, n in tests[r]:
-            if ds and P.reach(c, r) == ds and (best is None or n < best[0]):
-                froms = [P.defs[d][0] for d in ds]
-                if any(q is None or isinstance(q, tuple) for q in froms):
-                    continue
-                if _cut(P.succ, [*P.entries, *froms], (b, low), pc):
-                    best = (
-                        n,
-                        f"${c:04X} compares {r} with #${n:02X}, ${b:04X} guards {label(pc, store)}",
-                    )
-        if best is not None:
-            out[(pc, store)] = best
+        r = got.get(pc)
+        if (
+            pc in P.insn
+            and P.insn[pc][0]["mode"] in INDEXED
+            and r is not None
+            and r.values
+            and r.bounded
+        ):
+            out[(pc, store)] = (r.values[-1] + 1, f"{label(pc, store)}: {'; '.join(r.why)}")
     return out
 
 
@@ -607,6 +547,10 @@ class Table:  # pylint: disable=too-many-instance-attributes
 
 class Layout:  # pylint: disable=too-many-instance-attributes
     """The tables, objects, block operations and overruns of the certified runs ``P``."""
+
+    #: Per site the code's index range and the sites the runs contradict (:meth:`code_ranges`).
+    index: dict = {}
+    contradicted: list = []
 
     def __init__(self, P):
         self.P = P
@@ -1096,15 +1040,43 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         n = max(v["len"] for v in self.P.insn[pc]) if pc in self.P.insn else 1
         return any(pc + k in self.P.stored for k in range(1, n))
 
+    def code_ranges(self, got):
+        """Take ``got``, the code's index ranges (:func:`ranges.index_ranges`), for the sites:
+        ``index`` each site's, ``contradicted`` those a run's index lies outside of."""
+        self.index, self.contradicted = {}, []
+        for k, s in sorted(self.site.items()):
+            r = got.get(k[0])
+            if r is None:
+                continue
+            self.index[k] = r
+            out = sorted(set(s["ix"]) - set(r.values))
+            if out:
+                self.contradicted.append({"site": label(*k), "outside": out})
+
+    def range_counts(self):
+        """``ranged``: the sites whose code limits their index; ``contradicted``: those a
+        run's index lies outside of (:meth:`code_ranges`)."""
+        return {
+            "ranged": sum(r.bounded for r in self.index.values()),
+            "contradicted": len(self.contradicted),
+        }
+
+    def range_json(self):
+        """Per site its code's index range (:class:`ranges.Range`), and the contradictions."""
+        return [
+            {"site": label(*k), "pc": k[0], "store": k[1], **r.json()}
+            for k, r in sorted(self.index.items())
+        ]
+
     def counts(self):
-        """``{proof kind: objects}``, with ``overruns`` and ``blocks``."""
+        """``{proof kind: objects}``, with ``overruns``, ``blocks`` and the index ranges'."""
         out = dict.fromkeys(PROOFS, 0)
         for o in self.objects:
             out[o["proof"]["kind"]] += 1
         out["overruns"] = len(self.overruns())
         out["blocks"] = len(self.block)
         out["disagreements"] = len(self.disagree)
-        return out
+        return out | self.range_counts()
 
     def json(self):
         """The layout as JSON-ready data: objects with their proofs and overruns, blocks."""
@@ -1146,6 +1118,8 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             "blocks": blocks,
             "types": types,
             "disagreements": self.disagree,
+            "ranges": self.range_json(),
+            "contradicted": self.contradicted,
             "counts": self.counts(),
         }
 
@@ -1431,7 +1405,7 @@ class Declared(Layout):
             "blocks": len(self.block),
             "disagreements": 0,
             "diagnostics": len(self.diagnostics),
-        }
+        } | self.range_counts()
 
     def json(self):
         """:meth:`Layout.json` with each object's name and the ``diagnostics``."""

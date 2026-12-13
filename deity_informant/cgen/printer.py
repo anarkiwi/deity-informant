@@ -4296,6 +4296,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.extents, self.ext_len, self.ext_sites = None, {}, {}
         #: The ``(pc, store)`` of every access :meth:`site_extent` was asked about.
         self.ext_seen = set()
+        #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`), and
+        #: per indexed access asked about (:meth:`clamped`) whether it is clamped.
+        self.ranges, self.clamps, self.contra = None, {}, None
         self.ext_upto = False
         #: The held spans whose bounds-checked readers find promoted cells' variables.
         self.var_spans, self.var_at = set(), []
@@ -4311,6 +4314,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.read_only = None
         #: Per indexed base whether a store takes it (:meth:`view_bases`); the views written.
         self.ix_bases, self.ix_operands, self.arrays = None, None, set()
+        #: The operands of the ``abs,X`` and ``abs,Y`` instructions (:meth:`operands`).
+        self.ix_indexed = set()
         self.inert, self.regs, self.regfile = set(), {}, []
         self.bounded, self.cells, self.state = {}, None, State()
         #: Per opcode cell whose values the lift bounds, its values, ascending.
@@ -4360,10 +4365,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for f in self.funcs:
             f.fold_flags()
             f.fold_known_addresses()
-        ranges = {
+        ivs = {
             f.name: [f.code_iv(o) for o in f.walk() if o.name == "memref.load"] for f in self.funcs
         }
-        self.load(mlir.parse(llvmopt.combined(mlir.generic(self.top), prefix, ranges)))
+        self.load(mlir.parse(llvmopt.combined(mlir.generic(self.top), prefix, ivs)))
 
     def copies_of(self, name, pc):
         """The instruction PCs of every copy of instruction ``pc`` of function ``name``."""
@@ -4428,12 +4433,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
         functions' accesses whose operand bytes are constant code: the objects' bases the
         code names."""
         if self.ix_operands is None:
-            self.ix_operands = set()
+            self.ix_operands, self.ix_indexed = set(), set()
             for f in self.funcs:
                 for o, _, _ in f.accesses():
                     for q in self.copies_of(f.name, o.pc):
                         if q is not None and self.operand(q, ("abs",)) is not None:
                             self.ix_operands.add(self.operand(q, ("abs",)))
+                        if q is not None and self.operand(q) is not None:
+                            self.ix_indexed.add(self.operand(q))
         return self.ix_operands
 
     def operand(self, pc, modes=()):
@@ -4446,28 +4453,46 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         return image[pc + 1] | image[pc + 2] << 8
 
-    def next_table(self, base, stride=1):
+    def next_table(self, base, stride=1, values=()):
         """The base of the table after the one at ``base`` (:meth:`operands`), else past the
         address space: the first base at least ``stride`` (its index's) past ``base`` and past
-        the run of consecutive bases holding it, the bases between being its records' fields."""
+        the run of consecutive bases holding it, the bases between being its records' fields.
+        Of an index ``values`` a stride over 1 apart, a byte one reaches from a field that only
+        an ``abs`` instruction names is that field of a later record, no next table."""
         bases = self.operands()
-        end = base
+        start = end = base
         while end + 1 in bases:
             end += 1
-        return min((b for b in bases if b >= max(base + stride, end + 1)), default=0x10000)
+        while start - 1 in bases and base - start + 1 < stride:
+            start -= 1
+        steps = {v for v in values if v} if stride > 1 else set()
 
-    def reaches_next(self, name, pc):
-        """Whether the ``abs,X``/``abs,Y`` instruction at ``pc`` of function ``name``'s lift
-        may reach the next table's base (:meth:`next_table`), the stride of its index's values
-        (the lift's, :attr:`regs`) apart; None where the lift has no values of its index."""
+        def own(b):
+            return b not in self.ix_indexed and any(b - f in steps for f in range(start, end + 1))
+
+        return min(
+            (b for b in bases if b >= max(base + stride, end + 1) and not own(b)),
+            default=0x10000,
+        )
+
+    def contradicted(self):
+        """The instructions whose index a run takes outside the code's range."""
+        if self.contra is None:
+            got = getattr(self.extents, "contradicted", None) or ()
+            self.contra = {int(d["site"][2:], 16) for d in got}
+        return self.contra
+
+    def reaches_next(self, _name, pc):
+        """Whether the ``abs,X``/``abs,Y`` instruction at ``pc`` may reach the next table's
+        base (:meth:`next_table`), its index's values (the code's, :attr:`ranges`) a stride
+        apart; None where the code gives no range of its index or a run contradicts it."""
         base = self.operand(pc)
-        r = 1 if OPS[self.mem.image[pc]][1] == "absx" else 2
-        got = self.fx(name).regs.get(pc)
-        if base is None or got is None or not got[r]:
+        got = None if self.ranges is None else self.ranges.get(pc)
+        if base is None or got is None or pc in self.contradicted():
             return None
-        values = sorted(got[r])
-        stride = math.gcd(*(b - a for a, b in zip(values, values[1:]))) or 1
-        return base + values[-1] >= self.next_table(base, stride)
+        if not got.values:
+            return False
+        return base + got.values[-1] >= self.next_table(base, got.stride, got.values)
 
     def clamped(self, f, o):
         """Whether indexed access ``o`` of function ``f`` (:func:`indexed_base`) is made in its
@@ -4480,9 +4505,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return False
         got = [self.reaches_next(f.name, q) for q in self.copies_of(f.name, o.pc) if q is not None]
         if got and None not in got:
-            return any(got)
-        rest = f.split(f.address(o))[1]
-        return c + f.iv(rest)[1] >= self.next_table(c)
+            out = any(got)
+        else:
+            rest = f.split(f.address(o))[1]
+            out = c + f.iv(rest)[1] >= self.next_table(c)
+        if o.pc is not None:
+            self.clamps[(o.pc, is_write(o))] = out
+        return out
 
     def code_reach(self, f, o):
         """``(base, last)``: the bytes clamped access ``o`` of function ``f`` (:meth:`clamped`)
@@ -4612,8 +4641,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
         lost = [r for r in self.extents.overruns() if (r.pc, r.store) not in made]
         out["unenforced"] = [r.json() for r in lost if (r.pc, r.store) in self.ext_seen]
         out["unprinted"] = [r.json() for r in lost if (r.pc, r.store) not in self.ext_seen]
+        out["clamps"] = [
+            {"site": f"{'W' if st else 'R'}${pc:04X}", "clamped": v}
+            for (pc, st), v in sorted(self.clamps.items())
+        ]
         out["counts"] = {
             **out["counts"],
+            "clamped": sum(self.clamps.values()),
+            "unclamped": len(self.clamps) - sum(self.clamps.values()),
             "enforced": len(made),
             "unenforced": len(out["unenforced"]),
             "unprinted": len(out["unprinted"]),

@@ -806,15 +806,19 @@ reaches is lifted. The same facts give each access the cells it touches.
 
 With run facts, the tables indexed accesses read and write have the extents
 [extents](extents.md) proves; the regions are those the code's accesses touch. Whether an access is clamped is the code's (`printer.Module.clamped`): its
-index may reach the next base an absolute instruction names, consecutive bases and those
-within the index's stride being fields of one record. A clamped read takes its view up to
+index, by the code's [index ranges](extents.md#index-ranges), may reach the next base an
+absolute instruction names, consecutive bases and those within the index's stride being fields
+of one record, and of an index stepping over records (a stride over one) a field the code names
+in every record it reaches being that record's. An index the code bounds short of the next
+base reads and writes its view plainly. A clamped read takes its view up to
 its last valid entry, `table3[upto(i, table3_LAST)]` (`upto` a header helper returning `i` up
 to `K`, else `K`); a clamped store is made only inside, `if (i < array0_END) array0[i] = v;`.
 The bounds are the header's: the proven extent, else the code reach up to the first
 instruction byte, a table being data; a bound of a site at another base than the view's has
 the offset as suffix (`_LAST_10`, `_LAST_M32` below it). Such a site with addresses past its
 extent is an `info["overruns"]` site with its object as `ok` and a read's `last` entry;
-`info["extents"]` reports the layout.
+`info["extents"]` reports the layout, with each indexed access's clamp (`clamps`) and the
+counts of the clamped and unclamped.
 
 `translate(..., tables=...)` chooses the layout: `None` (the default) the one
 [extents](extents.md) detects; a declared layout (`extents.Declaration` or its JSON form,
