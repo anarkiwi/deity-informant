@@ -146,8 +146,9 @@ def tables_of(name, mode):
 
 
 def one(name, psid, mode, clock, cprofile=None):
-    """``({"wall": seconds, phase: {"s", "n"}}, c, h)`` of one lift of ``psid`` with
-    ``mode``'s tables, its header ``gen.h``, its pstats into ``cprofile`` where given."""
+    """``({"wall": seconds, phase: {"s", "n"}}, c, h, extents)`` of one lift of ``psid`` with
+    ``mode``'s tables, its header ``gen.h``, its table extents as JSON, its pstats into
+    ``cprofile`` where given."""
     import transliterate  # pylint: disable=import-outside-toplevel,import-error
 
     tables = tables_of(name, mode)
@@ -165,20 +166,24 @@ def one(name, psid, mode, clock, cprofile=None):
     for i, phases in enumerate(clock.native):
         out[f"native{i}"] = phases
     out["relift"] = clock.changed()
-    return out, c, h
+    return out, c, h, json.dumps(info.get("extents"))
 
 
-def same(c, h, out, against):
-    """Write ``c`` and ``h`` into ``out`` (where given) as ``gen.c`` and ``gen.h``; whether
-    they are byte-identical to ``against``'s (None without one)."""
+#: The files of a lift :func:`same` writes and compares.
+OUTPUTS = ("gen.c", "gen.h", "extents.json")
+
+
+def same(texts, out, against):
+    """Write ``texts`` (one per :data:`OUTPUTS`) into ``out`` where given; whether they are
+    byte-identical to ``against``'s (None without one)."""
     if out:
         out.mkdir(parents=True, exist_ok=True)
-        (out / "gen.c").write_text(c, encoding="utf-8")
-        (out / "gen.h").write_text(h, encoding="utf-8")
+        for f, text in zip(OUTPUTS, texts):
+            (out / f).write_text(text, encoding="utf-8")
     if not against:
         return None
-    old = [(against / f).read_text(encoding="utf-8") for f in ("gen.c", "gen.h")]
-    return old == [c, h]
+    old = [(against / f).read_text(encoding="utf-8") for f in OUTPUTS]
+    return old == list(texts)
 
 
 def table(results):
@@ -215,7 +220,7 @@ def main(argv=None):
     ap.add_argument("--cprofile", type=pathlib.Path, help="a pstats file per lift into DIR")
     ap.add_argument("--pyspy", type=pathlib.Path, help="each lift under py-spy into DIR")
     ap.add_argument("--rate", type=int, default=250, help="py-spy samples per second")
-    ap.add_argument("--out", type=pathlib.Path, help="write DIR/<tune>/<mode>/gen.c and gen.h")
+    ap.add_argument("--out", type=pathlib.Path, help="write DIR/<tune>/<mode>/ OUTPUTS")
     ap.add_argument("--against", type=pathlib.Path, help="compare with DIR/<tune>/<mode>")
     args = ap.parse_args(argv)
     gi = args.gi.resolve()
@@ -232,9 +237,9 @@ def main(argv=None):
     for tune, mode in tqdm(runs, desc="lifts", unit="lift"):
         name, psid = psid_of(gi, tune)
         run = f"{name}/{mode}"
-        results[run], c, h = one(name, psid, mode, clock, args.cprofile)
+        results[run], *texts = one(name, psid, mode, clock, args.cprofile)
         where = [d / name / mode if d else None for d in (args.out, args.against)]
-        results[run]["identical"] = same(c, h, *where)
+        results[run]["identical"] = same(texts, *where)
         got = results[run]
         tqdm.write(
             f"{run}: {got['wall']:.2f}s, identical {got['identical']}, relift {got['relift']}"

@@ -45,10 +45,12 @@ use crate::analysis::{
 };
 use crate::ir::fold;
 use crate::known::{self, Kb};
+use di_flow::{Fixpoint, Order};
 use di_pcode::{CtrlKind, Op, Opc, Slot, Space, Template, Vn, UNIQUE_SIZE};
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
+use std::convert::Infallible;
 
 /// Flag registers with predicates: C, Z, N.
 const FLAGS: [usize; 3] = [8, 9, 14];
@@ -2492,9 +2494,8 @@ fn unlinked(st: &St) -> St {
 
 struct Work<'a> {
     code: &'a Code<'a>,
-    state: FxHashMap<Key, St>,
-    queue: VecDeque<Key>,
-    queued: FxHashSet<Key>,
+    /// The state per start and context, the keys whose state changed queued first in first out.
+    fx: Fixpoint<Key, St>,
     heads: &'a FxHashSet<u16>,
     thr: &'a Thresholds,
     /// Per return site: the states its function's `RTS`s return with and the states of the
@@ -2636,21 +2637,9 @@ impl Work<'_> {
     }
     /// Merge `st` into the state at `key` (widening at loop heads), queueing it if it grew.
     fn flow(&mut self, key: Key, st: St) {
-        let new = match self.state.get(&key) {
-            None => st,
-            Some(old) => join(
-                self.code,
-                old,
-                &st,
-                self.heads.contains(&key.0).then_some(self.thr),
-            ),
-        };
-        if self.state.get(&key) != Some(&new) {
-            self.state.insert(key, new);
-            if self.queued.insert(key) {
-                self.queue.push_back(key);
-            }
-        }
+        let (code, widen) = (self.code, self.heads.contains(&key.0).then_some(self.thr));
+        let join = |old: &St, st: St| Ok::<_, Infallible>(join(code, old, &st, widen));
+        let Ok(_) = self.fx.put(key, st, 0, join);
     }
     /// An `RTS` returns to site `r` with `st`: to the caller, or (unless `matched`) anywhere.
     fn give(&mut self, r: u16, st: &St, matched: bool) {
@@ -2905,7 +2894,7 @@ fn fixpoint(
     thr: &Thresholds,
 ) -> (FxHashMap<Key, St>, FxHashMap<u16, Site>) {
     let w = solve(code, vars, entries, sh, disp, thr, false);
-    (w.state, w.ret)
+    (w.fx.state, w.ret)
 }
 
 /// The driver loop `for (;;) entry()` after the host's init (`init`: the tracked bytes it
@@ -2932,7 +2921,7 @@ fn head(
         .filter(|e| !(0x100..0x200).contains(&e.0) && !code.dev.contains(e.0 as usize))
         .map(|e| (e.0, Some(e.2)))
         .collect();
-    for st in w.state.values() {
+    for st in w.fx.state.values() {
         for (a, iv) in &mut steady {
             *iv = iv
                 .zip(st.mem.iter().find(|e| e.0 == *a))
@@ -2971,9 +2960,7 @@ fn solve<'a>(
     let (rets, heads, brk_rets) = (&sh.rets, &sh.heads, &sh.brk_rets);
     let mut w = Work {
         code,
-        state: FxHashMap::default(),
-        queue: VecDeque::new(),
-        queued: FxHashSet::default(),
+        fx: Fixpoint::new(Order::Fifo),
         heads,
         thr,
         ret: FxHashMap::default(),
@@ -2997,12 +2984,11 @@ fn solve<'a>(
         );
     }
     let mut acc = Vec::new();
-    while let Some(key @ (pc, cx)) = w.queue.pop_front().or_else(|| {
+    while let Some(key @ (pc, cx)) = w.fx.work.pop().or_else(|| {
         w.drive();
-        w.queue.pop_front()
+        w.fx.work.pop()
     }) {
-        w.queued.remove(&key);
-        let st = w.state[&key].clone();
+        let st = w.fx.state[&key].clone();
         for v in &vars[&pc] {
             if collect && matches!(v.flow, Flow::Rts(_) | Flow::Rti(_)) {
                 w.back(cx, &st, !rets.wild.contains(&pc));
@@ -3971,7 +3957,7 @@ pub fn unread(
             let thr = Thresholds::new(vars, &code);
             let w = solve(&code, vars, entries, &full, disp, &thr, true);
             let mut r = FixedBitSet::with_capacity(0x10000);
-            r.extend(w.state.keys().map(|k| k.0 as usize));
+            r.extend(w.fx.state.keys().map(|k| k.0 as usize));
             (kill, r)
         })
         .collect();

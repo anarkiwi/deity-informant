@@ -106,6 +106,12 @@ writes keeps each caller's values across its call. The code ranges are the lift'
 
 ## Solving
 
+The worklist is native: `solve` hands the graph, the lattice and the client's functions to
+`_native.flow.solve`, which steps it on the di-flow crate's `Worklist` (*Layout* in
+[native](native.md)) and calls back into Python for each transfer, refinement, join, widening
+and summary; the states stay Python values. di-lift's value-set analysis (`vsa`) runs on the
+same crate's `Fixpoint`.
+
 `solve(graph, lattice, transfer, init, direction, refine=, calls=, widen=, order=, orphans=)`
 gives the fixpoint of `transfer(node, state) -> [(tag, out)]` (one out-state per form; tag
 `"return"` returns to the callers) from `init` `{node: state}`, each edge's state refined by

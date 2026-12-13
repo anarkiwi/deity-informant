@@ -25,9 +25,10 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/di-pcode/Cargo.toml crates/di-pcode/
 COPY crates/di-lift/Cargo.toml crates/di-lift/
 COPY crates/di-sem/Cargo.toml crates/di-sem/
+COPY crates/di-flow/Cargo.toml crates/di-flow/
 COPY crates/di-py/Cargo.toml crates/di-py/
-RUN mkdir -p crates/di-pcode/src crates/di-lift/src crates/di-sem/src crates/di-py/src \
-    && touch crates/di-pcode/src/lib.rs crates/di-lift/src/lib.rs crates/di-sem/src/lib.rs \
+RUN mkdir -p crates/di-pcode/src crates/di-lift/src crates/di-sem/src crates/di-flow/src crates/di-py/src \
+    && touch crates/di-pcode/src/lib.rs crates/di-lift/src/lib.rs crates/di-sem/src/lib.rs crates/di-flow/src/lib.rs \
         crates/di-py/src/lib.rs \
     && cargo fetch --locked
 COPY pyproject.toml README.md LICENSE ./

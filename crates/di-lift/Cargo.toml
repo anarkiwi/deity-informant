@@ -13,6 +13,7 @@ cranelift-frontend = "0.138"
 cranelift-jit = "0.138"
 cranelift-module = "0.138"
 cranelift-native = "0.138"
+di-flow = { path = "../di-flow" }
 di-pcode = { path = "../di-pcode" }
 fixedbitset = "0.5"
 petgraph = { version = "0.8", default-features = false, features = ["graphmap", "std"] }
