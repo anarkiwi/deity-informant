@@ -683,6 +683,46 @@ def test_a_record_the_next_table_cuts_keeps_its_fields_before_it(prefix, tmp_pat
     assert replays(tmp_path, img, labels, c, info)
 
 
+#: A row cursor's entry the song holds picks the row: a negative one sends play to row zero.
+PATH = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDY cnt
+        LDA sel,Y
+        TAX
+        BPL rd
+        LDY #0
+rd:     LDA tab,Y
+        STA $C000
+        STX $C001
+        LDY cnt
+        INY
+        CPY #3
+        BNE keep
+        LDY #0
+keep:   STY cnt
+        RTS
+cnt:    .byte 0
+sel:    .byte 0,1,$80
+tab:    .byte 1,2,3
+pad:    .byte 9
+end:
+"""
+
+
+def test_a_branch_on_a_loaded_entry_keeps_the_indexes_whose_entries_take_it(prefix, tmp_path):
+    """A branch on an entry loaded by the row cursor keeps the rows whose entries take its
+    edge: past it the cursor reads the table only at rows of positive entries, so the value
+    flow ends the table before the row the negative entry sends elsewhere."""
+    lay, lb = layout_of(PATH, ("init", "play"))
+    assert lay.values((lb["rd"], False), flow=True) == [0, 1]
+    o = object_at(lay, lb["tab"])
+    assert (o["end"], o["proof"]["kind"]) == (lb["tab"] + 2, "flow")
+    labels, img, _, (c, _, info) = both(prefix, PATH)
+    assert replays(tmp_path, img, labels, c, info)
+
+
 @pytest.mark.parametrize("module", ["deity_informant.masks", "deity_informant.extents"])
 def test_imports_first(module):
     """Each module imports first in a fresh interpreter: extents and masks form no cycle."""

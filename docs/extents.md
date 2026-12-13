@@ -71,7 +71,10 @@ far as the code lets it read, is a diagnostic (`disagreements`), not a choice be
 reads hold over every song's certified orbit: a byte play may write the values the facts' cells
 give it, any other byte its value in the start state's image, the volatile ranges and the stack
 page every byte; each start state's own, then joined. An index loaded from a table and the
-arithmetic on it thus take the table's values. Sites at the same position of copies of one
+arithmetic on it thus take the table's values. A register an indexed load fills remembers its
+index register and the load: a branch on its value (`N`/`Z` after the load or a transfer, a
+compare with an immediate) keeps the index register to the indexes whose entries take that edge
+(an index the runs never read the table at keeps every value). Sites at the same position of copies of one
 straight-line block (`copies`: the same opcodes, `COPY` or more, the same kind of access)
 share their value flow. These bounds are song data: they set extents and `.h` constants, never
 the `.c`, whose clamps come from the code ranges alone.
