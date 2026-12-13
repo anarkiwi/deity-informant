@@ -24,6 +24,7 @@ from wayward_eagle.c.reduce import declarators
 from wayward_eagle.c import stmt as cs
 
 from .. import masks, strided
+from ..extents import INDEXED as INDEXED_MODES
 from . import llvmopt, mlir
 from .mlir import Op, _types
 from . import cnodes as cn, marks, recompute, regions, ssa
@@ -4666,12 +4667,20 @@ class Module:  # pylint: disable=too-many-instance-attributes
             site["addr"] = [min(lo, site["addr"][0]), max(hi, site["addr"][1])]
         return list(out.values())
 
+    def indexed(self, pc):
+        """Whether the runs execute the instruction at ``pc`` in an indexed absolute or
+        zero-page mode."""
+        forms = self.extents.P.insn.get(pc) if pc is not None else None
+        return bool(forms) and any(v["mode"] in INDEXED_MODES for v in forms)
+
     def mirror_spans(self):
         """``[(lo, hi, (func, load))]``: per indexed load clamped by the code
-        (:meth:`clamped`), the bytes from its base its index may reach (``hi`` inclusive):
-        by the code, and no further than its table object's overrun entries reach
-        (:meth:`site_extent`). A store of play to such a byte that the ``.c`` holds apart, a
-        promoted cell's, is mirrored in the load's view (:meth:`CFunc.mirrors`)."""
+        (:meth:`clamped`) of an indexed instruction (:meth:`indexed`), the bytes from its base
+        its index may reach (``hi`` inclusive): by the code, and no further than its table
+        object's overrun entries reach (:meth:`site_extent`). A load of a fixed address per
+        copy, its copies' index alone stepping it, reads its own cells, never past them. A
+        store of play to such a byte that the ``.c`` holds apart, a promoted cell's, is
+        mirrored in the load's view (:meth:`CFunc.mirrors`)."""
         if self.spans is not None:
             return self.spans
         self.spans = []
@@ -4681,6 +4690,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 if o.name != "memref.load" or c is None or id(o) in f.dropped:
                     continue
                 if not self.clamped(f, o):
+                    continue
+                if not any(self.indexed(q) for q in self.copies_of(f.name, o.pc)):
                     continue
                 top = c + f.iv(f.split(f.address(o))[1])[1]
                 ext = self.site_extent(f, o)
