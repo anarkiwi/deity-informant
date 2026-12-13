@@ -47,10 +47,9 @@ Each table's end is the earliest of these, its proof the kind that gives it:
 - `store`: the first byte past its start another table's indexed store writes where the
   table's field is never stored;
 - `guard`: for a table no other proof ends, every site's index limited by the code
-  (`guards`): an `AND` mask on each of its definitions (through `ASL` and transfers), or a
-  compare with an immediate whose lower branch every path from the definitions to the site
-  takes, where the guarded end meets the sites' reach. A guarded site of a table another proof
-  ends elsewhere is a diagnostic (`disagreements`), not a choice between them.
+  (`guards`: the [index ranges](#index-ranges) over the executed edges), where the guarded end
+  meets the sites' reach. A guarded site of a table another proof ends elsewhere is a
+  diagnostic (`disagreements`), not a choice between them.
 
 A `type`, `code` or `store` end is cut back to the last table start or code end at or before
 it, else to the record holding it. Tables starting inside another's extent are one object with
@@ -61,6 +60,41 @@ further. An object no proof ends ends past the last byte its sites reach (`none`
 
 A loop-bounded site sweeping every byte of its range across another table's start is a block
 operation over the tables it covers, not an overrun: it belongs to no table.
+
+## Index ranges
+
+`deity_informant.ranges` finds, from the code alone, the bytes each indexed instruction's index
+may hold (`index_ranges`, a `Range`: the values, their stride and why). It is a forward value-set
+analysis of `A`, `X` and `Y` over every path from the entries, each instruction in each form
+its opcode cell may hold:
+
+- an immediate gives its byte; transfers copy; `INX`/`DEX` and the like step; `AND`, `ORA` and
+  `EOR` with an immediate, the shifts and rotates (through the carry) and `ADC`/`SBC` with an
+  immediate (the carry `CLC`/`SEC` or a branch leaves, else either; any byte in decimal mode)
+  map each value;
+- the edges of a branch keep the values taking them: a compare with an immediate (`CPX #n`,
+  `CPY #n`, `CMP #n`) for `BCC`/`BCS`/`BEQ`/`BNE`/`BMI`/`BPL`, or the register whose value set
+  `N` and `Z` (`DEX` + `BPL`, `LDY` + `BEQ`, ...). An edge no value takes is not taken: an
+  instruction only such edges reach has no range and runs never;
+- a byte at a constant address the code stored on every path since the entry gives what it
+  stored there, an immediate a store patches included; a byte of an instruction no store writes
+  gives its value. Any other load gives every byte: song data and what init leaves are no
+  bound. An indexed store forgets the bytes its index reaches, an indirect one every byte;
+  the volatile ranges and the stack page are never known;
+- `PHA`/`PLA` within a routine carry the value; a pull past what the routine pushed is any byte;
+- a `JSR` is a call: the callee starts from every call's state, and a call returns the
+  callee's values (joined over its returns) of the registers its lifted function's `maydef`
+  says it may write, the caller's of the others. A computed transfer goes where the lift
+  resolves it; an instruction no modelled edge reaches starts knowing nothing.
+
+`ranges.of_lift` reads a lift (its instruction starts, constant bytes, opcode cells, resolved
+transfers and functions), `ranges.of_facts` the certified runs' executed instructions and edges
+(the `guard` proof). With a layout the lift computes the code's ranges
+(`cgen.Program.ranges`) and gives them to it (`Layout.code_ranges`): each site's in
+`json()["ranges"]` (`lo`, `hi`, `count`, `stride`, `why`), and each site a run indexes outside
+its range in `json()["contradicted"]`, a lift error; `counts()` has `ranged` (the sites the code
+bounds) and `contradicted`. The ranges decide where the `.c` clamps
+([cgen](cgen.md#table-extents)), so the run facts only check them.
 
 ## Record types
 

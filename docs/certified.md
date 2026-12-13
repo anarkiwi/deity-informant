@@ -142,9 +142,10 @@ names; the `.c` is decided by the code:
 - **Objects are the code's.** An indexed access at a constant base plus a byte index is a
   view of the region or held span its code reach lies in, `array<n>` where some store takes
   that base, else `table<n>`, numbered by first use in the code. Its clamp is the code's: an
-  access is clamped (`printer.Module.clamped`) where its index may reach the next base an
-  absolute instruction of the code names (consecutive bases, or bases within the index's
-  stride, are fields of one record); its bound is the `.h`'s `<name>_LAST` (a read,
+  access is clamped (`printer.Module.clamped`) where its index, by the code's
+  [index ranges](extents.md#index-ranges), may reach the next base an absolute instruction of
+  the code names (consecutive bases, or bases within the index's stride, are fields of one
+  record); the facts only check the ranges; its bound is the `.h`'s `<name>_LAST` (a read,
   `upto`) or `<name>_END` (a store's guard), the extent where the facts give one, else the
   code reach up to the first instruction byte. A data block is one object per read site in
   code order, each read by a 16-bit offset, whatever packing saves. Device names come from

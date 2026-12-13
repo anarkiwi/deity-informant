@@ -20,7 +20,7 @@ from jennings.opcodes import MODE_LEN, OPCODES
 from pycparser import c_ast
 from wayward_eagle.c import format_c
 
-from .. import extents as table_extents, masks, wholeprog
+from .. import extents as table_extents, masks, ranges, wholeprog
 from ..trace import Facts
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
@@ -763,6 +763,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     proof: run_facts.Facts | None = None
     #: The table extents the run facts prove (:func:`.extents.layout`), with them.
     extents: table_extents.Layout | None = None
+    #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`).
+    ranges: dict | None = None
     #: What the code states added to :attr:`proof` (:func:`_given`), when given.
     observed: dict | None = None
     #: With ``overrun="last"``, per object its runs' last entries ``(last byte, first byte of
@@ -1022,6 +1024,19 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     if given is not None:
         p.proof, p.observed = given
         p.extents = layout
+    if layout is not None:
+        code = ranges.of_lift(
+            image,
+            prog.starts,
+            prog.code,
+            p.jumps,
+            prog.sets,
+            funcs,
+            [q for q, _ in played],
+            volatile,
+        )
+        p.ranges = ranges.index_ranges(code)
+        layout.code_ranges(p.ranges)
     p.stores = {"entries": trapinfo.stores(prog)}
     p.names = None if devices is None else devices.names
     if state is not None:
@@ -1143,7 +1158,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
     mod.proof, mod.placing = p.proof, placed
-    mod.extents = p.extents
+    mod.extents, mod.ranges = p.extents, p.ranges
     mod.names = p.names
     mod.insn, mod.fixed = ran, fixed
     if p.fixed is not None:
