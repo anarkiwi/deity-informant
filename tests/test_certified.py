@@ -230,13 +230,13 @@ def strided_c(prefix, src, certified_):
     return c
 
 
-def test_proof_divides_records_where_it_proves_the_division(prefix):
+def test_the_code_divides_records_whatever_the_facts(prefix):
     """Records the lift promotes as fields reached by a division stay fields with the facts;
-    records the lift keeps as memory (a load it bounds by a whole byte reaches them) become
-    fields where the facts show that load below them: the facts prove the division."""
+    records the lift keeps as memory (a load it bounds by a whole byte reaches them) stay
+    memory though the facts show that load below them: the code decides the records."""
     assert "/ 7]" in strided_c(prefix, T.STRIDED_CALLED, True)
     assert "/ 7]" not in strided_c(prefix, STRIDED_NEAR, False)
-    assert "/ 7]" in strided_c(prefix, STRIDED_NEAR, True)
+    assert "/ 7]" not in strided_c(prefix, STRIDED_NEAR, True)
 
 
 #: Bytes no state reads, between the states' patterns.
@@ -434,26 +434,18 @@ def unrun_traps(info):
     return [(t["pc"], t["from"]) for t in info["trap_info"].values() if t["kind"] == "unrun"]
 
 
-def test_code_that_never_ran_is_a_trap_naming_its_edge(prefix, tmp_path):
-    """With the facts, the store no run makes is none of the C: the path to it traps,
-    naming its first instruction and the branch it leaves, its checks go and the headers
-    shrink; without them it is lifted and checked. Both states replay."""
-    labels, img, (c0, _, plain), (c, _, info) = both(prefix, UNRUN)
-    h, h0 = info["headers"], plain["headers"]
-    assert "= 0x60;" in T.body_of(c0, "play") and not unrun_traps(plain)
-    assert "= 0x60;" not in T.body_of(c, "play") and "CGEN_OBJ" not in c
-    assert unrun_traps(info) == [(labels["cut"], labels["br"])]
-    assert all(len(h[a]) < len(h0[a]) for a in h)
-    plays(tmp_path, img, labels, c, info, 4)
-
-
-def test_a_branch_arm_no_run_takes_traps(prefix, tmp_path):
-    """A branch every run takes one way traps on its other arm though the arm's target
-    ran by the other path; without the facts both arms are lifted. Both states replay."""
-    labels, img, (c0, _, plain), (c, _, info) = both(prefix, ARM)
-    assert "trap(" not in T.body_of(c0, "play") and not unrun_traps(plain)
-    assert unrun_traps(info) == [(labels["join"], labels["br"])]
-    assert T.body_of(c, "play").count("io_write(0xC000") == 1
+@pytest.mark.parametrize(
+    "source, kept",
+    [(UNRUN, lambda body: "= 0x60;" in body), (ARM, lambda body: "trap(" not in body)],
+    ids=["store-no-run-makes", "branch-arm-no-run-takes"],
+)
+def test_code_no_run_reaches_is_lifted(prefix, tmp_path, source, kept):
+    """With the facts, the store no run makes and the branch arm no run takes keep their
+    code, as without them: a run of other song data may reach them. No path traps for
+    want of a run. Both states replay."""
+    labels, img, (c0, _, plain), (c, _, info) = both(prefix, source)
+    assert kept(T.body_of(c0, "play")) and not unrun_traps(plain)
+    assert kept(T.body_of(c, "play")) and not unrun_traps(info)
     plays(tmp_path, img, labels, c, info, 4)
 
 
@@ -478,8 +470,7 @@ VOICES = (
 def test_copies_share_what_any_of_them_ran(prefix):
     """Copies folded into one function share their facts: the count only the first voice
     runs is the class's, so the copies still fold and no path traps, each copy's count a field
-    over the copies; ``class_run`` names each other copy's count, which a run of that voice
-    would show."""
+    over the copies."""
     img, labels, loaded = T.assemble(VOICES)
     facts = proof(img, labels, ("entry",))[0]
     ents = [(labels["entry"], "entry")]
@@ -490,9 +481,8 @@ def test_copies_share_what_any_of_them_ran(prefix):
     (c0, _, plain), (c, _, info) = out
     assert T.body_of(c, "entry") == T.body_of(c0, "entry") and "R0[v1] + 1;" in c0
     assert "V0_f00[v1] = V0_f00[v1] + 1;" in c
-    assert "class_run" not in plain and not unrun_traps(info)
+    assert not unrun_traps(info)
     assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
-    assert info["class_run"] == [[labels["i1"], 1], [labels["i2"], 2]]
 
 
 def exits(k):
@@ -517,11 +507,11 @@ EXITS = (
 
 def test_an_exit_some_copy_takes_is_the_classs(prefix, tmp_path):
     """Copies folded into one function leave by an exit to each copy's own code: where the
-    first copy's target never ran but the others' did, the exit is the class's, not a trap of
-    the first copy's; that copy's own continuation is the one that traps."""
+    first copy's target never ran but the others' did, the exit is still the class's and
+    every copy's continuation is lifted, none a trap."""
     labels, img, _, (c, _, info) = both(prefix, EXITS)
     assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
-    assert [pc for pc, _ in unrun_traps(info)] == [labels["x0"]]
+    assert not unrun_traps(info)
     plays(tmp_path, img, labels, c, info, 3)
 
 
@@ -592,7 +582,7 @@ end:
 def test_a_read_kept_to_one_run_of_the_block_packs_per_state(prefix, tmp_path):
     """With the facts, a pointer whose bytes come from tables in one run of the data block
     (``pad``, before the code, is another) reads that run alone: the run is a block the
-    header packs to the bytes the state reads, the patterns never held whole."""
+    header packs to the bytes the state reads, its read site's own object."""
     img, labels, loaded = T.assemble(ONERUN)
     ents, states, name = started(img, labels, ("init", "play"), [0])
     facts, _ = proof(img, labels, ("init", "play"), accs=[0])
@@ -609,7 +599,7 @@ def test_a_read_kept_to_one_run_of_the_block_packs_per_state(prefix, tmp_path):
         header="t.h",
     )
     assert not re.search(r"\bB\d+r\(|cgen_ix", c)
-    assert re.search(r"\bR\d+\[\(uint16_t\)\(", T.body_of(c, "play"))
+    assert "O0_0[(uint16_t)(" in T.body_of(c, "play")
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
 
@@ -620,10 +610,10 @@ NEARLY = ONERUN.replace(
 ).replace("p1:     .byte 30", "p1:     .byte 30,0")
 
 
-def test_a_block_of_one_run_packing_saves_too_little_stays_a_region(prefix, tmp_path):
+def test_a_block_of_one_run_packs_whatever_it_saves(prefix, tmp_path):
     """With the facts, a run of the data block whose states read all but a few of its bytes,
-    in several segments, is no block: packing it saves less than its reader and its segments
-    cost (:func:`packing.pays`), so its region is held whole and indexed directly."""
+    in several segments, is still a block of its read site's object: what packing saves is
+    song data, and the code reads it the same way whatever it saves."""
     img, labels, loaded = T.assemble(NEARLY)
     ents, states, name = started(img, labels, ("init", "play"), [0])
     facts, _ = proof(img, labels, ("init", "play"), accs=[0])
@@ -639,10 +629,7 @@ def test_a_block_of_one_run_packing_saves_too_little_stays_a_region(prefix, tmp_
         proof=facts,
         header="t.h",
     )
-    assert not info["blocks"] and not re.search(r"\bB\d+r?\b", c)
-    [h] = info["headers"].values()
-    orgs = dict(re.findall(r"#define (R\d+)_ORG 0x(\w+)", h))
-    assert [r for r, org in orgs.items() if int(org, 16) == labels["p0"]]
+    assert info["blocks"] and "O0_0[(uint16_t)(" in c and not re.search(r"\bB\d+r\(", c)
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
 
@@ -730,9 +717,9 @@ TWICE = WHOLE.replace(
 def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
     prefix, tmp_path, src, block
 ):
-    """With the facts, a block of one run each state reads whole saves no data: it is an array
-    read by its reader where the reader replaces inline indexing at several sites, else its
-    region stays whole and its one site indexes it inline."""
+    """With the facts, a block of one run each state reads whole is still a block: each read
+    site reads its own object, by its offset, whatever packing saves, and no reader is
+    called."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0])
     facts, _ = proof(img, labels, ("init", "play"), accs=[0])
@@ -748,73 +735,11 @@ def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
         proof=facts,
         header="t.h",
     )
-    assert bool(info["blocks"]) == block and ("O0_0[" in c) == block and "B0r(" not in c
-    if block:
-        [h] = info["headers"].values()
-        assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) == labels["end"] - labels["plo"]
+    assert info["blocks"] and "B0r(" not in c
+    [h] = info["headers"].values()
+    assert ("O0_1_ORG" in h) == block
+    assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) <= labels["end"] - labels["plo"]
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
-
-
-def test_class_arms_name_each_copys_untaken_arm():
-    """``class_arms`` lists each instance branch arm a copy's own run never took that another
-    copy's did, as ``(branch, copy, target)``: the first voice never skips its count, the
-    others never take it."""
-    p, labels = lifted(VOICES, entries=("entry",))
-    br = {k: labels[f"v{k}"] + 3 for k in range(3)}
-    want = [(br[0], 0, labels["n0"]), (br[1], 1, labels["i1"]), (br[2], 2, labels["i2"])]
-    assert sorted(map(tuple, p.class_arms)) == sorted(want)
-
-
-def test_dead_pcs_are_class_run_instructions_no_copy_of_ran():
-    """With the facts, an instruction lifted only as its class ran traps where no copy its row
-    names ran, or, in no row, where it never ran itself; one whose row has a copy that ran, or
-    any without facts, does not."""
-    ran = {0x1000, 0x1100}
-    funcs = [{"copy_pcs": [[0x1000, 0x1010, 0x1020], [0x1040, 0x1050, None]]}]
-    p = cgen.Program(funcs, [], b"", set(), [])
-    p.proof = cfacts.Facts(executed=frozenset(ran))
-    p.class_run = [(0x1010, 1), (0x1050, 1), (0x1100, 0), (0x1200, 0)]
-    assert cgen.dead_pcs(p, funcs) == {0x1050, 0x1200}
-    p.proof = None
-    assert not cgen.dead_pcs(p, funcs)
-
-
-#: An instruction between a store and an I/O write: as dead, it and everything after trap.
-DEADSTEP = """
-entry:  LDA #1
-st:     STA $20
-rd:     LDA $30
-        STA $C000
-        RTS
-end:
-"""
-
-
-def at_pc(text, pc):
-    """The lines of MLIR ``text`` located at instruction ``pc``."""
-    return [ln for ln in text.splitlines() if f'loc("0x{pc:04x}"' in ln]
-
-
-def test_a_dead_instruction_traps_before_its_effects():
-    """The emitter replaces a dead instruction by the ``unrun`` trap at it, keyed by its PC
-    with no edge: none of its ops or those after it are emitted, the instruction before it is,
-    and the trap's metadata names it ``unrun``."""
-    img, labels, loaded = T.assemble(DEADSTEP)
-    kw = {"entry_sp": cgen.emit.ENTRY_REGS[3], "loaded": loaded, "fold": True}
-    funcs = wholeprog.lift(img, [labels["entry"]], [T.W.IO], **kw).functions
-    ents = [(labels["entry"], "entry")]
-    plain = cgen.emit.emit(funcs, ents, False, 0)[0]
-    text, keys, whys, _ = cgen.emit.emit(funcs, ents, False, 0, {labels["rd"]})
-    key = ("unrun", labels["rd"], None)
-    assert any("memref.load %M" in ln for ln in at_pc(plain, labels["rd"]))
-    assert "call @io_write(" in plain
-    assert key in keys and not any("memref" in ln for ln in at_pc(text, labels["rd"]))
-    assert any("@trap(" in ln for ln in at_pc(text, labels["rd"]))
-    assert "call @io_write(" not in text
-    assert any("memref.store" in ln for ln in at_pc(text, labels["st"]))
-    info = traps.trap_info(funcs, keys, whys, {keys[key]}, {"stores": {}, "jumps": {}})
-    assert (info[keys[key]]["kind"], info[keys[key]]["pc"]) == ("unrun", labels["rd"])
-    assert info[keys[key]]["from"] is None
 
 
 def test_copy_rows_reach_an_instance_inlined_elsewhere():
@@ -836,12 +761,13 @@ def test_a_per_copy_table_is_indexed_by_each_called_copys_own_index():
     assert tab.tolist() == [0x10, 0x10, 0x1EF] and tab.size > int(ks.max())
 
 
-def test_a_read_the_facts_bound_needs_no_check_of_the_memory_map(prefix, tmp_path):
+def test_a_read_through_a_pointer_from_the_data_keeps_its_check(prefix, tmp_path):
     """A read through a pointer from the data is checked by the memory map without the
-    facts; with them its proven addresses bound it, so the check goes, and both states replay."""
+    facts and with them: where the pointer points is song data, which the proven addresses
+    of these runs do not bound for another. Both states replay."""
     labels, img, (_, _, plain), (c, _, info) = both(prefix, T.machine_src("zpy"))
     assert T.machine_guard(plain, labels["rd"]) is not None
-    assert T.machine_guard(info, labels["rd"]) is None and "CGEN_OBJ" not in c
+    assert T.machine_guard(info, labels["rd"]) is not None
     plays(tmp_path, img, labels, c, info, 20)
 
 
@@ -853,14 +779,13 @@ for _k in range(3):
     )
 
 
-def test_a_copy_that_never_ran_traps_where_its_class_mate_reads(prefix, tmp_path):
+def test_a_copy_that_never_ran_keeps_the_read_its_class_mate_makes(prefix, tmp_path):
     """The pointer read only the first voice runs is the class's: the copies still fold, and
-    each copy whose run never reads traps at its own read, so only the read that ran is
-    bounded by what it took; without the facts no copy traps. Both states replay."""
+    no copy traps for want of a run of its own, with the facts or without. Both states
+    replay."""
     labels, img, (_, _, plain), (c, _, info) = both(prefix, POINTER_VOICES)
     assert not unrun_traps(plain) and info["stats"]["instances"] == 1
-    assert {labels["i1"], labels["i2"]} <= {pc for pc, _ in info["class_run"]}
-    assert labels["i1"] in {pc for pc, _ in unrun_traps(info)}
+    assert not unrun_traps(info)
     plays(tmp_path, img, labels, c, info, 3)
 
 
@@ -1008,17 +933,17 @@ def test_a_block_of_two_objects_is_placed_at_the_more_read_one():
 
 def test_a_placed_objects_reads_take_off_its_offset_from_where_it_lies():
     """Built with ``CGEN_PLACED``, the object at its origin reads the byte at ``X + K``, one
-    an offset from where it lies reads that much past it, and one read by a byte offset
-    keeps it; built without, each reads its view."""
+    an offset from where it lies reads that much past it; built without, each reads its
+    view by a 16-bit offset."""
     at = {0: {"addr": 0x1070, "object": "O0_1", "unfolded": {"O0_0": -0x70, "O0_2": 4}}}
-    h = cgen.placed_h(at, {(0, 0), (0, 1), (0, 2)}, {(0, 2)})
+    h = cgen.placed_h(at, {(0, 0), (0, 1), (0, 2)})
     at_ = "#define O0_{}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[{}])"
-    byte = "#define O0_2_AT(X, K) (O0_2[(uint8_t)((X) + (K) - O0_2_ORG)])"
     placed, rest = h[: h.index("#else")], h[h.index("#else") :]
     assert h[0] == "#define B0_ADDR 0x1070" and at_.format(1, "K") in placed
     assert at_.format(0, "(K) + 112") in placed and "#define B0 ((uint8_t *)B0_ADDR)" in placed
-    assert byte in placed and byte in rest
-    assert "#define O0_0_AT(X, K) (O0_0[(uint16_t)((X) + (K) - O0_0_ORG)])" in rest
+    assert at_.format(2, "(K) - 4") in placed
+    for j in range(3):
+        assert f"#define O0_{j}_AT(X, K) (O0_{j}[(uint16_t)((X) + (K) - O0_{j}_ORG)])" in rest
 
 
 def test_a_block_placed_past_the_address_space_is_refused():
@@ -1028,13 +953,12 @@ def test_a_block_placed_past_the_address_space_is_refused():
 
 
 def test_a_read_whose_states_each_read_one_far_table_is_direct(prefix, tmp_path):
-    """A site whose states each read one of two tables farther apart than
-    :data:`packing.JOIN` reads one object directly, each state's header viewing only its own
-    table: no block reader and no part search. Both states replay."""
+    """A site whose states each read one of two tables far apart reads one object directly,
+    each state's header viewing only its own table: no block reader and no part search.
+    Both states replay."""
     labels, img, c, info = objects_of(FAR, prefix)
     [blk] = info["block_objects"].values()
     t1, t2 = labels["t1"], labels["t2"]
-    assert t2 - t1 - 6 > cgen.packing.JOIN
     assert (blk["direct"], blk["searched"]) == (1, 0)
     assert not re.search(r"\bB\d+r\(|cgen_ix", c)
     for a, t in ((0, t1), (1, t2)):
@@ -1054,17 +978,15 @@ WIDE = (
 )
 
 
-def test_a_read_within_a_byte_of_its_object_takes_a_byte_index(prefix, tmp_path):
-    """A direct read whose proven addresses lie within a byte of its object's start indexes it
-    by the byte offset; one reaching farther keeps the 16-bit offset. Both states replay."""
-    labels, img, c, info = objects_of(SPLIT, prefix)
-    reads = re.findall(r"\bO\d+_\d+\[\((uint\d+_t)\)", c)
-    assert reads == ["uint8_t", "uint8_t"]
-    assert all(b["byte"] == b["direct"] for b in info["block_objects"].values())
-    plays(tmp_path, img, labels, c, info, 12)
-    labels, img, c, info = objects_of(WIDE, prefix)
-    assert re.findall(r"\bO\d+_\d+\[\((uint\d+_t)\)", c) == ["uint16_t"]
-    plays(tmp_path, img, labels, c, info, 300)
+def test_a_read_takes_a_16_bit_offset_whatever_its_reach(prefix, tmp_path):
+    """A read through a pointer indexes what holds it by a 16-bit offset, whether its proven
+    addresses lie within a byte of its start or reach farther: how far a state's read
+    reaches is song data. Both states replay."""
+    for src, frames in ((SPLIT, 12), (WIDE, 300)):
+        labels, img, c, info = objects_of(src, prefix)
+        body = T.body_of(c, "play")
+        assert "(uint8_t)((" not in body and ("(uint16_t)" in body or "CGEN_IX(" in body)
+        plays(tmp_path, img, labels, c, info, frames)
 
 
 #: Each state's two pointers into one table: one walks 140 bytes from the state's start, the other
@@ -1105,16 +1027,14 @@ t1:
 """ + "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27 + "end:\n"
 
 
-def test_a_narrow_read_inside_a_wide_object_takes_a_byte_index_into_its_table(prefix, tmp_path):
-    """Inside an object a read reaching farther than a byte spans, the reads whose proven
-    addresses lie within a byte are a table of it, indexed by the byte offset from the table's
-    origin in each state's header. Both states replay."""
+def test_a_narrow_read_inside_a_wide_object_takes_no_byte_index(prefix, tmp_path):
+    """Inside an object a read reaching farther than a byte spans, a read whose proven
+    addresses lie within a byte is no byte-indexed table of it: it reads by a 16-bit
+    offset, as the wide one does. Both states replay."""
     labels, img, c, info = objects_of(TABLED, prefix)
     t1 = labels["t1"]
     assert [o for b in info["block_objects"].values() for o in b["objects"]] == [(t1, t1 + 270)]
-    assert re.search(r"\bO0_0\[\(uint16_t\)", c) and re.search(r"\bO0_0_0\[\(uint8_t\)", c)
-    for a, h in info["headers"].items():
-        assert f"#define O0_0_0_ORG 0x{t1 + 20 + 130 * a:04X}" in h
+    assert re.search(r"\bO0_0\[\(uint16_t\)", c) and "(uint8_t)((" not in c
     plays(tmp_path, img, labels, c, info, 300)
 
 
@@ -1158,31 +1078,25 @@ JUMPERS = "init:   AND #$01\n" + T.carried_copies(3).replace("entry:  ", "      
 )
 
 
-def test_copies_jumping_through_their_own_tables_keep_the_slots_a_run_took(prefix, tmp_path):
-    """Copies of a jump through per-copy tables keep the slots any run took: they still fold
-    into one instance that switches on the index, one trap at the jump takes any other
-    target, and no handler no run reached is lifted; without the facts every handler is.
-    Both states replay."""
+def test_copies_jumping_through_their_own_tables_keep_every_handler(prefix, tmp_path):
+    """Copies of a jump through per-copy tables keep every handler the code reaches, those
+    no run took too, as without the facts: they still fold into one instance that switches
+    on the index. Both states replay."""
     labels, img, (c0, _, plain), (c, _, info) = both(prefix, JUMPERS)
-    arms = {j for j in range(4) if f"0xC00{j}" in c}
-    assert arms == {0, 1} and all(f"0xC00{j}" in c0 for j in range(4))
+    assert all(f"0xC00{j}" in c and f"0xC00{j}" in c0 for j in range(4))
     folded = [(i["stats"]["instances"], i["stats"]["instance_copies"]) for i in (plain, info)]
-    assert folded == [(1, 3)] * 2 and len(info["trap_info"]) == 1
-    assert {t["kind"]: t["pc"] for t in info["trap_info"].values()} == {"ind": labels["v0"]}
-    assert not info["unbounded"] and re.findall(r"case (\w+):", c) == ["0", "1"]
+    assert folded == [(1, 3)] * 2 and not info["unbounded"]
+    assert re.findall(r"case (\w+):", c) == re.findall(r"case (\w+):", c0)
     plays(tmp_path, img, labels, c, info, 4)
 
 
-def test_a_computed_jump_takes_only_the_targets_a_run_took(prefix, tmp_path):
-    """A jump through a table the runs took to two of its four handlers keeps those two,
-    and one trap at the jump takes any other target in place of a trap per handler no run
-    reached; without the facts all four are lifted. Both states replay."""
+def test_a_computed_jump_keeps_every_target_of_its_table(prefix, tmp_path):
+    """A jump through a table the runs took to two of its four handlers keeps all four, as
+    without the facts: a run of other data may take the others. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, JUMPS)
     stores = [f"0x{0x10 + k:X}" for k in range(4)]
-    assert all(s in c0 for s in stores)
-    assert all(s in c for s in stores[:2]) and not any(s in c for s in stores[2:])
-    traps = [(t["kind"], t["pc"]) for t in info["trap_info"].values()]
-    assert traps == [("ind", labels["play"])] and not info["unbounded"]
+    assert all(s in c0 for s in stores) and all(s in c for s in stores)
+    assert not info["unbounded"]
     plays(tmp_path, img, labels, c, info, 4)
 
 
@@ -1226,16 +1140,15 @@ end:
 """
 
 
-def test_an_untaken_arm_keeps_the_reload_after_it(prefix, tmp_path):
-    """The flag is read again where the count's arm rejoins: with the arm a trap the two
-    reads still print as two, none of them a local of its own."""
+def test_an_untaken_arm_keeps_its_store_and_the_reload_after_it(prefix, tmp_path):
+    """The count's arm no run takes keeps its store, and the flag is read again where the
+    arm rejoins, as without the facts."""
     labels, img, _, (c, _, info) = both(prefix, RELOAD)
     body = T.body_of(c, "play")
-    assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
-    test = re.search(r"\(\((\w+\[[^\]]+\]) & 0x20\) != 0\)", body)
-    assert test, body
-    read = test.group(1)
-    assert body.count(read) == 2 and f"= {read};" not in body
+    assert not unrun_traps(info)
+    read = re.search(r"(\w+) = (\w+\[\w+\]);\n\s*if \(\(\1 & 0x20\) != 0\)", body)
+    assert read, body
+    assert f"{read[2]} = {read[1]} + 1;" in body and body.count(read[2]) == 3
     plays(tmp_path, img, labels, c, info, 2)
 
 
@@ -1276,11 +1189,11 @@ def entries(info):
 
 def test_an_untaken_arm_keeps_the_functions_the_code_makes(prefix, tmp_path):
     """The tail the entry reaches only by its untaken arm is still a function of its own, as
-    without the facts: the C has the same functions, and the entry's arm traps."""
+    without the facts: the C has the same functions, and the entry's arm is kept."""
     labels, img, (c0, _, plain), (c, _, info) = both(prefix, SHARED)
     assert entries(info) == entries(plain)
     assert labels["tail"] in entries(info)
-    assert unrun_traps(info) == [(labels["tail"], labels["br"])]
+    assert not unrun_traps(info)
     assert "goto" not in c
     plays(tmp_path, img, labels, c, info, 6)
 
@@ -1317,16 +1230,16 @@ end:
 """
 
 
-def test_a_tail_every_path_reaches_or_traps_before_prints_once(prefix, tmp_path):
-    """The calls every arm runs into, but for the one that traps, print once after the arms
+def test_a_tail_every_path_reaches_prints_once(prefix, tmp_path):
+    """The calls every arm runs into, the one no run takes too, print once after the arms
     rather than at the end of each."""
     labels, img, _, (c, _, info) = both(prefix, TAILS)
-    assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
+    assert not unrun_traps(info)
     funcs = info["provenance"]["functions"]
     (f1,) = [n for n, f in funcs.items() if f["entry"] == labels["f1"]]
     body = T.body_of(c, "play")
-    assert body.count(f"{f1}();") == 2 and "trap(" in body
-    assert body.rindex(f"{f1}();") > body.rindex("trap(")
+    assert body.count(f"{f1}();") == 2 and "trap(" not in body
+    assert body.rindex(f"{f1}();") > body.rindex("0xC003")
     plays(tmp_path, img, labels, c, info, 4)
 
 
@@ -1397,14 +1310,14 @@ end:
 """
 
 
-def test_a_byte_holding_one_value_is_that_constant(prefix, tmp_path):
-    """The mode holds 0 on every run: its test, the arm it guards, the table read storing it
-    and the store are none, while the counter, holding several values, stays; both states
-    replay."""
+def test_a_byte_holding_one_value_stays_a_byte(prefix, tmp_path):
+    """The mode holds 0 on every run, but it is song data another song may set: its test,
+    the arm it guards and the table read storing it stay, as without the facts, and the
+    counter stays; both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, CONSTANT)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert "0x55" in plain and "table0[" in plain and "R0[0]" in plain
-    assert "0x55" not in proven and "table0" not in proven and "R0[0]" not in proven
+    assert "0x55" in proven and "table0[" in proven and "R0[0]" in proven
     assert "R0[1] = v1 + 1;" in proven
     plays(tmp_path, img, labels, c, info, 9)
 
@@ -1438,13 +1351,13 @@ end:
 """
 
 
-def test_an_indexed_access_to_bytes_holding_one_value_is_that_value(prefix, tmp_path):
-    """Every slot of the array holds 2 on every run: the indexed store is none and the indexed
-    compare takes 2, while the voice, holding several values, stays in memory."""
+def test_an_indexed_access_to_bytes_holding_one_value_stays_a_read(prefix, tmp_path):
+    """Every slot of the array holds 2 on every run: the indexed store and the indexed
+    compare still read and write the array, as without the facts."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, INDEXED_CONSTANT)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert "] = 2;" in plain and "!= R0[" in plain
-    assert "] = 2;" not in proven and "R0[1" not in proven and "v1 == 2" in proven
+    assert "] = 2;" in proven and "v1 == 2" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -1534,7 +1447,7 @@ def test_an_indexed_operand_the_facts_bases_name_is_an_array_of_its_own(prefix, 
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"R0\[1 \+ v\d+\]", plain) and re.search(r"R0\[2 \+ v\d+\]", plain)
     assert not re.search(r"R0\[\d \+ v", proven)
-    assert re.search(r"array0\[v1\] = v\d+;", proven) and re.search(r"array1\[v1\] \^ 1", proven)
+    assert re.search(r"array0\[v1\] = v\d+;", proven) and re.search(r"array1\[v1\] = v\d+;", proven)
     for h in info["headers"].values():
         for n, at in (("array0", labels["cnt"]), ("array1", labels["flag"])):
             assert f"#define {n}_ORG 0x{at:04X}" in h
@@ -1565,16 +1478,14 @@ end:
 """
 
 
-def test_a_read_at_a_patched_base_the_facts_name_is_its_table(prefix, tmp_path):
-    """The operand init patches holds one address on every run, which the facts' bases name:
-    the read is that table indexed by the index alone, not the region at the patched word
-    plus the index less its origin, and needs no check. Both states replay."""
+def test_a_read_at_a_patched_base_reads_at_the_patched_word(prefix, tmp_path):
+    """The operand init patches holds one address on every run, but what init stores there
+    another program's data may change: with the facts as without, the read is the region at
+    the patched word plus the index, no table the facts' bases name. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, PATCHED)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"\bW_\w+ \+ R0\[0\]", plain) and "R0[v1 - R0_ORG]" in plain
-    assert "io_write(0xC010, table0[R0[0]]);" in proven and "W_" not in proven
-    for h in info["headers"].values():
-        assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
+    assert re.search(r"\bW_\w+ \+ R0\[0\]", proven) and "table0" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -1602,11 +1513,12 @@ end:
 def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
     """With the facts, a table the code span holds that only loads read is a table of its own
     at its base, a pointer to constant bytes into the array holding it, indexed by the index
-    alone; without them it is the held span at its placed offset. Both states replay."""
+    up to its last entry (its index may reach the code after it); without them it is the
+    held span at its placed offset. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, BETWEEN)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"C\d+\[C\d+_AT\w+ \+ R\d+\[0\]\]", plain)
-    assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\);", proven)
+    assert re.search(r"io_write\(0xC010, table0\[upto\(R\d+\[0\], table0_LAST\)\]\);", proven)
     assert not re.search(r"\bC\d+\[", proven)
     for h in info["headers"].values():
         assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
@@ -1627,12 +1539,37 @@ def scratch_program(entry_ops):
     body = [
         ["STORE", None, [["c", 0xFB, 2], ["r", 0, 1]], None, 0x1000],
         ["STORE", None, [["c", 0xFC, 2], ["r", 0, 1]], None, 0x1002],
-        ["LOAD", ["r", 0, 1], [["c", 0xFB, 2]], None, 0x1004],
+        ["LOAD", ["u", 0, 2], [["c", 0xFB, 2]], None, 0x1004],
+        ["RETURN", None, [], None, 0x1006],
     ]
     blocks = [{"pc": 0x1000, "ops": [*entry_ops, ["BRANCH", None, [], 1, 0]]}]
     blocks.append({"pc": 0x1000, "ops": body})
-    p = types.SimpleNamespace(proof=proof, image=bytes(image), entries=[(0x1000, "play")])
+    p = types.SimpleNamespace(
+        proof=proof,
+        image=bytes(image),
+        entries=[(0x1000, "play")],
+        starts=frozenset({0x1000, 0x1002, 0x1004}),
+    )
     return p, [{"pc": 0x1000, "blocks": blocks}]
+
+
+def test_a_byte_some_path_loads_before_storing_is_not_scratch():
+    """Scratch is what the code stores before every load on every path: a load on an arm
+    before the stores, or in a callee called first, keeps the pair in memory whatever the
+    runs took; a callee storing it on every path to its return makes it scratch."""
+    load = ["LOAD", ["u", 1, 2], [["c", 0xFB, 2]], None, 0x0FF0]
+    p, funcs = scratch_program([["CBRANCH", None, [["r", 9, 1]], 2, 0x0FF0]])
+    funcs[0]["blocks"].append({"pc": 0x0FF0, "ops": [load, ["BRANCH", None, [], 1, 0x0FF0]]})
+    assert not cgen.scratch_bytes(p, funcs)
+    callee = {
+        "pc": 0x2000,
+        "blocks": [{"pc": 0x2000, "ops": [load, ["RETURN", None, [], None, 0x2000]]}],
+    }
+    p, funcs = scratch_program([["CALL", None, [], 1, 0x0FF0]])
+    assert not cgen.scratch_bytes(p, funcs + [callee])
+    stores = funcs[0]["blocks"][1]["ops"][:2]
+    callee["blocks"][0]["ops"][0:1] = stores
+    assert cgen.scratch_bytes(p, funcs + [callee]) == {0xFB, 0xFC}
 
 
 def test_a_byte_an_entry_check_reads_is_not_scratch():
@@ -1675,13 +1612,12 @@ end:
 """
 
 
-def test_an_arrays_store_at_a_patched_base_is_offset_from_the_arrays_origin(prefix, tmp_path):
-    """The store through the patched operand reaches the array the facts' bases name, which
-    starts past its region's origin: its index is the address less the array's origin, not
-    the region's. Both states replay."""
-    labels, img, _, (c, h, info) = both(prefix, PATCHED_STORE)
+def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp_path):
+    """The store through the patched operand writes the region at the patched word plus
+    the index, its index the address less the region's origin: the array the facts' bases
+    name is no object of the code's. Both states replay."""
+    labels, img, _, (c, _, info) = both(prefix, PATCHED_STORE)
     proven = T.body_of(c, "play")
-    assert re.search(r"array0\[\(uint16_t\)\(W_\w+ \+ v\d+ - array0_ORG\)\] = ", proven)
-    assert f"#define array0_ORG 0x{labels['arr']:04X}" in h
-    assert not re.search(rf"#define R\d+_ORG 0x{labels['arr']:04X}", h)
+    assert re.search(r"(R\d+)\[\(uint16_t\)\(W_\w+ \+ v\d+ - \1_ORG\)\] = ", proven)
+    assert "array" not in proven
     plays(tmp_path, img, labels, c, info, 9)

@@ -753,111 +753,76 @@ addresses.
 
 ### Data objects
 
-Where a state's data lies, and how long it is, is in the header and never changes the `.c`.
-An access with a constant base into a region the entries never store to (an `abs,X`/`abs,Y` operand,
-a constant address) reads the object at that base, `table<n>` (numbered by first use), indexed by
-the index the code computes: `table3[v]`, not `R7[0x7E + v]`. The header defines `table<n>_ORG` (the
-base), `table<n>_LEN` and `table<n>` as a pointer to the object's own constant bytes in its storage
-(`((const uint8_t *)(B0 + 145))`), no slice of the array holding it, so a read costs what the
-region's did. With run facts, a held span's bytes that no store writes are such objects too
-(`table2[v5]`, not `C2[C2_AT2F1 + v5]`), a view into the span (`C2 + (table2_ORG - C2_ORG)`);
-a table read through a region and a held span holding it is one object. Bases are objects
-apart unless they are one address; the objects, their
-numbers and which sites use which come from the lift of the union of the states, the same
-in every state's `.c`. Arrays the entries store to (their own variables, at the places their
-code fixes)
-keep their offsets, but where run facts name them.
-
-With run facts (*Certified facts*), the bases of an indexed access (`Facts.bases`: the operand and
-each value of its index) name a data object: the addresses each base forms over its accesses,
-inside one region. It is `array<n>` (numbered by first use), defined as `table<n>` is but a
-pointer to bytes the `.c` writes (`((uint8_t *)(R0 + (array0_ORG - R0_ORG)))`), where some
-access formed from its base stores to it, every other access the facts give reaches it wholly
-inside, wholly over (a loop over a table of such objects, which keeps the region) or not at
-all, and it holds no other such object; an access the facts keep inside it reads or writes it
-by name: a voice's field at a stride, `array4[v1]` for `R0[0x30 + v1]`, a constant address in
-it `array4[7]`. The facts' slots and accesses alone decide it, so it holds no division: the
-index is the offset the code holds.
-
-A load at a 16-bit base plus a byte index (a patched operand, a pointer) whose base holds one
-value on every run, the one base the facts give it, and whose addresses the facts keep among
-those that base forms, reads the table at that base (`table<n>`, read-only as above) by the
-index alone: `table5[v2]`, not `R12[(uint16_t)(W_7D4 + v2 - R12_ORG)]`.
+Where a state's data lies, and how long it is, is in the header and never changes the `.c`:
+two programs that differ only in song data give the same `.c`
+([certified](certified.md#song-data)). An indexed access at a constant base plus a byte index
+(an `abs,X`/`abs,Y` operand, a constant address plus a byte the code computes) is a view of
+the region or held span its code reach lies in, at its base where that holds it, else at the
+span's origin: `array<n>` where some store takes that base, else `table<n>`, numbered by first
+use in the code: `table3[v]`, not `R7[0x7E + v]`. The header defines `<name>_ORG`,
+`<name>_LEN` and `<name>` as a pointer into the storage holding it (a pointer to constant
+bytes for a `table<n>`). An access through a 16-bit address (a patched operand, a pointer)
+keeps the address the code computes, less its region's origin.
 
 With run facts (*Certified facts*, `Facts.states`: each state's accesses), each state's
 header holds of a data block only the bytes that state needs, packed in address order
-(`deity_informant/cgen/packing.py`):
-
-- every byte of the arrays the `.c` names there otherwise than by its sites' offsets;
-- each object, and each array named only by its sites' offsets, from its origin to the last
-  byte its sites reach in that state's run (none where no site runs: `table<n>_LEN` 0); one
-  that a site of no instruction names (operations the lift fused, whose reads no fact places)
-  whole, an object from its origin to its region's end;
-- every other byte the state's run accesses there.
-
-The `.c` reads a block as `Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the
-part holding `a` by `CGEN_Bb_LO` and places it by `CGEN_Bb_POS`. The views (`Rk`, `Cj`, `table<n>`)
-are `Bb` plus their packed position. Without the facts, or where the `.c` has a helper that
-finds an array by an address alone (`rd`, `wr`, `oob_*`, `cgen_var`, `codechk`), a block is
-whole and `Bb_IX(a)` is the address less `Bb_ORG`. The object checks (`CGEN_OBJj_*`) keep
+(`deity_informant/cgen/packing.py`): every byte the `.c` names otherwise than by a read
+site's offset, each read site's object from its origin to the last byte it reaches in that
+state's run, and every other byte the state's run accesses there. The `.c` reads a block as
+`Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the part holding `a` by
+`CGEN_Bb_LO` and places it by `CGEN_Bb_POS`. Without the facts, or where the `.c` has a helper
+that finds an array by an address alone (`rd`, `wr`, `oob_*`, `cgen_var`, `codechk`), a block
+is whole and `Bb_IX(a)` is the address less `Bb_ORG`. The object checks (`CGEN_OBJj_*`) keep
 the union's bounds: a check's window is not what one state reads.
 
-With run facts, a block's reader sites read objects of it directly (`Ob_j[(uint16_t)(p -
-Ob_j_ORG)]`, `packing.read_objects`): sites whose proven addresses overlap or touch share an
-object, and one spanning objects at most `packing.JOIN` bytes apart joins them. With several
-start states the objects are those of each state's sets (`packing.state_objects`): sites one
-state reads in one object share it in every state, and a site one state reads across objects
-farther apart is read through the block reader and its part search (`Bbr`). Each state's header gives each object
-its own `Ob_j_ORG` and `Ob_j_LEN` (its sites' hull in that state) and `Ob_j` as a view into the
-packed `Bb`, a pointer to constant bytes as `table<n>` is: an object's original address is its `_ORG`, not `Bb_ORG` plus its offset in
-`Bb`. Reads within a byte of each other form a table of the object, `Ob_j_t`, indexed by a
-byte.
+With run facts, each reader site of a block reads its own object, numbered by site in code
+order (`Ob_j[(uint16_t)(p - Ob_j_ORG)]`), whatever packing saves: each state's header gives
+it `Ob_j_ORG` and `Ob_j_LEN` (its proven hull in that state, its first byte where it has
+none) and `Ob_j` as a view into the packed `Bb`. A site's offset is always 16-bit: how far
+a state's read reaches is song data.
 
 `translate(..., placed=True)` prints each read of a block object as `Ob_j_AT(X, K)` (`K` the
 address's constant, `X` the rest) and gives each state's header a place per block whose objects
 the `.c` reads: `Bb_ADDR`, the address where the object most sites read lies at its origin.
 Built with `CGEN_PLACED`, `Bb` is `((uint8_t *)Bb_ADDR)` in place of the array (`CGEN_STORAGE`
 and `CGEN_EXTERN` leave it out; `Bb_LEN` and `Bb_INIT` are for the loader) and that object's
-`_AT` reads the byte at `X + K` itself, any other object's that less its `unfolded` offset
-(`K` a number where there is a pointer part, as it is an offset from it); an object read by a
-byte offset keeps it, its view then at a constant address. Built without it,
-every `_AT` is the read without `placed`, so one lift builds either way.
+`_AT` reads the byte at `X + K` itself, any other object's that less its `unfolded` offset.
+Built without it, every `_AT` is the read without `placed`, so one lift builds either way.
 `info["placed"]` gives per state and block `addr`, `object` and `unfolded`, each other object's
 origin less where it then lies (the constant its reads still add). A block that would run past
 `$FFFF` raises `ValueError`. Without `placed` nothing changes.
 
-With run facts, `table<n>_LEN` is the object's extent in that state's run wherever it lies:
-from its origin to the last byte its sites reach, in a packed block as in a region (0 where no
-site runs); without them, to the end of its region.
-
 ### Certified facts
 
 `translate(..., proof=facts)` takes each instruction's data accesses over every run from the
-caller ([certified](certified.md)), checked against the code. An object check whose instruction (every copy's, in an
-instance) never runs, or whose proven addresses past the zero page all lie inside the check's
-object, is none: the access prints unchecked and leaves `info["unbounded"]`;
-`info["traced_bounds"]` lists those instructions. An instruction with an address outside its
-object keeps its check. The same facts give each access the cells it touches and the region
-or held span it reaches unchecked.
+caller ([certified](certified.md)), checked against the code. They size the header (extents,
+lengths, packing, placement); they never cut code, fold a byte, or name, widen or refute an
+object. An object check whose instructions never run, or whose proven addresses past the
+zero page all lie inside its object, is none: the access prints unchecked and leaves
+`info["unbounded"]`; `info["traced_bounds"]` lists those instructions. Every arm the code
+reaches is lifted. The same facts give each access the cells it touches.
 
 ### Table extents
 
 With run facts, the tables indexed accesses read and write have the extents
-[extents](extents.md) proves: each object's bytes are touched (a region holds it whole), and an
-access the layout places in one object that a region or held span holds whole reads or writes
-it by name, `table<n>` (no store may write it) or `array<n>`, from the object's start, before
-any object its base alone would name. Its `_LEN` is the proven extent in every state's header,
-and a packed block holds it whole. The addresses such an access takes (its cells, region and
-checks) are the facts' inside the object, and for a read past it the object's last valid entry,
-which it reads in their place (`table3[upto(i, K)]`, `upto` a header helper returning `i` up
-to `K`, else `K`); a store past it is made only inside (`if (i < N) array0[i] = v;`). Such a site is an `info["overruns"]` site with its object as
-`ok` and a read's `last` entry; `info["extents"]` reports the layout.
+[extents](extents.md) proves; the regions are those the code's accesses touch. Whether an access is clamped is the code's (`printer.Module.clamped`): its
+index may reach the next base an absolute instruction names, consecutive bases and those
+within the index's stride being fields of one record. A clamped read takes its view up to
+its last valid entry, `table3[upto(i, table3_LAST)]` (`upto` a header helper returning `i` up
+to `K`, else `K`); a clamped store is made only inside, `if (i < array0_END) array0[i] = v;`.
+The bounds are the header's: the proven extent, else the code reach up to the first
+instruction byte, a table being data; a bound of a site at another base than the view's has
+the offset as suffix (`_LAST_10`, `_LAST_M32` below it). Such a site with addresses past its
+extent is an `info["overruns"]` site with its object as `ok` and a read's `last` entry;
+`info["extents"]` reports the layout.
 
 `translate(..., tables=...)` chooses the layout: `None` (the default) the one
 [extents](extents.md) detects; a declared layout (`extents.Declaration` or its JSON form,
 [extents](extents.md#declared-tables)) placed and checked by the same facts, the lift
 consuming it unchanged; `extents.NONE` (`"none"`) none, the lift with run facts making no
-extent object and no `info["extents"]`. A declared layout needs `proof`.
+extent object, no clamp and no `info["extents"]`, as a layout of no tables. A declared
+layout needs `proof`; its objects size the header as detected ones do, and the `.c` is the
+same.
 
 ## Traps and computed jumps
 
@@ -945,7 +910,6 @@ store's code check and the pointer checks of its instruction share one exit):
 | `kind` | the kind of its guards, `"mixed"` when they differ (`kinds`: each) |
 | `pc` | where it leaves for the reference (`info["traps"][k][1]`) |
 | `fn`, `copies` | the function a trap keyed by one (`("deopt", pc, fn)`, `("ind", ...)`) is in; for an instance function each copy's `pc` |
-| `from` | of an `unrun` trap (one per edge): the instruction the path leaves |
 | `guards` | one dict per guard (below) |
 | `implied_by` | the union of the guards' `implied_by` when every guard is implied, else `None` |
 
@@ -966,7 +930,6 @@ cell, the pointer or the address), and as the kind has them:
 | `return`, `txs`, `decimal`, `sp`, `bank` | a callee returning elsewhere than its call pushed; a `TXS` off the saved height; a pulled status setting `D`; SP or the bank configuration at no planned node |
 | `transfer`, `ind` | a computed transfer to an address its table lacks; an unresolved transfer's switch default (`targets` the table's, `resolved` whether the code resolves it) |
 | `path`, `jam` | a successor the plan has no node for; a `JAM` |
-| `unrun` | with `proof`, a path the run facts do not show: into an instruction no run reached, or along a branch arm no recorded transfer takes; `at` the instruction not run, `from` (also the trap's) the one it leaves ([certified](certified.md#what-did-not-run)) |
 
 `seen` is the runs of values the analysis finds the register holds at the guard (what the
 lift proves). For `entry` and `index` guards on `A`, `X` or `Y`, `held` is what holds there on

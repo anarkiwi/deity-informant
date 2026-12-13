@@ -126,6 +126,19 @@ end:
 """
 
 
+def bounded(body, info, pattern, n):
+    """Whether ``pattern`` (a regex with a group naming a ``.h`` bound) matches ``body`` and
+    every header of ``info`` defines that bound as ``n``: the bounds are song data, named."""
+    m = re.search(pattern, body)
+    return bool(m) and all(
+        re.search(rf"#define {m[1]} 0x{n:02X}\b", h) for h in info["headers"].values()
+    )
+
+
+#: A read clamped to its table's last entry, the bound's name its group.
+LAST = r"table\d+\[upto\(.+, (\w+_LAST\w*)\)\]"
+
+
 def names(a):
     """The device register at ``a``: a word's halves at $C000 and $C001."""
     return {0xC000: Named("V_LO", None, 0xC000), 0xC001: Named("V_HI", None, 0xC001)}.get(a)
@@ -248,8 +261,8 @@ def test_the_lift_reads_the_last_entry_and_makes_no_store_past_an_array(prefix, 
     them, and both states replay against the reference that applies them."""
     labels, img, _, (c, _, info) = both(prefix, STORES)
     body = T.body_of(c, "play")
-    assert re.search(r"table\d+\[upto\(.+, 2\)\]", body)
-    assert re.search(r"if \((.+?) < 3\) \{\s*array\d+\[\1\] = ", body)
+    assert bounded(body, info, LAST, 2)
+    assert bounded(body, info, r"if \(.+? < (\w+_END\w*)\) \{\s*array\d+\[", 3)
     sites = {o["pc"]: o for o in info["overruns"]}
     src, dst = labels["src"], labels["dst"]
     assert sites[labels["rd"]]["ok"] == [[src, src + 2]]
@@ -265,15 +278,16 @@ def test_the_lift_reads_the_last_entry_and_makes_no_store_past_an_array(prefix, 
 
 
 def test_an_overrun_read_of_a_constant_table_takes_its_last_entry(prefix, tmp_path):
-    """A read-only table read past its parallel neighbour's start is ``table<n>`` read at its
-    last entry there, and both states replay against the reference applying the site."""
+    """A read-only table read past its parallel neighbour's start, a base the code names, is
+    ``table<n>`` read at its last entry there; the neighbour read past its end, where the
+    code names no base, reads on as the original does. Both states replay against the
+    reference applying the site."""
     labels, img, _, (c, _, info) = both(prefix, PARALLEL)
-    assert re.search(r"table\d+\[upto\(.+, 2\)\]", T.body_of(c, "play"))
-    assert {labels["lo"], labels["hi"]} <= {o["pc"] for o in info["overruns"]}
-    counts = info["extents"]["counts"]
-    assert counts["parallel"] == 2 and counts["unenforced"] == counts["unprinted"] == 0
+    assert bounded(T.body_of(c, "play"), info, LAST, 2)
+    assert {o["pc"] for o in info["overruns"] if o.get("extent", True)} >= {labels["lo"]}
+    assert info["extents"]["counts"]["parallel"] == 2
     for got in attributed(tmp_path, img, labels, c, info):
-        assert set(got.hits) == {labels["lo"], labels["hi"]} and explained(got)
+        assert set(got.hits) == {labels["lo"]} and explained(got)
 
 
 @pytest.mark.parametrize("src", [OFFSET, SWEEP])
@@ -337,10 +351,8 @@ def test_a_store_made_only_inside_its_array_forwards_nothing_to_a_reload(prefix,
     original overwrote differs from then on."""
     labels, img, _, (c, _, info) = both(prefix, RELOAD)
     body = T.body_of(c, "play")
-    assert re.search(r"if \((.+?) < 3\) \{\s*array\d+\[\1\] = ", body)
-    assert re.search(r"io_write\(0xC000, array\d+\[upto\(.+, 2\)\]\)", body) or re.search(
-        r"= array\d+\[upto\(.+, 2\)\];", body
-    )
+    assert bounded(body, info, r"if \(.+? < (\w+_END\w*)\) \{\s*array\d+\[", 3)
+    assert bounded(body, info, r"array\d+\[upto\(.+, (\w+_LAST\w*)\)\]", 2)
     sites = {o["pc"] for o in harness.accepted(info)}
     assert {labels["rd"], labels["wr"], labels["re"]} <= sites
     for got in attributed(tmp_path, img, labels, c, info):

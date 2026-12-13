@@ -3,7 +3,6 @@ place of the detected one, its sites placed and its overruns computed from the r
 the lift with no table detection at all."""
 
 import json
-import re
 
 import pytest
 
@@ -101,7 +100,7 @@ def test_a_shorter_declared_table_overruns_into_its_last_entry(prefix, tmp_path)
     assert over[labels["lo"]]["ok"] == [[lo, lo + 1]] and over[labels["lo"]]["last"] == [
         [lo + 1, 1]
     ]
-    assert re.search(r"table\d+\[upto\(.+, 1\)\]", T.body_of(c, "play"))
+    assert TE.bounded(T.body_of(c, "play"), info, TE.LAST, 1)
     assert [(o["start"], o["end"]) for o in info["extents"]["objects"]] == [
         (lo, lo + 2),
         (ahi, ahi + 4),

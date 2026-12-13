@@ -414,17 +414,13 @@ def test_proven_addresses_inside_their_objects_need_no_check(prefix, tmp_path):
     assert replay(tmp_path, c, h, img, labels, calls) == len(calls)
 
 
-def unchecked_replays(prefix, tmp_path, src, n):
-    """Whether ``src``'s read, lifted from certified runs, has no object check and is no
-    unbounded access, and its C replays the reference for ``n`` calls."""
-    c, h, img, labels, _, gone = proven(prefix, src)
-    calls = [("entry", 0)] * n
-    unchecked = gone and "CGEN_OBJ" not in T.body_of(c, "entry")
-    return unchecked and replay(tmp_path, c, h, img, labels, calls) == n
-
-
-def test_proven_addresses_outside_a_narrow_object_widen_it(prefix, tmp_path):
-    """A read whose certified addresses leave the object its operand names reads an object
-    holding them all, so it needs no check; the C still matches the reference over every
-    index."""
-    assert unchecked_replays(prefix, tmp_path, WRAPREAD, 12)
+def test_proven_addresses_outside_a_narrow_object_keep_its_check(prefix, tmp_path):
+    """A read whose certified addresses leave the object its operand names keeps the
+    object's check, as without the facts: what a run reads past it is song data, which
+    neither widens nor refutes an object of the code's. The C replays up to the first read
+    past the object, which traps."""
+    c, h, img, labels, _, _ = proven(prefix, WRAPREAD)
+    assert "CGEN_OBJ" in T.body_of(c, "entry")
+    calls = [("entry", 0)] * 12
+    with pytest.raises(AssertionError, match="trap"):
+        replay(tmp_path, c, h, img, labels, calls)

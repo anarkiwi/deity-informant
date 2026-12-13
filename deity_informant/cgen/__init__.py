@@ -485,18 +485,16 @@ def _packs(mem, mod, text, acc):
             ext = packing.hull(span, mod.object_sites(b, j), acc)
             extents[("obj", b, j)] = ext
             views += [(ext[0], ext[1] - ext[0])] if ext else []
-            for t, (a, z, _) in enumerate(mod.object_tables(b, j)):
-                extents[("obj", b, j, t)] = packing.hull((a, z), mod.table_sites(b, j, t), acc)
         packs[b], ext = packing.parts((lo, hi), views, objs, acc)
         extents.update(ext)
     return packs, extents
 
 
 def _object_extent(mod, packs, extents, key):
-    """``[lo, hi)`` of block object (or table) ``key`` in one state's layout (its extent in
-    ``extents``) where ``packs`` lays its block out, else whole."""
-    b, j = key[:2]
-    span = mod.block_objects(b)[0][j] if len(key) == 2 else mod.object_tables(b, j)[key[2]]
+    """``[lo, hi)`` of block object ``key`` in one state's layout (its extent in ``extents``)
+    where ``packs`` lays its block out, else whole."""
+    b, j = key
+    span = mod.block_objects(b)[0][j]
     return extents.get(("obj", *key)) or (span[:2] if b not in packs else (span[0], span[0]))
 
 
@@ -538,25 +536,21 @@ def placement(mem, mod, packs, extents):
     return out
 
 
-def placed_h(placed, objects, byte=frozenset()):
+def placed_h(placed, objects):
     """The ``.h`` lines of the blocks ``placed`` puts at addresses (:func:`placement`) and
     the reads ``Ob_j_AT(X, K)`` of the block ``objects`` (keys): built with ``CGEN_PLACED``,
     each block at its address and each object read at ``X + K`` less its ``unfolded``
-    offset (none for the one at its origin) but those in ``byte``, read by a byte offset
-    into their view either way; else in the block array, as without ``placed``."""
+    offset (none for the one at its origin); else in the block array, as without
+    ``placed``."""
     out = ["#ifdef CGEN_PLACED"]
     left = {n: r for at in placed.values() for n, r in [(at["object"], 0), *at["unfolded"].items()]}
-    names = {"O" + "_".join(map(str, k)): k in byte for k in sorted(objects)}
+    names = ["O" + "_".join(map(str, k)) for k in sorted(objects)]
 
     def view(n):
-        t = "uint8_t" if names[n] else "uint16_t"
-        return f"#define {n}_AT(X, K) ({n}[({t})((X) + (K) - {n}_ORG)])"
+        return f"#define {n}_AT(X, K) ({n}[(uint16_t)((X) + (K) - {n}_ORG)])"
 
     out += [f"#define B{b} ((uint8_t *)B{b}_ADDR)" for b in sorted(placed)]
-    for n, byte_index in names.items():
-        if byte_index:
-            out.append(view(n))
-            continue
+    for n in names:
         r = left[n]
         k = "K" if r == 0 else f"(K) {'-' if r > 0 else '+'} {abs(r)}"
         out.append(f"#define {n}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[{k}])")
@@ -565,8 +559,8 @@ def placed_h(placed, objects, byte=frozenset()):
 
 
 def _block_objects_h(mem, mod, packs, extents):
-    """The ``.h`` lines of the objects of the data blocks and their tables the ``.c`` reads
-    (:meth:`printer.Module.block_objects`, :meth:`~printer.Module.object_tables`): each one's
+    """The ``.h`` lines of the objects of the data blocks the ``.c`` reads
+    (:meth:`printer.Module.block_objects`): each one's
     origin, length and place in its block, as one state lays it out (its extent in
     ``extents``) where ``packs`` does, else whole."""
     out = []
@@ -803,12 +797,6 @@ class Program:  # pylint: disable=too-many-instance-attributes
     #: Per instruction start of the entries' lift, the ids into its ``pdefs`` definitions of
     #: ``A``, ``X`` and ``Y`` as values reaching it (``Program.pdefs_values``).
     pvalues: dict | None = None
-    #: ``[(pc, copy)]`` run only as another copy of its class ran (``Program.class_run``).
-    class_run: list = ()
-    #: ``[(pc, copy, target)]`` arms taken only as another copy ran (``Program.class_arms``).
-    class_arms: list = ()
-    #: Code bytes of never-run instructions kept constant code (``Program.unran``).
-    unran: list = ()
     #: The register named at an address (``devices.Model.names``), or None: none named.
     names: Callable | None = None
 
@@ -976,8 +964,6 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     holds = [] if other is None else [(a, a + n) for a, n in masks.runs(other.mask)]
 
     given = None if proof is None else _given(proof, image, state, code_states)
-    ran = None if given is None else sorted(given[0].executed)
-    ran_edges = () if given is None else sorted(given[0].edges)
     ran_accesses = (
         () if given is None else sorted((*k, sorted(at)) for k, at in given[0].accesses.items())
     )
@@ -1006,8 +992,6 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             known=None if other is None else _driven(other, held),
             driven=None if other is None else _driven(other, held),
             overrun=overrun,
-            ran=ran,
-            ran_edges=ran_edges,
             ran_accesses=ran_accesses,
             guarded=guarded,
             **kw,
@@ -1035,8 +1019,6 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.exact, p.ptr_cells = list(prog.exact), list(prog.ptr_cells)
     p.pdefs = [_pdefs(prog)]
     p.pvalues = dict(prog.pdefs_values)
-    p.class_run, p.unran = list(prog.class_run), list(prog.unran)
-    p.class_arms = list(prog.class_arms)
     if given is not None:
         p.proof, p.observed = given
         p.extents = layout
@@ -1110,28 +1092,23 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     lines=False,
     split=False,
     *,
-    refused=frozenset(),
     placed=False,
 ):
     """``(c, h_text, info)`` of :class:`Program` ``p``: MLIR, structured and printed;
     ``lines``: with ``#line`` markers (*Translation cost*); ``split``: ``c`` the translation
     units ``{file: text}`` (:mod:`.units`), else one text; ``placed``: each data block at its
-    address (:func:`placement`). A block of one run whose packing does not pay
-    (:func:`packing.pays`) is printed again ``refused``, its regions whole."""
+    address (:func:`placement`)."""
     times, t0 = {}, time.perf_counter()
     symbols, funcs = [], p.funcs
     if p.fixed is not None and p.fixed.size:
         funcs = copy.deepcopy(funcs)
         symbols = _guard_symbols(funcs, _reads_fixed(p.image, p.starts, p.fixed))
-    constants = constant_bytes(p, funcs)
     text, traps, whys, regfile = emit.emit(
         funcs,
         p.entries,
         bool(p.sensitive),
         len(symbols),
-        dead_pcs(p, funcs),
-        scratch_bytes(p, funcs) - constants[0].keys(),
-        constants,
+        scratch_bytes(p, funcs),
     )
     run = mlir.runner(build=True) if prefix is None else prefix
     if run is None:
@@ -1140,7 +1117,6 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     times["mlir"] = time.perf_counter() - t0
     t1 = time.perf_counter()
     insn = code_bytes(p.image, p.starts)
-    insn[list(p.unran)] = True
     code, ran = insn.copy(), insn.copy()
     cells = np.zeros_like(code)
     tables = None
@@ -1166,7 +1142,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mem = Memory(held(data), code, p.volatile, loaded, p.sensitive, pairs, tables, p.written)
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
-    mod.proof, mod.refused, mod.placing = p.proof, refused, placed
+    mod.proof, mod.placing = p.proof, placed
     mod.extents = p.extents
     mod.names = p.names
     mod.insn, mod.fixed = ran, fixed
@@ -1271,16 +1247,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         for x in fns
     ]
     c_text, order = cn.render(units.single(c), mod.marks.recs, pieces=mod.pieces)
-    layouts = [_packs(mem, mod, c_text, s)[0] for s in states]
-    refuse = set()
     for b in mod.one_run_blocks() if p.proof is not None else ():
-        runs = [packs[b] for packs in layouts]
-        sites = len(mod.block_sites.get(b, ()))
-        if not packing.pays(mem.blocks[b], runs, sites, b in mem.searched):
-            refuse.add(mem.blocks[b])
         mem.direct.add(b)
-    if refuse:
-        return render(p, header, prefix, lines, split, refused=refused | refuse, placed=placed)
     objs = [_obj_h(j, mod.ptr_objects[j], mod.ptr_parts.get(j)) for j in sorted(mod.objs_used)]
     times["print"] = time.perf_counter() - t1
     trap_info = trapinfo.trap_info(
@@ -1322,7 +1290,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         store = _storage(mem, used, helpers, regions, at)
         if at is not None:
             objects = {key for key in mod.objects_read if len(key) == 2 and key[0] in at}
-            store += placed_h(at, objects, {key for key in objects if mod.byte_object(*key)})
+            store += placed_h(at, objects)
         run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
         store += _objects_h(mem, mod.dobjs, mem.packs, extents, run, mod.arrays, mod.ext_len)
         store += [UPTO] if mod.ext_upto else []
@@ -1348,7 +1316,6 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             "objects": mod.block_objects(b)[0],
             "direct": sum(j is not None for j in mod.block_objects(b)[1].values()),
             "searched": sum(j is None for j in mod.block_objects(b)[1].values()),
-            "byte": sum(mod.table_of(b, key) is not None for key in mod.block_objects(b)[1]),
         }
         for b in sorted(mem.blocks_used)
         if mod.block_objects(b)[1]
@@ -1415,55 +1382,19 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     return (files if split else c_text), h_text, info
 
 
-def dead_pcs(p, funcs):
-    """The PCs of the instructions lifted only as another copy of their class ran
-    (``class_run``) where the run facts show none of the copies the code serves
-    (``copy_pcs``) ran: they never run, so each traps."""
-    if p.proof is None or not p.class_run:
-        return frozenset()
-    rows = {q: row for fn in funcs for row in fn.get("copy_pcs", ()) for q in row if q}
-    kept = {pc for pc, _ in p.class_run}
-    return frozenset(
-        pc for pc in kept if not any(p.proof.ran(q) for q in rows.get(pc, [pc]) if q is not None)
-    )
-
-
-def constant_bytes(p, funcs):
-    """``{addr: value}``: the data bytes ``p``'s run facts bound to one value (``cells``), which
-    every run's stores leave as they find it; and ``{(pc, store): value}`` of the byte accesses
-    of the lifted ``funcs`` at other than a constant address whose instructions (every copy's)
-    the facts have take only such bytes: a load reading one value, a store (value None)."""
-    if p.proof is None:
-        return {}, {}
-    known = {a: v[0] for a, v in p.proof.cells.items() if len(v) == 1}
-    sites = {}
-    for fn in funcs:
-        rows = {q: row for row in fn.get("copy_pcs", ()) for q in row if q}
-        for op in emit.ops(fn):
-            store = op[0] == "STORE"
-            width = (op[2][1] if store else op[1] or (0, 0, 0))[2]
-            if op[0] not in ("LOAD", "STORE") or op[2][0][0] == "c" or width != 1 or len(op) < 5:
-                continue
-            pcs = rows.get(op[4], (op[4],))
-            at = [p.proof.accesses.get((q, store)) for q in pcs]
-            if None in pcs or None in at:
-                continue
-            values = {known.get(a, -1) for a in frozenset().union(*at)}
-            if -1 not in values and (store or len(values) == 1):
-                sites[(op[4], store)] = None if store else values.pop()
-    return known, sites
-
-
 def scratch_bytes(p, funcs):
-    """The scratch bytes of ``p``'s run facts (stored before loaded by every call) that live
-    in no memory: outside the code run, every access of the lifted ``funcs`` that the facts
-    have reach them taking them at a constant address, and no check an entry makes before its
-    first instruction reading them (:func:`_entry_loads`): that check reads memory. An access
-    at another address reaches the bytes its instruction's facts give (every copy's), but for
-    the pointer of a ``(zp),Y`` its constant operand names."""
-    if p.proof is None or not p.proof.scratch:
+    """The scratch bytes of the lifted ``funcs`` that live in no memory, with ``p``'s run
+    facts: those every path of every entry stores before it loads them (:func:`stored_first`,
+    which the code alone decides), outside the code, every access of the lifted ``funcs``
+    that the facts have reach them taking them at a constant address, and no check an entry
+    makes before its first instruction reading them (:func:`_entry_loads`): that check reads
+    memory. An access at another address reaches the bytes its instruction's facts give
+    (every copy's), but for the pointer of a ``(zp),Y`` its constant operand names."""
+    if p.proof is None:
         return frozenset()
-    keep = set(p.proof.scratch) - set(np.flatnonzero(code_bytes(p.image, p.proof.executed)))
+    tops = {pc for pc, _ in p.entries}
+    keep = stored_first(funcs, [i for i, fn in enumerate(funcs) if fn["pc"] in tops])
+    keep -= set(np.flatnonzero(code_bytes(p.image, p.starts)))
     stored = {a for (_, store), at in p.proof.accesses.items() if store for a in at}
     for fn in funcs:
         rows = {q: row for row in fn.get("copy_pcs", ()) for q in row if q}
@@ -1475,17 +1406,113 @@ def scratch_bytes(p, funcs):
             for q in rows.get(op[4], (op[4],)):
                 if q is not None:
                     keep -= p.proof.addresses([q]) - _pointer(p.image, q, fn, stored)
-    tops = {pc for pc, _ in p.entries}
     for fn in funcs:
         if fn["pc"] in tops:
             keep -= _entry_loads(fn)
     return frozenset(keep)
 
 
+def stored_first(funcs, entries):
+    """The bytes every path through each of lifted functions ``entries`` (indices into
+    ``funcs``, callees followed) stores at a constant address before it loads one there,
+    which some load takes: a path ends at a return or a trap. The checks a function makes
+    on entry (:func:`_entry_ops`) load no byte."""
+    summary = {i: (set(), None) for i in range(len(funcs))}
+    for _ in range(len(funcs) + 1):
+        changed = False
+        for i, fn in enumerate(funcs):
+            got = _first_accesses(fn, summary)
+            changed |= got != summary[i]
+            summary[i] = got
+        if not changed:
+            break
+    loaded, exposed = set(), set()
+    for fn in funcs:
+        checks = {id(op) for op in _entry_ops(fn)}
+        loaded |= _load_bytes(op for op in emit.ops(fn) if id(op) not in checks)
+    for i in entries:
+        exposed |= summary[i][0]
+    return loaded - exposed
+
+
+def _first_accesses(fn, summary):
+    """``(exposed, stored)`` of lifted function ``fn``: the bytes some path loads at a
+    constant address before storing there, and those every path to a return stores (None:
+    no path returns), with ``summary`` the callees' (indexed as ``funcs``)."""
+    blocks, checks = fn["blocks"], {id(op) for op in _entry_ops(fn)}
+    into = {0: frozenset()}
+    exposed, done, ret = set(), set(), None
+    todo = [0]
+    while todo:
+        b = todo.pop()
+        if b in done or b >= len(blocks):
+            continue
+        done.add(b)
+        must, ends = set(into[b]), False
+        succ = []
+        for op in blocks[b]["ops"]:
+            name = op[0]
+            if name in ("LOAD", "STORE") and op[2][0][0] == "c":
+                width = (op[2][1] if name == "STORE" else op[1])[2]
+                at = {(op[2][0][1] + k) & 0xFFFF for k in range(width)}
+                if name == "LOAD" and id(op) not in checks:
+                    exposed |= at - must
+                else:
+                    must |= at
+            elif name == "CALL":
+                callee, stored = summary.get(op[3], (set(), None))
+                exposed |= callee - must
+                if stored is None:
+                    ends = True
+                    break
+                must |= stored
+            elif name in ("BRANCH", "CBRANCH"):
+                succ.append((op[3], frozenset(must)))
+                if name == "BRANCH":
+                    ends = True
+                    break
+            elif name == "BRANCHIND":
+                succ += [(blk, frozenset(must)) for _, blk in fn["tables"][op[3]]]
+                ends = True
+                break
+            elif name == "RETURN":
+                ret = set(must) if ret is None else ret & must
+                ends = True
+                break
+            elif name == "CALLOTHER" and op[3] not in ("codechk", "objchk"):
+                ends = True
+                break
+        if not ends:
+            succ.append((b + 1, frozenset(must)))
+        for t, at in succ:
+            if t not in into:
+                into[t] = at
+                todo.append(t)
+            elif into[t] - at:
+                into[t] = into[t] & at
+                done.discard(t)
+                todo.append(t)
+    return exposed, ret
+
+
 def _entry_loads(fn):
     """The bytes the loads at constant addresses that lifted function ``fn`` makes on entry,
     before its first instruction (an entry's pointer window checks), read from memory."""
-    out, seen, todo = set(), set(), [0]
+    return _load_bytes(_entry_ops(fn))
+
+
+def _load_bytes(ops):
+    """The bytes the loads at constant addresses among ``ops`` read."""
+    out = set()
+    for op in ops:
+        if op[0] == "LOAD" and op[2][0][0] == "c":
+            out |= {(op[2][0][1] + i) & 0xFFFF for i in range(op[1][2])}
+    return out
+
+
+def _entry_ops(fn):
+    """The ops lifted function ``fn`` makes on entry, before its first instruction."""
+    out, seen, todo = [], set(), [0]
     while todo:
         b = todo.pop()
         if b in seen or b >= len(fn["blocks"]):
@@ -1494,8 +1521,7 @@ def _entry_loads(fn):
         for op in fn["blocks"][b]["ops"]:
             if len(op) > 4 and op[4]:
                 break
-            if op[0] == "LOAD" and op[2][0][0] == "c":
-                out |= {(op[2][0][1] + i) & 0xFFFF for i in range(op[1][2])}
+            out.append(op)
             if op[0] in ("BRANCH", "CBRANCH"):
                 todo.append(op[3])
     return out
@@ -1603,7 +1629,4 @@ def translate(  # pylint: disable=too-many-arguments
     info["stats"] = stats
     info["starts"] = sorted(p.starts)
     info["prologue"] = None if _prologue(p) is None else "replayed"
-    if p.proof is not None:
-        info["class_run"] = [list(r) for r in p.class_run]
-        info["class_arms"] = [list(r) for r in p.class_arms]
     return c, h, info
