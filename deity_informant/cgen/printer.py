@@ -4670,22 +4670,39 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return list(out.values())
 
     def indexed(self, pc):
-        """Whether the runs execute the instruction at ``pc`` in an indexed absolute or
-        zero-page mode."""
-        forms = self.extents.P.insn.get(pc) if pc is not None else None
+        """Whether the instruction at ``pc`` takes an indexed absolute or zero-page mode: by
+        its opcode where the code holds it constant, whatever runs; else in some form the runs
+        execute it in."""
+        if pc is None:
+            return False
+        if self.mem.code[pc]:
+            return OPS[self.mem.image[pc]][1] in INDEXED_MODES
+        forms = self.extents.P.insn.get(pc)
         return bool(forms) and any(v["mode"] in INDEXED_MODES for v in forms)
 
-    def mirror_spans(self, reached=False):
+    def index_top(self, f, o):
+        """The greatest index clamped access ``o`` of function ``f`` (:meth:`clamped`) may take
+        by the code alone: its copies' code ranges (:attr:`ranges`) where each has one, else
+        its interval in the lift."""
+        got = [
+            None if self.ranges is None else self.ranges.get(q)
+            for q in self.copies_of(f.name, o.pc)
+            if q is not None
+        ]
+        if got and None not in got and all(r.values for r in got):
+            return max(r.values[-1] for r in got)
+        return f.iv(f.split(f.address(o))[1])[1]
+
+    def mirror_spans(self):
         """``[(lo, hi, (func, load))]``: per indexed load clamped by the code
         (:meth:`clamped`) of an indexed instruction (:meth:`indexed`), the bytes from its base
-        its index's interval in the lift may reach (``hi`` inclusive); with ``reached`` no further than
-        its table object's overrun entries reach (:meth:`site_extent`). A load of a fixed
-        address per copy, its copies' index alone stepping it, reads its own cells, never past
-        them. A store of play to such a byte that the ``.c`` holds apart, a promoted cell's,
-        is mirrored in a load's view (:meth:`CFunc.mirrors`); a cell no ``reached`` span holds
-        nor load reads is unread."""
+        its index may reach by the code (:meth:`index_top`, ``hi`` inclusive), whatever reads
+        a song's runs take. A load of a fixed address per copy, its copies' index alone
+        stepping it, reads its own cells, never past them. A store of play to such a byte
+        that the ``.c`` holds apart, a promoted cell's, is mirrored in a load's view
+        (:meth:`CFunc.mirrors`); a cell no span holds nor load reads is unread."""
         if self.spans is None:
-            code, runs = [], []
+            code = []
             for f in self.funcs if self.proof is not None and self.extents is not None else ():
                 for o, _, _ in f.accesses():
                     c = indexed_base(f, o)
@@ -4695,14 +4712,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
                         continue
                     if not any(self.indexed(q) for q in self.copies_of(f.name, o.pc)):
                         continue
-                    top = c + f.iv(f.split(f.address(o))[1])[1]
-                    if top > 0xFFFF:
-                        continue
-                    code.append((c, top, (f, o)))
-                    ext = self.site_extent(f, o)
-                    runs.append((c, top if ext is None else min(top, ext[2] - 1), (f, o)))
-            self.spans = tuple(sorted(x, key=lambda s: (s[0], -s[1])) for x in (code, runs))
-        return self.spans[1 if reached else 0]
+                    top = c + self.index_top(f, o)
+                    if top <= 0xFFFF:
+                        code.append((c, top, (f, o)))
+            self.spans = sorted(code, key=lambda s: (s[0], -s[1]))
+        return self.spans
 
     def mirror_of(self, lo, hi):
         """The :meth:`mirror_spans` span of the code bytes ``lo`` to ``hi`` (inclusive) meet
@@ -4716,9 +4730,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """``(name, anchor)`` of the view of the load of ``span`` (:meth:`mirror_spans`) in
         the region, else held span, holding it, its length holding ``last``, the last byte a
         mirror assign writes; written. None where none holds it."""
-        lo, hi, (f, o) = span
-        k = self.mem.region(lo, hi)
-        if k is None and (j := self.mem.held_span(lo, hi)) is not None:
+        lo, _, (f, o) = span
+        k = self.mem.region(lo, last)
+        if k is None and (j := self.mem.held_span(lo, last)) is not None:
             k = ("held", j)
         got = None if k is None else self.view(f, o, k)
         if got is None:
@@ -5058,7 +5072,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 why[a] = np.where(why[a] == 0, INDEXED, why[a])
         stepped = [a for _, _, a, v in found if v is not None]
         st = classify(cells, [a for _, _, a, _ in found], why, stepped)
-        for lo, hi, _ in self.mirror_spans(reached=True):
+        for lo, hi, _ in self.mirror_spans():
             seen[lo : hi + 1] = True
         self.state = st = _read_only(st, found, seen)
         self.var_at = self.var_cases()

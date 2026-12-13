@@ -428,6 +428,13 @@ class Product(_Base):
         return all(self.each("leq", a, b))
 
 
+@functools.lru_cache(maxsize=1 << 12)
+def _identity(values):
+    """Entries of each byte of ``values`` to itself, shared: links never change entries in
+    place."""
+    return {v: 1 << v for v in ByteSet.members(values)}
+
+
 class Links(_Base):
     """Values related through shared roots: ``(roots, links)``, ``roots`` ``{root: bytes}`` the
     values each root may hold and ``links`` ``{slot: (root, entries)}``, ``entries`` ``{root
@@ -481,7 +488,7 @@ class Links(_Base):
         """``a`` with ``slot`` the root ``rid`` holding ``values``, each value its own byte;
         slots linked to an earlier ``rid`` unlinked."""
         links = {k: v for k, v in a[1].items() if v[0] != rid}
-        links[slot] = (rid, {v: 1 << v for v in ByteSet.members(values)})
+        links[slot] = (rid, _identity(values))
         roots = dict(a[0])
         roots[rid] = values
         return cls._gc(roots, links)
@@ -503,7 +510,11 @@ class Links(_Base):
         if got is None:
             return a, {}
         rid, entries, live = got
-        keep = sum(1 << r for r, e in entries.items() if e & v and live >> r & 1)
+        keep = 0
+        for r, e in entries.items():
+            if e & v:
+                keep |= 1 << r
+        keep &= live
         if not keep:
             return None
         if keep == live:
@@ -514,10 +525,14 @@ class Links(_Base):
         for k, (r, es) in a[1].items():
             if r != rid:
                 continue
-            new = {x: e for x, e in es.items() if keep >> x & 1}
+            new, before, after = {}, 0, 0
+            for x, e in es.items():
+                if live >> x & 1:
+                    before |= e
+                    if keep >> x & 1:
+                        new[x] = e
+                        after |= e
             links[k] = (rid, new)
-            before = functools.reduce(operator.or_, (e for x, e in es.items() if live >> x & 1), 0)
-            after = functools.reduce(operator.or_, new.values(), 0)
             if after != before:
                 changed[k] = after
         return (roots, links), changed
@@ -534,6 +549,9 @@ class Links(_Base):
         for k, (rid, ea) in a[1].items():
             got = b[1].get(k)
             if got is None or got[0] != rid:
+                continue
+            if got[1] is ea or got[1] == ea:
+                links[k] = got
                 continue
             e = dict(ea)
             for x, bs in got[1].items():

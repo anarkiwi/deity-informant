@@ -471,11 +471,19 @@ def _linked(s, o, a, code):
     return None
 
 
+#: Per operation, output, linked input, input sets and output bytes, the output's image of each
+#: byte set the linked input takes (:func:`_related_out`).
+_IMAGES = {}
+#: Per operation, output, linked input, input sets, output bytes, root values and entries
+#: object, ``(entries, out, acc)`` of :func:`_related_out`; entries are never changed in place.
+_OUTS = {}
+
+
 def _related_out(s, o, sets, n, v, code):
-    """``(root, entries)`` of output ``n`` of :class:`_Op` ``o`` from its inputs' value
+    """``(root, entries, bytes)`` of output ``n`` of :class:`_Op` ``o`` from its inputs' value
     ``sets`` in ``s``, within bytes ``v``: per value of the root its inputs linked to it share,
-    the operation's image of their bytes at that value; None where no input it reads is
-    linked."""
+    the operation's image of their bytes at that value, and their union; None where no input
+    it reads is linked."""
     axes = o.v.outs.get(n)
     if not axes:
         return None
@@ -490,20 +498,48 @@ def _related_out(s, o, sets, n, v, code):
     if rid is None:
         return None
     live = s.links[0][rid]
+    if len(linked) == 1:
+        (k, entries), ins = linked[0], list(sets)
+        whole = (o.op, n, k, sets, v, live, id(entries))
+        hit = _OUTS.get(whole)
+        if hit is not None and hit[0] is entries:
+            return rid, *hit[1:]
+        if len(_OUTS) >= 1 << 14:
+            _OUTS.clear()
+        img = _IMAGES.get((o.op, n, k, sets, v))
+        if img is None:
+            if len(_IMAGES) >= 1 << 16:
+                _IMAGES.clear()
+            img = _IMAGES[(o.op, n, k, sets, v)] = {}
+        out, acc = {}, 0
+        for r, x in entries.items():
+            if x and live >> r & 1:
+                got = img.get(x)
+                if got is None:
+                    ins[k] = x
+                    got = img[x] = _image(o.op, tuple(ins))[0][n] & v
+                out[r] = got
+                acc |= got
+        _OUTS[whole] = (entries, out, acc)
+        return rid, out, acc
     groups = {}
-    for r in BYTES.members(live):
-        got = tuple(e.get(r, 0) for _, e in linked)
+    first, rest = linked[0][1], [e for _, e in linked[1:]]
+    for r, x in first.items():
+        if not (x and live >> r & 1):
+            continue
+        got = (x, *(e.get(r, 0) for e in rest))
         if all(got):
             groups[got] = groups.get(got, 0) | 1 << r
-    out = {}
+    out, acc = {}, 0
     for got, rs in groups.items():
         ins = list(sets)
         for (k, _), x in zip(linked, got):
             ins[k] = x
         img = _image(o.op, tuple(ins))[0][n] & v
+        acc |= img
         for r in BYTES.members(rs):
             out[r] = img
-    return rid, out
+    return rid, out, acc
 
 
 def _registers(s, o, code):
@@ -519,9 +555,9 @@ def _registers(s, o, code):
     for i, _ in written:
         regs[i] = outs[NAMES[i]]
         got = _related_out(s, o, sets, NAMES[i], regs[i], code)
-        links = LINKS.link(links, NAMES[i], got)
+        links = LINKS.link(links, NAMES[i], got and got[:2])
         if got is not None:
-            regs[i] = LINKS.values(links, NAMES[i])
+            regs[i] = got[2]
         why[i] = EMPTY if regs[i] == FULL else _whys(s, o, regs[i], NAMES[i])
         if any(src):
             src = tuple(None if j == i or (x and x[0] == i) else x for j, x in enumerate(src))
@@ -610,18 +646,21 @@ def apply(s, pc, form, code):
     if v.outs.get("S") is not None:
         stored = (outs["S"], _whys(out, o, outs["S"], "S"))
     out = out._replace(stack=_stack(out, o, outs), mem=_memory(out, o, code.memory, stored))
-    return _relink(out, o, src)
+    return _relink(out, o, src, s)
 
 
-def _relink(s, o, src):
-    """``s`` after :class:`_Op` ``o`` with its stack items' and stored bytes' links: a pushed
-    or stored copy of a register linked as the register, every other slot ``o`` left without
-    its bytes unlinked; ``src`` the input the stored byte copies."""
+def _relink(s, o, src, before):
+    """``s`` after :class:`_Op` ``o`` from state ``before`` with its stack items' and stored
+    bytes' links: a pushed or stored copy of a register linked as the register, every other
+    slot ``o`` left without its bytes unlinked; ``src`` the input the stored byte copies."""
     n = len(s.stack) if s.stack else 0
-    links = LINKS.drop(
-        s.links,
-        lambda k: k in IX or (k[0] == "s" and k[1] < n) or (k[0] == "m" and k[1] in s.mem),
-    )
+    links = s.links
+    lost = n < (len(before.stack) if before.stack else 0)
+    if o.r.stores or s.mem is not before.mem or lost:
+        links = LINKS.drop(
+            links,
+            lambda k: k in IX or (k[0] == "s" and k[1] < n) or (k[0] == "m" and k[1] in s.mem),
+        )
     copy = src[1] if src is not None and src[0] == "in" and src[1] in IX else None
     if o.r.stack == "push" and n:
         links = LINKS.link(links, ("s", n - 1), links[1].get(copy))
