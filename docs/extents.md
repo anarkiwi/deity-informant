@@ -67,7 +67,7 @@ index the song loads, the values it loads. What one run reached never bounds a t
 An object's end is its tables' latest. A site whose code range ends past its table's end, as
 far as the code lets it read, is a diagnostic (`disagreements`), not a choice between them.
 
-**Value flow.** `ranges.of_facts(P, flow=True)` gives a load from memory the values the bytes it
+**Value flow.** `ranges.of_facts(P)` gives a load from memory the values the bytes it
 reads hold over every song's certified orbit: a byte play may write the values the facts' cells
 give it, any other byte its value in the start state's image, the volatile ranges and the stack
 page every byte; each start state's own, then joined. An index loaded from a table and the
