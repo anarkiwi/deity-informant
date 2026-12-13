@@ -10,7 +10,7 @@ import collections
 from dataclasses import dataclass, field
 
 from jennings import isa
-from jennings.dataflow import flow
+from jennings import dataflow
 
 from . import masks, ranges
 
@@ -204,7 +204,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
             image[pc] = op
             operands = {k: pc + k for k in range(1, n) if pc + k in self.stored}
             adr = []
-            out = flow(
+            out = dataflow.flow(
                 bytes(image),
                 pc,
                 [LOAD0 + k for k in range(len(loads))],
@@ -604,6 +604,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         self.coded = ranges.index_ranges(ranges.of_facts(P))
         self.flowed = ranges.index_ranges(ranges.of_facts(P, flow=True))
         self.copies = copies(P, self.site)
+        self.joined, self.disagree = {}, []
         self._tables()
         self._claims()
         self._start()
@@ -789,8 +790,8 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         """``fams``: per index family of arrays at two or more starts, its arrays' tables in
         start order and the shortest gap between the bases of consecutive arrays no other
         table starts between (None: none), the entries each array holds; ``partner`` per
-        table the tables another array of one of its families holds, ``same`` those its own
-        array holds; ``spans`` the starts of the one-byte-stride families' arrays."""
+        table the tables another array of one of its families holds, ``same`` those an array
+        holding it holds; ``spans`` the starts of the one-byte-stride families' arrays."""
         fams = [(self.arrays(rng, ks), ks) for _, rng, ks in self.families()]
         root = {}
 
@@ -812,9 +813,12 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         self.same = collections.defaultdict(set)
         for arrs, ks in fams:
             roots = sorted({find(a[1][0]) for a in arrs}, key=lambda r: start[r])
+            tabs = [{self.owner[k] for k in ks if find(self.site[k]["base"]) == r} for r in roots]
+            for ts in tabs:
+                for j in ts:
+                    self.same[j] |= ts
             if len(roots) < 2:
                 continue
-            tabs = [{self.owner[k] for k in ks if find(self.site[k]["base"]) == r} for r in roots]
             starts = [start[r] for r in roots]
             mine = {self.tables[j].start for ts in tabs for j in ts}
             others = sorted(set(self.starts) - mine)
@@ -824,9 +828,6 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                 if not any(a < s < b for s in others) and b > a and y > x
             ]
             self.fams.append({"starts": starts, "tables": tabs, "gap": min(gaps, default=None)})
-            for ts in tabs:
-                for j in ts:
-                    self.same[j] |= ts
             for i, ts in enumerate(tabs):
                 for j in ts:
                     self.partner[j] |= {x for o, us in enumerate(tabs) if o != i for x in us} - {j}
@@ -850,7 +851,9 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                 v = self.values(k, flow=True)
                 if len(v) < 256:
                     b = self.site[k]["base"]
-                    claims.append((b + v[0], min(b + v[-1] + 1, dom[j]), j, f"{label(*k)} reads to"))
+                    claims.append(
+                        (b + v[0], min(b + v[-1] + 1, dom[j]), j, f"{label(*k)} reads to")
+                    )
         return claims
 
     def _claimed(self):
@@ -922,9 +925,10 @@ class Layout:  # pylint: disable=too-many-instance-attributes
 
     def _merge(self, cuts, written):
         """``groups``: the tables of each object, a table holding each table starting at its
-        start, or inside the bytes its sites' value flow reaches before a cut (but a table
-        the code starts above its base or an array of an index family whose starts nothing
-        lies between), unless the two share an index family as other arrays."""
+        start, or inside the bytes its sites' value flow reaches before a cut (but, unless an
+        array of its own holds it, a table the code starts above its base or an array of an
+        index family whose starts nothing lies between), unless the two share an index family
+        as other arrays."""
         n = len(self.tables)
         root = list(range(n))
         members = {j: {j} for j in range(n)}
@@ -951,20 +955,14 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             if t.stride == 1:
                 reach = next((a for a in range(t.start + 1, reach) if a in self.P.fixed), reach)
             reach = min(
-                [reach] + [self.tables[i].start for i in self.partner[j] if self.tables[i].start > t.start]
+                [reach]
+                + [self.tables[i].start for i in self.partner[j] if self.tables[i].start > t.start]
             )
             anchored = (
-                clean
-                | {
-                    u
-                    for u, tu in enumerate(self.tables)
-                    if tu.begin["kind"] == "range" and tu.base < t.start
-                }
+                clean | {u for u, tu in enumerate(self.tables) if tu.begin["kind"] == "range"}
             ) - self.same[j]
             if not any(k[1] for k in t.sites):
-                reach = min(
-                    [reach] + [a for a, w in written.items() if t.start < a and w - {j}]
-                )
+                reach = min([reach] + [a for a, w in written.items() if t.start < a and w - {j}])
             for u in range(n):
                 tu = self.tables[u]
                 same = tu.start == t.start
@@ -1040,9 +1038,9 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                     out.append((at, hit[0], hit[1] + (" past its last field" if at < a else "")))
                     break
         end, kind_, why = min(out, key=lambda c: (c[0], c[1] == "range"))
-        flow, _ = self._bound(s, st, sites, True)
-        if (open_ or kind_ == "range") and flow < end:
-            return flow, {"kind": "flow", "at": flow, "detail": "its sites' value flow ends"}
+        reach, _ = self._bound(s, st, sites, True)
+        if (open_ or kind_ == "range") and reach < end:
+            return reach, {"kind": "flow", "at": reach, "detail": "its sites' value flow ends"}
         return end, {"kind": kind_, "at": end, "detail": why}
 
     def _objects(self):
@@ -1080,7 +1078,7 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                         "detail": f"array ${t.start:04X} shares its index family's domain of "
                         f"{dom[j][1]} entries",
                     }
-            last = max(ms, key=lambda j: (self.tables[j].end, j == ms[0]))
+            last = max(ms, key=lambda j, f=ms[0]: (self.tables[j].end, j == f))
             o = {
                 "start": min(self.tables[j].start for j in ms),
                 "tables": ms,
@@ -1212,7 +1210,13 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             return None
         o = self.objects[n]
         start, end = self.view(k, o)
-        return (start, end, self.tables[self.owner[k]].stride, self.last(k, o), self.site[k]["base"])
+        return (
+            start,
+            end,
+            self.tables[self.owner[k]].stride,
+            self.last(k, o),
+            self.site[k]["base"],
+        )
 
     def patched(self, pc):
         """Whether a store of the runs may write an operand byte of the instruction at ``pc``."""

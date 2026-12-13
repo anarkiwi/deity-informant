@@ -651,8 +651,8 @@ def _returns(code, jumps):
 VALUED = frozenset({"LDA", "LDX", "LDY", "LAX", "ADC", "SBC", "AND", "ORA", "EOR"})
 
 
-def held_values(P, a, image):
-    """The bytes address ``a`` holds in the certified runs ``P`` from start ``image``: its own
+def held_values(P, a, img):
+    """The bytes address ``a`` holds in the certified runs ``P`` from start image ``img``: its own
     where no store writes it, else the values the facts give the stored byte; None where
     neither bounds it (a volatile byte, the stack page, a stored byte of no proven values)."""
     if not held(a, P.volatile):
@@ -660,7 +660,7 @@ def held_values(P, a, image):
     if a in P.stored:
         got = P.f.cells.get(a)
         return None if not got else np.isin(V, list(got))
-    return one(image[a])
+    return one(img[a])
 
 
 def _reads(P, pc):

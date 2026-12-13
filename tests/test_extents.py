@@ -1,6 +1,7 @@
-"""Table extents (``docs/extents.md``): each indexed table's end proven from certified run facts
-(parallel arrays of an index family, contradicting uses, loop bounds), block sweeps, and the lift
-reading a table's last valid entry past its end and making no store past it."""
+"""Table extents (``docs/extents.md``): each indexed table's start and end from the code's
+dataflow over certified run facts (anchors, code index ranges, value flow, parallel arrays of an
+index family, records), block sweeps, and the lift reading a table's last valid entry past its
+end and making no store past it."""
 
 import re
 import subprocess
@@ -59,7 +60,7 @@ cnt:    .byte 0
 tab:    .byte 0,1,2,3,4,5,6,7,8,9,10,11,12
 end:
 """
-#: A table of low bytes read one past its end, into a byte play sends as a high byte.
+#: A table of low bytes a counter reads, then a byte play names only by an absolute operand.
 TYPED = """
 play:   LDX cnt
 rd:     LDA lo,X
@@ -192,19 +193,20 @@ def explained(got):
 
 
 def test_parallel_arrays_end_at_the_next_and_share_its_domain():
-    """Two arrays one counter indexes are parallel: the first ends at the second's start, the
-    second after as many entries; a read past either takes its own last entry."""
+    """Two arrays one counter indexes are parallel: the first ends at the second's start, its
+    anchor, the second after as many entries; a read past either takes its own last entry."""
     lay, lb = layout_of(PARALLEL, ("init", "play"))
     lo, hi = object_at(lay, lb["alo"]), object_at(lay, lb["ahi"])
     assert (lo["end"], hi["end"]) == (lb["ahi"], lb["ahi"] + 3)
-    assert lo["proof"]["kind"] == hi["proof"]["kind"] == "parallel"
+    assert (lo["proof"]["kind"], hi["proof"]["kind"]) == ("anchor", "parallel")
     over = {(r.pc, r.store): (r.past, r.last) for r in lay.overruns()}
     assert over == {
         (lb["lo"], False): ([lb["ahi"]], lb["alo"] + 2),
         (lb["hi"], False): ([lb["pad"]], lb["ahi"] + 2),
     }
     assert lay.extent(lb["lo"], False) == (lb["alo"], lb["ahi"], 1, lb["alo"] + 2, lb["alo"])
-    assert lay.counts()["parallel"] == 2 and lay.counts()["overruns"] == 2
+    assert lay.counts()["parallel"] == lay.counts()["anchor"] == 1
+    assert lay.counts()["overruns"] == 2
     [(_, rng, _)] = lay.families()
     assert rng == {lb["alo"]: (0, 3), lb["ahi"]: (0, 3)}
 
@@ -220,16 +222,13 @@ def test_bases_over_disjoint_index_values_are_offset_views_of_one_array():
     assert not lay.overruns() and lay.counts()["parallel"] == 0
 
 
-def test_a_use_of_another_kind_ends_a_table():
-    """A byte a low-byte table's read reaches that play sends as a high byte ends the table
-    there: its read past takes the last low byte."""
+def test_a_byte_named_only_by_an_absolute_operand_is_no_anchor():
+    """A byte the code names only as an absolute operand starts no table: the counter's
+    table runs on to where the value flow of its index ends, and nothing overruns."""
     lay, lb = layout_of(TYPED)
     o = object_at(lay, lb["lo"])
-    assert o["end"] == lb["hi"] and o["proof"]["kind"] == "type"
-    assert "V_HI" in o["proof"]["detail"] and "V_LO" in o["proof"]["detail"]
-    [r] = lay.overruns()
-    assert (r.pc, r.past, r.last) == (lb["rd"], [lb["hi"]], lb["lo"] + 2)
-    assert r.json()["extent"] == [lb["lo"], lb["hi"] - 1]
+    assert o["end"] == lb["lo"] + 4 and o["proof"]["kind"] == "flow"
+    assert not lay.overruns() and len(lay.objects) == 1
 
 
 def test_a_loop_sweeping_across_a_table_is_a_block_operation():
@@ -285,7 +284,7 @@ def test_an_overrun_read_of_a_constant_table_takes_its_last_entry(prefix, tmp_pa
     labels, img, _, (c, _, info) = both(prefix, PARALLEL)
     assert bounded(T.body_of(c, "play"), info, LAST, 2)
     assert {o["pc"] for o in info["overruns"] if o.get("extent", True)} >= {labels["lo"]}
-    assert info["extents"]["counts"]["parallel"] == 2
+    assert info["extents"]["counts"]["parallel"] == info["extents"]["counts"]["anchor"] == 1
     for got in attributed(tmp_path, img, labels, c, info):
         assert set(got.hits) == {labels["lo"]} and explained(got)
 
@@ -428,24 +427,26 @@ end:
 
 def test_a_compare_or_mask_limiting_the_index_bounds_a_table():
     """An index the code compares with an immediate before the access, or masks, bounds the
-    table it reads: a guard proof where no other ends it and the guard meets its reach."""
+    table it reads: its code index range ends it where no anchor comes first."""
     lay, lb = layout_of(GUARDED)
     got = extents.guards(lay.P)
     assert got[(lb["gd"], False)][0] == 3 and got[(lb["mk"], False)][0] == 2
     assert "compares X with #$03" in got[(lb["gd"], False)][1]
-    assert object_at(lay, lb["two"])["proof"]["kind"] == "guard"
-    assert lay.counts()["guard"] >= 1 and lay.counts()["disagreements"] == 0
+    assert object_at(lay, lb["tab"])["proof"]["kind"] == "anchor"
+    two = object_at(lay, lb["two"])
+    assert two["end"] == lb["two"] + 2 and two["proof"]["kind"] == "range"
+    assert lay.counts()["range"] == 1 and lay.counts()["disagreements"] == 0
 
 
-def test_a_guard_allowing_past_a_proven_end_is_a_disagreement():
-    """A masked index allowing entries past an end another proof gives is reported, not
+def test_a_code_range_past_where_the_value_flow_ends_a_table_is_a_disagreement():
+    """A masked index the code lets past the end its value flow gives is reported, not
     chosen between."""
     src = TYPED.replace(
         "rd:     LDA lo,X", "        TXA\n        AND #7\n        TAX\nrd:     LDA lo,X"
     )
     lay, lb = layout_of(src)
     [d] = lay.json()["disagreements"]
-    assert (d["proof"], d["end"], d["guard"]) == ("type", lb["hi"], lb["lo"] + 8)
+    assert (d["proof"], d["end"], d["guard"]) == ("flow", lb["lo"] + 4, lb["lo"] + 8)
     assert lay.counts()["disagreements"] == 1
 
 
@@ -462,6 +463,224 @@ def test_the_command_line_reports_the_differences_and_their_sites(prefix, tmp_pa
     out = capsys.readouterr().out
     assert f"${labels['wr']:04X} from call 4" in out
     assert "differ from the original" in out
+
+
+#: A selector the song holds masks to two bits: the run reads one entry, the code four.
+REACH = """
+init:   RTS
+play:   LDA sel
+        AND #3
+        TAX
+rd:     LDA tab,X
+        STA $C000
+        RTS
+sel:    .byte 3
+tab:    .byte 1,2,3,4
+pad:    .byte 9,9
+end:
+"""
+#: A counter wrapping from one: the run never reads the table's first entry.
+LATE = """
+init:   LDA #1
+        STA cnt
+        RTS
+play:   LDX cnt
+rd:     LDA tab,X
+        STA $C000
+        INX
+        CPX #4
+        BNE keep
+        LDX #1
+keep:   STX cnt
+        RTS
+cnt:    .byte 1
+tab:    .byte 1,2,3,4
+pad:    .byte 9,9
+end:
+"""
+#: A loop counting down to one reads a table one below its base; another table ends there.
+EARLY = """
+init:   RTS
+play:   LDX #0
+pr:     LDA prev,X
+        STA $C000
+        INX
+        CPX #2
+        BNE pr
+        LDY #3
+rd:     LDA tab-1,Y
+        STA $C001
+        DEY
+        BNE rd
+        RTS
+prev:   .byte 7,8
+tab:    .byte 1,2,3
+pad:    .byte 9,9
+end:
+"""
+#: An index the song loads runs across a neighbour table the code starts one above its base.
+SPLIT = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDY cnt
+        LDX seq,Y
+rd:     LDA tab,X
+        STA $C000
+        LDA cnt
+        AND #1
+        TAY
+        INY
+nb:     LDA next-1,Y
+        STA $C001
+        LDY cnt
+        INY
+        CPY #3
+        BNE keep
+        LDY #0
+keep:   STY cnt
+        RTS
+cnt:    .byte 0
+seq:    .byte 0,4,2
+tab:    .byte 1,2,3
+next:   .byte 4,5
+pad:    .byte 9
+end:
+"""
+#: An index the song loads bounds the table its values reach.
+FLOW = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDY cnt
+        LDX seq,Y
+rd:     LDA tab,X
+        STA $C000
+        INY
+        CPY #3
+        BNE keep
+        LDY #0
+keep:   STY cnt
+        RTS
+cnt:    .byte 0
+seq:    .byte 0,2,1
+tab:    .byte 1,2,3
+pad:    .byte 9,9,9,9
+end:
+"""
+#: Records of three bytes, two fields read, the last record cut by the next table.
+RECORD = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDX cnt
+f0:     LDA rec,X
+        STA $C000
+f1:     LDA rec+1,X
+        STA $C001
+        TXA
+        CLC
+        ADC #3
+        CMP #9
+        BNE keep
+        LDA #0
+keep:   STA cnt
+        LDY #0
+nx:     LDA nxt,Y
+        STA $C002
+        RTS
+cnt:    .byte 0
+rec:    .byte 1,2,0,3,4,0,5,6
+nxt:    .byte 7
+end:
+"""
+
+
+def replays(tmp_path, img, labels, c, info, sites=()):
+    """Whether ``c`` replays against the original from both start states, each difference
+    one of the accepted extent ``sites``."""
+    for got in attributed(tmp_path, img, labels, c, info):
+        if set(got.hits) != {labels[n] for n in sites} or not explained(got):
+            return False
+    return True
+
+
+def test_a_table_the_run_reads_one_entry_of_spans_its_code_range(prefix, tmp_path):
+    """A selector the song holds masked to two bits: the run reads one entry, the code four,
+    and the table holds all four (``range``), the byte after it its own."""
+    lay, lb = layout_of(REACH, ("init", "play"))
+    o = object_at(lay, lb["tab"])
+    assert (o["end"], o["proof"]["kind"]) == (lb["pad"], "range")
+    assert lay.site[(lb["rd"], False)]["ix"] == {3} and not lay.overruns()
+    labels, img, _, (c, _, info) = both(prefix, REACH)
+    assert replays(tmp_path, img, labels, c, info)
+
+
+def test_a_table_starts_at_its_base_where_the_run_reads_it_from_its_second_entry(prefix, tmp_path):
+    """A counter wrapping from one never reads the first entry the code indexes from: the
+    table starts at its base (``base``) and its index's value flow ends it."""
+    lay, lb = layout_of(LATE, ("init", "play"))
+    o = object_at(lay, lb["tab"])
+    assert min(lay.site[(lb["rd"], False)]["ix"]) == 1
+    assert (o["begin"]["kind"], o["end"], o["proof"]["kind"]) == ("base", lb["pad"], "flow")
+    labels, img, _, (c, _, info) = both(prefix, LATE)
+    assert replays(tmp_path, img, labels, c, info)
+
+
+def test_a_read_below_its_base_starts_the_table_where_the_code_range_does(prefix, tmp_path):
+    """``tab-1,Y`` over one to three starts its table at ``tab`` (``range``), which ends the
+    table before it there (``anchor``)."""
+    lay, lb = layout_of(EARLY, ("init", "play"))
+    prev, tab = object_at(lay, lb["prev"]), object_at(lay, lb["tab"])
+    assert (prev["end"], prev["proof"]["kind"]) == (lb["tab"], "anchor")
+    assert (tab["begin"]["kind"], tab["end"]) == ("range", lb["pad"])
+    assert lay.counts()["begin_range"] == 1 and not lay.overruns()
+    labels, img, _, (c, _, info) = both(prefix, EARLY)
+    assert replays(tmp_path, img, labels, c, info)
+
+
+def test_a_table_the_code_starts_splits_a_neighbour_read_across_it(prefix, tmp_path):
+    """An index the song loads reads across a neighbour the code starts one above its base:
+    the two are objects of their own, the read past the first its last entry."""
+    lay, lb = layout_of(SPLIT, ("init", "play"))
+    tab, nxt = object_at(lay, lb["tab"]), object_at(lay, lb["next"])
+    assert (tab["end"], tab["proof"]["kind"], nxt["begin"]["kind"]) == (
+        lb["next"],
+        "anchor",
+        "range",
+    )
+    [r] = lay.overruns()
+    assert (r.pc, r.past, r.last) == (lb["rd"], [lb["next"] + 1], lb["tab"] + 2)
+    labels, img, _, (c, _, info) = both(prefix, SPLIT)
+    assert replays(tmp_path, img, labels, c, info, ["rd"])
+
+
+def test_an_index_the_song_loads_is_bounded_by_the_values_it_loads(prefix, tmp_path):
+    """An index loaded from the song's sequence, every byte to the code, takes the values the
+    sequence holds: they end its table (``flow``), and the lift's ``.h`` gives that length."""
+    lay, lb = layout_of(FLOW, ("init", "play"))
+    o = object_at(lay, lb["tab"])
+    assert (o["end"], o["proof"]["kind"]) == (lb["pad"], "flow")
+    assert lay.values((lb["rd"], False)) == list(range(256))
+    assert lay.values((lb["rd"], False), flow=True) == [0, 1, 2]
+    assert not lay.disagree and lay.counts()["flow"] == 1
+    labels, img, _, (c, _, info) = both(prefix, FLOW)
+    assert replays(tmp_path, img, labels, c, info)
+
+
+def test_a_record_the_next_table_cuts_keeps_its_fields_before_it(prefix, tmp_path):
+    """Records of three bytes, two fields read, end at the next table's start inside the
+    last record; a field's last valid entry is its own in the last record holding it."""
+    lay, lb = layout_of(RECORD, ("init", "play"))
+    o = object_at(lay, lb["rec"])
+    assert (o["end"], o["proof"]["kind"]) == (lb["nxt"], "anchor")
+    [t] = [lay.tables[j] for j in o["tables"]]
+    assert t.stride == 3
+    assert lay.last((lb["f0"], False), o) == lb["rec"] + 6
+    assert lay.last((lb["f1"], False), o) == lb["rec"] + 7
+    assert not lay.overruns()
+    labels, img, _, (c, _, info) = both(prefix, RECORD)
+    assert replays(tmp_path, img, labels, c, info)
 
 
 @pytest.mark.parametrize("module", ["deity_informant.masks", "deity_informant.extents"])

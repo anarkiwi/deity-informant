@@ -7,11 +7,18 @@ table each indexed access reads or writes and where that table ends, with a proo
 ## Sites and tables
 
 A site is an indexed absolute access (`abs,X`, `abs,Y`, `zp,X`, `zp,Y`) whose instruction the
-facts give one base (`Facts.bases`), outside the volatile ranges and the stack page. Its index
-values are the facts'. Sites whose bases lie less than one stride apart, the stride the gcd of
-the gaps between their index values, are one table of records (its fields the bases' offsets);
-a table starts at its lowest accessed byte, or at its base where every byte below that is data
-only tables starting lower reach.
+facts give one base (`Facts.bases`), outside the volatile ranges and the stack page. Its run
+index values are the facts'. Sites whose bases lie less than one stride apart, the stride the
+gcd of the gaps between their index values, are one table of records (its fields the bases'
+offsets).
+
+A table starts at the least byte its sites' code index ranges ([below](#index-ranges)) reach
+from their bases: its base (`begin` `base`), or above it where every site's range starts above
+zero (`range`: `tab-1,Y` over one and up starts at `tab`), past executed bytes below its first
+access (`executed`). A table whose start lies in the bytes a lower table claims, where its own
+sites' value flow reads none of them, starts past them (`claimed`): a lower table claims the
+bytes its sites' value flow reaches inside its index families' domains, and each domain. Its
+families' other arrays above it move as many entries where their value flow allows.
 
 `layout(facts, images, entries, volatile, names)` gives the `Layout`; `names` (a device model's
 register at an address) types device stores.
@@ -32,31 +39,42 @@ is the value its sites load or store.
 
 ## Ends
 
-Each table's end is the earliest of these, its proof the kind that gives it:
+The code's evidence bounds each table: its anchors, its sites' code index ranges and, for an
+index the song loads, the values it loads. What one run reached never bounds a table.
 
-- `parallel`: sites sharing the definitions of their index register form an index family.
-  Within a family, bases a stride or less apart, or whose index values are disjoint, are one
-  array (fields, next-entry views, offset views); the arrays of every family sharing a base
-  are one. An array starts at its first accessed byte. The others are separate arrays over one
-  index domain, its length the shortest gap between them: each ends at the next array's
-  start, or one domain past its own where no access reaches further, and the last one domain
-  past its start, unless a next array of another family ends it;
-- `type`: the first byte past the table's start whose value another access takes as one kind
-  where the table's field is one other kind;
-- `code`: the first byte past its start an executed instruction holds, or a constant operand;
-- `store`: the first byte past its start another table's indexed store writes where the
-  table's field is never stored;
-- `guard`: for a table no other proof ends, every site's index limited by the code
-  (`guards`: the [index ranges](#index-ranges) over the executed edges), where the guarded end
-  meets the sites' reach. A guarded site of a table another proof ends elsewhere is a
-  diagnostic (`disagreements`), not a choice between them.
+- **Anchors.** Every table start is an anchor, and so is every `(zp),Y` or `(zp,X)` pointer's
+  base the facts give. A byte the code names only as an absolute operand is none: it may lie
+  inside a table.
+- **Objects.** A table holds each table starting at its start, and each starting inside the
+  bytes its sites' value flow reaches before a cut (`joined`), but a table the code starts
+  above its base, or an array of an index family whose starts no other table lies between,
+  unless an array holding the table holds it too. Arrays of one family at different starts
+  are never one object.
+- **Own end.** An object ends at the earliest of: the next object's start or a pointer's base
+  (`anchor`); a volatile byte, the stack page or the end of memory; an executed byte
+  (`executed`) or, where its sites store none, a byte another table's indexed store writes
+  (`written`), each at one of its fields or past its last record's last field, cut back to its
+  last record's fields; and the end of its sites' code index ranges, whole records (`range`).
+  Where the code range ends it or bounds some site's index on neither side, the value flow of
+  its sites' indexes ends it where that comes first (`flow`).
+- **Index families.** Sites sharing the definitions of their index register form an index
+  family. Within a family, bases a stride or less apart, or whose index values are disjoint,
+  are one array (fields, next-entry views, offset views). The arrays of a family of one-byte
+  stride share one index domain: as many entries as the shortest of the members' own extents
+  and the gap between consecutive arrays' bases no other table starts between. A table ends
+  one domain past its start where that comes before its own end (`parallel`).
 
-A `type`, `code` or `store` end is cut back to the last table start or code end at or before
-it, else to the record holding it. Tables starting inside another's extent are one object with
-it, its end the earliest. Then `loop`: an object whose first record a loop-bounded site starts
-(its index a loop induction stepped by constants from immediates around a cycle, its exit
-tested on it) ends past that site's last record where another site of its base indexes
-further. An object no proof ends ends past the last byte its sites reach (`none`).
+An object's end is its tables' latest. A site whose code range ends past its table's end, as
+far as the code lets it read, is a diagnostic (`disagreements`), not a choice between them.
+
+**Value flow.** `ranges.of_facts(P, flow=True)` gives a load from memory the values the bytes it
+reads hold over every song's certified orbit: a byte play may write the values the facts' cells
+give it, any other byte its value in the start state's image, the volatile ranges and the stack
+page every byte; each start state's own, then joined. An index loaded from a table and the
+arithmetic on it thus take the table's values. Sites at the same position of copies of one
+straight-line block (`copies`: the same opcodes, `COPY` or more, the same kind of access)
+share their value flow. These bounds are song data: they set extents and `.h` constants, never
+the `.c`, whose clamps come from the code ranges alone.
 
 A loop-bounded site sweeping every byte of its range across another table's start is a block
 operation over the tables it covers, not an overrun: it belongs to no table.
@@ -89,7 +107,7 @@ its opcode cell may hold:
 
 `ranges.of_lift` reads a lift (its instruction starts, constant bytes, opcode cells, resolved
 transfers and functions), `ranges.of_facts` the certified runs' executed instructions and edges
-(the `guard` proof). With a layout the lift computes the code's ranges
+(starts and `range` ends; with `flow`, the value flow of [Ends](#ends)). With a layout the lift computes the code's ranges
 (`cgen.Program.ranges`) and gives them to it (`Layout.code_ranges`): each site's in
 `json()["ranges"]` (`lo`, `hi`, `count`, `stride`, `why`), and each site a run indexes outside
 its range in `json()["contradicted"]`, a lift error; `counts()` has `ranged` (the sites the code
@@ -115,8 +133,10 @@ Families of a wider stride index arrays of records already and make no type.
 An access of a site past its object's end overruns it. A read takes the last valid entry, the
 same field of the object's last record holding it (`Layout.last`); a store does nothing. `Layout.extent(pc,
 store)` gives a site's object start, end, stride and last valid entry; `Layout.overruns()` every
-overrunning site; `Layout.counts()` the objects per proof kind, the overruns and block
-operations.
+overrunning site; `Layout.counts()` the objects per proof kind (`anchor`, `parallel`, `range`,
+`flow`, `executed`, `written`, `volatile`, `none`) and start kind (`begin_<kind>`), the joined
+tables, the overruns and block operations. `json()` gives each object's `proof`, `begin` and
+`joined`, and each table's `start` and `end`.
 
 A store past its object may be made or not, so no load takes the value it stores: the lift is
 given every overrunning store (`wholeprog.lift`'s `guarded`), and a later load of its address,
