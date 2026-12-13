@@ -845,9 +845,10 @@ class Layout:  # pylint: disable=too-many-instance-attributes
     def _merge(self, cuts, written):
         """``groups``: the tables of each object, a table holding each table starting at its
         start, or inside the bytes its sites' value flow reaches before a cut (but, unless an
-        array of its own holds it, a table the code starts above its base or an array of an
-        index family whose starts nothing lies between), unless the two share an index family
-        as other arrays."""
+        array of its own holds it, a table the code starts above its base, or an array of an
+        index family whose starts nothing lies between that the flow does not read through
+        into a further table), unless the two share an index family as other arrays; a table
+        it does not hold cuts the bytes it reaches, so an object's tables are consecutive."""
         n = len(self.tables)
         uf = UnionFind()
         members = {j: {j} for j in range(n)}
@@ -877,14 +878,19 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             ) - self.same[j]
             if not any(k[1] for k in t.sites):
                 reach = min([reach] + [a for a, w in written.items() if t.start < a and w - {j}])
-            for u in range(n):
+            for u in sorted(range(n), key=lambda u: self.tables[u].start):
                 tu = self.tables[u]
                 same = tu.start == t.start
-                inside = t.start < tu.start < reach and u not in anchored
+                inside = t.start < tu.start < reach
                 a, b = uf.find(j)[0], uf.find(u)[0]
                 if a == b or not (same or inside):
                     continue
-                if any(x in self.partner[y] for x in members[a] for y in members[b]):
+                held = any(tu.start < x.start < reach for x in self.tables)
+                if (inside and u in anchored and not (u in clean and held)) or any(
+                    x in self.partner[y] for x in members[a] for y in members[b]
+                ):
+                    if inside:
+                        reach = tu.start
                     continue
                 uf.union(a, b)
                 members[a] |= members.pop(b)

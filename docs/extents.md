@@ -47,9 +47,11 @@ index the song loads, the values it loads. What one run reached never bounds a t
   inside a table.
 - **Objects.** A table holds each table starting at its start, and each starting inside the
   bytes its sites' value flow reaches before a cut (`joined`), but a table the code starts
-  above its base, or an array of an index family whose starts no other table lies between,
-  unless an array holding the table holds it too. Arrays of one family at different starts
-  are never one object.
+  above its base, or an array of an index family whose starts no other table lies between
+  that the flow does not read through into a further table, unless an array holding the table
+  holds it too. Arrays of one family at different starts
+  are never one object. A table it does not hold ends the bytes it reaches, so an object's
+  tables are consecutive and every record field lies in one object.
 - **Own end.** An object ends at the earliest of: the next object's start or a pointer's base
   (`anchor`); a volatile byte, the stack page or the end of memory; an executed byte
   (`executed`) or, where its sites store none, a byte another table's indexed store writes

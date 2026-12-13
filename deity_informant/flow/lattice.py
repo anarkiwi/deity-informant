@@ -6,8 +6,9 @@ over plain values: Python ints as bitsets, frozensets, tuples and dicts.
 
 from __future__ import annotations
 
+import functools
 import math
-from functools import lru_cache
+import operator
 from typing import Protocol
 
 import numpy as np
@@ -105,7 +106,7 @@ class Bits(_Base):
         return list(_members(b))
 
 
-@lru_cache(maxsize=1 << 14)
+@functools.lru_cache(maxsize=1 << 14)
 def _members(b):
     """The positions of the set bits of ``b``, ascending, as a tuple."""
     out = []
@@ -429,23 +430,27 @@ class Product(_Base):
 
 class Links(_Base):
     """Values related through shared roots: ``(roots, links)``, ``roots`` ``{root: bytes}`` the
-    values each root may hold and ``links`` ``{slot: (root, entries)}``, ``entries`` ``{byte:
-    roots}`` per byte the slot may hold the root values it holds it with. Slots linked to one
-    root hold, together, the entries of one of its values: narrowing one slot narrows the root
-    and with it every other. A slot of no link holds its values independently."""
+    values each root may hold and ``links`` ``{slot: (root, entries)}``, ``entries`` ``{root
+    value: bytes}`` the bytes the slot may hold where the root holds that value. Slots linked
+    to one root hold, together, their entries of one of its values: narrowing one slot narrows
+    the root and with it every other. A slot of no link holds its values independently."""
 
     bottom = None
     top = ({}, {})
 
     @staticmethod
-    def values(a, slot):
-        """The bytes ``slot`` may hold by its link, None where it has none."""
+    def _linked(a, slot):
+        """``(root, entries, its values)`` of ``slot``'s link, None where it has none."""
         got = a[1].get(slot)
+        return None if got is None else (*got, a[0][got[0]])
+
+    @classmethod
+    def values(cls, a, slot):
+        """The bytes ``slot`` may hold by its link, None where it has none."""
+        got = cls._linked(a, slot)
         if got is None:
             return None
-        rid, entries = got
-        live = a[0][rid]
-        return sum(1 << v for v, rs in entries.items() if rs & live)
+        return functools.reduce(operator.or_, (e for r, e in got[1].items() if got[2] >> r & 1), 0)
 
     @staticmethod
     def _gc(roots, links):
@@ -473,8 +478,8 @@ class Links(_Base):
 
     @classmethod
     def root(cls, a, slot, rid, values):
-        """``a`` with ``slot`` the root ``rid`` holding ``values``, each its own entry; slots
-        linked to an earlier ``rid`` unlinked."""
+        """``a`` with ``slot`` the root ``rid`` holding ``values``, each value its own byte;
+        slots linked to an earlier ``rid`` unlinked."""
         links = {k: v for k, v in a[1].items() if v[0] != rid}
         links[slot] = (rid, {v: 1 << v for v in ByteSet.members(values)})
         roots = dict(a[0])
@@ -483,28 +488,22 @@ class Links(_Base):
 
     @staticmethod
     def mapped(entries, fn):
-        """Entries of the bytes ``fn(byte)`` (a set) each entry's byte maps to."""
-        out = {}
-        for v, rs in entries.items():
-            for w in ByteSet.members(fn(v)):
-                out[w] = out.get(w, 0) | rs
-        return out
+        """Entries of the bytes ``fn(byte)`` (a set) each entry's bytes map to."""
+        return {
+            r: functools.reduce(operator.or_, map(fn, ByteSet.members(e)), 0)
+            for r, e in entries.items()
+        }
 
     @classmethod
     def narrow(cls, a, slot, v):
         """``(a', changed)``: ``a`` with ``slot`` kept to bytes ``v`` and every slot linked to
         its root to the root values left, ``changed`` ``{slot: bytes}`` of the slots whose
         bytes shrank; None where no root value is left."""
-        got = a[1].get(slot)
+        got = cls._linked(a, slot)
         if got is None:
             return a, {}
-        rid, entries = got
-        live = a[0][rid]
-        keep = 0
-        for x, rs in entries.items():
-            if v >> x & 1:
-                keep |= rs
-        keep &= live
+        rid, entries, live = got
+        keep = sum(1 << r for r, e in entries.items() if e & v and live >> r & 1)
         if not keep:
             return None
         if keep == live:
@@ -515,15 +514,18 @@ class Links(_Base):
         for k, (r, es) in a[1].items():
             if r != rid:
                 continue
-            new = {x: rs & keep for x, rs in es.items() if rs & keep}
+            new = {x: e for x, e in es.items() if keep >> x & 1}
             links[k] = (rid, new)
-            if len(new) != len(es):
-                changed[k] = sum(1 << x for x in new)
+            before = functools.reduce(operator.or_, (e for x, e in es.items() if live >> x & 1), 0)
+            after = functools.reduce(operator.or_, new.values(), 0)
+            if after != before:
+                changed[k] = after
         return (roots, links), changed
 
     @classmethod
     def join(cls, a, b):
-        """The links both hold to one root, entry by entry, its values those of either."""
+        """The links both hold to one root, root value by root value, its values those of
+        either."""
         if a == b or b is None:
             return a
         if a is None:
@@ -534,15 +536,15 @@ class Links(_Base):
             if got is None or got[0] != rid:
                 continue
             e = dict(ea)
-            for x, rs in got[1].items():
-                e[x] = e.get(x, 0) | rs
+            for x, bs in got[1].items():
+                e[x] = e.get(x, 0) | bs
             links[k] = (rid, e)
         roots = {rid: a[0][rid] | b[0][rid] for rid, _ in links.values()}
         return roots, links
 
     @classmethod
     def meet(cls, a, b):
-        """The links of either, those of both to one root entry by entry; nothing where a slot
+        """The links of either, those of both to one root value by value; nothing where a slot
         links to two roots."""
         if a is None or b is None:
             return None
@@ -557,19 +559,20 @@ class Links(_Base):
                 return None
             else:
                 ea = got[1]
-                links[k] = (rid, {x: ea[x] & rs for x, rs in eb.items() if x in ea and ea[x] & rs})
+                links[k] = (rid, {x: ea[x] & e for x, e in eb.items() if x in ea})
         return cls._gc(roots, links)
 
     @staticmethod
     def leq(a, b):
-        """Whether every link of ``b`` is one of ``a``'s, within it entry by entry."""
+        """Whether every link of ``b`` is one of ``a``'s, within it root value by value."""
         if a is None or b is None:
             return a is None
         for k, (rid, eb) in b[1].items():
             got = a[1].get(k)
-            if got is None or got[0] != rid or not Bits.leq(a[0][rid], b[0][rid]):
+            live = a[0].get(rid, 0)
+            if got is None or got[0] != rid or not Bits.leq(live, b[0][rid]):
                 return False
-            if any(not Bits.leq(rs, eb.get(x, 0)) for x, rs in got[1].items()):
+            if any(live >> x & 1 and not Bits.leq(e, eb.get(x, 0)) for x, e in got[1].items()):
                 return False
         return True
 

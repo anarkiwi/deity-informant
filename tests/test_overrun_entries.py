@@ -222,15 +222,15 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert exact(tmp_path, img, labels, c, info)
 
 
-def test_a_variable_no_proven_index_reaches_is_not_mirrored(prefix, tmp_path):
-    """Parallel tables indexed by a byte an indexed store writes: the code alone lets the
-    index reach the variable after the second, but the run facts bound it to the values
-    stored there, so the second has no overrun entries and play's stores of the variable are
-    not mirrored."""
+def test_a_variable_only_the_code_s_index_reaches_is_mirrored(prefix, tmp_path):
+    """Parallel tables indexed by a byte an indexed store writes: the run facts bound the
+    index to the values stored there, short of the variable after the second, but the code
+    lets it reach the variable, so play's stores of it are mirrored: whether a store is
+    mirrored is the code's, one for every song."""
     labels, img, c, info = lifted(prefix, SEQUENCED)
     assert entries(info, labels["hi"]) == []
     assert info["extents"]["counts"]["entries_variable"] == 0 and not info["unmirrored"]
-    assert not re.search(r"table\d+\[3\] =", T.body_of(c, "play"))
+    assert re.search(r"(S_\w+) = v\d+ \+ 1;\n  (table\d+)\[3\] = \1;", T.body_of(c, "play"))
     assert exact(tmp_path, img, labels, c, info)
 
 

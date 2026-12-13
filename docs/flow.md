@@ -88,8 +88,8 @@ bottom), `Stack(L, depth)` a bounded stack, `Product` tuples. `ranges.RegState` 
 index-range state from them.
 
 `Links` relates values through shared roots: `(roots, links)`, each root the bytes it may hold
-and each linked slot (a register, a stack item, a stored byte) per byte it may hold the root
-values it holds it with. The slots linked to one root hold together the entries of one of its
+and each linked slot (a register, a stack item, a stored byte) per value of its root the bytes
+it may hold there. The slots linked to one root hold together their entries of one of its
 values, so narrowing one slot (`narrow`) keeps the root to the values it allows and every other
 slot to their entries; a slot of no link holds its values independently. `root` starts a root
 at a slot, unlinking the slots of an earlier one of the same name; `mapped` carries entries

@@ -473,8 +473,9 @@ def _linked(s, o, a, code):
 
 def _related_out(s, o, sets, n, v, code):
     """``(root, entries)`` of output ``n`` of :class:`_Op` ``o`` from its inputs' value
-    ``sets`` in ``s``, within bytes ``v``: per combination of the entries of its inputs linked
-    to one root the operation's image; None where no input it reads is linked."""
+    ``sets`` in ``s``, within bytes ``v``: per value of the root its inputs linked to it share,
+    the operation's image of their bytes at that value; None where no input it reads is
+    linked."""
     axes = o.v.outs.get(n)
     if not axes:
         return None
@@ -489,18 +490,19 @@ def _related_out(s, o, sets, n, v, code):
     if rid is None:
         return None
     live = s.links[0][rid]
-    combos = [((), live)]
-    for k, entries in linked:
-        combos = [
-            ((*xs, (k, x)), rs & e) for xs, rs in combos for x, e in entries.items() if rs & e
-        ]
+    groups = {}
+    for r in BYTES.members(live):
+        got = tuple(e.get(r, 0) for _, e in linked)
+        if all(got):
+            groups[got] = groups.get(got, 0) | 1 << r
     out = {}
-    for xs, rs in combos:
+    for got, rs in groups.items():
         ins = list(sets)
-        for k, x in xs:
-            ins[k] = 1 << x
-        for w in BYTES.members(_image(o.op, tuple(ins))[0][n] & v):
-            out[w] = out.get(w, 0) | rs
+        for (k, _), x in zip(linked, got):
+            ins[k] = x
+        img = _image(o.op, tuple(ins))[0][n] & v
+        for r in BYTES.members(rs):
+            out[r] = img
     return rid, out
 
 
