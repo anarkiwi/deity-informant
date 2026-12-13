@@ -71,18 +71,21 @@ machine's runs, which the zero rule's reads leave.
 - `certify` proves an entry called again and again with `A = 0` from each:
   `jennings.coverage.certificate.certify` gives a certificate (the feed locations, their
   preperiod and period, and every access and edge of the calls up to the feed's repeat), and
-  `verify` replays it from the certificate alone and checks that the feed repeats byte for
-  byte, that every call is tainted, and that nothing outside the feed set taints an address, a
-  control transfer or the feed set. `valued` then replays the certificate's calls once each
+  `verify` replays it from the certificate alone and checks that the feed repeats (each
+  location on the bits of its mask, where the certificate masks it: a counter read only as
+  `AND #$07` repeats every 8 calls), that every call is tainted, and that nothing outside the
+  feed set, nor a bit outside a mask, taints an address, a control transfer or the feed set. `valued` then replays the certificate's calls once each
   for the rest, with the stages of `jennings.coverage.facts`: the slots and bases
   (`slot_values`, an instruction whose slots do not join to its certified accesses left out of
   every state's); the values each instruction byte a store may write held when fetched
   (`cell_values`: a byte every fetch of which forms an address or a transfer, or that lies in
   the feed, is bound; any other is left out); the bytes no call loads before storing
   (`scratch`); and the values each data byte of the feed that a store writes held
-  (`data_values`, jennings' native observer of the values written, its census shared with the
-  slots' and scratch's). The feed repeats from the certificate's last call and nothing outside
-  it steers it, so its bytes hold no value the calls do not; a data byte outside the feed is
+  (`data_values`, observed in the same native pass as the fetched cells and the pairs, which
+  runs the census the slots and scratch share; a masked byte holds every value that agrees
+  with one of them on its mask). The feed repeats from the certificate's last call and
+  nothing outside it steers it, so its bytes hold no value the calls do not; a data byte
+  outside the feed is
   left out of `cells`. Each certificate's record
   counts what it bounds and names what it leaves open;
 - `observe` runs an entry from a code state a given number of calls (`CODE_CALLS`) and gives
