@@ -80,6 +80,10 @@ pub struct Opts {
     /// Bytes the host's init stored that hold one value after it on every run, the image's:
     /// data the program has past its image, as the bytes of `free` are (*Init*).
     pub held: Vec<u16>,
+    /// Hold constant the bytes of `free` holding one value on every run that no store of the
+    /// program may write ([`analysis::Hold`]): `held`, `known` and `driven` (where given) are
+    /// taken from them, `free` and `played` without them.
+    pub hold: bool,
     /// Each entry runs once, from `img` (a host's init): a store into code makes cells only of
     /// the instructions that may run after it in the same call, and needs no code check of the
     /// others, which ran or never run (*Init*).
@@ -129,6 +133,27 @@ pub struct Opts {
     pub guarded: Vec<u16>,
 }
 
+impl Opts {
+    /// These options with the bytes `h` holds constant: `held` those, `known` and `driven`
+    /// (where given) the bytes of `free` of one value it lets go, `free` and `played` the
+    /// others.
+    fn holding(&self, h: &analysis::Hold) -> Opts {
+        let known = h.known();
+        Opts {
+            free: h.free(),
+            held: h.held.ones().map(|a| a as u16).collect(),
+            driven: self.driven.as_ref().map(|_| known.clone()),
+            played: (self.played.iter())
+                .filter(|e| !h.held.contains(e.0 as usize))
+                .cloned()
+                .collect(),
+            known,
+            hold: false,
+            ..self.clone()
+        }
+    }
+}
+
 impl Default for Opts {
     fn default() -> Self {
         Opts {
@@ -141,6 +166,7 @@ impl Default for Opts {
             free: Vec::new(),
             alias: Vec::new(),
             held: Vec::new(),
+            hold: false,
             once: false,
             devices: dev::Devices::default(),
             holds: Vec::new(),
@@ -1530,7 +1556,9 @@ fn reachable(callees: &[Vec<u32>]) -> Vec<FixedBitSet> {
 /// Analyses and plans the program, again without the facts' stack heights when they leave
 /// the stack in memory; under [`Opts::overrun_zero`], again for as long as the analysis
 /// takes more loads to read 0 outside their objects.
-fn layout(cx: &Cx, runs: Option<&Runs>) -> Layout {
+/// With `hold`, None where a store of the program may write a byte it holds
+/// ([`analysis::Hold::settle`]): the lift is to start again from what it holds then.
+fn layout(cx: &Cx, runs: Option<&Runs>, mut hold: Option<&mut analysis::Hold>) -> Option<Layout> {
     let o = cx.opts;
     let mut matched = true;
     let mut zeroed = FixedBitSet::with_capacity(0x10000);
@@ -1547,10 +1575,13 @@ fn layout(cx: &Cx, runs: Option<&Runs>) -> Layout {
             zeroed.extend(more);
             continue;
         }
+        if hold.as_deref_mut().is_some_and(|h| h.settle(&g)) {
+            return None;
+        }
         let none = FxHashSet::default();
         let l = Layout::new(cx, g, runs.map_or(&none, |r| &r.entries));
         if l.private || !matched {
-            return l;
+            return Some(l);
         }
         matched = false;
     }
@@ -1610,9 +1641,31 @@ pub fn lift_banked(
     opts: Opts,
     bank: Option<&BankMap>,
 ) -> Program {
+    let mut hold = opts.hold.then(|| analysis::Hold::new(&opts.free));
+    loop {
+        let o = hold
+            .as_ref()
+            .map_or_else(|| opts.clone(), |h| opts.holding(h));
+        if let Some(p) = lift_holding(img, entries, volatile, facts, o, bank, hold.as_mut()) {
+            return p;
+        }
+    }
+}
+
+/// [`lift_banked`] with the bytes `hold` holds, where given; None where the lift lets go of
+/// some ([`layout`]).
+fn lift_holding(
+    img: &[u8; 0x10000],
+    entries: &[Entry],
+    volatile: &[(u32, u32)],
+    facts: &Facts,
+    opts: Opts,
+    bank: Option<&BankMap>,
+    hold: Option<&mut analysis::Hold>,
+) -> Option<Program> {
     let cx = Cx::new(img, entries, volatile, facts, &opts, bank);
     let runs = Runs::new(&cx);
-    let l = layout(&cx, runs.as_ref());
+    let l = layout(&cx, runs.as_ref(), hold)?;
     let (g, plans, private) = (&l.g, &l.plans, l.private);
     let img: &[u8; 0x10000] = &g.img;
     let mut promote = FixedBitSet::with_capacity(plans.len());
@@ -1751,7 +1804,7 @@ pub fn lift_banked(
     let mut code = constcode;
     code.intersect_with(&planned);
     code.extend(g.tables.iter().map(|&a| a as usize));
-    Program {
+    Some(Program {
         functions,
         stats,
         chains,
@@ -1759,7 +1812,7 @@ pub fn lift_banked(
         class_run: runs.map(|r| r.class_run).unwrap_or_default(),
         code: code.ones().map(|a| (a as u16, img[a])).collect(),
         ..export(&cx, &l, starts, &planned)
-    }
+    })
 }
 
 /// The parts of the program `l` lays out that describe its analysis, at the instruction
@@ -1801,6 +1854,7 @@ fn export(cx: &Cx, l: &Layout, starts: Vec<u16>, planned: &FixedBitSet) -> Progr
         volatile: cx.inp.volatile.to_vec(),
         written: runs(g.written.ones().map(|a| a as u32)),
         stored: runs(analysis::stored(g).ones().map(|a| a as u32)),
+        held: cx.held.ones().map(|a| a as u16).collect(),
         stores: sorted_set(stores.map(|(pc, a)| (pc, a.addr.lo, a.addr.hi.min(0xffff)))),
         elide_ret: l.private,
         bank: cx.inp.bank.cloned(),

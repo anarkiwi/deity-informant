@@ -871,6 +871,13 @@ impl Program {
         self.prog.stored.clone()
     }
 
+    /// The bytes the lift held constant, ascending: ``held`` as given, or those ``hold``
+    /// settled.
+    #[getter]
+    fn held(&self) -> Vec<u16> {
+        self.prog.held.clone()
+    }
+
     /// The stores the lift holds: ``[(pc, lo, hi)]``, the address interval (inclusive) of
     /// each store access of the instruction at ``pc`` (``addr_sets`` its set, if one).
     #[getter]
@@ -1651,7 +1658,9 @@ pub fn reference_calls(
 /// over its runs), ``alias`` ``[(lo, g, delta)]`` the operand pairs of them one pointer
 /// variable holds; ``once=True`` runs each entry once from ``image`` (a host's init): a store
 /// into code makes cells only of the instructions that may run after it; ``held`` the bytes
-/// the host's init stored that hold one value after it, the image's; ``devices`` what the
+/// the host's init stored that hold one value after it, the image's; ``hold=True`` holds
+/// besides the bytes of ``free`` of one value on every run no store may write, and both bytes
+/// of a pointer pair or neither (``Program.held``); ``devices`` what the
 /// volatile addresses answer (``deity_informant.devices.Model.lower``); ``holds``
 /// ``[(lo, hi)]`` runs past the program the host holds as data besides those the lift's stores
 /// write; ``checked=True`` that the host checks the entries' declared ``A``, ``X`` and ``Y``
@@ -1673,7 +1682,7 @@ pub fn reference_calls(
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", played=vec![], ran=None, ran_edges=vec![], ran_accesses=vec![], guarded=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", played=vec![], ran=None, ran_edges=vec![], ran_accesses=vec![], guarded=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1692,6 +1701,7 @@ pub fn lift_program(
     alias: Vec<(u16, u16, u16)>,
     once: bool,
     held: Vec<u16>,
+    hold: bool,
     devices: Option<Lowered>,
     holds: Vec<(u32, u32)>,
     checked: bool,
@@ -1729,6 +1739,7 @@ pub fn lift_program(
         free,
         alias,
         held,
+        hold,
         once,
         devices: devices_of(devices)?,
         holds,

@@ -216,10 +216,13 @@ image) is a variable whose value is the state's, the `.h`'s initial data; a code
 byte it writes with its provenance: a constant of the code, a load from a key, a byte of a
 word chain, or `X`, anything else.
 
-The bytes the states hold **constant** are the exception (`_fixed`): a byte a run stored
-holding one value in every state given (every start state and every code state) that no store of the other
-entries' lift may write (`Program.stored`, a store's address set, else its address interval)
-is a byte of the image their lift starts from, lifted again with it `held`. A pair of bytes an
+The bytes the states hold **constant** are the exception (wholeprog `hold`): a byte a run
+stored holding one value in every state given (every start state and every code state) that
+no store of the other entries' lift may write (`Program.stored`, a store's address set, else
+its address interval) is a byte of the image their lift starts from (`Program.held`). The lift
+settles them in its discovery's fixpoint (`analysis::Hold`): it starts with every such byte
+held and lets go of those a round finds a store may write, a round of its constant set's
+loop, so the program it plans is the one whose stores the held bytes were checked against. A pair of bytes an
 instruction reads as one address is constant as a whole or not at all: a variable byte keeps
 the other a variable. A byte whose value differs between states, or one the other entries may
 write, stays a variable: state data, read from the `.h` like any other byte, never a set of

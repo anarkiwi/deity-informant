@@ -487,6 +487,9 @@ pub struct Program {
     pub written: Vec<(u32, u32)>,
     /// Runs `[lo, hi)` of the bytes any store may write ([`crate::analysis::stored`]).
     pub stored: Vec<(u32, u32)>,
+    /// The bytes the lift held constant ([`crate::Opts::held`], as [`crate::Opts::hold`]
+    /// settled them), ascending.
+    pub held: Vec<u16>,
     /// The stores the lift holds, `(pc, lo, hi)`: the address interval (inclusive) of each
     /// store access of the instruction at `pc` (an address set's in `addr_sets`), ascending.
     pub stores: Vec<(u16, u32, u32)>,

@@ -894,33 +894,6 @@ def _facts(src):
     return SimpleNamespace(**fx)
 
 
-def _fixed(prog, state):
-    """The bytes the start states hold constant for the entries lifted as ``prog`` (*Init*):
-    of the bytes their runs stored (``state``, a :class:`.starts.Starts`: every start state
-    and every code state), those holding one value in every state that no store of ``prog``
-    may write (its address set, else its address interval). A pair of bytes an instruction
-    reads as one address is constant as a whole or not at all: one of its bytes a variable
-    keeps the other a variable."""
-    cand = state.same()
-    var, held = masks.mask(prog.stored), np.zeros(0x10000, dtype=bool)
-    held[cand] = ~var[cand]
-    var[state.free] |= ~held[state.free]
-    image = state.states[0].tobytes()
-    pairs = [(lo, hi) for lo, hi in pointer_pairs(image, prog.starts).items() if lo >> 8 != 1]
-    while split := [(lo, hi) for lo, hi in pairs if held[lo] != held[hi] and var[[lo, hi]].any()]:
-        for lo, hi in split:
-            held[[lo, hi]], var[[lo, hi]] = False, True
-    return frozenset(np.flatnonzero(held).tolist())
-
-
-def _driven(state, held):
-    """``{addr: [value]}`` of the bytes the runs stored (``state``) but ``held`` holding one
-    value in every state: what the entries' first call starts from whatever the state, and
-    every value the states hold."""
-    same = state.same()
-    return {int(a): [int(state.states[0][a])] for a in same if int(a) not in held}
-
-
 def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     image,
     entries,
@@ -941,7 +914,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     ``sensitive`` the volatile addresses whose throw-away reads are kept and ``devices`` what
     they answer (:mod:`deity_informant.devices`, None: any byte). With ``states``
     (:class:`.starts.State`; none: from ``image``) the entries are lifted from every one,
-    every byte their runs stored a variable but those left constant (:func:`_fixed`), and
+    every byte their runs stored a variable but those the lift holds constant (``hold`` of
+    :func:`.wholeprog.lift`: of one value in every state, written by no store), and
     from each of ``code_states`` (memory images, or ``(image, facts)``) besides (*Init*);
     ``prologue`` names the function replaying a state's volatile accesses. ``overrun`` is
     ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of every start state
@@ -953,7 +927,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         raise ValueError("declared tables are placed by run facts: they need proof")
     image, entries = bytes(image), list(entries)
     code_states = _code_states(code_states)
-    played, state, other, fixed = entries, None, None, frozenset()
+    played, state, other = entries, None, None
     kw = {"entry_sp": emit.ENTRY_REGS[3], "loaded": loaded, "fold": True, "devices": devices}
     if states:
         state = start_states.gather(image, list(states), volatile)
@@ -970,32 +944,29 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         () if given is None else sorted((*k, sorted(at)) for k, at in given[0].accesses.items())
     )
 
-    def entries_lift(held, guarded=()):
-        """The lift of the entries but init, the bytes ``held`` constant (:func:`_fixed`), the
-        stores ``guarded`` made only inside their objects."""
+    def entries_lift(guarded=()):
+        """The lift of the entries but init, the bytes of one value no store writes held
+        (``hold``), the stores ``guarded`` made only inside their objects."""
         return wholeprog.lift(
             image,
             [q for q, _ in played],
             volatile,
             facts=facts,
             sensitive=sensitive,
-            free=None if free is None else {a: v for a, v in free.items() if a not in held},
-            played=None if free is None else {a: v for a, v in free.items() if a not in held},
-            held=held,
+            free=free,
+            played=free,
+            hold=other is not None,
             holds=holds,
             started=other is not None,
-            known=None if other is None else _driven(other, held),
-            driven=None if other is None else _driven(other, held),
+            known=None if other is None else {},
+            driven=None if other is None else {},
             overrun=overrun,
             ran_accesses=ran_accesses,
             guarded=guarded,
             **kw,
         )
 
-    prog = entries_lift(fixed)
-    if state is not None:
-        fixed = _fixed(prog, other)
-        prog = entries_lift(fixed) if fixed else prog
+    prog = entries_lift()
     funcs, _ = _ranked([prog])
     layout = code = None
     if given is not None and tables != table_extents.NONE:
@@ -1018,8 +989,9 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         )
         guarded = sorted({r.pc for r in layout.overruns() if r.store})
         if guarded:
-            prog = entries_lift(fixed, guarded)
+            prog = entries_lift(guarded)
             funcs, _ = _ranked([prog])
+    fixed = frozenset(prog.held)
     starts = set(prog.starts)
     p = Program(funcs, played, image, starts, [tuple(v) for v in volatile])
     p.constant, p.jumps, p.written = frozenset(prog.code), dict(prog.jumps), list(prog.written)

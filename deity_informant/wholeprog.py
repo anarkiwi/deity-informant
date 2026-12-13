@@ -73,6 +73,7 @@ def lift(
     alias=(),
     once=False,
     held=(),
+    hold=False,
     devices=None,
     holds=(),
     checked=False,
@@ -101,7 +102,10 @@ def lift(
     (from init's run's provenance); ``once=True`` runs each entry once from ``image``
     (a host's init): a store into code makes cells only of the instructions that may run after
     it in the same call, and needs no code check (``docs/wholeprog.md``, *Init*); ``held`` the
-    bytes such an init stored that hold one value on every run, the image's; ``devices`` a
+    bytes such an init stored that hold one value on every run, the image's; ``hold=True``
+    holds besides every byte of ``free`` of one value on every run that no store of the lift
+    may write, and both bytes of a pointer pair or neither (``known`` and ``driven``, where
+    given, its other bytes of one value; ``Program.held`` those it holds); ``devices`` a
     :class:`deity_informant.devices.Model` of what the volatile addresses answer; ``holds``
     ``[(lo, hi)]`` runs past the program the host holds as data besides those the lift's
     stores write (another lift's stores: a pointer object's loads may read them,
@@ -142,6 +146,7 @@ def lift(
         alias=[tuple(a) for a in alias],
         once=once,
         held=sorted(set(held)),
+        hold=hold,
         devices=None if devices is None else devices.lower(_ranges(volatile)),
         holds=sorted((int(a), int(b)) for a, b in holds),
         checked=checked,

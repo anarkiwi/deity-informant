@@ -662,3 +662,49 @@ def test_calls_return_past_their_return_address():
         assert run(bytearray(img), 0)["pc"] == 2
         assert run(bytearray(img), 1)["halt"] == "return"
         assert run(bytearray(img), 1, ret=0xCFEF)["halt"] == "jam"
+
+
+#: A play routine reading a counter init leaves, a pointer pair init leaves alike in every
+#: state, a pointer pair whose low byte differs between states, and a store through the first
+#: pointer.
+HOLD = """
+entry:  INC $10
+        LDY $10
+        LDA ($20),Y
+        STA $C000
+        LDA ($30),Y
+        STA $C001
+        LDY #0
+        STA ($20),Y
+        RTS
+end:
+"""
+
+
+@pytest.mark.skipif(not NATIVE, reason="native core not built")
+def test_hold_holds_the_bytes_of_one_value_no_store_writes():
+    """``hold`` holds the bytes of ``free`` of one value in every run that no store may write:
+    the pair at $20 (its store writes the table, past the page); not the counter play writes,
+    nor the pair at $30, whose low byte differs between runs, and so its high byte; the bytes
+    of one value it lets go are ``known`` and ``driven`` with that value."""
+    img, labels = W.assemble(HOLD)
+    free = {0x10: [0, 0], 0x20: [0x00, 0x00], 0x21: [0x40, 0x40], 0x30: [0, 8], 0x31: [0x40, 0x40]}
+    kw = {"entry_sp": 0xFD, "loaded": (0x1000, labels["end"]), "free": free}
+    held = wholeprog.lift(img, [labels["entry"]], [IO], hold=True, known={}, driven={}, **kw)
+    assert held.held == [0x20, 0x21]
+    alone = wholeprog.lift(img, [labels["entry"]], [IO], **kw)
+    assert alone.held == [] and not {0x20, 0x21} & {
+        a for lo, hi in alone.stored for a in range(lo, hi)
+    }
+    rest = {a: v for a, v in free.items() if a not in (0x20, 0x21)}
+    known = {0x10: [0], 0x31: [0x40]}
+    again = wholeprog.lift(
+        img,
+        [labels["entry"]],
+        [IO],
+        held=[0x20, 0x21],
+        known=known,
+        driven=known,
+        **{**kw, "free": rest},
+    )
+    assert again.held == held.held and str(again) == str(held)
