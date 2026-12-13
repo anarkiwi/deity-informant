@@ -3,6 +3,8 @@
 A forward value-set analysis of ``A``, ``X`` and ``Y`` over a program's instructions: immediates,
 transfers, steps, masks and shifts, refined on the edges of branches on a compare with an immediate
 or on a register's sign or zero; a byte the code stored at a constant address gives what it stored.
+With the values the run facts give each memory operand (:func:`of_facts` ``flow``), a load takes
+them and an operation with it maps them: the value flow, song data and not the code's.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from jennings import isa
 
 from . import masks
 
-__all__ = ["Code", "Range", "analyse", "index_ranges", "of_facts", "of_lift"]
+__all__ = ["Code", "Range", "analyse", "index_ranges", "of_facts", "of_lift", "operand_values"]
 
 V = np.arange(256)
 FULL = np.ones(256, dtype=bool)
@@ -116,7 +118,9 @@ class Range:
 class State:  # pylint: disable=too-many-instance-attributes
     """What the analysis knows before an instruction: each register's bytes and why; the carry's
     values; the registers the N and Z flags reflect; the compare they reflect; the stack; per
-    byte of a constant address the code stored on every path, its bytes and why."""
+    byte of a constant address the code stored on every path, its bytes and why; per register
+    loaded from a table by another, that index register and the load (``src``), so a branch
+    on the loaded value keeps the indexes whose entries take it."""
 
     regs: tuple
     why: tuple
@@ -125,13 +129,14 @@ class State:  # pylint: disable=too-many-instance-attributes
     cmp: tuple | None = None
     stack: tuple | None = ()
     mem: dict = field(default_factory=dict)
+    src: tuple = (None, None, None)
 
     def same(self, o):
         """Whether ``o`` knows exactly what this does."""
         return (
             all(np.array_equal(a, b) for a, b in zip(self.regs, o.regs))
             and self.why == o.why
-            and (self.carry, self.nz, self.cmp) == (o.carry, o.nz, o.cmp)
+            and (self.carry, self.nz, self.cmp, self.src) == (o.carry, o.nz, o.cmp, o.src)
             and _stack_same(self.stack, o.stack)
             and self.mem.keys() == o.mem.keys()
             and all(
@@ -160,21 +165,37 @@ class State:  # pylint: disable=too-many-instance-attributes
             self.cmp if self.cmp == o.cmp else None,
             stack,
             mem,
+            tuple(a if a == b else None for a, b in zip(self.src, o.src)),
         )
 
     def with_(self, **kw):
         """A copy with fields ``kw`` replaced."""
-        d = {k: getattr(self, k) for k in ("regs", "why", "carry", "nz", "cmp", "stack", "mem")}
+        keys = ("regs", "why", "carry", "nz", "cmp", "stack", "mem", "src")
+        d = {k: getattr(self, k) for k in keys}
         d.update(kw)
         return State(**d)
 
     def set(self, i, v, why=frozenset(), nz=True):
         """A copy with register ``i`` holding ``v`` for reasons ``why``; the flags reflect it
         where ``nz``."""
+        kw = {"nz": frozenset({i}), "cmp": None} if nz else {}
+        src = tuple(None if j == i or (x and x[0] == i) else x for j, x in enumerate(self.src))
+        return self._reg(i, v, why).with_(src=src, **kw)
+
+    def narrow(self, i, v, why):
+        """A copy with register ``i`` narrowed to ``v`` for reason ``why``, its source kept."""
+        return self._reg(i, v, self.why[i] | {why})
+
+    def _reg(self, i, v, why):
         regs, whys = list(self.regs), list(self.why)
         regs[i], whys[i] = v, _why(v, why)
-        kw = {"nz": frozenset({i}), "cmp": None} if nz else {}
-        return self.with_(regs=tuple(regs), why=tuple(whys), **kw)
+        return self.with_(regs=tuple(regs), why=tuple(whys))
+
+    def loaded(self, i, j, pc):
+        """A copy noting register ``i`` loaded at ``pc`` from a table indexed by ``j``."""
+        src = list(self.src)
+        src[i] = (j, pc)
+        return self.with_(src=tuple(src))
 
 
 def _stack_same(a, b):
@@ -201,7 +222,9 @@ class Code:  # pylint: disable=too-many-instance-attributes
 
     ``forms``: per instruction start its forms ``(mnemonic, mode, operand)``, the operand None
     where a store may change it; ``succ`` its successors; ``calls`` per ``JSR`` modelled as a call
-    its callees and return address, ``rets`` per return the callees it returns from.
+    its callees and return address, ``rets`` per return the callees it returns from; ``values``
+    per instruction the bytes its memory operand (or patched immediate) may hold, the value flow;
+    ``tables`` per indexed load the bytes each index's entry may hold (a row per index).
     """
 
     forms: dict
@@ -213,6 +236,15 @@ class Code:  # pylint: disable=too-many-instance-attributes
     decimal: bool = False
     volatile: tuple = ()
     consts: dict = field(default_factory=dict)
+    values: dict = field(default_factory=dict)
+    tables: dict = field(default_factory=dict)
+
+
+def _pairs(a, b, op):
+    """The set of ``op(x, y)`` over the bytes ``x`` of set ``a`` and ``y`` of set ``b``."""
+    out = EMPTY.copy()
+    out[op(np.flatnonzero(a)[:, None], np.flatnonzero(b)[None, :]) & 0xFF] = True
+    return out
 
 
 def _shift(s, i, mn, pc, mode):
@@ -233,18 +265,20 @@ def _shift(s, i, mn, pc, mode):
     return s.set(i, out, s.why[i] | {f"${pc:04X} {mn}"}).with_(carry=frozenset(carry))
 
 
-def _arith(s, mn, opd, pc, decimal):
-    """``ADC``/``SBC`` with an immediate ``opd`` (None: memory or patched)."""
-    if opd is None or decimal:
+def _arith(s, mn, opd, pc, decimal, vals=None):
+    """``ADC``/``SBC`` with an immediate ``opd`` (None: memory or patched, whose bytes ``vals``
+    gives where the value flow has them)."""
+    if decimal or (opd is None and vals is None):
         return s.set(0, FULL).with_(carry=frozenset({0, 1}))
-    v, out, carry = s.regs[0], EMPTY.copy(), set()
+    ops = np.array([opd]) if opd is not None else np.flatnonzero(vals)
+    a, out, carry = np.flatnonzero(s.regs[0])[:, None], EMPTY.copy(), set()
     for c in s.carry:
-        raw = V + opd + c if mn == "ADC" else V - opd - 1 + c
-        out |= image(v, raw & 0xFF)
-        got = raw[v]
-        carry |= set(np.unique(got > 0xFF if mn == "ADC" else got >= 0).astype(int).tolist())
+        raw = a + ops[None, :] + c if mn == "ADC" else a - ops[None, :] - 1 + c
+        out[raw & 0xFF] = True
+        carry |= set(np.unique(raw > 0xFF if mn == "ADC" else raw >= 0).astype(int).tolist())
     sign = "+" if mn == "ADC" else "-"
-    return s.set(0, out, s.why[0] | {f"${pc:04X} {mn} #${opd:02X} ({sign})"}).with_(
+    what = f"#${opd:02X}" if opd is not None else "its operand's values"
+    return s.set(0, out, s.why[0] | {f"${pc:04X} {mn} {what} ({sign})"}).with_(
         carry=frozenset(carry)
     )
 
@@ -274,10 +308,11 @@ def _memory(s, pc, form, volatile):
     return {}
 
 
-def _load(s, pc, mode, opd, consts):
+def _load(s, pc, mode, opd, consts, values=None):
     """``(bytes, why)`` an instruction of ``mode`` and operand ``opd`` at ``pc`` loads: an
     immediate a store may patch takes the bytes the code stored there; a byte of ``consts``
-    (an instruction's no store writes) its own."""
+    (an instruction's no store writes) its own; any other the bytes ``values`` gives it (the
+    value flow), else every byte."""
     if mode == "imm" and opd is not None:
         return one(opd), {f"${pc:04X} loads #${opd:02X}"}
     at = (pc + 1) & 0xFFFF if mode == "imm" else opd if mode in ("abs", "zp") else None
@@ -286,6 +321,8 @@ def _load(s, pc, mode, opd, consts):
         return v, why | {f"${pc:04X} loads ${at:04X}"}
     if at is not None and at in consts:
         return one(consts[at]), {f"${pc:04X} loads code byte ${at:04X}"}
+    if values and pc in values:
+        return values[pc], {f"${pc:04X} loads the values its operand holds in the runs"}
     return FULL, frozenset()
 
 
@@ -305,19 +342,28 @@ def _registers(s, pc, form, code):  # pylint: disable=too-many-return-statements
     if mn in INERT:
         return s
     if mn in LOADS:
-        return s.set(LOADS[mn], *_load(s, pc, mode, opd, code.consts))
+        out = s.set(LOADS[mn], *_load(s, pc, mode, opd, code.consts, code.values))
+        return out.loaded(LOADS[mn], INDEXED[mode], pc) if pc in code.tables else out
     if mn == "LAX":
-        v, why = _load(s, pc, mode, opd, code.consts)
-        return s.set(0, v, why).set(1, v, why).with_(nz=frozenset({0, 1}))
+        v, why = _load(s, pc, mode, opd, code.consts, code.values)
+        out = s.set(0, v, why).set(1, v, why).with_(nz=frozenset({0, 1}))
+        if pc in code.tables:
+            out = out.loaded(0, INDEXED[mode], pc).loaded(1, INDEXED[mode], pc)
+        return out
     if mn in MOVES:
         a, b = MOVES[mn]
-        return s.set(b, s.regs[a], s.why[a]).with_(nz=frozenset({a, b}))
+        out = s.set(b, s.regs[a], s.why[a]).with_(nz=frozenset({a, b}))
+        return out.loaded(b, *s.src[a]) if s.src[a] and s.src[a][0] != b else out
     if mn == "TXS":
         return s.with_(stack=None)
     if mn in STEPS:
         i, d = STEPS[mn]
         return s.set(i, np.roll(s.regs[i], d), s.why[i] | {f"${pc:04X} {mn}"})
     if mn in LOGIC:
+        vals = code.values.get(pc) if imm is None else None
+        if vals is not None:
+            why = s.why[0] | {f"${pc:04X} {mn} its operand's values"}
+            return s.set(0, _pairs(s.regs[0], vals, LOGIC[mn]), why)
         if imm is None:
             if mn != "AND":
                 return s.set(0, FULL)
@@ -337,7 +383,7 @@ def _registers(s, pc, form, code):  # pylint: disable=too-many-return-statements
     if mn in ("ASL", "LSR", "ROL", "ROR"):
         return _shift(s, 0, mn, pc, mode)
     if mn in ("ADC", "SBC"):
-        return _arith(s, mn, imm, pc, code.decimal)
+        return _arith(s, mn, imm, pc, code.decimal, code.values.get(pc))
     if mn in COMPARES:
         i = COMPARES[mn]
         if imm is None:
@@ -370,9 +416,10 @@ def _registers(s, pc, form, code):  # pylint: disable=too-many-return-statements
     return out if mn in CLOBBERS else out.with_(stack=None)
 
 
-def refine(s, pc, mn, taken):
+def refine(s, pc, mn, taken, tables=None):
     """State ``s`` on the edge of branch ``mn`` at ``pc`` that is ``taken`` (or not); None
-    where no value takes that edge."""
+    where no value takes that edge. A register loaded from a table of ``tables`` keeps its
+    index register to the indexes whose entries take the edge."""
     if mn not in BRANCHES:
         return s
     flag, want = BRANCHES[mn]
@@ -398,7 +445,14 @@ def refine(s, pc, mn, taken):
         if not v.any():
             return None
         if not np.array_equal(v, s.regs[i]):
-            s = s.set(i, v, s.why[i] | {why}, nz=False)
+            s = s.narrow(i, v, why)
+        if s.src[i] and tables and s.src[i][1] in tables:
+            j, at = s.src[i]
+            keep = s.regs[j] & (tables[at] & v[None, :]).any(axis=1)
+            if not keep.any():
+                return None
+            if not np.array_equal(keep, s.regs[j]):
+                s = s.narrow(j, keep, f"{why}: the entries ${at:04X} loads")
     return s
 
 
@@ -493,7 +547,7 @@ class _Run:
                 if taken is None or (q == taken) == (q == (pc + 2) & 0xFFFF):
                     self.put(q, post)
                 else:
-                    self.put(q, refine(post, pc, mn, q == taken))
+                    self.put(q, refine(post, pc, mn, q == taken, code.tables))
 
     def run(self):
         for e in self.code.entries:
@@ -627,9 +681,91 @@ def _returns(code, jumps):
     return dict(rets)
 
 
-def of_facts(P):
+#: Mnemonics whose register result takes their memory operand's value.
+VALUED = frozenset({"LDA", "LDX", "LDY", "LAX", "ADC", "SBC", "AND", "ORA", "EOR"})
+
+
+def held_values(P, a, img):
+    """The bytes address ``a`` holds in the certified runs ``P`` from start image ``img``: its own
+    where no store writes it, else the values the facts give the stored byte; None where
+    neither bounds it (a volatile byte, the stack page, a stored byte of no proven values)."""
+    if not held(a, P.volatile):
+        return None
+    if a in P.stored:
+        got = P.f.cells.get(a)
+        return None if not got else np.isin(V, list(got))
+    return one(img[a])
+
+
+def _reads(P, pc):
+    """``[(image, addresses)]``: per start state of ``P`` the addresses the data load of the
+    instruction at ``pc`` reads from it (its last load slot), every state's together where the
+    facts keep no state's own."""
+    per = [
+        (m, st.get((pc, False), frozenset()), ss)
+        for m, st, ss in zip(P.memories, P.f.states, P.f.state_slots or [{}] * len(P.memories))
+    ]
+    if len(per) != len(P.memories) or not per:
+        loads = [at for _, st, at in P.accesses(pc) if not st]
+        return [(m, loads[-1] if loads else frozenset()) for m in P.memories]
+    out = []
+    for m, at, ss in per:
+        slots = sorted((i, x) for (q, st, i), x in ss.items() if q == pc and not st)
+        out.append((m, slots[-1][1] if slots else at))
+    return out
+
+
+def operand_values(P):
+    """``({pc: bytes}, {pc: rows})``: per executed instruction of ``P`` loading or combining a
+    memory operand (or a patched immediate) the bytes that operand holds in the runs, each
+    state's reads from its own image, where every byte it reads is bounded (:func:`held_values`;
+    a patched immediate the values its fetches held); per indexed load of those, per index the
+    bytes its entry holds (every byte for an index the runs never read it at)."""
+    out, rows = {}, {}
+    for pc, fs in P.insn.items():
+        mn, mode = fs[0]["mn"], fs[0]["mode"]
+        if len(fs) > 1 or mn not in VALUED or mode in ("impl", "acc"):
+            continue
+        if mode == "imm":
+            got = P.f.fetches.get(pc + 1) if pc + 1 in P.stored else None
+            if got:
+                out[pc] = np.isin(V, list(got))
+            continue
+        base = _operand(P.mem, pc, isa.MODE_LEN[mode], lambda a: a not in P.stored)
+        table = None
+        if mn in LOADS or mn == "LAX":
+            table = (
+                np.zeros((256, 256), dtype=bool) if mode in INDEXED and base is not None else None
+            )
+        acc, ok, seen = EMPTY.copy(), False, set()
+        for image_, at in _reads(P, pc):
+            for a in at:
+                v = held_values(P, a, image_)
+                if v is None:
+                    break
+                acc |= v
+                ok = True
+                if table is not None:
+                    y = (a - base) & (0xFF if mode in ("zpx", "zpy") else 0xFFFF)
+                    if y < 256:
+                        table[y] |= v
+                        seen.add(y)
+            else:
+                continue
+            ok = False
+            break
+        if ok:
+            out[pc] = acc
+            if table is not None:
+                table[[y for y in range(256) if y not in seen]] = True
+                rows[pc] = table
+    return out, rows
+
+
+def of_facts(P, flow=False):
     """:class:`Code` of the certified runs :class:`deity_informant.extents.Program` ``P``: the
-    executed instructions in each form their fetches held, over the executed edges."""
+    executed instructions in each form their fetches held, over the executed edges; with
+    ``flow``, each memory operand's values in the runs (:func:`operand_values`)."""
     forms = {}
     for pc, fs in P.insn.items():
         got = []
@@ -641,4 +777,6 @@ def of_facts(P):
     code = Code(forms, succ, list(P.entries))
     code.volatile = tuple(P.volatile)
     code.decimal = any(mn == "SED" for fs in forms.values() for mn, _, _ in fs)
+    if flow:
+        code.values, code.tables = operand_values(P)
     return code

@@ -10,7 +10,7 @@ import collections
 from dataclasses import dataclass, field
 
 from jennings import isa
-from jennings.dataflow import flow
+from jennings import dataflow
 
 from . import masks, ranges
 
@@ -34,8 +34,15 @@ EXITS = frozenset({"RTS", "RTI", "BRK"})
 LOAD0, STORE0 = 0x10000, 0x20000
 #: The kinds of the sink tags that are no device register: address bytes, index, code.
 KINDS = {"alo": "lo", "ahi": "hi", "index": "index", "opcode": "opcode", "branch": "branch"}
-#: The proof kinds of an extent, in report order.
-PROOFS = ("parallel", "type", "code", "store", "loop", "guard", "none")
+#: The proof kinds of an extent's end, in report order: the next table's start or a pointer's
+#: base, an index family's domain, the code's index ranges, the value flow, an executed byte,
+#: another table's stored byte, a volatile byte.
+PROOFS = ("anchor", "parallel", "range", "flow", "executed", "written", "volatile", "none")
+#: The proof kinds of an extent's start: the lowest base, the code's least index above it, past
+#: executed bytes, past the bytes a lower table claims.
+BEGINS = ("base", "range", "executed", "claimed")
+#: The fewest instructions of a basic block whose copies share their sites' value flow.
+COPY = 4
 
 
 def kind(tag):
@@ -197,7 +204,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
             image[pc] = op
             operands = {k: pc + k for k in range(1, n) if pc + k in self.stored}
             adr = []
-            out = flow(
+            out = dataflow.flow(
                 bytes(image),
                 pc,
                 [LOAD0 + k for k in range(len(loads))],
@@ -525,7 +532,8 @@ class Overrun:  # pylint: disable=too-many-instance-attributes
 
 @dataclass
 class Table:  # pylint: disable=too-many-instance-attributes
-    """Indexed sites whose bases lie a field apart within one stride."""
+    """Indexed sites whose bases lie a field apart within one stride: from ``start`` (``begin``
+    its proof) to ``end`` (``proof`` its proof), ``reach`` past the last byte the runs access."""
 
     base: int
     stride: int
@@ -536,13 +544,41 @@ class Table:  # pylint: disable=too-many-instance-attributes
     reach: int
     end: int | None = None
     proof: dict | None = None
+    begin: dict | None = None
     ftags: dict = field(default_factory=dict)
     fstored: dict = field(default_factory=dict)
 
-    def bound(self, end, proof):
-        """End the table at ``end`` with ``proof`` where that ends it earlier."""
-        if self.start < end < (self.end if self.end is not None else self.reach + 1):
-            self.end, self.proof = end, proof
+
+def copies(P, keys):
+    """``{key: [key]}``: the sites ``keys`` (``(pc, store)``) whose instructions are copies, at
+    one place of basic blocks of the same opcodes (of at least :data:`COPY` instructions) and
+    one store kind, each with every copy of it."""
+    pred = collections.defaultdict(set)
+    for a, qs in P.succ.items():
+        for q in qs:
+            pred[q].add(a)
+
+    def straight(a, b):
+        return P.succ.get(a) == {b} and pred[b] == {a}
+
+    sig = collections.defaultdict(list)
+    for k in keys:
+        pc = k[0]
+        head = pc
+        while len(pred[head]) == 1 and straight(next(iter(pred[head])), head):
+            head = next(iter(pred[head]))
+            if head == pc:
+                break
+        block, q = [head], head
+        while len(P.succ.get(q, ())) == 1 and straight(q, next(iter(P.succ[q]))):
+            q = next(iter(P.succ[q]))
+            if q == head:
+                break
+            block.append(q)
+        if len(block) >= COPY and pc in block:
+            ops = tuple(P.mem[a] for a in block)
+            sig[(ops, block.index(pc), k[1])].append(k)
+    return {k: ks for ks in sig.values() if len(ks) > 1 for k in ks}
 
 
 class Layout:  # pylint: disable=too-many-instance-attributes
@@ -565,13 +601,16 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         classes(P, self.flow)
         self.tags, self.tagwhy = self.flow.tags, self.flow.tagwhy
         self.loops = inductions(P)
+        self.coded = ranges.index_ranges(ranges.of_facts(P))
+        self.flowed = ranges.index_ranges(ranges.of_facts(P, flow=True))
+        self.copies = copies(P, self.site)
+        self.joined, self.disagree = {}, []
         self._tables()
         self._claims()
-        self._parallel()
-        self._based()
-        for j in range(len(self.tables)):
-            self._end(j)
-        self._guarded()
+        self._start()
+        self._families()
+        self._claimed()
+        self._families()
         self._objects()
         self._types()
 
@@ -684,33 +723,6 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                     self.claims[a].append(c)
         self.code_ends = {a + 1 for a in P.fixed if a + 1 not in P.fixed}
 
-    def _based(self):
-        """Start each table at its base where every byte from the base to its lowest access is
-        data only tables starting lower pass through."""
-        P = self.P
-        for j, t in enumerate(self.tables):
-            b = t.base
-
-            def through(c, lo, b=b):
-                j = self.owner.get(c["site"])
-                return (
-                    j is not None
-                    and self.tables[j].start < b
-                    and max(self.tables[j].at[c["site"]]) >= lo
-                )
-
-            if (
-                j not in self.parallel
-                and b < t.start
-                and all(
-                    a not in P.fixed and all(through(c, t.start) for c in self.claims.get(a, ()))
-                    for a in range(b, t.start)
-                )
-            ):
-                t.start = b
-        self._order()
-        self.cuts = sorted(set(self.starts) | self.code_ends)
-
     def families(self):
         """``[(defs, {base: (lo, hi)}, [site])]``: index families of two or more bases, the
         sites but block operations sharing their index register's definitions."""
@@ -746,10 +758,40 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                 out.append([b, [b], lo, hi, lo, hi])
         return out
 
-    def _parallel(self):
-        """End each array of an index family at the next array's start; the last, one index
-        domain with them, at the length the others give, where no next array ends it."""
-        first = {b: b + min(min(self.site[k]["ix"]) for k in ks) for b, ks in self.bybase.items()}
+    def values(self, k, flow=False):
+        """The index values site ``k`` may take, ascending, with the runs': the code's range,
+        or with ``flow`` the value flow's over every copy of its instruction (:func:`copies`);
+        every byte where the code gives none."""
+        got = set(self.site[k]["ix"])
+        for q in self.copies.get(k, [k]) if flow else [k]:
+            r = (self.flowed if flow else self.coded).get(q[0]) or self.coded.get(q[0])
+            got |= set(range(256)) if r is None or not r.values else set(r.values)
+            got |= self.site[q]["ix"]
+        return sorted(got)
+
+    def _start(self):
+        """Start each table at the least byte its sites' code ranges reach from their bases
+        (``base``, or ``range`` above the lowest base), past executed bytes below its first
+        access (``executed``)."""
+        P = self.P
+        for t in self.tables:
+            low = {k: self.site[k]["base"] + self.values(k)[0] for k in t.sites}
+            k = min(low, key=low.get)
+            s, first = low[k], min(min(a) for a in t.at.values())
+            kind_ = "base" if s == t.base else "range"
+            why = f"{label(*k)} indexes from ${s:04X}"
+            while s < first and s in P.fixed:
+                s, kind_ = s + 1, "executed"
+                why = f"${s - 1:04X} is an executed opcode or constant operand"
+            t.start, t.begin = s, {"kind": kind_, "at": s, "detail": why}
+        self._order()
+
+    def _families(self):
+        """``fams``: per index family of arrays at two or more starts, its arrays' tables in
+        start order and the shortest gap between the bases of consecutive arrays no other
+        table starts between (None: none), the entries each array holds; ``partner`` per
+        table the tables another array of one of its families holds, ``same`` those an array
+        holding it holds; ``spans`` the starts of the one-byte-stride families' arrays."""
         fams = [(self.arrays(rng, ks), ks) for _, rng, ks in self.families()]
         root = {}
 
@@ -764,169 +806,317 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                     root[find(b)] = find(a[1][0])
         start = collections.defaultdict(lambda: 1 << 17)
         for b in list(root):
-            start[find(b)] = min(start[find(b)], first[b])
-        gap, domain = {}, {}
+            for k in self.bybase[b]:
+                if k not in self.block:
+                    start[find(b)] = min(start[find(b)], self.tables[self.owner[k]].start)
+        self.fams, self.partner, self.spans = [], collections.defaultdict(set), []
+        self.same = collections.defaultdict(set)
         for arrs, ks in fams:
-            spans = sorted({(start[find(a[1][0])], find(a[1][0])) for a in arrs})
-            if len(spans) < 2:
+            roots = sorted({find(a[1][0]) for a in arrs}, key=lambda r: start[r])
+            tabs = [{self.owner[k] for k in ks if find(self.site[k]["base"]) == r} for r in roots]
+            for ts in tabs:
+                for j in ts:
+                    self.same[j] |= ts
+            if len(roots) < 2:
                 continue
-            ends = [(s, nxt[0], r) for (s, r), nxt in zip(spans, spans[1:])]
-            n = min(e - s for s, e, _ in ends)
-            reach = collections.defaultdict(int)
-            for k in ks:
-                at = self.tables[self.owner[k]].at[k]
-                reach[find(self.site[k]["base"])] = max(reach[find(self.site[k]["base"])], *at)
-            ends = [
-                (s, e, r) if reach[r] >= s + n or e == s + n else (s, s + n, None)
-                for (s, e, r) in ends
+            starts = [start[r] for r in roots]
+            mine = {self.tables[j].start for ts in tabs for j in ts}
+            others = sorted(set(self.starts) - mine)
+            gaps = [
+                y - x
+                for (a, x), (b, y) in zip(zip(starts, roots), zip(starts[1:], roots[1:]))
+                if not any(a < s < b for s in others) and b > a and y > x
             ]
-            ends.append((spans[-1][0], spans[-1][0] + n, None))
-            for (s, r), (_, end, nxt) in zip(spans, ends):
-                if nxt is not None:
-                    why = f"array ${s:04X} ends at its index family's next array ${end:04X}"
-                else:
-                    why = f"array ${s:04X} shares its index family's domain of {n} entries"
-                into = gap if nxt is not None else domain
-                for j in {self.owner[k] for k in ks if find(self.site[k]["base"]) == r}:
-                    if j not in into or end < into[j]["at"]:
-                        into[j] = {"kind": "parallel", "at": end, "detail": why}
-        for j, proof in {**domain, **gap}.items():
-            self.tables[j].bound(proof["at"], proof)
-        self.parallel = set(gap) | set(domain)
-        self.spans = [
-            (sorted({start[find(a[1][0])] for a in arrs}), ks)
-            for arrs, ks in fams
-            if len({find(a[1][0]) for a in arrs}) > 1
-            and all(self.tables[self.owner[k]].stride == 1 for k in ks)
-        ]
+            self.fams.append({"starts": starts, "tables": tabs, "gap": min(gaps, default=None)})
+            for i, ts in enumerate(tabs):
+                for j in ts:
+                    self.partner[j] |= {x for o, us in enumerate(tabs) if o != i for x in us} - {j}
+            if all(self.tables[self.owner[k]].stride == 1 for k in ks):
+                self.spans.append((sorted(set(starts)), ks))
 
-    def _end(self, j):
-        """End table ``j`` at the atom start of its first contradiction past its start."""
-        t, P = self.tables[j], self.P
-        b0, st = t.base, t.stride
-        roots = collections.defaultdict(set)
-        for k in t.sites:
-            o = (self.site[k]["base"] - b0) % st
-            roots[o].add(("F", self.site[k]["base"]))
-            t.fstored[o] = t.fstored.get(o, False) or k[1]
-        t.ftags = {
-            o: set().union(*(self.tags.get(r, set()) for r in rs)) for o, rs in roots.items()
+    def _reaches(self):
+        """The ``(lo, hi, table, why)`` byte ranges each table claims at the starts so far:
+        its index families' domains from its array's start and its sites' value flow inside
+        them."""
+        dom = collections.defaultdict(lambda: 0x10000)
+        claims = []
+        for fam in self.fams:
+            for ts in fam["tables"] if fam["gap"] else ():
+                s = min(self.tables[j].start for j in ts)
+                for j in ts:
+                    dom[j] = min(dom[j], s + fam["gap"])
+                    claims.append((s, s + fam["gap"], j, "its index family's domain ends"))
+        for j, t in enumerate(self.tables):
+            for k in t.sites:
+                v = self.values(k, flow=True)
+                if len(v) < 256:
+                    b = self.site[k]["base"]
+                    claims.append(
+                        (b + v[0], min(b + v[-1] + 1, dom[j]), j, f"{label(*k)} reads to")
+                    )
+        return claims
+
+    def _claimed(self):
+        """Move a table's start up past the bytes a lower table claims (:meth:`_reaches`)
+        where its own sites' value flow reads none of them (``claimed``), but a start the
+        code gives above its base; its families' other arrays above it move as many entries
+        where theirs read none either."""
+        own = {
+            j: min(self.site[k]["base"] + self.values(k, flow=True)[0] for k in t.sites)
+            for j, t in enumerate(self.tables)
         }
-        stop = t.end if t.end is not None else t.reach
-        for a in range(t.start, stop):
-            o = (a - b0) % st
-            if o not in roots:
-                continue
-            why = (
-                {
-                    "kind": "code",
-                    "at": a,
-                    "detail": f"${a:04X} is an executed opcode or constant operand",
-                }
-                if a in P.fixed
-                else self._contradiction(t, j, a, o)
-            )
-            if why:
-                cut = max((c for c in self.cuts if t.start < c <= a), default=None)
-                end = (
-                    cut
-                    if cut is not None
-                    else max(t.start + ((a - t.start) // st) * st, t.start + 1)
+        changed = True
+        while changed:
+            changed = False
+            claims = self._reaches()
+            for u, t in enumerate(self.tables):
+                if own[u] <= t.start or t.begin["kind"] == "range":
+                    continue
+                got = max(
+                    (
+                        (hi, j, why)
+                        for lo, hi, j, why in claims
+                        if j != u
+                        and j not in self.same[u]
+                        and self.tables[j].start < t.start
+                        and lo <= t.start < hi
+                    ),
+                    default=None,
+                    key=lambda c: c[0],
                 )
-                t.bound(end, why)
-                return
-
-    def _contradiction(self, t, j, a, o):
-        """The first claim on address ``a`` contradicting field ``o`` of table ``t`` (index
-        ``j``), None if none."""
-        mine = t.ftags[o]
-        for c in self.claims.get(a, ()):
-            ct = self.owner.get(c["site"])
-            if ct == j or (ct is not None and self.tables[ct].start <= t.start):
-                continue
-            km, kt = {kind(x) for x in mine}, {kind(x) for x in c["tags"]}
-            if len(km) == 1 and len(kt) == 1 and km != kt:
-                th = sorted(c["tags"])[0]
-                return {
-                    "kind": "type",
-                    "at": a,
-                    "detail": f"{label(c['pc'], c['store'])} takes ${a:04X} as {th} (at "
-                    f"${c['why'][th]:04X}), field {o} is {'/'.join(sorted(mine))}",
+                if got is None:
+                    continue
+                hi, j, why = got
+                new = min(hi, own[u])
+                d = new - t.start
+                t.start = new
+                t.begin = {
+                    "kind": "claimed",
+                    "at": new,
+                    "detail": f"the table at ${self.tables[j].start:04X}: {why} ${hi - 1:04X}",
                 }
-            if c["store"] and c["indexed"] and ct is not None and not t.fstored[o]:
-                return {
-                    "kind": "store",
-                    "at": a,
-                    "detail": f"{label(c['pc'], c['store'])} stores ${a:04X}, "
-                    f"field {o} is never stored",
-                }
-        return None
+                for i in self.partner[u] - self.same[u]:
+                    ti = self.tables[i]
+                    if ti.start > new and ti.begin["kind"] != "range" and own[i] >= ti.start + d:
+                        ti.start += d
+                        ti.begin = {**t.begin, "at": ti.start}
+                changed = True
+        self._order()
 
-    def _guarded(self):
-        """End each table no other proof ends, every site of which the code limits
-        (:func:`guards`), at the last guarded entry where its sites reach it; ``disagree`` the
-        guarded sites of tables another proof ends elsewhere, a diagnostic."""
-        bounds = guards(self.P)
-        self.disagree = []
-        for t in self.tables:
-            for k in sorted(t.sites):
-                if k in bounds and t.end is not None:
-                    at = self.site[k]["base"] + bounds[k][0]
-                    if at != t.end:
-                        self.disagree.append(
-                            {
-                                "site": label(*k),
-                                "end": t.end,
-                                "proof": t.proof["kind"],
-                                "guard": at,
-                                "detail": bounds[k][1],
-                            }
-                        )
-            got = [bounds.get(k) for k in t.sites]
-            if t.end is not None or None in got:
-                continue
-            end = max(self.site[k]["base"] + g[0] for k, g in zip(t.sites, got))
-            if end == t.reach:
-                detail = "; ".join(sorted({g[1] for g in got}))
-                t.end, t.proof = end, {"kind": "guard", "at": end, "detail": detail}
+    def _cuts(self):
+        """``(cuts, written)``: the sorted ``(address, kind, detail)`` no table runs across, a
+        volatile byte, the stack page or a pointer's base; ``written`` per address the tables
+        an indexed store of which writes it."""
+        P, out = self.P, []
+        for lo, _ in sorted(P.volatile):
+            out.append((lo, "volatile", f"${lo:04X} is volatile"))
+        out.append((0x100, "volatile", "$0100 is the stack page"))
+        out.append((0x10000, "range", "the end of memory"))
+        for (pc, _, _), pairs in P.f.bases.items():
+            if pc in P.insn and P.insn[pc][0]["mode"] in ("indy", "indx"):
+                out += [(b, "anchor", f"{label(pc, False)} points at ${b:04X}") for b, _ in pairs]
+        written = collections.defaultdict(set)
+        for j, t in enumerate(self.tables):
+            for k in t.sites:
+                if k[1]:
+                    for a in t.at[k]:
+                        written[a].add(j)
+        return sorted(out), written
+
+    def _merge(self, cuts, written):
+        """``groups``: the tables of each object, a table holding each table starting at its
+        start, or inside the bytes its sites' value flow reaches before a cut (but, unless an
+        array of its own holds it, a table the code starts above its base or an array of an
+        index family whose starts nothing lies between), unless the two share an index family
+        as other arrays."""
+        n = len(self.tables)
+        root = list(range(n))
+        members = {j: {j} for j in range(n)}
+
+        def find(j):
+            while root[j] != j:
+                j = root[j]
+            return j
+
+        self.joined = {}
+        clean = set()
+        for fam in self.fams:
+            if fam["gap"]:
+                clean.update(j for ts in fam["tables"] for j in ts)
+        for j in sorted(range(n), key=lambda j: self.tables[j].start):
+            t = self.tables[j]
+            reach, why = t.start + 1, None
+            for k in t.sites:
+                v = self.values(k, flow=True)
+                b = self.site[k]["base"]
+                if len(v) < 256 and b + v[-1] + 1 > reach:
+                    reach, why = b + v[-1] + 1, k
+            reach = min([reach] + [c for c, _, _ in cuts if c > t.start])
+            if t.stride == 1:
+                reach = next((a for a in range(t.start + 1, reach) if a in self.P.fixed), reach)
+            reach = min(
+                [reach]
+                + [self.tables[i].start for i in self.partner[j] if self.tables[i].start > t.start]
+            )
+            anchored = (
+                clean | {u for u, tu in enumerate(self.tables) if tu.begin["kind"] == "range"}
+            ) - self.same[j]
+            if not any(k[1] for k in t.sites):
+                reach = min([reach] + [a for a, w in written.items() if t.start < a and w - {j}])
+            for u in range(n):
+                tu = self.tables[u]
+                same = tu.start == t.start
+                inside = t.start < tu.start < reach and u not in anchored
+                a, b = find(j), find(u)
+                if a == b or not (same or inside):
+                    continue
+                if any(x in self.partner[y] for x in members[a] for y in members[b]):
+                    continue
+                root[b] = a
+                members[a] |= members.pop(b)
+                if inside and why is not None:
+                    self.joined[u] = {
+                        "kind": "flow",
+                        "at": tu.start,
+                        "detail": f"{label(*why)} reads across ${tu.start:04X}",
+                    }
+        return sorted(
+            (sorted(ms, key=lambda j: self.tables[j].start) for ms in members.values()),
+            key=lambda ms: self.tables[ms[0]].start,
+        )
+
+    def _bound(self, s, st, sites, flow):
+        """``(end, open)``: the end of the bytes ``sites`` of a table starting at ``s`` of
+        ``st``-byte records reach by their code ranges (or with ``flow`` their value flow),
+        whole records for ``st`` above one, from the sites the code bounds where any is
+        (records share their index); ``open`` where the code bounds some site's index on
+        neither side."""
+        tops, bounded, open_ = [], [], False
+        for k in sites:
+            b, v = self.site[k]["base"], self.values(k, flow)
+            open_ |= len(self.values(k)) == 256
+            tops.append(b + v[-1])
+            if len(v) < 256:
+                bounded.append(b + v[-1])
+        if st == 1:
+            return min(max(tops) + 1, 0x10000), open_
+        r = (max(bounded or tops) - s) // st
+        return min(s + (r + 1) * st, 0x10000), open_
+
+    def _own_end(self, ms, cuts, written, starts):  # pylint: disable=too-many-locals
+        """``(end, proof)``: where the object of tables ``ms`` ends but for its index families:
+        the first of the next object's start or a pointer's base (``anchor``), a volatile
+        byte, an executed byte or (where its sites store none) another table's stored byte at
+        one of its fields or past its last record's last field, and its sites' code ranges
+        (``range``, whole records); else, where that ends it or the code bounds some site's
+        index on neither side, their value flow (``flow``)."""
+        P = self.P
+        s = min(self.tables[j].start for j in ms)
+        st = {self.tables[j].stride for j in ms}
+        st = st.pop() if len(st) == 1 else 1
+        sites = [k for j in ms for k in self.tables[j].sites]
+        fields = {(self.site[k]["base"] - s) % st for k in sites}
+        out = [next((c for c in cuts if c[0] > s), (0x10000, "range", "the end of memory"))]
+        nxt = next((x for x in starts if x > s), None)
+        if nxt is not None:
+            out.append((nxt, "anchor", f"the next table starts at ${nxt:04X}"))
+        code, open_ = self._bound(s, st, sites, False)
+        out.append((code, "range", "its sites' code index ranges end"))
+        tail = code - st + max(fields) + 1
+        limit = min(out)[0]
+        stores = any(k[1] for k in sites)
+        mine = set(ms)
+        for a in range(s + 1, limit + 1):
+            if a >= tail or (a - s) % st in fields:
+                hit = None
+                if a in P.fixed:
+                    hit = ("executed", f"${a:04X} is an executed opcode or constant operand")
+                elif not stores and written.get(a, set()) - mine:
+                    hit = ("written", f"${a:04X} is a store of another table")
+                if hit is not None:
+                    at = min(a, max(tail, s + 1))
+                    out.append((at, hit[0], hit[1] + (" past its last field" if at < a else "")))
+                    break
+        end, kind_, why = min(out, key=lambda c: (c[0], c[1] == "range"))
+        reach, _ = self._bound(s, st, sites, True)
+        if (open_ or kind_ == "range") and reach < end:
+            return reach, {"kind": "flow", "at": reach, "detail": "its sites' value flow ends"}
+        return end, {"kind": kind_, "at": end, "detail": why}
 
     def _objects(self):
-        """``objects``: tables in address order, each absorbing the tables starting inside its
-        extent, with their overruns."""
+        """``objects``: the groups of tables (:meth:`_merge`) in address order, each ending at
+        the last of its tables' ends: its own (:meth:`_own_end`), or earlier where an index
+        family's domain ends it (``parallel``), with its overruns."""
+        cuts, written = self._cuts()
+        groups = self._merge(cuts, written)
+        firsts = sorted(min(self.tables[j].start for j in ms) for ms in groups)
+        own = {}
+        for ms in groups:
+            end, proof = self._own_end(ms, cuts, written, firsts)
+            for j in ms:
+                own[j] = (end, proof)
+        dom = {}
+        for fam in self.fams:
+            if any(self.tables[j].stride > 1 for ts in fam["tables"] for j in ts):
+                continue
+            lens = [own[j][0] - s for s, ts in zip(fam["starts"], fam["tables"]) for j in ts]
+            n = min(lens + ([fam["gap"]] if fam["gap"] else []))
+            for s, ts in zip(fam["starts"], fam["tables"]):
+                for j in ts:
+                    if j not in dom or s + n > dom[j][0]:
+                        dom[j] = (s + n, n)
         self.objects = []
-        for j, t in enumerate(self.tables):
-            o = self.objects[-1] if self.objects else {"end": None, "reach": t.start}
-            if t.start < (o["end"] if o["end"] is not None else o["reach"]):
-                o["tables"].append(j)
-                o["reach"] = max(o["reach"], t.reach)
-                if t.end is not None and (o["end"] is None or t.end < o["end"]):
-                    o["end"], o["proof"] = t.end, t.proof
-            else:
-                self.objects.append(
-                    {
-                        "start": t.start,
-                        "tables": [j],
-                        "reach": t.reach,
-                        "end": t.end,
-                        "proof": t.proof,
+        for ms in groups:
+            for j in ms:
+                t = self.tables[j]
+                t.end, t.proof = own[j]
+                if j in dom and dom[j][0] < t.end:
+                    t.end = dom[j][0]
+                    t.proof = {
+                        "kind": "parallel",
+                        "at": t.end,
+                        "detail": f"array ${t.start:04X} shares its index family's domain of "
+                        f"{dom[j][1]} entries",
                     }
-                )
-        for o in self.objects:
-            if o["end"] is None:
-                o["end"] = o["reach"]
-            self._loop_end(o)
-            o["proof"] = o["proof"] or {
-                "kind": "none",
-                "at": o["end"],
-                "detail": "the bytes its accesses reach",
+            last = max(ms, key=lambda j, f=ms[0]: (self.tables[j].end, j == f))
+            o = {
+                "start": min(self.tables[j].start for j in ms),
+                "tables": ms,
+                "reach": max(self.tables[j].reach for j in ms),
+                "end": self.tables[last].end,
+                "proof": self.tables[last].proof,
+                "begin": self.tables[ms[0]].begin,
+                "joined": [self.joined[j] for j in ms if j in self.joined],
             }
             o["overruns"] = self._overruns(o)
+            self.objects.append(o)
         self.of_site = {
             k: n
             for n, o in enumerate(self.objects)
             for j in o["tables"]
             for k in self.tables[j].sites
         }
+        self._disagreements()
+
+    def _disagreements(self):
+        """``disagree``: the sites whose code range ends past their table, as far as the code
+        lets them read: a diagnostic of where the facts, not the code, end it."""
+        self.disagree = []
+        for t in self.tables:
+            for k in sorted(t.sites):
+                v = self.values(k)
+                at = self.site[k]["base"] + v[-1] + 1
+                if len(v) < 256 and at > t.end:
+                    r = self.coded.get(k[0])
+                    self.disagree.append(
+                        {
+                            "site": label(*k),
+                            "end": t.end,
+                            "proof": t.proof["kind"],
+                            "guard": at,
+                            "detail": f"{label(*k)}: {'; '.join(r.why) if r else ''}",
+                        }
+                    )
 
     def _types(self):
         """``types``: record types stored as structs of arrays: an index family's arrays with
@@ -976,41 +1166,32 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                         out[t].add(c["why"].get(t))
         return out
 
-    def _loop_end(self, o):
-        """End object ``o`` past a loop-bounded site's last record where another site of its
-        base indexes further."""
-        for j in o["tables"]:
-            for k in self.tables[j].sites:
-                if k not in self.loops:
-                    continue
-                b, (lo, hi) = self.site[k]["base"], self.loops[k]
-                past = [k2 for k2 in self.bybase[b] if max(self.site[k2]["ix"]) > hi]
-                if b + lo == o["start"] and past and b + hi + 1 < o["end"]:
-                    o["end"] = b + hi + 1
-                    o["proof"] = {
-                        "kind": "loop",
-                        "at": b + hi + 1,
-                        "detail": f"{label(*k)} loops its index over {lo}..{hi} from ${b:04X}",
-                    }
+    def view(self, k, o):
+        """``(start, end)`` of the bytes site ``k`` of object ``o`` indexes: the object's, its
+        table's end where an index family's domain ends the table first."""
+        t = self.tables[self.owner[k]]
+        return o["start"], min(o["end"], t.end if t.end is not None else o["end"])
 
     def last(self, k, o):
-        """The last valid entry of site ``k`` in object ``o``: the same field of its last
-        record."""
+        """The last valid entry of site ``k`` in object ``o``: the same field of the last
+        record of its table holding it."""
         st = self.tables[self.owner[k]].stride
+        start, end = self.view(k, o)
         b = self.site[k]["base"] + min(self.site[k]["ix"]) % st
-        last = b + ((o["end"] - 1 - b) // st) * st
-        return last if last >= o["start"] else o["end"] - 1
+        last = b + ((end - 1 - b) // st) * st
+        return last if last >= start else end - 1
 
     def _overruns(self, o):
-        """The accesses of object ``o``'s tables past its end."""
+        """The accesses of object ``o``'s tables outside the bytes each indexes."""
         out = []
         for j in o["tables"]:
             t = self.tables[j]
             for k in t.sites:
-                past = sorted(a for a in t.at[k] if a >= o["end"])
+                start, end = self.view(k, o)
+                past = sorted(a for a in t.at[k] if not start <= a < end)
                 if past:
                     b = self.site[k]["base"]
-                    out.append(Overrun(k[0], k[1], b, past, self.last(k, o), o["start"], o["end"]))
+                    out.append(Overrun(k[0], k[1], b, past, self.last(k, o), start, end))
         return out
 
     def overruns(self):
@@ -1020,16 +1201,18 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         )
 
     def extent(self, pc, store):
-        """``(start, end, stride, last, base)`` of the object site ``(pc, store)`` indexes
-        (``end`` exclusive, ``last`` its last valid entry), None where it is no site of one."""
+        """``(start, end, stride, last, base)`` of the bytes site ``(pc, store)`` indexes
+        (:meth:`view`; ``end`` exclusive, ``last`` its last valid entry), None where it is no
+        site of an object."""
         k = (pc, store)
         n = self.of_site.get(k)
         if n is None:
             return None
         o = self.objects[n]
+        start, end = self.view(k, o)
         return (
-            o["start"],
-            o["end"],
+            start,
+            end,
             self.tables[self.owner[k]].stride,
             self.last(k, o),
             self.site[k]["base"],
@@ -1069,10 +1252,15 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         ]
 
     def counts(self):
-        """``{proof kind: objects}``, with ``overruns``, ``blocks`` and the index ranges'."""
-        out = dict.fromkeys(PROOFS, 0)
+        """``{proof kind: objects}`` of their ends, ``begin_<kind>`` of their starts and
+        ``joined`` the tables the value flow joins to another's object, with ``overruns``,
+        ``blocks`` and the index ranges'."""
+        out = dict.fromkeys(PROOFS, 0) | {f"begin_{b}": 0 for b in BEGINS}
         for o in self.objects:
             out[o["proof"]["kind"]] += 1
+            if o.get("begin"):
+                out[f"begin_{o['begin']['kind']}"] += 1
+        out["joined"] = sum(len(o.get("joined", ())) for o in self.objects)
         out["overruns"] = len(self.overruns())
         out["blocks"] = len(self.block)
         out["disagreements"] = len(self.disagree)
@@ -1085,6 +1273,8 @@ class Layout:  # pylint: disable=too-many-instance-attributes
             tables = [
                 {
                     "base": self.tables[j].base,
+                    "start": self.tables[j].start,
+                    "end": self.tables[j].end,
                     "stride": self.tables[j].stride,
                     "fields": self.tables[j].fields,
                     "sites": [label(*k) for k in sorted(self.tables[j].sites)],
@@ -1096,6 +1286,8 @@ class Layout:  # pylint: disable=too-many-instance-attributes
                     "start": o["start"],
                     "end": o["end"],
                     "proof": o["proof"],
+                    "begin": o.get("begin"),
+                    "joined": o.get("joined", []),
                     "tables": tables,
                     "overruns": [r.json() for r in o["overruns"]],
                 }
