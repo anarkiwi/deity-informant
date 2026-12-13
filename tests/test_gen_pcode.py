@@ -1,23 +1,28 @@
-"""``tools/gen_pcode.py``: the checked-in templates are current."""
+"""``tools/gen_pcode.py`` and ``tools/gen_sem.py``: the checked-in files are current, and
+each tool's ``--check`` (``tools/gencheck.py``) finds a stale one."""
 
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
 import gen_pcode  # noqa: E402  pylint: disable=wrong-import-position
+import gen_sem  # noqa: E402  pylint: disable=wrong-import-position
 
 
 def test_checked_in_templates_are_current():
     assert gen_pcode.main(["--check"]) == 0
 
 
-def test_check_reports_stale_and_write_refreshes(tmp_path, monkeypatch):
-    out = tmp_path / "templates_gen.rs"
-    monkeypatch.setattr(gen_pcode, "OUT", out)
-    assert gen_pcode.main(["--check"]) == 1
+@pytest.mark.parametrize("tool", [gen_pcode, gen_sem])
+def test_check_reports_stale_and_write_refreshes(tool, tmp_path, monkeypatch):
+    out = tmp_path / "gen.rs"
+    monkeypatch.setattr(tool, "OUT", out)
+    assert tool.main(["--check"]) == 1
     out.write_text("stale")
-    assert gen_pcode.main(["--check"]) == 1
-    assert gen_pcode.main([]) == 0
-    assert gen_pcode.main(["--check"]) == 0
+    assert tool.main(["--check"]) == 1
+    assert tool.main([]) == 0
+    assert tool.main(["--check"]) == 0

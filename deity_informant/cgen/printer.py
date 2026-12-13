@@ -24,7 +24,6 @@ from wayward_eagle.c.reduce import declarators
 from wayward_eagle.c import stmt as cs
 
 from .. import masks, strided
-from ..flow.memory import INDEXED as INDEXED_MODES
 from . import llvmopt, mlir
 from .mlir import Op, _types
 from . import cnodes as cn, marks, recompute, regions, ssa
@@ -54,6 +53,9 @@ MINMAX = {"arith.maxui": 8, "arith.minui": 6, "arith.maxsi": 4, "arith.minsi": 2
 INT16 = (-0x8000, 0x7FFF)
 #: The lift's checks: calls computing a value with no effect.
 CHECKS = ("@codechk", "@objchk")
+
+#: The indexed absolute and zero-page addressing modes.
+INDEXED_MODES = frozenset({"absx", "absy", "zpx", "zpy"})
 
 
 @dataclass(frozen=True)

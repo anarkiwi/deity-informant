@@ -21,14 +21,6 @@ def test_checked_in_names_are_current():
     assert gen_sem.main(["--check"]) == 0
 
 
-def test_check_reports_stale_and_write_refreshes(tmp_path, monkeypatch):
-    out = tmp_path / "names_gen.rs"
-    monkeypatch.setattr(gen_sem, "OUT", out)
-    assert gen_sem.main(["--check"]) == 1
-    assert gen_sem.main([]) == 0
-    assert gen_sem.main(["--check"]) == 0
-
-
 def _sem(op):
     from deity_informant import _native  # pylint: disable=import-outside-toplevel
 

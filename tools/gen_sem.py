@@ -7,13 +7,14 @@ di-sem reads every opcode's roles, dependences and bit rules off di-pcode's temp
 
 from __future__ import annotations
 
-import argparse
 import sys
 from pathlib import Path
 
 from jennings import isa
 
 from deity_informant.flow.semantics import REGISTERS
+
+import gencheck
 
 OUT = Path(__file__).resolve().parent.parent / "crates/di-sem/src/names_gen.rs"
 
@@ -39,17 +40,8 @@ def generate() -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--check", action="store_true", help="fail if the checked-in file is stale")
-    args = ap.parse_args(argv)
-    src = generate()
-    if args.check:
-        if not OUT.exists() or OUT.read_text() != src:
-            print("%s is stale; run tools/gen_sem.py" % OUT, file=sys.stderr)
-            return 1
-        return 0
-    OUT.write_text(src)
-    return 0
+    """Write the generated file, or with ``--check`` fail where it is stale."""
+    return gencheck.main(argv, __doc__, generate, OUT, "tools/gen_sem.py")
 
 
 if __name__ == "__main__":
