@@ -24,9 +24,11 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/di-pcode/Cargo.toml crates/di-pcode/
 COPY crates/di-lift/Cargo.toml crates/di-lift/
+COPY crates/di-sem/Cargo.toml crates/di-sem/
 COPY crates/di-py/Cargo.toml crates/di-py/
-RUN mkdir -p crates/di-pcode/src crates/di-lift/src crates/di-py/src \
-    && touch crates/di-pcode/src/lib.rs crates/di-lift/src/lib.rs crates/di-py/src/lib.rs \
+RUN mkdir -p crates/di-pcode/src crates/di-lift/src crates/di-sem/src crates/di-py/src \
+    && touch crates/di-pcode/src/lib.rs crates/di-lift/src/lib.rs crates/di-sem/src/lib.rs \
+        crates/di-py/src/lib.rs \
     && cargo fetch --locked
 COPY pyproject.toml README.md LICENSE ./
 COPY crates crates
@@ -45,5 +47,6 @@ COPY docs docs
 COPY tests tests
 COPY tools tools
 COPY crates/di-pcode/src/templates_gen.rs crates/di-pcode/src/templates_gen.rs
+COPY crates/di-sem/src/names_gen.rs crates/di-sem/src/names_gen.rs
 COPY crates/di-lift/tests/progs.rs crates/di-lift/tests/progs.rs
-CMD ["sh", "-c", "pytest tests -n auto -q && python tools/gen_pcode.py --check"]
+CMD ["sh", "-c", "pytest tests -n auto -q && python tools/gen_pcode.py --check && python tools/gen_sem.py --check"]
