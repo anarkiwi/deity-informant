@@ -81,7 +81,6 @@ def lift(
     driven=None,
     started=False,
     overrun="trap",
-    played=None,
     ran=None,
     ran_edges=(),
     ran_accesses=(),
@@ -120,9 +119,7 @@ def lift(
     state's data stay in its data block (*Machine model*); ``overrun="zero"`` that an access
     the memory map bounds reads 0 (a load) or does nothing (a store) where its address leaves
     its object,
-    instead of trapping (``"trap"``), ``"last"`` the last entry of the run below it; ``played``
-    ``{addr: values}`` the values of ``free`` in the start states alone, what a pointer of
-    the entries holds at an entry (*Pointer regions*; None: ``free``'s); ``ran`` the
+    instead of trapping (``"trap"``); ``ran`` the
     instruction starts the run facts show ran, any other lifted as a deopt (kind ``unrun``;
     None: every reached instruction lifted), ``ran_edges`` ``[(from, to)]`` the transfers
     they record, a branch arm none records a deopt of the same kind, and ``ran_accesses``
@@ -158,7 +155,6 @@ def lift(
         ),
         started=started,
         overrun=overrun,
-        played=sorted((int(a), [int(x) for x in v]) for a, v in (played or {}).items()),
         ran=None if ran is None else sorted(int(a) for a in ran),
         ran_edges=sorted((int(a), int(b)) for a, b in ran_edges),
         ran_accesses=sorted((int(p), bool(s), sorted(map(int, at))) for p, s, at in ran_accesses),

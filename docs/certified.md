@@ -106,7 +106,8 @@ code.
 
 The C generator (`printer.Module.proven_set`) gives an access the addresses its instructions
 (every copy's) take, of its kind, met with its address interval, kept to its table's proven
-extent ([extents](extents.md): a read past it takes the last valid entry, a store past it none).
+extent ([extents](extents.md): a store past it is none; a read past it reads the table's
+overrun entries, those of its addresses no promoted cell holds).
 Where an access has them:
 
 - the cells it touches, which promotion classifies, are its addresses, not the hull of its
@@ -137,7 +138,7 @@ names; the `.c` is decided by the code:
 
 - **Every arm is kept.** The lift does not cut code no run took: a branch arm, a computed
   jump's target, a copy's instruction or a function no run reached keeps its code, as without
-  the facts. The overrun rule's last-entry reads and no-op stores are a separate mechanism
+  the facts. A store past its table's extent doing nothing is a separate mechanism
   ([extents](extents.md)).
 - **Objects are the code's.** An indexed access at a constant base plus a byte index is a
   view of the region or held span its code reach lies in, `array<n>` where some store takes
@@ -145,9 +146,11 @@ names; the `.c` is decided by the code:
   access is clamped (`printer.Module.clamped`) where its index, by the code's
   [index ranges](extents.md#index-ranges), may reach the next base an absolute instruction of
   the code names (consecutive bases, or bases within the index's stride, are fields of one
-  record); the facts only check the ranges; its bound is the `.h`'s `<name>_LAST` (a read,
-  `upto`) or `<name>_END` (a store's guard), the extent where the facts give one, else the
-  code reach up to the first instruction byte. A data block is one object per read site in
+  record); the facts only check the ranges; a store's bound is the `.h`'s `<name>_END`, the
+  extent where the facts give one, else the code reach up to the first instruction byte. A
+  read is plain, its view as long as its proven reach (the `.h`'s `_LEN`), and a promoted
+  cell some clamped read's code reach holds is mirrored into the view at its every store
+  ([cgen](cgen.md#table-extents)). A data block is one object per read site in
   code order, each read by a 16-bit offset, whatever packing saves. Device names come from
   the lift's address sets, and regions from the accesses of the code: a table object the
   facts prove adds no region bytes of its own.

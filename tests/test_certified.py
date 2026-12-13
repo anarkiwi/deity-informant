@@ -261,11 +261,16 @@ pats:   .byte 1,2,3,$FF""",
     )
     .replace(
         "end:",
-        FILLER + """
+        "".join(
+            [
+                FILLER,
+                """
 pats2:  .byte 11,12,$FF
         .byte 13,14,15,$FF
         .byte 16,17,18,19,$FF
 end:""",
+            ]
+        ),
     )
 )
 
@@ -991,7 +996,7 @@ def test_a_read_takes_a_16_bit_offset_whatever_its_reach(prefix, tmp_path):
 
 #: Each state's two pointers into one table: one walks 140 bytes from the state's start, the other
 #: reads a few bytes 20 on from it.
-TABLED = """
+TABLED_CODE = """
 init:   AND #1
         ASL A
         TAX
@@ -1024,7 +1029,8 @@ keep:   STY cnt
         RTS
 ptrs:   .byte lo(t1),hi(t1),lo(t1+130),hi(t1+130),lo(t1+20),hi(t1+20),lo(t1+150),hi(t1+150)
 t1:
-""" + "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27 + "end:\n"
+"""
+TABLED = "".join([TABLED_CODE, "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27, "end:\n"])
 
 
 def test_a_narrow_read_inside_a_wide_object_takes_no_byte_index(prefix, tmp_path):
@@ -1512,13 +1518,13 @@ end:
 
 def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
     """With the facts, a table the code span holds that only loads read is a table of its own
-    at its base, a pointer to constant bytes into the array holding it, indexed by the index
-    up to its last entry (its index may reach the code after it); without them it is the
-    held span at its placed offset. Both states replay."""
+    at its base, a pointer to constant bytes into the array holding it, indexed plainly by
+    the index (its value flow ends the table before the code after it); without them it is
+    the held span at its placed offset. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, BETWEEN)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"C\d+\[C\d+_AT\w+ \+ R\d+\[0\]\]", plain)
-    assert re.search(r"io_write\(0xC010, table0\[upto\(R\d+\[0\], table0_LAST\)\]\);", proven)
+    assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\);", proven)
     assert not re.search(r"\bC\d+\[", proven)
     for h in info["headers"].values():
         assert f"#define table0_ORG 0x{labels['tab']:04X}" in h

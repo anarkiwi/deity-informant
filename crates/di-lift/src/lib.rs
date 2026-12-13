@@ -24,12 +24,10 @@ pub mod objects;
 pub mod once;
 pub mod opt;
 pub mod par;
-pub mod pcells;
 pub mod pdefs;
 pub mod prof;
 pub mod ptr;
 pub mod scev;
-pub mod tables;
 pub mod vsa;
 pub mod walks;
 pub mod why;
@@ -82,7 +80,7 @@ pub struct Opts {
     pub held: Vec<u16>,
     /// Hold constant the bytes of `free` holding one value on every run that no store of the
     /// program may write ([`analysis::Hold`]): `held`, `known` and `driven` (where given) are
-    /// taken from them, `free` and `played` without them.
+    /// taken from them, `free` without them.
     pub hold: bool,
     /// Each entry runs once, from `img` (a host's init): a store into code makes cells only of
     /// the instructions that may run after it in the same call, and needs no code check of the
@@ -112,12 +110,6 @@ pub struct Opts {
     /// its object reads 0 (a load) or does nothing (a store) instead of deopting: each keeps
     /// its own check, and no check at a pointer's definition stands for it (*Machine model*).
     pub overrun_zero: bool,
-    /// With [`Opts::overrun_zero`], a load past a run of its object reads the last entry of the
-    /// run below it instead of 0 (the same field of its last record, for a table of records), and
-    /// each table an indexed load reads is its own object ([`tables`]).
-    pub overrun_last: bool,
-    /// Per byte of `free`, its values in the start states, in state order: what a pointer cell holds at an entry ([`pcells`]; empty: `free`'s).
-    pub played: Vec<(u16, Vec<u8>)>,
     /// The instruction starts the run facts show ran: any other is lifted as none, a path
     /// to it a deopt ([`why::Kind::Unrun`]); none: every reached instruction is lifted.
     pub ran: Option<Vec<u16>>,
@@ -135,7 +127,7 @@ pub struct Opts {
 
 impl Opts {
     /// These options with the bytes `h` holds constant: `held` those, `known` and `driven`
-    /// (where given) the bytes of `free` of one value it lets go, `free` and `played` the
+    /// (where given) the bytes of `free` of one value it lets go, `free` the
     /// others.
     fn holding(&self, h: &analysis::Hold) -> Opts {
         let known = h.known();
@@ -143,10 +135,6 @@ impl Opts {
             free: h.free(),
             held: h.held.ones().map(|a| a as u16).collect(),
             driven: self.driven.as_ref().map(|_| known.clone()),
-            played: (self.played.iter())
-                .filter(|e| !h.held.contains(e.0 as usize))
-                .cloned()
-                .collect(),
             known,
             hold: false,
             ..self.clone()
@@ -175,8 +163,6 @@ impl Default for Opts {
             driven: None,
             started: false,
             overrun_zero: false,
-            overrun_last: false,
-            played: Vec::new(),
             ran: None,
             ran_edges: Vec::new(),
             ran_accesses: Vec::new(),
@@ -732,14 +718,9 @@ fn obj_runs(objs: &objects::Objs, j: u16, whole: (u32, u32)) -> (Vec<(u32, u32)>
     (objs.parts.get(&j).cloned().unwrap_or(vec![whole]), s)
 }
 
-/// The first byte of the last whole entry of stride `s` in the run `[lo, hi)`.
-fn last_entry(lo: u32, hi: u32, s: u32) -> u32 {
-    lo + (hi - lo) / s * s - s
-}
-
 /// The memory map's accesses of `g` at the planned `starts` (ascending) per instruction start
-/// ([`ir::Program::overruns`]), with `last` each run's last entry.
-fn overruns(g: &analysis::Graph, starts: &[u16], last: bool) -> Vec<ir::Overrun> {
+/// ([`ir::Program::overruns`]).
+fn overruns(g: &analysis::Graph, starts: &[u16]) -> Vec<ir::Overrun> {
     type Runs = (Vec<(u32, u32, u32)>, Iv);
     let mut by: std::collections::BTreeMap<u16, Runs> = Default::default();
     for (key, &(obj, run)) in
@@ -757,29 +738,9 @@ fn overruns(g: &analysis::Graph, starts: &[u16], last: bool) -> Vec<ir::Overrun>
     (by.into_iter())
         .map(|(pc, (rs, t))| {
             let rs = sorted_set(rs);
-            // With last entries each run keeps its own, in step with its run.
-            let ok = rs.iter().map(|r| (r.0, r.1));
-            let ok: Vec<(u32, u32)> = match last {
-                true => ok.collect(),
-                false => merged(ok),
-            };
+            let ok = merged(rs.iter().map(|r| (r.0, r.1)));
             let ok = ok.into_iter().map(|r| (r.0, r.1 - 1)).collect();
-            let ends = (rs.iter())
-                .filter(|_| last)
-                .map(|&(lo, hi, s)| (last_entry(lo, hi, s), s));
-            (pc, ok, (t.lo, t.hi), ends.collect())
-        })
-        .collect()
-}
-
-/// Per object of `g`, its runs' last entries ([`ir::Program::last`]).
-fn last_entries(g: &analysis::Graph) -> Vec<Vec<(u32, u32, u32)>> {
-    (g.objs.objects.iter().enumerate())
-        .map(|(j, &(lo, hi, _))| {
-            let (rs, s) = obj_runs(&g.objs, j as u16, (lo as u32, hi as u32 + 1));
-            (rs.into_iter())
-                .map(|(lo, hi)| (hi - 1, last_entry(lo, hi, s), s))
-                .collect()
+            (pc, ok, (t.lo, t.hi))
         })
         .collect()
 }
@@ -1069,25 +1030,6 @@ impl<'a> Cx<'a> {
         };
         objects::seat(g, &seeds);
         let hr = objects::held(o.loaded, &g.written, &o.holds, volatile);
-        if let Some(h) = hr.filter(|_| o.overrun_last) {
-            g.owned = tables::tables(g, &self.roots, h);
-            // Pointers of entries from start states read their regions of the states' data
-            // ([`pcells`]).
-            if o.started && static_sp && !o.once {
-                let blocks = objects::data_block(
-                    g,
-                    Iv {
-                        lo: h.0,
-                        hi: h.1 - 1,
-                    },
-                );
-                let played: FxHashMap<u16, Vec<u8>> = match o.played.is_empty() {
-                    true => free.clone(),
-                    false => o.played.iter().cloned().collect(),
-                };
-                g.regions = pcells::regions(g, &self.inp.entries, &blocks, h, &played);
-            }
-        }
         let unread = |xs: &[u16]| self.unread(g, matched, zeroed, xs);
         let ask = objects::Ask {
             roots: &self.roots,
@@ -1106,7 +1048,7 @@ impl<'a> Cx<'a> {
             refute(&g.vars, &mut objs, &mut proven, &o.ran_accesses);
         }
         if o.overrun_zero {
-            let more = zero_loads(g, &objs, zeroed, o.overrun_last);
+            let more = zero_loads(g, &objs, zeroed);
             if !more.is_empty() {
                 return Some(more);
             }
@@ -1177,20 +1119,10 @@ fn refute(
 }
 
 /// The instruction starts of the loads the memory map bounds, beyond `zeroed`, that read 0
-/// outside their objects; with last entries, those that may read below their object's first
-/// run.
-fn zero_loads(
-    g: &analysis::Graph,
-    objs: &objects::Objs,
-    zeroed: &FixedBitSet,
-    last: bool,
-) -> Vec<usize> {
+/// outside their objects.
+fn zero_loads(g: &analysis::Graph, objs: &objects::Objs, zeroed: &FixedBitSet) -> Vec<usize> {
     (objs.machine.iter())
         .filter(|(k, _)| !zeroed.contains(k.0 as usize))
-        .filter(|(k, &(obj, _))| {
-            let lo = objs.objects[obj as usize].0 as u32;
-            !last || objs.taken.get(k).is_none_or(|t| t.lo < lo)
-        })
         .filter(|(k, _)| g.vars.access(**k).is_some_and(|a| !a.store))
         .map(|(k, _)| k.0 as usize)
         .collect()
@@ -1819,35 +1751,14 @@ fn lift_holding(
 /// starts its functions plan and the bytes of their instructions ([`Layout::planned`]).
 fn export(cx: &Cx, l: &Layout, starts: Vec<u16>, planned: &FixedBitSet) -> Program {
     let (g, opts) = (&l.g, cx.opts);
-    let at = |pc: u16| starts.binary_search(&pc).is_ok();
     let data = data_accesses(g);
-    let regions = g.regions.of.iter().filter(|(k, _)| at(k.0));
-    let mut exact: std::collections::BTreeMap<u16, Option<(u32, u32)>> = Default::default();
-    for (k, _) in regions.clone() {
-        let e = exact.entry(k.0).or_insert(g.regions.exact.get(k).copied());
-        *e = match (*e, g.regions.exact.get(k)) {
-            (Some((a, b)), Some(&(c, d))) => Some((a.min(c), b.max(d))),
-            _ => None,
-        };
-    }
     let held = byte_bounds(g, &cx.inp.free);
     let stores = (g.vars.iter())
         .filter(|(pc, _)| planned.contains(**pc as usize))
         .flat_map(|(&pc, vs)| vs.iter().flat_map(|v| &v.acc).map(move |a| (pc, a)))
         .filter(|(_, a)| a.store && !a.dummy);
     Program {
-        owned: sorted_set(g.owned.iter().map(|(k, t)| (k.0, t.lo, t.hi, t.stride))),
-        regions: sorted_set(regions.map(|(k, r)| (k.0, r.lo, r.hi))),
-        region_notes: sorted_set(g.regions.notes.iter().filter(|n| at(n.0)).cloned()),
-        exact: (exact.into_iter())
-            .filter_map(|(pc, e)| e.map(|(a, b)| (pc, a, b)))
-            .collect(),
-        ptr_cells: pcells::export(&g.regions.cells, at),
-        last: match opts.overrun_last {
-            true => last_entries(g),
-            false => Vec::new(),
-        },
-        overruns: overruns(g, &starts, opts.overrun_last),
+        overruns: overruns(g, &starts),
         entries: (cx.roots.iter().enumerate())
             .map(|(i, &pc)| (pc, i as u32))
             .collect(),

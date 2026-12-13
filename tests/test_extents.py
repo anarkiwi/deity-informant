@@ -1,7 +1,7 @@
 """Table extents (``docs/extents.md``): each indexed table's start and end from the code's
 dataflow over certified run facts (anchors, code index ranges, value flow, parallel arrays of an
-index family, records), block sweeps, and the lift reading a table's last valid entry past its
-end and making no store past it."""
+index family, records), block sweeps, overrun entries by kind, and the lift reading a table on
+past its end as the original does and making no store past it."""
 
 import re
 import subprocess
@@ -127,17 +127,19 @@ end:
 """
 
 
-def bounded(body, info, pattern, n):
-    """Whether ``pattern`` (a regex with a group naming a ``.h`` bound) matches ``body`` and
-    every header of ``info`` defines that bound as ``n``: the bounds are song data, named."""
+def bounded(body, info, pattern, n, suffix=""):
+    """Whether ``pattern`` (a regex with a group naming a ``.h`` bound, less ``suffix``)
+    matches ``body`` and every header of ``info`` defines that bound as ``n``: the bounds are
+    song data, named."""
     m = re.search(pattern, body)
     return bool(m) and all(
-        re.search(rf"#define {m[1]} 0x{n:02X}\b", h) for h in info["headers"].values()
+        re.search(rf"#define {m[1]}{suffix} 0x{n:02X}\b", h) for h in info["headers"].values()
     )
 
 
-#: A read clamped to its table's last entry, the bound's name its group.
-LAST = r"table\d+\[upto\(.+, (\w+_LAST\w*)\)\]"
+#: A plain read of a table, the view's name its group: with ``bounded``'s suffix
+#: ``_OVERRUN``, the first of its overrun entries.
+OVER = r"\b(table\d+)\[R\d+\[0\]\]"
 
 
 def names(a):
@@ -201,19 +203,24 @@ def explained(got):
 
 def test_parallel_arrays_end_at_the_next_and_share_its_domain():
     """Two arrays one counter indexes are parallel: the first ends at the second's start, its
-    anchor, the second after as many entries; a read past either takes its own last entry."""
+    anchor, the second after as many entries; a read past either reaches as far as the
+    counter's code range, its overrun entries song data."""
     lay, lb = layout_of(PARALLEL, ("init", "play"))
     lo, hi = object_at(lay, lb["alo"]), object_at(lay, lb["ahi"])
     assert (lo["end"], hi["end"]) == (lb["ahi"], lb["ahi"] + 3)
     assert (lo["proof"]["kind"], hi["proof"]["kind"]) == ("anchor", "parallel")
-    over = {(r.pc, r.store): (r.past, r.last) for r in lay.overruns()}
+    over = {(r.pc, r.store): (r.past, r.reach) for r in lay.overruns()}
     assert over == {
-        (lb["lo"], False): ([lb["ahi"]], lb["alo"] + 2),
-        (lb["hi"], False): ([lb["pad"]], lb["ahi"] + 2),
+        (lb["lo"], False): ([lb["ahi"]], lb["ahi"] + 1),
+        (lb["hi"], False): ([lb["pad"]], lb["pad"] + 1),
     }
-    assert lay.extent(lb["lo"], False) == (lb["alo"], lb["ahi"], 1, lb["alo"] + 2, lb["alo"])
+    assert lay.extent(lb["lo"], False) == (lb["alo"], lb["ahi"], 1, lb["ahi"] + 1, lb["alo"])
+    assert (lo["entries"], hi["entries"]) == (
+        [[lb["ahi"]] * 2 + ["data"]],
+        [[lb["pad"]] * 2 + ["data"]],
+    )
     assert lay.counts()["parallel"] == lay.counts()["anchor"] == 1
-    assert lay.counts()["overruns"] == 2
+    assert lay.counts()["overruns"] == 2 and lay.counts()["entries_data"] == 2
     [(_, rng, _)] = lay.families()
     assert rng == {lb["alo"]: (0, 3), lb["ahi"]: (0, 3)}
 
@@ -261,39 +268,39 @@ def test_kinds_name_a_word_half_or_a_role():
     assert extents.gcd_stride([4, 10, 22]) == 6 and extents.gcd_stride([3]) == 1
 
 
-def test_the_lift_reads_the_last_entry_and_makes_no_store_past_an_array(prefix, tmp_path):
-    """With the facts, each array is an object of its proven length; a read past the first
-    takes its last entry and a store past the second is none, as ``info["overruns"]`` names
-    them, and both states replay against the reference that applies them."""
+def test_an_overrun_read_reads_on_and_no_store_is_made_past_an_array(prefix, tmp_path):
+    """With the facts, each array is an object of its proven length: a read past the first
+    reads its overrun entry, the second's first byte, plainly as the original does, and a
+    store past the second is none, the one site ``info["overruns"]`` names; both states
+    replay against the original, every difference the store's from its first overrun."""
     labels, img, _, (c, _, info) = both(prefix, STORES)
     body = T.body_of(c, "play")
-    assert bounded(body, info, LAST, 2)
+    assert bounded(body, info, OVER, 3, "_OVERRUN") and "upto" not in c
     assert bounded(body, info, r"if \(.+? < (\w+_END\w*)\) \{\s*array\d+\[", 3)
     sites = {o["pc"]: o for o in info["overruns"]}
-    src, dst = labels["src"], labels["dst"]
-    assert sites[labels["rd"]]["ok"] == [[src, src + 2]]
-    assert sites[labels["rd"]]["last"] == [[src + 2, 1]]
-    assert sites[labels["wr"]]["ok"] == [[dst, dst + 2]] and "last" not in sites[labels["wr"]]
+    dst = labels["dst"]
+    assert set(sites) == {labels["wr"]} and sites[labels["wr"]]["ok"] == [[dst, dst + 2]]
     ext = info["extents"]
     assert ext["counts"]["enforced"] == 2 and not ext["unenforced"]
+    assert ext["counts"]["entries_variable"] == 1
     for h in info["headers"].values():
         assert re.search(r"#define array\d+_LEN 3\b", h)
+        assert re.search(r"#define table\d+_LEN 4\b", h)
     for got in attributed(tmp_path, img, labels, c, info):
-        assert got.hits == {labels["rd"]: 4, labels["wr"]: 4} and explained(got)
+        assert got.hits == {labels["wr"]: 4} and explained(got)
         assert got.differ and all(n >= 4 for n, _ in got.differ)
 
 
-def test_an_overrun_read_of_a_constant_table_takes_its_last_entry(prefix, tmp_path):
+def test_an_overrun_read_of_a_constant_table_reads_its_neighbour(prefix, tmp_path):
     """A read-only table read past its parallel neighbour's start, a base the code names, is
-    ``table<n>`` read at its last entry there; the neighbour read past its end, where the
-    code names no base, reads on as the original does. Both states replay against the
-    reference applying the site."""
+    ``table<n>`` read plainly into its overrun entry, the neighbour's first byte; the
+    neighbour read past its end, where the code names no base, reads on too. No site is a
+    rule: both states replay exactly as the original."""
     labels, img, _, (c, _, info) = both(prefix, PARALLEL)
-    assert bounded(T.body_of(c, "play"), info, LAST, 2)
-    assert {o["pc"] for o in info["overruns"] if o.get("extent", True)} >= {labels["lo"]}
+    assert bounded(T.body_of(c, "play"), info, OVER, 3, "_OVERRUN") and "upto" not in c
+    assert not [o for o in info["overruns"] if o.get("extent")]
     assert info["extents"]["counts"]["parallel"] == info["extents"]["counts"]["anchor"] == 1
-    for got in attributed(tmp_path, img, labels, c, info):
-        assert set(got.hits) == {labels["lo"]} and explained(got)
+    assert replays(tmp_path, img, labels, c, info)
 
 
 @pytest.mark.parametrize("src", [OFFSET, SWEEP])
@@ -351,23 +358,21 @@ end:
 
 def test_a_store_made_only_inside_its_array_forwards_nothing_to_a_reload(prefix, tmp_path):
     """A store past its array is none, so a reload of its address reads memory, not the
-    value stored: the reload is made, past the array its last entry, and the translation
-    makes what the original does with the sites' rules, each difference from the original
-    one of theirs from the call the original first overruns: the byte past the array the
-    original overwrote differs from then on."""
+    value stored: the reload is made, past the array the byte the original holds there,
+    and the translation makes what the original does with the store's rule, each difference
+    from the original the store's from the call the original first overruns: the byte past
+    the array the original overwrote differs from then on."""
     labels, img, _, (c, _, info) = both(prefix, RELOAD)
     body = T.body_of(c, "play")
     assert bounded(body, info, r"if \(.+? < (\w+_END\w*)\) \{\s*array\d+\[", 3)
-    assert bounded(body, info, r"array\d+\[upto\(.+, (\w+_LAST\w*)\)\]", 2)
-    sites = {o["pc"] for o in harness.accepted(info)}
-    assert {labels["rd"], labels["wr"], labels["re"]} <= sites
+    assert "upto" not in c
+    assert {o["pc"] for o in harness.accepted(info)} == {labels["wr"]}
     for got in attributed(tmp_path, img, labels, c, info):
-        assert got.hits == {labels["rd"]: 4, labels["wr"]: 4, labels["re"]: 4}
-        assert got.differ[0] == (4, [0xC000, 0xC001, 0xC002]) and explained(got)
+        assert got.hits == {labels["wr"]: 4}
+        assert got.differ[0] == (4, [0xC000, 0xC001]) and explained(got)
         assert all(d == [0xC001] for n, d in got.differ[1:] if n % 4 != 0)
-        assert got.by_site[(4, 0xC000)] == sorted([labels["wr"], labels["re"]])
-        assert got.by_site[(4, 0xC001)] == [labels["wr"]]
-        assert got.by_site[(4, 0xC002)] == [labels["rd"]] and not got.joint
+        assert got.by_site[(4, 0xC000)] == got.by_site[(4, 0xC001)] == [labels["wr"]]
+        assert not got.joint
         assert got.report()["hits"] == {str(pc): 4 for pc in sorted(got.hits)}
 
 
@@ -648,7 +653,8 @@ def test_a_read_below_its_base_starts_the_table_where_the_code_range_does(prefix
 
 def test_a_table_the_code_starts_splits_a_neighbour_read_across_it(prefix, tmp_path):
     """An index the song loads reads across a neighbour the code starts one above its base:
-    the two are objects of their own, the read past the first its last entry."""
+    the two are objects of their own, the read past the first reading on into the
+    neighbour's bytes, as far as the values the song's sequence holds reach."""
     lay, lb = layout_of(SPLIT, ("init", "play"))
     tab, nxt = object_at(lay, lb["tab"]), object_at(lay, lb["next"])
     assert (tab["end"], tab["proof"]["kind"], nxt["begin"]["kind"]) == (
@@ -657,9 +663,9 @@ def test_a_table_the_code_starts_splits_a_neighbour_read_across_it(prefix, tmp_p
         "range",
     )
     [r] = lay.overruns()
-    assert (r.pc, r.past, r.last) == (lb["rd"], [lb["next"] + 1], lb["tab"] + 2)
+    assert (r.pc, r.past, r.reach) == (lb["rd"], [lb["next"] + 1], lb["next"] + 2)
     labels, img, _, (c, _, info) = both(prefix, SPLIT)
-    assert replays(tmp_path, img, labels, c, info, ["rd"])
+    assert replays(tmp_path, img, labels, c, info)
 
 
 def test_an_index_the_song_loads_is_bounded_by_the_values_it_loads(prefix, tmp_path):
@@ -677,15 +683,13 @@ def test_an_index_the_song_loads_is_bounded_by_the_values_it_loads(prefix, tmp_p
 
 def test_a_record_the_next_table_cuts_keeps_its_fields_before_it(prefix, tmp_path):
     """Records of three bytes, two fields read, end at the next table's start inside the
-    last record; a field's last valid entry is its own in the last record holding it."""
+    last record, and neither field reads past it."""
     lay, lb = layout_of(RECORD, ("init", "play"))
     o = object_at(lay, lb["rec"])
     assert (o["end"], o["proof"]["kind"]) == (lb["nxt"], "anchor")
     [t] = [lay.tables[j] for j in o["tables"]]
     assert t.stride == 3
-    assert lay.last((lb["f0"], False), o) == lb["rec"] + 6
-    assert lay.last((lb["f1"], False), o) == lb["rec"] + 7
-    assert not lay.overruns()
+    assert not lay.overruns() and not o["entries"]
     labels, img, _, (c, _, info) = both(prefix, RECORD)
     assert replays(tmp_path, img, labels, c, info)
 

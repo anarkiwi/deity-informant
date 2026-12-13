@@ -411,10 +411,6 @@ def _defined(defs, placed=None):
     return ["#ifdef CGEN_PLACED", *lines(kept), "#else", *lines(defs), "#endif"]
 
 
-#: The offset a read of a table takes: its own up to the table's last valid entry ``k``.
-UPTO = "static inline uint16_t upto(uint16_t i, uint16_t k) { return i <= k ? i : k; }"
-
-
 def _objects_h(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     mem, dobjs, packs, extents, acc=None, written=(), proven=None
 ):
@@ -443,6 +439,16 @@ def _objects_h(  # pylint: disable=too-many-arguments,too-many-positional-argume
         at = f"{arr} + ({name}_ORG - {arr}_ORG)"
         out.append(f"#define {name} {packing.typed_view(at, typed)}")
     return out
+
+
+def _overrun_h(dobjs, lengths, ends):
+    """``<name>_OVERRUN``: per table object with overrun entries (its length past its
+    ordinary entries', :attr:`printer.Module.ext_end`), its first overrun entry."""
+    return [
+        f"#define {name}_OVERRUN 0x{ends[base]:02X}"
+        for base, (name, _, _) in dobjs.items()
+        if base in ends and lengths.get(base, 0) > ends[base]
+    ]
 
 
 def _span_end(mem, k):
@@ -770,23 +776,6 @@ class Program:  # pylint: disable=too-many-instance-attributes
     ranges: dict | None = None
     #: What the code states added to :attr:`proof` (:func:`_given`), when given.
     observed: dict | None = None
-    #: With ``overrun="last"``, per object its runs' last entries ``(last byte, first byte of
-    #: the last entry, entry size)`` (*Memory*).
-    last: list = ()
-    #: With ``overrun="last"``, per indexed load its table ``(pc, lo, hi, entry size)``.
-    owned: list = ()
-    #: With ``overrun="last"`` from start states, per access through a pointer cell its region
-    #: ``(pc, lo, hi)``, bytes inclusive (``Program.regions``), and per pointer access with no
-    #: region why (``Program.region_notes``).
-    regions: list = ()
-    region_notes: list = ()
-    #: Per instruction start whose pointer accesses are exact, its least and greatest base
-    #: ``(pc, lo, hi)`` (``Program.exact``).
-    exact: list = ()
-    #: Per pointer pair one access reads through, all its accesses in one region
-    #: (``Program.ptr_cells``): ``(low byte, (lo, hi), stores, low stores, accesses, reads,
-    #: exits)``.
-    ptr_cells: list = ()
     regs: dict | None = None
     bounded: dict | None = None
     init: tuple | None = None
@@ -804,14 +793,13 @@ class Program:  # pylint: disable=too-many-instance-attributes
 
     def unbounded(self):
         """``[(pc, why)]`` of the pointer accesses (``reach``) and memory-map accesses
-        (``machine``) no address set or table (``owned``) bounds: ``"checked"`` or ``"no
-        set"``, with the index of the object serving it or None."""
-        owned = {t[0] for t in self.owned}
-        sets = {pc for pc, _ in self.addr_sets or {}} | {pc for pc, _ in self.data or {}} | owned
+        (``machine``) no address set bounds: ``"checked"`` or ``"no set"``, with the index of
+        the object serving it or None."""
+        sets = {pc for pc, _ in self.addr_sets or {}} | {pc for pc, _ in self.data or {}}
         served = {pc: j for j, o in enumerate(self.objects) for pc in o[2]}
         out = []
         for pc in sorted(set(self.reach or {}) | set(self.machine)):
-            checked = pc in self.machine and pc not in owned
+            checked = pc in self.machine
             if checked or pc not in sets:
                 out.append((pc, "checked" if checked else "no set", served.get(pc)))
         return out
@@ -954,7 +942,6 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             facts=facts,
             sensitive=sensitive,
             free=free,
-            played=free,
             hold=other is not None,
             holds=holds,
             started=other is not None,
@@ -1000,13 +987,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.objects, p.parts, p.slack = list(prog.objects), dict(prog.parts), dict(prog.slack)
     p.machine = frozenset(prog.machine)
     p.overruns = [
-        {"pc": pc, "ok": [list(r) for r in ok], "addr": list(a)}
-        | ({"last": list(map(list, e))} if e else {})
-        for pc, ok, a, e in prog.overruns
+        {"pc": pc, "ok": [list(r) for r in ok], "addr": list(a)} for pc, ok, a in prog.overruns
     ]
-    p.last, p.owned = [list(rs) for rs in prog.last], list(prog.owned)
-    p.regions, p.region_notes = list(prog.regions), list(prog.region_notes)
-    p.exact, p.ptr_cells = list(prog.exact), list(prog.ptr_cells)
     p.pdefs = [_pdefs(prog)]
     if given is not None:
         p.proof, p.observed = given
@@ -1159,11 +1141,6 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     vars(mod).update(vars(_facts(p)))
     mod.ptr_objects, mod.ptr_parts = list(p.objects), dict(p.parts or {})
     mod.ptr_slack = dict(p.slack or {})
-    mod.ptr_last = list(p.last)
-    hulls = {o["pc"]: o["addr"][0] for o in p.overruns}
-    mod.ptr_below = {
-        j for j, (lo, _, pcs) in enumerate(p.objects) if any(hulls.get(pc, lo) < lo for pc in pcs)
-    }
     mod.regfile = regfile = [r for r, _ in regfile]
     mod.kpos = regfile.index(emit.KREG) if emit.KREG in regfile else None
     mod.combine(run)
@@ -1281,8 +1258,10 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             objects = {key for key in mod.objects_read if len(key) == 2 and key[0] in at}
             store += placed_h(at, objects)
         run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
-        store += _objects_h(mem, mod.dobjs, mem.packs, extents, run, mod.arrays, mod.ext_len)
-        store += [UPTO] if mod.ext_upto else []
+        store += _objects_h(
+            mem, mod.dobjs, mem.packs, extents, run, mod.arrays | mod.mirrored, mod.ext_len
+        )
+        store += _overrun_h(mod.dobjs, mod.ext_len, mod.ext_end)
         store += mod.state_h()
         store += _block_objects_h(mem, mod, mem.packs, extents)
         store += ([] if writes is None else _io_h(writes)) + unheld
@@ -1330,9 +1309,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         "overruns": sorted([*p.overruns, *mod.extent_sites()], key=lambda o: o["pc"]),
         "unbounded": [u for u in p.unbounded() if u[0] not in mod.traced_proved],
         "traced_bounds": sorted(mod.traced_proved),
+        "unmirrored": sorted(mod.unmirrored),
         "certified": None if p.proof is None else p.proof.summary(),
         "code_states": p.observed,
-        "tables": [list(t) for t in p.owned],
         "runtime_traps": {OOB_TRAP: "unheld"} if helpers & OOB_HELPERS else {},
         "status": sorted(c.name for c in mod.entries if 1 in c.f.live_args),
         "emission": emission,

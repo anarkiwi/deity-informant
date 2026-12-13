@@ -3414,12 +3414,61 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         got = []
         self.write(o, how, val, v, got)
         if id(o) not in self.f.skipped:
-            out += got
+            out += got + self.mirrors(o, how, got)
             return
         st = got[-1]
         access = st.lvalue if isinstance(st, c_ast.Assignment) else None
         access = _call(st, st.args.exprs[:-1]) if isinstance(st, c_ast.FuncCall) else access
         out.append(self.zeroed(o, "wr", access, v))
+
+    def mirrors(self, o, how, made):
+        """The redundant assigns of store ``o`` of a promoted cell (``var``, :meth:`target`;
+        ``made`` its statements) to the overrun entries of a table holding the bytes it may
+        write (:meth:`Module.mirror_spans`), the nearest below them: the table's view keeps
+        the value play stores there, the cell's, so its reads stay plain. Made where the
+        address lies in the span."""
+        if how[0] != "var" or not made or not isinstance(made[-1], c_ast.Assignment):
+            return []
+        lo, hi = self.f.addr_iv(o)
+        span = self.mod.mirror_of(lo, hi)
+        got = None if span is None else self.mod.mirror_view(span, min(hi, span[1]))
+        if got is None:
+            return []
+        s0, s1, _ = span
+        name, anchor = got
+        sub = self.cell_offset(o, anchor)
+        if sub is None:
+            self.mod.unmirrored.add(o.pc)
+            return []
+        st = cn.assign(cn.index(name, sub.node), copy.deepcopy(made[-1].lvalue))
+        if s0 <= lo and hi <= s1:
+            return [st]
+        test = compare("<=", sub, lit(s1 - anchor, 16)).node
+        if lo < s0:
+            test = cn.binop("&&", compare(">=", sub, lit(s0 - anchor, 16)).node, test)
+        return [c_ast.If(test, st, None)]
+
+    def cell_offset(self, o, anchor):
+        """The offset from ``anchor`` of the promoted cell store ``o`` writes: a scalar's
+        address, or a struct field's at the element its copy index chooses where the copies'
+        origins lie a constant step apart (or the element is constant); else None."""
+        p = self.f.promoted[id(o)]
+        if p[0] == "s":
+            return lit((p[1] - anchor) & 0xFFFF, 16)
+        _, s, d, e = p
+        bases = self.mod.state.structs[s][0]
+        if isinstance(e, int):
+            return lit((bases[e] + d - anchor) & 0xFFFF, 16)
+        steps = {b - a for a, b in zip(bases, bases[1:])}
+        if len(steps) > 1:
+            return None
+        el = self.ex(e)
+        el = clean(el, 8) if el.lo < 0 else el
+        step = steps.pop() if steps else 1
+        if step != 1:
+            el = binary("*", el, lit(step, 8), 16)
+        at = (bases[0] + d - anchor) & 0xFFFF
+        return plus(lit(at, 16), el) if at else el
 
     def write(
         self, o, how, val, v, out
@@ -4141,18 +4190,6 @@ def _zero_shape(node):
     return f, xs, params, addr, cn.call(f, *ids)
 
 
-def _at_zero(addr, params):
-    """``addr`` with its parameters 0: the constant part of a helper's address, or None."""
-    names = {x for x, _ in params}
-    if isinstance(addr, c_ast.ID):
-        return None if addr.name in names else addr
-    if isinstance(addr, c_ast.BinaryOp) and addr.op == "+":
-        parts = [_at_zero(x, params) for x in (addr.left, addr.right)]
-        kept = [x for x in parts if x is not None]
-        return kept[0] if len(kept) == 1 else (cn.binop("+", *kept) if kept else None)
-    return addr
-
-
 def _call(node, args):
     """Call ``node`` with operands ``args``."""
     return c_ast.FuncCall(node.name, c_ast.ExprList(list(args)))
@@ -4269,12 +4306,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.ptr_objects, self.objs_used, self.ptr_parts = [], set(), {}
         #: Per object of a pointer's check after its definition, ``(block, lo, k)``.
         self.ptr_slack = {}
-        #: Per object its runs' last entries, where a load outside it reads one (``Program.last``).
-        self.ptr_last = []
-        #: The objects whose ``cgen_lastj`` a helper calls (:meth:`last_of`).
-        self.lasts = set()
-        #: The objects some access may read below the first run of.
-        self.ptr_below = set()
         #: The block readers checking their address into an object (:meth:`checked_fn`).
         self.checked_fns = set()
         #: The block arrays read through their unchecked reader ``Bbr(base, index)``.
@@ -4291,15 +4322,21 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: its name.
         self.zero_fns = {}
         #: The table extents of the run facts (:mod:`deity_informant.extents`); per object
-        #: origin its proven length; per ``(pc, store)`` printed in an extent object, where it
-        #: overruns ``(start, end, lo, hi, last)``: the object, its hull, a read's last entry.
-        self.extents, self.ext_len, self.ext_sites = None, {}, {}
+        #: origin its length with its overrun entries, and its ordinary entries' where it has
+        #: overrun entries; per ``(pc, store)`` printed in an extent object, where it overruns
+        #: ``(start, end, lo, hi, reach)``: the object, its hull, past its proven reach.
+        self.extents, self.ext_len, self.ext_end, self.ext_sites = None, {}, {}, {}
+        #: Per view a mirror assign writes, ``(func, load, region)`` of a read naming it, and
+        #: the bytes each clamped read may reach by the code (:meth:`mirror_spans`).
+        self.mirror_reads, self.spans = {}, None
+        #: The views mirror assigns write, and the stores of a promoted cell no mirror
+        #: assign could follow (:meth:`CFunc.cell_offset`).
+        self.mirrored, self.unmirrored = set(), set()
         #: The ``(pc, store)`` of every access :meth:`site_extent` was asked about.
         self.ext_seen = set()
         #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`), and
         #: per indexed access asked about (:meth:`clamped`) whether it is clamped.
         self.ranges, self.clamps, self.contra, self.nexts = None, {}, None, {}
-        self.ext_upto = False
         #: The held spans whose bounds-checked readers find promoted cells' variables.
         self.var_spans, self.var_at = set(), []
         self.offsets, self.insn = {}, np.zeros(0x10000, dtype=bool)
@@ -4404,13 +4441,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         got = sorted(a for q in pcs for a in self.own_accesses(q, store) if lo <= a <= hi)
         ext = self.site_extent(f, o)
         if ext is not None and got:
-            start, end, last = ext
-            inside = [a for a in got if start <= a < end]
-            got = (
-                inside
-                if store
-                else sorted(set(inside) | ({last} if len(inside) < len(got) else set()))
-            )
+            start, end, _ = ext
+            cells = self.cells if self.cells is not None else np.zeros(0x10000, dtype=bool)
+            got = [a for a in got if start <= a < end or not (store or cells[a])]
         return got or None
 
     def view_bases(self):
@@ -4500,10 +4533,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def clamped(self, f, o):
         """Whether indexed access ``o`` of function ``f`` (:func:`indexed_base`) is made in its
-        table object's extent (:meth:`site_extent`): a read past it takes the last valid entry,
-        a store past it is none. The code decides it: the index of some copy's instruction may
-        reach the next table's base (:meth:`reaches_next`), by its interval where the lift has
-        no values of it."""
+        table object's extent (:meth:`site_extent`): a read past it reads its view's overrun
+        entries, a store past it is none. The code decides it: the index of some copy's
+        instruction may reach the next table's base (:meth:`reaches_next`), by its interval
+        where the lift has no values of it."""
         c = indexed_base(f, o)
         if c is None or self.extents is None or not self.extents.objects:
             return False
@@ -4530,10 +4563,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return c, top if not at.size or at[0] == 0 else c + int(at[0]) - 1
 
     def site_extent(self, f, o):
-        """``(origin, end, last)`` of the table object (:mod:`deity_informant.extents`) every
+        """``(origin, end, reach)`` of the table object (:mod:`deity_informant.extents`) every
         copy of clamped access ``o`` of function ``f`` (:meth:`clamped`) that ran indexes at
         its fixed operand: from its base, or its start above it, to its end (exclusive);
-        ``last`` the last valid entry; None where it is not clamped or has no one object."""
+        ``reach`` past the last byte its proven index reaches, its overrun entries from the
+        end; None where it is not clamped or has no one object."""
         if not self.clamped(f, o):
             return None
         store = is_write(o)
@@ -4542,8 +4576,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         got = {self.extents.extent(q, store) for q in pcs if self.proof.ran(q)}
         if len(got) != 1 or None in got or any(self.extents.patched(q) for q in pcs):
             return None
-        start, end, _, last, base = got.pop()
-        return max(start, base), end, last
+        start, end, _, reach, base = got.pop()
+        got = [self.extents.extent(q, store)[3] for q in pcs if self.proof.ran(q)]
+        return max(start, base), end, max(got + [reach])
 
     def view(self, f, o, k):
         """``(name, anchor, length)`` of the view access ``o`` of function ``f`` (an indexed
@@ -4575,7 +4610,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         pcs.update(self.copies_of(f.name, o.pc))
         ext = self.site_extent(f, o)
         if ext is not None:
-            self.ext_len[anchor] = max(self.ext_len.get(anchor, 0), ext[1] - anchor)
+            reach = ext[1] if is_write(o) else ext[2]
+            self.ext_len[anchor] = max(self.ext_len.get(anchor, 0), reach - anchor)
+            self.ext_end[anchor] = max(self.ext_end.get(anchor, 0), ext[1] - anchor)
         if isinstance(k, tuple):
             self.used.add("CODE")
             self.spans_used.add(k[1])
@@ -4585,9 +4622,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def view_access(self, f, o, sub, view):
         """``(sub, guard)``: offset ``sub`` of access ``o`` of function ``f`` into ``view``
-        (:meth:`view`); where it is clamped (:meth:`clamped`), a read up to its last valid
-        entry (``upto``, :data:`deity_informant.cgen.UPTO`) and a store under the condition
-        it lies in its object (None: every store made), the bounds the ``.h``'s names."""
+        (:meth:`view`); where it is clamped (:meth:`clamped`) a store under the condition it
+        lies in its object (None: every store made), the bound the ``.h``'s. A read is plain:
+        its view holds its overrun entries, as far as its proven index reaches (an extent's
+        ``reach``, else the code's)."""
         if not self.clamped(f, o):
             return sub, None
         name, anchor, _ = view
@@ -4595,46 +4633,83 @@ class Module:  # pylint: disable=too-many-instance-attributes
         store = is_write(o)
         pcs = self.copies_of(f.name, o.pc)
         ext = self.site_extent(f, o)
-        top = self.code_reach(f, o)[1] - anchor
-        suffix = "" if c == anchor else f"_{c - anchor:X}" if c > anchor else f"_M{anchor - c:X}"
-        if store:
-            key = f"{name}_END{suffix}"
-            self.konsts.setdefault(key, top + 1 if ext is None else ext[1] - anchor)
-        else:
-            key = f"{name}_LAST{suffix}"
-            self.konsts.setdefault(key, top if ext is None else ext[2] - anchor)
-        bound = named(key, 0, 0xFFFF, True)
         raw = sorted(a for q in pcs for a in self.own_accesses(q, store))
         for q in pcs:
             self.ext_sites.setdefault((q, store), None)
         past = [] if ext is None else [a for a in raw if not ext[0] <= a < ext[1]]
         if past:
-            start, end, last = ext
             for q in pcs:
-                self.ext_sites[(q, store)] = (start, end, raw[0], raw[-1], None if store else last)
-        if store:
-            return sub, compare("<", sub, bound)
-        self.ext_upto = True
-        i = sub.node.expr if cn.cast_type(sub.node) == "uint16_t" else sub.node
-        node = cn.call("upto", i, bound.node)
-        return E(node, lo=sub.lo, hi=sub.hi, uns=sub.uns, **join(sub)), None
+                self.ext_sites[(q, store)] = (ext[0], ext[1], raw[0], raw[-1], ext[2])
+        if not store:
+            if ext is None:
+                top = min(c + f.iv(f.split(f.address(o))[1])[1], 0xFFFF)
+                self.ext_len[anchor] = max(self.ext_len.get(anchor, 0), top + 1 - anchor)
+            return sub, None
+        suffix = "" if c == anchor else f"_{c - anchor:X}" if c > anchor else f"_M{anchor - c:X}"
+        key = f"{name}_END{suffix}"
+        top = self.code_reach(f, o)[1] - anchor
+        self.konsts.setdefault(key, top + 1 if ext is None else ext[1] - anchor)
+        return sub, compare("<", sub, named(key, 0, 0xFFFF, True))
 
     def extent_sites(self):
-        """The instructions of :attr:`ext_sites` that overrun, as ``info["overruns"]`` lists
-        them: a read past its object takes ``last``, its last valid entry (a run's entry of one
-        byte), a store past it writes nothing."""
+        """The stores of :attr:`ext_sites` that overrun, as ``info["overruns"]`` lists them:
+        a store past its object writes nothing. A read past it reads its overrun entries, as
+        the original does, so it is no rule."""
         out = {}
-        for (pc, _), v in sorted(self.ext_sites.items()):
-            if v is None:
+        for (pc, store), v in sorted(self.ext_sites.items()):
+            if v is None or not store:
                 continue
-            start, end, lo, hi, last = v
+            start, end, lo, hi, _ = v
             site = out.setdefault(
                 pc, {"pc": pc, "ok": [[start, end - 1]], "addr": [lo, hi], "extent": True}
             )
             site["addr"] = [min(lo, site["addr"][0]), max(hi, site["addr"][1])]
-            if last is not None:
-                site["last"] = [[last, 1]]
         return list(out.values())
+
+    def mirror_spans(self):
+        """``[(lo, hi, (func, load))]``: per indexed load clamped by the code
+        (:meth:`clamped`), the bytes from its base its index may reach by the code (``hi``
+        inclusive). A store of play to such a byte that the ``.c`` holds apart, a promoted
+        cell's, is mirrored in the load's view (:meth:`CFunc.mirrors`); the code alone
+        decides them."""
+        if self.spans is not None:
+            return self.spans
+        self.spans = []
+        for f in self.funcs if self.proof is not None and self.extents is not None else ():
+            for o, _, _ in f.accesses():
+                c = indexed_base(f, o)
+                if o.name != "memref.load" or c is None or id(o) in f.dropped:
+                    continue
+                if not self.clamped(f, o):
+                    continue
+                top = c + f.iv(f.split(f.address(o))[1])[1]
+                if top <= 0xFFFF:
+                    self.spans.append((c, top, (f, o)))
+        self.spans.sort(key=lambda s: (s[0], -s[1]))
+        return self.spans
+
+    def mirror_of(self, lo, hi):
+        """The :meth:`mirror_spans` span bytes ``lo`` to ``hi`` (inclusive) meet nearest above
+        its base, one holding them all where there is one; None where none."""
+        met = [s for s in self.mirror_spans() if s[0] <= hi and lo <= s[1]]
+        whole = [s for s in met if s[0] <= lo and hi <= s[1]]
+        return max(whole or met, key=lambda s: (s[0], -s[1]), default=None)
+
+    def mirror_view(self, span, last):
+        """``(name, anchor)`` of the view of the load of ``span`` (:meth:`mirror_spans`) in
+        the region, else held span, holding it, its length holding ``last``, the last byte a
+        mirror assign writes; written. None where none holds it."""
+        lo, hi, (f, o) = span
+        k = self.mem.region(lo, hi)
+        if k is None and (j := self.mem.held_span(lo, hi)) is not None:
+            k = ("held", j)
+        got = None if k is None else self.view(f, o, k)
+        if got is None:
+            return None
+        name, anchor, _ = got
+        self.mirrored.add(name)
+        self.ext_len[anchor] = max(self.ext_len.get(anchor, 0), last + 1 - anchor)
+        return name, anchor
 
     def extents_info(self):
         """``info["extents"]``: the table objects with their proofs, the overrunning sites
@@ -4966,6 +5041,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 why[a] = np.where(why[a] == 0, INDEXED, why[a])
         stepped = [a for _, _, a, v in found if v is not None]
         st = classify(cells, [a for _, _, a, _ in found], why, stepped)
+        for lo, hi, _ in self.mirror_spans():
+            seen[lo : hi + 1] = True
         self.state = st = _read_only(st, found, seen)
         self.var_at = self.var_cases()
         made, gone = {}, set(st.unread)
@@ -5386,76 +5463,19 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def zero_c(self):
         """The definitions of the helpers :meth:`zero_fn` names: the access when its address
-        lies in the object, else 0 (or with ``overrun="last"`` above its first run the access
-        of the last entry of the run below it, :meth:`last_of`) or nothing."""
+        lies in the object, else 0 or nothing."""
         out, v = [], cn.ident("v")
         for name, (kind, j, params, addr, access, call) in sorted(self.zero_fns.items()):
             test = self.outside(j, E(addr, 0, 0xFFFF))
             if kind == "rd":
                 head = cn.function(name, "uint8_t", params, ("static",), ("noinline",))
-                miss = [cn.ret(cn.const(0))]
-                if j < len(self.ptr_last):
-                    at = self.last_of(j, addr)
-                    off = _at_zero(addr, params)
-                    first, rest = params[0][0], [x for x, _ in params[1:]]
-                    rebased = cn.cast(params[0][1], cn.binop("-", at, off) if off else at)
-                    lo = cn.const(self.ptr_objects[j][0])
-                    below = cn.binop("<", cn.cast("uint16_t", addr), lo)
-                    miss = [cn.when(below, [cn.ret(cn.const(0))])] if j in self.ptr_below else []
-                    miss.append(cn.assign(cn.ident(first), rebased))
-                    miss += [cn.assign(cn.ident(x), cn.const(0)) for x in rest]
-                body = [cn.when(test, miss), cn.ret(access)]
+                body = [cn.when(test, [cn.ret(cn.const(0))]), cn.ret(access)]
             else:
                 st = _call(access, [*access.args.exprs, v]) if call else cn.assign(access, v)
                 head = cn.function(
                     name, "void", [*params, ("v", "uint8_t")], ("static",), ("noinline",)
                 )
                 body = [cn.when(test, [cn.ret()]), st]
-            out.append(cn.define(head, body))
-        return self.last_c() + out
-
-    def last_of(self, j, addr):
-        """The address a load outside object ``j`` at ``addr`` above its first run reads: the
-        same byte of the last entry of the run below it (``Program.last``): a constant for one
-        run of single-byte entries, else ``cgen_lastj``'s (:meth:`last_c`)."""
-        runs = self.ptr_last[j]
-        if len(runs) == 1 and runs[0][2] == 1:
-            return cn.const(runs[0][1])
-        self.lasts.add(j)
-        return cn.call(f"cgen_last{j}", addr)
-
-    def last_c(self):
-        """The definitions of the ``cgen_lastj`` :meth:`last_of` calls: the run below the
-        address by its last bytes, the entry's byte by the entry size."""
-        out, a, i = [], cn.ident("a"), cn.ident("i")
-        for j in sorted(self.lasts):
-            runs = self.ptr_last[j]
-            tabs = [
-                cn.decl(
-                    n, f"const {t}", cn.inits(*(f"0x{r[k]:X}" for r in runs)), ("static",), dim=True
-                )
-                for n, t, k in (
-                    ("hi", "uint16_t", 0),
-                    ("first", "uint16_t", 1),
-                    ("size", "uint8_t", 2),
-                )
-            ]
-            first, size = cn.index("first", i), cn.index("size", i)
-            span = cn.binop(
-                "-",
-                cn.binop("+", cn.cast("uint32_t", a), cn.binop("*", cn.const(0x10000), size)),
-                first,
-            )
-            body = [
-                *tabs,
-                cn.decl("i", "uint8_t", cn.const(len(runs) - 1)),
-                c_ast.While(
-                    cn.binop("&&", i, cn.binop(">=", cn.index("hi", i), a)),
-                    c_ast.UnaryOp("--", i),
-                ),
-                cn.ret(cn.cast("uint16_t", cn.binop("+", first, cn.binop("%", span, size)))),
-            ]
-            head = cn.function(f"cgen_last{j}", "uint16_t", [("a", "uint16_t")], ("static",))
             out.append(cn.define(head, body))
         return out
 
