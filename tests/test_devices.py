@@ -27,6 +27,15 @@ def test_kinds():
     assert st.read(TONE + 0x1B) == {0}
 
 
+def test_wait_forgets_the_times_of_the_writes():
+    """A wait of unknown length keeps the written values and drops when they were written."""
+    st = D.State(MODEL)
+    st.write(DISP + 0x60, 0x05, 3)
+    assert st.since(DISP + 0x60, 9) is not None
+    st.wait()
+    assert st.since(DISP + 0x60, 9) is None and st.read(DISP + 0x20) == {0xF5}
+
+
 def test_timer_flag_recurs_while_its_timer_runs():
     """The timer's flag recurs once it runs continuously with its interrupt masked off; a
     one-shot timer or an unknown mask claims nothing."""
