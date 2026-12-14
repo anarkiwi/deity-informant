@@ -16,13 +16,12 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 import numpy as np
+from cloudchaymber.strided import Strided, fold
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.isa import is_memory, is_rmw
 from jennings.memory import NativeMemory
 from jennings.opcodes import OPCODES
 from tqdm import tqdm
-
-from .strided import Strided, fold
 
 __all__ = ["EA", "Facts", "Session", "collect"]
 
@@ -108,7 +107,7 @@ class EA:
     """Effective-address evidence per executed ``(pc, opcode)``: the data addresses
     (``addr``), and for indexed and indirect modes the ``index`` register's values, the
     ``base`` (an indexed operand, or the zero-page pointer's address) and for indirect modes
-    the pointer values ``ptr``, each a :class:`~deity_informant.strided.Strided`."""
+    the pointer values ``ptr``, each a :class:`~cloudchaymber.strided.Strided`."""
 
     LIMIT = 1 << 16
 
@@ -161,7 +160,7 @@ class EA:
 
     @staticmethod
     def strided(record, f):
-        """Field ``f`` of a record as a :class:`~deity_informant.strided.Strided` (or None)."""
+        """Field ``f`` of a record as a :class:`~cloudchaymber.strided.Strided` (or None)."""
         return Strided.from_list(record[f]) if f in record else None
 
 

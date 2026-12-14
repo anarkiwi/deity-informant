@@ -938,8 +938,11 @@ pub fn discover(
             c
         },
     };
+    // Fewer constant bytes only raise the rounds' least fixpoint: the next run's rounds start
+    // from where the last converged. A failed jump drops targets, so its run starts from none.
+    let mut from: Option<Start> = None;
     loop {
-        let (mut g, jumps) = fix.run();
+        let (mut g, jumps, start) = fix.run(from.as_ref());
         // Bytes read as constant that a store with an address set may write are not.
         let mut w = g.written.clone();
         let bad: Vec<usize> = g
@@ -951,6 +954,7 @@ pub fn discover(
         if !bad.is_empty() {
             w.intersect_with(&fix.constant);
             fix.constant.difference_with(&w);
+            from = Some(start);
             continue;
         }
         // Nor are the table bytes a store from a constant base plus an index with no address
@@ -966,6 +970,7 @@ pub fn discover(
             for a in indexed {
                 fix.constant.set(a, false);
             }
+            from = Some(start);
             continue;
         }
         let failed: Vec<u16> = jumps
@@ -978,8 +983,20 @@ pub fn discover(
             return g;
         }
         fix.failed.extend(failed);
+        from = None;
     }
 }
+
+/// Where the rounds of [`Fixpoint::run`] start: the code cells, their values, the targets,
+/// the narrowed jumps, the stores' address sets and the stores that lost theirs.
+type Start = (
+    FixedBitSet,
+    FxHashMap<u16, BTreeSet<u8>>,
+    FxHashMap<u16, BTreeSet<u16>>,
+    FxHashSet<u16>,
+    crate::vsa::Aimed,
+    FxHashSet<(u16, u8, usize)>,
+);
 
 /// The bytes a lift from start states holds constant (*Init*): of the bytes of `free`, those
 /// holding one value in every state that no store of the program may write (its address set,
@@ -1307,7 +1324,7 @@ impl Fixpoint<'_> {
         }
     }
 
-    fn run(&self) -> (Graph, FxHashMap<u16, crate::dispatch::Jump>) {
+    fn run(&self, from: Option<&Start>) -> (Graph, FxHashMap<u16, crate::dispatch::Jump>, Start) {
         let inp = self.inp;
         let (img, entries, facts, bank) = (inp.img, &inp.entries[..], &inp.facts, inp.bank);
         let seen: FxHashMap<u16, u8> = match bank {
@@ -1319,12 +1336,15 @@ impl Fixpoint<'_> {
         let mut values = observed.clone();
         let mut stat: FxHashMap<u16, BTreeSet<u16>> = FxHashMap::default();
         let mut narrowed: FxHashSet<u16> = FxHashSet::default();
+        let mut aimed = crate::vsa::Aimed::default();
+        let mut lost: FxHashSet<(u16, u8, usize)> = FxHashSet::default();
+        if let Some(f) = from {
+            (cells, values, stat, narrowed, aimed, lost) = f.clone();
+        }
         // The stores' address sets, each round taken as what the stores write: a store keeps
         // its set while every round finds one, growing to the sets found; one a round finds
         // none for (or no store) is dropped for good, so the rounds end at sets that hold of
         // the states computed with them.
-        let mut aimed = crate::vsa::Aimed::default();
-        let mut lost: FxHashSet<(u16, u8, usize)> = FxHashSet::default();
         loop {
             let mut cimg = Box::new(*img);
             let mut rom_code = FixedBitSet::with_capacity(0x10000);
@@ -1486,6 +1506,14 @@ impl Fixpoint<'_> {
             }
             lost.extend(aimed.keys().filter(|k| !naimed.contains_key(k)));
             if next == cells && nvalues == values && nstat == stat && naimed == aimed {
+                let start = (
+                    cells.clone(),
+                    values.clone(),
+                    stat.clone(),
+                    narrowed.clone(),
+                    aimed.clone(),
+                    lost.clone(),
+                );
                 let pull_clear = crate::vsa::pull_clear(&vars, entries);
                 let tables: BTreeSet<u16> = an
                     .jumps
@@ -1718,7 +1746,7 @@ impl Fixpoint<'_> {
                     tables,
                     aimed,
                 };
-                return (g, an.jumps);
+                return (g, an.jumps, start);
             }
             aimed = naimed;
             cells = next;

@@ -5,8 +5,7 @@ accesses to replay before the first call, and the addresses the run that left it
 from dataclasses import dataclass
 
 import numpy as np
-
-from .. import masks
+from cloudchaymber import masks
 
 
 @dataclass(frozen=True)

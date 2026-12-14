@@ -1,4 +1,4 @@
-"""Generate ``crates/di-pcode/src/templates_gen.rs`` from ``deity_informant.lifter.template``.
+"""Generate cloudchaymber-pcode's ``templates_gen.rs`` from ``deity_informant.lifter.template``.
 
 Each opcode's template binds every operand-derived constant to an operand slot; see
 docs/native.md.
@@ -7,7 +7,6 @@ docs/native.md.
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
 from jennings.opcodes import OPCODES as OPS
 
@@ -15,7 +14,6 @@ from deity_informant.lifter import template
 
 import gencheck
 
-OUT = Path(__file__).resolve().parent.parent / "crates/di-pcode/src/templates_gen.rs"
 SLOTS = {
     ((1,), "id"): "B1",
     ((1, 2), "word"): "Word",
@@ -153,7 +151,7 @@ def generate() -> str:
 
 def main(argv=None) -> int:
     """Write the generated file, or with ``--check`` fail where it is stale."""
-    return gencheck.main(argv, __doc__, generate, OUT, "tools/gen_pcode.py")
+    return gencheck.main(argv, __doc__, generate, "tools/gen_pcode.py")
 
 
 if __name__ == "__main__":

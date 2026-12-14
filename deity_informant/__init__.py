@@ -17,6 +17,14 @@ from __future__ import annotations
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 
+from cloudchaymber.vm import (
+    PcodeVM,
+    run_sub,
+    run_irq,
+    run_irq_driven,
+    vector,
+)
+
 from .lifter import (
     OPS,
     MEM_MODES,
@@ -25,13 +33,6 @@ from .lifter import (
     lift,
     CYCLETIME,
     EXTRACYCLES,
-)
-from .vm import (
-    PcodeVM,
-    run_sub,
-    run_irq,
-    run_irq_driven,
-    vector,
 )
 
 try:

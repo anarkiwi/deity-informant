@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from jennings.memory import NATIVE as JENNINGS_NATIVE
 from jennings.opcodes import OPCODES as OPS
 
 from deity_informant import NATIVE, records
@@ -33,7 +32,6 @@ EXACT = ("exact_nodeopt", "exact_deopt")
 BYSID = {name: {c.sid: c for c in space.cells(m)} for name, m in MACHINES.items()}
 
 native = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
-cpu_native = pytest.mark.skipif(not JENNINGS_NATIVE, reason="needs jennings' native core")
 
 #: DMA on its own channel, CPU-only device registers, an NMI and a pointer ROM code reads.
 CUSTOM = Machine(
@@ -178,7 +176,6 @@ def test_witnessed_cells_have_a_corpus_program():
                 assert sid in COVERED[name], (name, sid)
 
 
-@cpu_native
 def test_classifier_closure_on_fuzz():
     feas = feasible_sids(FLAT)
     seen = 0
@@ -190,7 +187,6 @@ def test_classifier_closure_on_fuzz():
     assert seen
 
 
-@cpu_native
 def test_synthesized_witnesses_are_feasible():
     feas = feasible_sids(FLAT)
     progs = generate.synthesized()
@@ -200,14 +196,12 @@ def test_synthesized_witnesses_are_feasible():
         assert prog.sids <= feas, (prog.name, sorted(prog.sids - feas))
 
 
-@cpu_native
 def test_targeted_witnesses_are_feasible():
     feas = feasible_sids(FLAT)
     for prog in generate.targeted():
         assert prog.sids <= feas, prog.name
 
 
-@cpu_native
 def test_synthesizer_covers_its_domain():
     covered = set()
     for prog in generate.synthesized() + generate.targeted():
@@ -256,7 +250,6 @@ def test_banked_witnesses_reproduce():
         assert sorted(c.sid for c in run.cells) == BANKED_CORPUS["banked." + wit.name]["cells"]
 
 
-@cpu_native
 def test_generation_reaches_fixpoint():
     corpus_cov = {sid for rec in CORPUS for sid in rec["cells"]}
     fresh = set()
@@ -266,7 +259,6 @@ def test_generation_reaches_fixpoint():
     assert fresh <= corpus_cov, sorted(fresh - corpus_cov)
 
 
-@cpu_native
 def test_cpu_oracle_uses_jennings_not_pcode():
     import deity_informant.smc.oracle as oracle_mod  # pylint: disable=import-outside-toplevel
 
@@ -274,7 +266,6 @@ def test_cpu_oracle_uses_jennings_not_pcode():
     assert "NativeMPU" in text and "PcodeVM" not in text and "wholeprog" not in text
 
 
-@cpu_native
 @pytest.mark.parametrize("rec", CPU_CORPUS, ids=[r["name"] for r in CPU_CORPUS])
 def test_corpus_labels_reproduce(rec):
     assert sorted(_program(rec).sids) == rec["cells"]
@@ -305,7 +296,6 @@ def test_cell_lifts_exactly(name, sid):
     assert outs and outs <= set(EXACT)
 
 
-@cpu_native
 def test_generate_and_coverage_helpers():
     kept, covered, feas = generate.generate(seed=3, fuzz_rounds=20)
     assert kept and covered <= feas

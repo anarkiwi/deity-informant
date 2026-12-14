@@ -70,3 +70,17 @@ def test_feed_periods_and_the_orbit_each_cell_sets():
 
 def test_period_of_an_aperiodic_column():
     assert orbitfeed.period(np.array([1, 2, 3], np.uint8), [1, 2]) is None
+
+
+def test_same_writes_each_output_and_compares_all_of_them(tmp_path):
+    texts = ("int c;", "int h;", "[]", "[]")
+    assert liftime.same(texts, tmp_path / "a", None) is None
+    assert [(tmp_path / "a" / f).read_text() for f in liftime.OUTPUTS] == list(texts)
+    assert liftime.same(texts, None, tmp_path / "a") is True
+    assert liftime.same(("int c;", "int h;", "[1]", "[]"), None, tmp_path / "a") is False
+    assert liftime.same(("int c;", "int h;", "[]", "[1]"), None, tmp_path / "a") is False
+
+
+def test_plain_orders_mappings_and_sets():
+    v = {"b": {2, 1}, "a": (frozenset({3}), [{"x": 1}])}
+    assert liftime.plain(v) == [["a", [[3], [[["x", 1]]]]], ["b", [1, 2]]]

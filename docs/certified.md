@@ -65,18 +65,19 @@ machine's runs, which the zero rule's reads leave.
 
 ## Producing them
 
-`deity_informant.runfacts` produces the facts the tests and the tools use
+`deity_informant.runfacts` produces the facts the tests and the tools use, as `Facts` over
+awhbitahl's (`awhbitahl.runfacts.certify` and `observe`)
 (`python -m deity_informant.runfacts` prints their summary or writes the start states):
 
 - `starts` runs init (`deity_informant.initruns.run`) once per value of `A` for the start states;
 - `certify` proves an entry called again and again with `A = 0` from each:
-  `jennings.coverage.certificate.certify` gives a certificate (the feed locations, their
+  `awhbitahl.certificate.certify` gives a certificate (the feed locations, their
   preperiod and period, and every access and edge of the calls up to the feed's repeat), and
   `verify` replays it from the certificate alone and checks that the feed repeats (each
   location on the bits of its mask, where the certificate masks it: a counter read only as
   `AND #$07` repeats every 8 calls), that every call is tainted, and that nothing outside the
   feed set, nor a bit outside a mask, taints an address, a control transfer or the feed set. `valued` then replays the certificate's calls once each
-  for the rest, with the stages of `jennings.coverage.facts`: the slots and bases
+  for the rest, with the stages of `awhbitahl.facts`: the slots and bases
   (`slot_values`, an instruction whose slots do not join to its certified accesses left out of
   every state's); the values each instruction byte a store may write held when fetched
   (`cell_values`: a byte every fetch of which forms an address or a transfer, or that lies in

@@ -35,6 +35,16 @@ jobs:
         run: deity-informant emit-sleigh
       - name: Test images
         run: python tools/testimages.py
+      - uses: actions/checkout@v7
+        with:
+          repository: anarkiwi/cloudchaymber
+          ref: v0.2.0
+          path: cc
+      # cloudchaymber's generated sources come from this lifter: they must match what it generates.
+      - name: Generated sources
+        run: |
+          python tools/gen_pcode.py --check --out cc/crates/cloudchaymber-pcode/src/templates_gen.rs
+          python tools/gen_sem.py --check --out cc/crates/cloudchaymber-sem/src/names_gen.rs
       # The duplication gate runs alone: its own processes take the machine's cores and
       # memory, which it would otherwise share with the test workers.
       - name: Duplication
@@ -60,8 +70,6 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
-      - name: Bench smoke
-        run: cargo run --release --locked -p di-pcode --example bench -- sort 1000000
 
   native:
     runs-on: ubuntu-latest
@@ -105,7 +113,7 @@ jobs:
           mkdir /tmp/sd && cp -r tests pyproject.toml /tmp/sd/
           cd /tmp/sd
           /tmp/venv/bin/python -c "import deity_informant as d; assert not d.NATIVE"
-          /tmp/venv/bin/pytest -q tests/test_vm.py tests/test_lifter.py tests/test_native.py
+          /tmp/venv/bin/pytest -q tests/test_lifter.py tests/test_native.py tests/test_template.py
 
   ghidra-integration:
     # The illegal LAX/ISC decode under the actual Ghidra headless analyzer (not

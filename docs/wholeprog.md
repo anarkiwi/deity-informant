@@ -1173,7 +1173,10 @@ and the code using it deopts or traps.
 - Discovery repeats (`analysis::discover`) only when bytes leave the constant set or a
   transfer joins the unresolved ones: at most once per address. The constant set only
   shrinks (it starts at the loaded bytes, `loaded`), so it reruns at most once per loaded
-  byte plus once per transfer. The one run of an entry no input decides (*Init*) is at most
+  byte plus once per transfer. Fewer constant bytes only raise the rounds' least fixpoint, so
+  a rerun for bytes that left the constant set starts its rounds from the cells, values,
+  targets and address sets the last run converged on; a rerun for an unresolved transfer
+  drops that transfer's targets and starts from none. The one run of an entry no input decides (*Init*) is at most
   `once::STEPS` instructions, else it gives nothing. Its rounds
   (`Fixpoint::run`) unite the cells, their values, the resolved targets and the stores'
   address sets with the last round's; a store a round finds no set for, or no longer has, is
@@ -1257,7 +1260,7 @@ lift's phases (`prof::span`) summed since its last call, and clears them. Phases
 
 ## Orbit
 
-`deity_informant.orbit` runs a program's periodic entry on the reference CPU from a state and
+`awhbitahl.orbit` runs a program's periodic entry on the reference CPU from a state and
 follows the cells it carries across calls until they repeat; `orbit.orbit`, `orbit.cover` and
 `orbit.Runs` return the calls' accesses and control edges. It is no part of the lift: a check
 of facts the lift derives from the code.

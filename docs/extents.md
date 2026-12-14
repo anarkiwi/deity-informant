@@ -27,7 +27,7 @@ register at an address) types device stores.
 
 `Program` decodes each executed instruction in each form its fetches held
 (`flow.semantics.instance`), with its accesses at the locations the facts give, and finds
-reaching definitions over the executed edges as bitsets ([flow](flow.md#solving)), an exit
+reaching definitions over the executed edges as bitsets ([flow](https://github.com/anarkiwi/cloudchaymber/blob/v0.2.0/docs/flow.md#solving)), an exit
 reaching each entry through memory only. A branch on a register's zero takes the edge where it is zero with that register a
 literal zero.
 
@@ -47,9 +47,11 @@ index the song loads, the values it loads. What one run reached never bounds a t
   inside a table.
 - **Objects.** A table holds each table starting at its start, and each starting inside the
   bytes its sites' value flow reaches before a cut (`joined`), but a table the code starts
-  above its base, or an array of an index family whose starts no other table lies between,
-  unless an array holding the table holds it too. Arrays of one family at different starts
-  are never one object.
+  above its base, or an array of an index family whose starts no other table lies between
+  that the flow does not read through into a further table, unless an array holding the table
+  holds it too. Arrays of one family at different starts
+  are never one object. A table it does not hold ends the bytes it reaches, so an object's
+  tables are consecutive and every record field lies in one object.
 - **Own end.** An object ends at the earliest of: the next object's start or a pointer's base
   (`anchor`); a volatile byte, the stack page or the end of memory; an executed byte
   (`executed`) or, where its sites store none, a byte another table's indexed store writes
@@ -74,7 +76,10 @@ page every byte; each start state's own, then joined. An index loaded from a tab
 arithmetic on it thus take the table's values. A register an indexed load fills remembers its
 index register and the load: a branch on its value (`N`/`Z` after the load or a transfer, a
 compare with an immediate) keeps the index register to the indexes whose entries take that edge
-(an index the runs never read the table at keeps every value). Sites at the same position of copies of one
+(an index the runs never read the table at keeps every value), through a call that leaves the
+index register too, and a register one of several such loads by one index register fills keeps
+it to the indexes whose entries of any take the edge. A store of a register keeps the register
+to the bytes the facts' cells give the bytes it writes: the byte it stores is one of them. Sites at the same position of copies of one
 straight-line block (`copies`: the same opcodes, `COPY` or more, the same kind of access)
 share their value flow. These bounds are song data: they set extents and `.h` constants, never
 the `.c`, whose clamps come from the code ranges alone.
@@ -84,13 +89,13 @@ operation over the tables it covers, not an overrun: it belongs to no table.
 
 ## Index ranges
 
-`deity_informant.ranges` finds, from the code alone, the bytes each indexed instruction's index
+`cloudchaymber.ranges` finds, from the code alone, the bytes each indexed instruction's index
 may hold (`index_ranges`, a `Range`: the values, their stride and why). It is a forward value-set
 analysis of `A`, `X`, `Y`, the flags and the decimal mode over every path from the entries,
 each instruction in each form its opcode cell may hold:
 
 - every opcode maps its inputs' value sets by its P-Code's value tables
-  ([flow](flow.md#values)): an immediate gives its byte, transfers copy, steps, logic, shifts
+  ([flow](https://github.com/anarkiwi/cloudchaymber/blob/v0.2.0/docs/flow.md#values)): an immediate gives its byte, transfers copy, steps, logic, shifts
   and rotates through the carry, `ADC`/`SBC` in either mode and the undocumented opcodes of
   modelled value are exact over the values they take; a value from a byte the code does not
   model is any byte;
@@ -105,6 +110,13 @@ each instruction in each form its opcode cell may hold:
   song data and what init leaves are no bound. An indexed store forgets the bytes its index
   reaches, an indirect one every byte; the volatile ranges and the stack page are never known;
 - `PHA`/`PLA` within a routine carry the value; a pull past what the routine pushed is any byte;
+- values derived from one stay related ([flow](https://github.com/anarkiwi/cloudchaymber/blob/v0.2.0/docs/flow.md#lattices), `Links`): a register an
+  instruction reads with more than one value is a root, and each register, pushed item and
+  stored byte derived from it per root value its image (a table load by an index related to a
+  root takes its entries'); narrowing one, on a branch edge, a store or a call's return,
+  narrows the others. A jump or branch whose operand a store patched takes an edge only with
+  the operand bytes the code stored there holding the target's (a branch to other than its next
+  instruction is taken), so the values that selected the target are kept on its edge;
 - a `JSR` is a call: the callee starts from every call's state, and a call returns the
   callee's values (joined over its returns) of the registers its lifted function's `maydef`
   says it may write, the caller's of the others. A computed transfer goes where the lift

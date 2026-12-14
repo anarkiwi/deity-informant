@@ -11,8 +11,9 @@ from jennings.opcodes import OPCODES
 
 from wholeprog_progs import assemble
 
+from cloudchaymber.strided import CAP, Strided, fold
+
 from deity_informant import NATIVE, layout, trace, wholeprog
-from deity_informant.strided import CAP, Strided, fold
 
 native = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 IO = [(0xC000, 0xC100)]

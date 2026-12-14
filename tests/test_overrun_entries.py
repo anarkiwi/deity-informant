@@ -6,11 +6,14 @@ the original."""
 
 import re
 
+import pytest
+from pycparser.c_generator import CGenerator
+
 import test_cgen as T
 import test_extents as TE
 from test_certified import both
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant.cgen import harness
+from deity_informant.cgen import harness, printer
 
 pytestmark = T.pytestmark
 
@@ -222,15 +225,15 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert exact(tmp_path, img, labels, c, info)
 
 
-def test_a_variable_no_proven_index_reaches_is_not_mirrored(prefix, tmp_path):
-    """Parallel tables indexed by a byte an indexed store writes: the code alone lets the
-    index reach the variable after the second, but the run facts bound it to the values
-    stored there, so the second has no overrun entries and play's stores of the variable are
-    not mirrored."""
+def test_a_variable_only_the_code_s_index_reaches_is_mirrored(prefix, tmp_path):
+    """Parallel tables indexed by a byte an indexed store writes: the run facts bound the
+    index to the values stored there, short of the variable after the second, but the code
+    lets it reach the variable, so play's stores of it are mirrored: whether a store is
+    mirrored is the code's, one for every song."""
     labels, img, c, info = lifted(prefix, SEQUENCED)
     assert entries(info, labels["hi"]) == []
     assert info["extents"]["counts"]["entries_variable"] == 0 and not info["unmirrored"]
-    assert not re.search(r"table\d+\[3\] =", T.body_of(c, "play"))
+    assert re.search(r"(S_\w+) = v\d+ \+ 1;\n  (table\d+)\[3\] = \1;", T.body_of(c, "play"))
     assert exact(tmp_path, img, labels, c, info)
 
 
@@ -260,3 +263,42 @@ def test_a_store_outside_its_object_does_nothing(prefix, tmp_path):
     assert harness.accepted(info)[0]["ok"] == [[arr, arr + 1]]
     for got in TE.attributed(tmp_path, img, labels, c, info):
         assert got.hits == {wr: 3} and not got.differ
+
+
+def _guard_holds(test, v):
+    """Whether guard ``test`` over byte variable ``v`` holds as llvm-mos evaluates it (a
+    16-bit ``int``, a ``uint16_t`` cast reducing modulo 2^16); True where there is none."""
+    if test is None:
+        return True
+    src = CGenerator().visit(test.node).replace("(uint16_t) ", "0xFFFF & ")
+    if "0xFFFF &" not in src:
+        src = src.replace(" <= ", " & 0xFFFF <= ").replace(" >= ", " & 0xFFFF >= ")
+    return bool(eval(src, {"v": v}))  # pylint: disable=eval-used
+
+
+@pytest.mark.parametrize(
+    "base, step, n, anchor, span, tests",
+    [
+        (0x1000 - 12, 0x31, 3, 0x1000, (0x1000, 0x1062), 1),
+        (0x1000, 0x31, 3, 0x1000, (0x1000, 0x1062), 0),
+        (0x1000, 0x31, 3, 0x1000, (0x1000, 0x1050), 1),
+        (0x1000, 0x10, 4, 0x1000, (0x1010, 0x10FF), 1),
+        (0x1000 - 12, 0x31, 3, 0x0F00, (0x1000, 0x1050), 1),
+    ],
+)
+def test_a_mirror_guard_is_one_test_of_the_bound_that_can_fail(
+    base, step, n, anchor, span, tests
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    """A mirror into a table's overrun entries is guarded only where some address the code
+    gives its store lies outside the span, by one comparison holding exactly where the
+    address lies in it, the distance from the anchor wrapping as a 16-bit ``int`` does."""
+    sub = printer.binary("*", printer.var("v", 8), printer.lit(step, 8), 16)
+    if base != anchor:
+        sub = printer.plus(printer.lit((base - anchor) & 0xFFFF, 16), sub)
+    addrs = [(base + k * step) & 0xFFFF for k in range(n)]
+    test = printer.CFunc.span_test(sub, anchor, span, addrs)
+    assert (test is not None) == bool(tests)
+    if test is not None:
+        assert "&&" not in CGenerator().visit(test.node)
+    for k, a in enumerate(addrs):
+        assert _guard_holds(test, k) == (span[0] <= a <= span[1])

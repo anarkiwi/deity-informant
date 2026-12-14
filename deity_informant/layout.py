@@ -10,8 +10,9 @@ from __future__ import annotations
 from collections import defaultdict
 from math import gcd
 
-from .flow.graph import UnionFind
-from .masks import within
+from cloudchaymber.flow.graph import UnionFind
+from cloudchaymber.masks import within
+
 from .trace import EA, Facts
 
 __all__ = ["UnionFind", "address_bytes", "build", "elements", "pointer_uses", "table_entries"]

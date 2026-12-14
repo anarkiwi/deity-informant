@@ -32,6 +32,11 @@ rather than holding a worker and the host's memory:
   `MemoryError`; a native one aborts the worker, which xdist reports and replaces.
   `DI_TEST_HEAP=<bytes>` overrides it (`0`: no limit).
 
+A worker xdist reports as crashed has hit one of the two. `tools/heapwatch.py` tells them
+apart: `HEAPWATCH=DIR pytest -p heapwatch` (with `tools/` on `PYTHONPATH`) records each
+worker's `VmData` after every test, and `python tools/heapwatch.py DIR` ranks the tests by the
+heap they leave behind; a flat profile points at the time guard, and `--durations` at the test.
+
 `python tools/testimages.py` builds and pulls the Docker images the tests use (CI runs it before
 the tests), so no test spends its timeout provisioning one.
 

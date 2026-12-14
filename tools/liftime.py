@@ -33,37 +33,52 @@ MODES = ("detected", "oracle", "none")
 PHASES = (
     ("states", "transliterate", "song_states"),
     ("certify", "deity_informant.runfacts", "certify"),
-    ("certify.certificate", "jennings.coverage.certificate", "certify"),
-    ("certify.propose", "jennings.coverage.segments", "propose"),
-    ("certify.freed", "jennings.coverage.segments", "_freed"),
-    ("certify.verify", "jennings.coverage.certificate", "verify"),
-    ("certify.valued", "deity_informant.runfacts", "valued"),
-    ("valued.data_values", "jennings.coverage.facts", "data_values"),
-    ("valued.passes", "jennings.coverage.facts", "Passes.__init__"),
-    ("valued.slot_values", "jennings.coverage.facts", "slot_values"),
-    ("valued.cell_values", "jennings.coverage.facts", "cell_values"),
-    ("valued.scratch", "jennings.coverage.facts", "scratch"),
-    ("value_calls", "jennings.devices.mpu6502", "NativeMPU.value_calls"),
+    ("certify.certificate", "awhbitahl.certificate", "certify"),
+    ("certify.propose", "awhbitahl.segments", "propose"),
+    ("certify.freed", "awhbitahl.segments", "_freed"),
+    ("certify.verify", "awhbitahl.certificate", "verify"),
+    ("certify.valued", "awhbitahl.runfacts", "valued"),
+    ("valued.data_values", "awhbitahl.facts", "data_values"),
+    ("valued.passes", "awhbitahl.facts", "Passes.__init__"),
+    ("valued.slot_values", "awhbitahl.facts", "slot_values"),
+    ("valued.cell_values", "awhbitahl.facts", "cell_values"),
+    ("valued.scratch", "awhbitahl.facts", "scratch"),
+    ("value_calls", "awhbitahl.native", "MPU.value_calls"),
+    ("state.save", "jennings.devices.mpu6502", "MPU.save_state"),
+    ("state.load", "jennings.devices.mpu6502", "MPU.load_state"),
     ("translate", "deity_informant.cgen", "translate"),
     ("lift", "deity_informant.cgen", "lift"),
     ("lift.check", "deity_informant.cgen", "_given"),
     ("lift.tables", "deity_informant.extents", "layout"),
     ("lift.declared", "deity_informant.extents", "declared"),
     ("lift.wholeprog", "deity_informant.wholeprog", "lift"),
-    ("lift.of_lift", "deity_informant.ranges", "of_lift"),
-    ("lift.index_ranges", "deity_informant.ranges", "index_ranges"),
-    ("flow.solve", "deity_informant.flow.solve", "solve"),
+    ("lift.of_lift", "cloudchaymber.ranges", "of_lift"),
+    ("lift.index_ranges", "cloudchaymber.ranges", "index_ranges"),
+    ("flow.solve", "cloudchaymber.flow.solve", "solve"),
     ("render", "deity_informant.cgen", "render"),
 )
 #: The phase whose every call is followed by its native phases' times.
 NATIVE = "lift.wholeprog"
+#: The phase whose every result's run facts and certificates are kept.
+CERTIFY = "certify"
+
+
+def plain(v):
+    """``v`` as JSON-ready values in a canonical order: mappings and sets sorted."""
+    if isinstance(v, dict):
+        return sorted(([plain(k), plain(x)] for k, x in v.items()), key=repr)
+    if isinstance(v, (set, frozenset)):
+        return sorted((plain(x) for x in v), key=repr)
+    if isinstance(v, (list, tuple)):
+        return [plain(x) for x in v]
+    return v
 
 
 class Clock:
     """Inclusive seconds and calls per phase label, of the functions it wraps."""
 
     def __init__(self):
-        self.spent, self.calls, self.native, self.lifts = {}, {}, [], []
+        self.spent, self.calls, self.native, self.lifts, self.facts = {}, {}, [], [], []
 
     def wrap(self, label, module, attr):
         """Time ``module.attr`` under ``label``, a missing one left out; each module holding
@@ -88,6 +103,8 @@ class Clock:
             finally:
                 self.spent[label] = self.spent.get(label, 0.0) + time.perf_counter() - t
                 self.calls[label] = self.calls.get(label, 0) + 1
+                if label == CERTIFY and got is not None:
+                    self.facts.append(plain(vars(got)))
                 if label == NATIVE:
                     self.native.append(native_phases())
                     self.lifts.append(None if got is None else liftref.snapshot(got))
@@ -101,7 +118,7 @@ class Clock:
 
     def reset(self):
         """Forget what was timed."""
-        self.spent, self.calls, self.native, self.lifts = {}, {}, [], []
+        self.spent, self.calls, self.native, self.lifts, self.facts = {}, {}, [], [], []
         native_phases()
 
     def changed(self):
@@ -146,8 +163,9 @@ def tables_of(name, mode):
 
 
 def one(name, psid, mode, clock, cprofile=None):
-    """``({"wall": seconds, phase: {"s", "n"}}, c, h)`` of one lift of ``psid`` with
-    ``mode``'s tables, its header ``gen.h``, its pstats into ``cprofile`` where given."""
+    """``({"wall": seconds, phase: {"s", "n"}}, c, h, extents, facts)`` of one lift of ``psid``
+    with ``mode``'s tables, its header ``gen.h``, its table extents and certified run facts as
+    JSON, its pstats into ``cprofile`` where given."""
     import transliterate  # pylint: disable=import-outside-toplevel,import-error
 
     tables = tables_of(name, mode)
@@ -165,20 +183,24 @@ def one(name, psid, mode, clock, cprofile=None):
     for i, phases in enumerate(clock.native):
         out[f"native{i}"] = phases
     out["relift"] = clock.changed()
-    return out, c, h
+    return out, c, h, json.dumps(info.get("extents")), json.dumps(clock.facts)
 
 
-def same(c, h, out, against):
-    """Write ``c`` and ``h`` into ``out`` (where given) as ``gen.c`` and ``gen.h``; whether
-    they are byte-identical to ``against``'s (None without one)."""
+#: The files of a lift :func:`same` writes and compares.
+OUTPUTS = ("gen.c", "gen.h", "extents.json", "facts.json")
+
+
+def same(texts, out, against):
+    """Write ``texts`` (one per :data:`OUTPUTS`) into ``out`` where given; whether they are
+    byte-identical to ``against``'s (None without one)."""
     if out:
         out.mkdir(parents=True, exist_ok=True)
-        (out / "gen.c").write_text(c, encoding="utf-8")
-        (out / "gen.h").write_text(h, encoding="utf-8")
+        for f, text in zip(OUTPUTS, texts):
+            (out / f).write_text(text, encoding="utf-8")
     if not against:
         return None
-    old = [(against / f).read_text(encoding="utf-8") for f in ("gen.c", "gen.h")]
-    return old == [c, h]
+    old = [(against / f).read_text(encoding="utf-8") for f in OUTPUTS]
+    return old == list(texts)
 
 
 def table(results):
@@ -215,7 +237,7 @@ def main(argv=None):
     ap.add_argument("--cprofile", type=pathlib.Path, help="a pstats file per lift into DIR")
     ap.add_argument("--pyspy", type=pathlib.Path, help="each lift under py-spy into DIR")
     ap.add_argument("--rate", type=int, default=250, help="py-spy samples per second")
-    ap.add_argument("--out", type=pathlib.Path, help="write DIR/<tune>/<mode>/gen.c and gen.h")
+    ap.add_argument("--out", type=pathlib.Path, help="write DIR/<tune>/<mode>/ OUTPUTS")
     ap.add_argument("--against", type=pathlib.Path, help="compare with DIR/<tune>/<mode>")
     args = ap.parse_args(argv)
     gi = args.gi.resolve()
@@ -232,9 +254,9 @@ def main(argv=None):
     for tune, mode in tqdm(runs, desc="lifts", unit="lift"):
         name, psid = psid_of(gi, tune)
         run = f"{name}/{mode}"
-        results[run], c, h = one(name, psid, mode, clock, args.cprofile)
+        results[run], *texts = one(name, psid, mode, clock, args.cprofile)
         where = [d / name / mode if d else None for d in (args.out, args.against)]
-        results[run]["identical"] = same(c, h, *where)
+        results[run]["identical"] = same(texts, *where)
         got = results[run]
         tqdm.write(
             f"{run}: {got['wall']:.2f}s, identical {got['identical']}, relift {got['relift']}"

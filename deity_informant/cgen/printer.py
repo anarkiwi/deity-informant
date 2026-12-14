@@ -17,13 +17,13 @@ from dataclasses import dataclass, field, replace
 
 import networkx as nx
 import numpy as np
+from cloudchaymber import masks, strided
 from jennings.opcodes import MODE_LEN, OPCODES as OPS
 from pycparser import c_ast
 from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpers
-from wayward_eagle.c.reduce import declarators
 from wayward_eagle.c import stmt as cs
+from wayward_eagle.c.reduce import declarators
 
-from .. import masks, strided
 from . import llvmopt, mlir
 from .mlir import Op, _types
 from . import cnodes as cn, marks, recompute, regions, ssa
@@ -3427,29 +3427,51 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
     def mirrors(self, o, how, made):
         """The redundant assigns of store ``o`` of a promoted cell (``var``, :meth:`target`;
         ``made`` its statements) to the overrun entries of a table holding the bytes it may
-        write (:meth:`Module.mirror_spans`), the nearest below them: the table's view keeps
+        write (:meth:`Module.mirror_of`), the nearest below them: the table's view keeps
         the value play stores there, the cell's, so its reads stay plain. Made where the
-        address lies in the span."""
+        address lies in the span, by the code's addresses of the store (:meth:`Module.code_addrs`)
+        where it has them, else its interval: none where none does, unguarded where all do,
+        else guarded by the one bound test that can fail (:meth:`span_test`)."""
         if how[0] != "var" or not made or not isinstance(made[-1], c_ast.Assignment):
             return []
         lo, hi = self.f.addr_iv(o)
         span = self.mod.mirror_of(lo, hi)
-        got = None if span is None else self.mod.mirror_view(span, min(hi, span[1]))
-        if got is None:
+        if span is None:
             return []
         s0, s1, _ = span
+        pts = self.mod.code_addrs(self.f.name, o.pc)
+        if pts is not None and not any(s0 <= a <= s1 for a in pts):
+            return []
+        got = self.mod.mirror_view(span, min(hi, s1))
+        if got is None:
+            return []
         name, anchor = got
         sub = self.cell_offset(o, anchor)
         if sub is None:
             self.mod.unmirrored.add(o.pc)
             return []
         st = cn.assign(cn.index(name, sub.node), copy.deepcopy(made[-1].lvalue))
-        if s0 <= lo and hi <= s1:
-            return [st]
-        test = compare("<=", sub, lit(s1 - anchor, 16)).node
-        if lo < s0:
-            test = cn.binop("&&", compare(">=", sub, lit(s0 - anchor, 16)).node, test)
-        return [c_ast.If(test, st, None)]
+        test = self.span_test(sub, anchor, (s0, s1), pts or (lo, hi))
+        return [st] if test is None else [c_ast.If(test.node, st, None)]
+
+    @staticmethod
+    def span_test(sub, anchor, span, addrs):
+        """The test that offset ``sub`` from ``anchor`` of a store whose addresses are
+        ``addrs`` lies in ``span`` (inclusive), None where every address does: one bound
+        where only it can fail and no address lies below ``anchor``, else the 16-bit
+        unsigned distance from the span's base within its length."""
+        s0, s1 = span
+        below, above = min(addrs) < s0, max(addrs) > s1
+        if not below and not above:
+            return None
+        whole = clean(sub, 16)
+        if min(addrs) >= anchor and not below:
+            return compare("<=", whole, lit(s1 - anchor, 16))
+        if min(addrs) >= anchor and not above:
+            return compare(">=", whole, lit(s0 - anchor, 16))
+        if s0 != anchor:
+            whole = clean(binary("-", sub, lit(s0 - anchor, 16), 16), 16)
+        return compare("<=", whole, lit(s1 - s0, 16))
 
     def cell_offset(self, o, anchor):
         """The offset from ``anchor`` of the promoted cell store ``o`` writes: a scalar's
@@ -4522,6 +4544,19 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.contra = {int(d["site"][2:], 16) for d in got}
         return self.contra
 
+    def code_addrs(self, name, pc):
+        """The sorted addresses the ``abs,X``/``abs,Y`` instruction ``pc`` of function ``name``
+        accesses by the code: every copy's operand plus its index's values (:attr:`ranges`);
+        None where a copy has no range of its index or a run contradicts it."""
+        out = set()
+        for q in self.copies_of(name, pc):
+            base = self.operand(q)
+            got = None if self.ranges is None else self.ranges.get(q)
+            if base is None or got is None or q in self.contradicted():
+                return None
+            out.update((base + v) & 0xFFFF for v in got.values)
+        return sorted(out)
+
     def reaches_next(self, _name, pc):
         """Whether the ``abs,X``/``abs,Y`` instruction at ``pc`` may reach the next table's
         base (:meth:`next_table`), its index's values (the code's, :attr:`ranges`) a stride
@@ -4670,43 +4705,58 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return list(out.values())
 
     def indexed(self, pc):
-        """Whether the runs execute the instruction at ``pc`` in an indexed absolute or
-        zero-page mode."""
-        forms = self.extents.P.insn.get(pc) if pc is not None else None
+        """Whether the instruction at ``pc`` takes an indexed absolute or zero-page mode: by
+        its opcode where the code holds it constant, whatever runs; else in some form the runs
+        execute it in."""
+        if pc is None:
+            return False
+        if self.mem.code[pc]:
+            return OPS[self.mem.image[pc]][1] in INDEXED_MODES
+        forms = self.extents.P.insn.get(pc)
         return bool(forms) and any(v["mode"] in INDEXED_MODES for v in forms)
+
+    def index_top(self, f, o):
+        """The greatest index clamped access ``o`` of function ``f`` (:meth:`clamped`) may take
+        by the code alone: its copies' code ranges (:attr:`ranges`) where each has one, else
+        its interval in the lift."""
+        got = [
+            None if self.ranges is None else self.ranges.get(q)
+            for q in self.copies_of(f.name, o.pc)
+            if q is not None
+        ]
+        if got and None not in got and all(r.values for r in got):
+            return max(r.values[-1] for r in got)
+        return f.iv(f.split(f.address(o))[1])[1]
 
     def mirror_spans(self):
         """``[(lo, hi, (func, load))]``: per indexed load clamped by the code
         (:meth:`clamped`) of an indexed instruction (:meth:`indexed`), the bytes from its base
-        its index may reach (``hi`` inclusive): by the code, and no further than its table
-        object's overrun entries reach (:meth:`site_extent`). A load of a fixed address per
-        copy, its copies' index alone stepping it, reads its own cells, never past them. A
-        store of play to such a byte that the ``.c`` holds apart, a promoted cell's, is
-        mirrored in the load's view (:meth:`CFunc.mirrors`)."""
-        if self.spans is not None:
-            return self.spans
-        self.spans = []
-        for f in self.funcs if self.proof is not None and self.extents is not None else ():
-            for o, _, _ in f.accesses():
-                c = indexed_base(f, o)
-                if o.name != "memref.load" or c is None or id(o) in f.dropped:
-                    continue
-                if not self.clamped(f, o):
-                    continue
-                if not any(self.indexed(q) for q in self.copies_of(f.name, o.pc)):
-                    continue
-                top = c + f.iv(f.split(f.address(o))[1])[1]
-                ext = self.site_extent(f, o)
-                if ext is not None:
-                    top = min(top, ext[2] - 1)
-                if top <= 0xFFFF:
-                    self.spans.append((c, top, (f, o)))
-        self.spans.sort(key=lambda s: (s[0], -s[1]))
+        its index may reach by the code (:meth:`index_top`, ``hi`` inclusive), whatever reads
+        a song's runs take. A load of a fixed address per copy, its copies' index alone
+        stepping it, reads its own cells, never past them. A store of play to such a byte
+        that the ``.c`` holds apart, a promoted cell's, is mirrored in a load's view
+        (:meth:`CFunc.mirrors`); a cell no span holds nor load reads is unread."""
+        if self.spans is None:
+            code = []
+            for f in self.funcs if self.proof is not None and self.extents is not None else ():
+                for o, _, _ in f.accesses():
+                    c = indexed_base(f, o)
+                    if o.name != "memref.load" or c is None or id(o) in f.dropped:
+                        continue
+                    if not self.clamped(f, o):
+                        continue
+                    if not any(self.indexed(q) for q in self.copies_of(f.name, o.pc)):
+                        continue
+                    top = c + self.index_top(f, o)
+                    if top <= 0xFFFF:
+                        code.append((c, top, (f, o)))
+            self.spans = sorted(code, key=lambda s: (s[0], -s[1]))
         return self.spans
 
     def mirror_of(self, lo, hi):
-        """The :meth:`mirror_spans` span bytes ``lo`` to ``hi`` (inclusive) meet nearest above
-        its base, one holding them all where there is one; None where none."""
+        """The :meth:`mirror_spans` span of the code bytes ``lo`` to ``hi`` (inclusive) meet
+        nearest above its base, one holding them all where there is one; None where none:
+        whichever reads a song's runs take, the store's mirror and its view are the same."""
         met = [s for s in self.mirror_spans() if s[0] <= hi and lo <= s[1]]
         whole = [s for s in met if s[0] <= lo and hi <= s[1]]
         return max(whole or met, key=lambda s: (s[0], -s[1]), default=None)
@@ -4715,9 +4765,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """``(name, anchor)`` of the view of the load of ``span`` (:meth:`mirror_spans`) in
         the region, else held span, holding it, its length holding ``last``, the last byte a
         mirror assign writes; written. None where none holds it."""
-        lo, hi, (f, o) = span
-        k = self.mem.region(lo, hi)
-        if k is None and (j := self.mem.held_span(lo, hi)) is not None:
+        lo, _, (f, o) = span
+        k = self.mem.region(lo, last)
+        if k is None and (j := self.mem.held_span(lo, last)) is not None:
             k = ("held", j)
         got = None if k is None else self.view(f, o, k)
         if got is None:

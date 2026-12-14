@@ -42,6 +42,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "cloudchaymber-flow"
+version = "0.2.0"
+source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.2.0#31930d8ce9a51641b7b5c47e7405e1c6992afa8c"
+dependencies = [
+ "rustc-hash",
+]
+
+[[package]]
+name = "cloudchaymber-pcode"
+version = "0.2.0"
+source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.2.0#31930d8ce9a51641b7b5c47e7405e1c6992afa8c"
+
+[[package]]
 name = "console"
 version = "0.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -251,14 +264,15 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "di-lift"
-version = "0.76.0"
+version = "0.77.0"
 dependencies = [
+ "cloudchaymber-flow",
+ "cloudchaymber-pcode",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
- "di-pcode",
  "fixedbitset",
  "petgraph",
  "rayon",
@@ -266,25 +280,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "di-pcode"
-version = "0.76.0"
-
-[[package]]
 name = "di-py"
-version = "0.76.0"
+version = "0.77.0"
 dependencies = [
+ "cloudchaymber-pcode",
  "di-lift",
- "di-pcode",
- "di-sem",
  "indicatif",
  "pyo3",
-]
-
-[[package]]
-name = "di-sem"
-version = "0.76.0"
-dependencies = [
- "di-pcode",
 ]
 
 [[package]]

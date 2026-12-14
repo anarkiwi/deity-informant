@@ -4,6 +4,7 @@ import dataclasses
 import threading
 from collections import Counter
 
+import numpy as np
 import pytest
 
 from jennings.devices.mpu6502 import NativeMPU
@@ -118,8 +119,11 @@ def differential(
         for k in keys:
             assert r[k] == o[k], (n, k, r[k], o[k])
         sp = r["reg"][3]
-        diff = [i for i in range(0x10000) if m1[i] != m2[i] and not 0x100 <= i <= 0x100 + sp]
-        assert not diff, (n, [hex(i) for i in diff[:8]])
+        diff = np.flatnonzero(
+            np.frombuffer(m1, np.uint8, 0x10000) != np.frombuffer(m2, np.uint8, 0x10000)
+        )
+        diff = diff[(diff < 0x100) | (diff > 0x100 + sp)]
+        assert not len(diff), (n, [hex(i) for i in diff[:8]])
         s1 = {"reg": list(r["reg"]), "cycles": r["cycles"]}
         s2 = {"reg": list(o["reg"]), "cycles": o["cycles"] if prog.cycles else r["cycles"]}
     return m1

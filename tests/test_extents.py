@@ -137,6 +137,45 @@ def bounded(body, info, pattern, n, suffix=""):
     )
 
 
+#: A table whose index's value flow runs over two parallel arrays into a table past them.
+ACROSS = """
+init:   LDA #0
+        STA cnt
+        STA idx
+        RTS
+play:   LDX cnt
+        LDA alo,X
+        STA $C000
+        LDA ahi,X
+        STA $C001
+        INX
+        CPX #3
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        INC idx
+        LDA idx
+        AND #$0F
+        TAY
+        LDA t,Y
+        STA $C003
+        LDA idx
+        LSR
+        AND #1
+        TAX
+        LDA u,X
+        STA $C002
+        RTS
+cnt:    .byte 0
+idx:    .byte 0
+t:      .byte 7,8
+alo:    .byte 1,2,3
+ahi:    .byte 4,5,6
+u:      .byte 9,9,9
+pad:    .byte 0,0,0,0,0,0,0,0
+end:
+"""
+
 #: A plain read of a table, the view's name its group: with ``bounded``'s suffix
 #: ``_OVERRUN``, the first of its overrun entries.
 OVER = r"\b(table\d+)\[R\d+\[0\]\]"
@@ -803,7 +842,18 @@ def test_a_branch_on_a_loaded_entry_keeps_the_indexes_whose_entries_take_it(pref
     assert replays(tmp_path, img, labels, c, info)
 
 
-@pytest.mark.parametrize("module", ["deity_informant.masks", "deity_informant.extents"])
+@pytest.mark.parametrize("module", ["cloudchaymber.masks", "deity_informant.extents"])
 def test_imports_first(module):
     """Each module imports first in a fresh interpreter: extents and masks form no cycle."""
     subprocess.run([sys.executable, "-c", f"import {module}"], check=True)
+
+
+def test_a_table_past_one_its_object_does_not_hold_is_its_own_object():
+    """A table's value flow running through the first of two parallel arrays into the second
+    holds the first and stops at the second, its partner: the table past them is no table of
+    its object, each object holding its tables' bytes."""
+    lay, lb = layout_of(ACROSS, ("init", "play"))
+    got = {o["start"]: [lay.tables[j].start for j in o["tables"]] for o in lay.objects}
+    assert got == {lb["t"]: [lb["t"], lb["alo"]], lb["ahi"]: [lb["ahi"]], lb["u"]: [lb["u"]]}
+    for o in lay.objects:
+        assert all(o["start"] <= lay.tables[j].start < o["end"] for j in o["tables"])

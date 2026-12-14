@@ -24,7 +24,7 @@ a read-modify-write), which `tests/test_layout.py` checks for every opcode. `Fac
 | `base` | the operand base (`address - index`, in page 0 for `zp` modes), or the zero-page pointer's address for `(zp),Y` and the operand for `(zp,X)` |
 | `ptr` | the pointer values (`(zp),Y`: `address - Y`; `(zp,X)`: the address) |
 
-Each interval is `deity_informant.strided.Strided` (`Strided.from_list`, or
+Each interval is `cloudchaymber.strided.Strided` (`Strided.from_list`, or
 `trace.EA.strided(record, field)`) serialized as `[lo, hi, stride, bits]`: the least strided
 interval `{lo + k * stride}` holding every value seen (Balakrishnan and Reps' value-set
 analysis; stride 0 for one value) and `bits`, a hexadecimal bit set of the lattice points seen
