@@ -3429,27 +3429,49 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         ``made`` its statements) to the overrun entries of a table holding the bytes it may
         write (:meth:`Module.mirror_of`), the nearest below them: the table's view keeps
         the value play stores there, the cell's, so its reads stay plain. Made where the
-        address lies in the span."""
+        address lies in the span, by the code's addresses of the store (:meth:`Module.code_addrs`)
+        where it has them, else its interval: none where none does, unguarded where all do,
+        else guarded by the one bound test that can fail (:meth:`span_test`)."""
         if how[0] != "var" or not made or not isinstance(made[-1], c_ast.Assignment):
             return []
         lo, hi = self.f.addr_iv(o)
         span = self.mod.mirror_of(lo, hi)
-        got = None if span is None else self.mod.mirror_view(span, min(hi, span[1]))
-        if got is None:
+        if span is None:
             return []
         s0, s1, _ = span
+        pts = self.mod.code_addrs(self.f.name, o.pc)
+        if pts is not None and not any(s0 <= a <= s1 for a in pts):
+            return []
+        got = self.mod.mirror_view(span, min(hi, s1))
+        if got is None:
+            return []
         name, anchor = got
         sub = self.cell_offset(o, anchor)
         if sub is None:
             self.mod.unmirrored.add(o.pc)
             return []
         st = cn.assign(cn.index(name, sub.node), copy.deepcopy(made[-1].lvalue))
-        if s0 <= lo and hi <= s1:
-            return [st]
-        test = compare("<=", sub, lit(s1 - anchor, 16)).node
-        if lo < s0:
-            test = cn.binop("&&", compare(">=", sub, lit(s0 - anchor, 16)).node, test)
-        return [c_ast.If(test, st, None)]
+        test = self.span_test(sub, anchor, (s0, s1), pts or (lo, hi))
+        return [st] if test is None else [c_ast.If(test.node, st, None)]
+
+    @staticmethod
+    def span_test(sub, anchor, span, addrs):
+        """The test that offset ``sub`` from ``anchor`` of a store whose addresses are
+        ``addrs`` lies in ``span`` (inclusive), None where every address does: one bound
+        where only it can fail and no address lies below ``anchor``, else the 16-bit
+        unsigned distance from the span's base within its length."""
+        s0, s1 = span
+        below, above = min(addrs) < s0, max(addrs) > s1
+        if not below and not above:
+            return None
+        whole = clean(sub, 16)
+        if min(addrs) >= anchor and not below:
+            return compare("<=", whole, lit(s1 - anchor, 16))
+        if min(addrs) >= anchor and not above:
+            return compare(">=", whole, lit(s0 - anchor, 16))
+        if s0 != anchor:
+            whole = clean(binary("-", sub, lit(s0 - anchor, 16), 16), 16)
+        return compare("<=", whole, lit(s1 - s0, 16))
 
     def cell_offset(self, o, anchor):
         """The offset from ``anchor`` of the promoted cell store ``o`` writes: a scalar's
@@ -4521,6 +4543,19 @@ class Module:  # pylint: disable=too-many-instance-attributes
             got = getattr(self.extents, "contradicted", None) or ()
             self.contra = {int(d["site"][2:], 16) for d in got}
         return self.contra
+
+    def code_addrs(self, name, pc):
+        """The sorted addresses the ``abs,X``/``abs,Y`` instruction ``pc`` of function ``name``
+        accesses by the code: every copy's operand plus its index's values (:attr:`ranges`);
+        None where a copy has no range of its index or a run contradicts it."""
+        out = set()
+        for q in self.copies_of(name, pc):
+            base = self.operand(q)
+            got = None if self.ranges is None else self.ranges.get(q)
+            if base is None or got is None or q in self.contradicted():
+                return None
+            out.update((base + v) & 0xFFFF for v in got.values)
+        return sorted(out)
 
     def reaches_next(self, _name, pc):
         """Whether the ``abs,X``/``abs,Y`` instruction at ``pc`` may reach the next table's

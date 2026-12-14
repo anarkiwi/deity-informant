@@ -828,6 +828,13 @@ view of the nearest such read below it (`printer.Module.mirror_of`), whose lengt
 it: a song whose runs reach a cell through another read, or not at all, mirrors it in the same
 view. A store of a promoted cell stays wherever such a read may read it, though no song's runs
 do: the dead stores dropped are those of cells no read reaches by the code.
+A mirror is made where the store's address may lie in the read's span: by the addresses the
+code gives its instruction (its copies' operands plus their index ranges,
+`printer.Module.code_addrs`), else its interval. A store none of whose addresses does has no
+mirror, one all of whose do an unguarded one; otherwise the guard is one comparison
+(`printer.CFunc.span_test`): the bound that can fail where the other cannot and no address lies
+below the view's anchor, else the 16-bit unsigned distance from the span's base within its
+length, `if ((uint16_t)(0xFFF4 + v1 * 0x31) <= 0x62)`, as llvm-mos's 16-bit `int` wraps.
 A store of such a cell whose offset into the view the lift cannot name is a lift error, listed
 in `info["unmirrored"]` (its instruction), the target none.
 `info["extents"]` reports the layout with each object's overrun entries by kind, each indexed
