@@ -2,13 +2,13 @@
 
 The instruction-level core: a 6510 to raw-P-Code lifter with all 105 documented illegal
 opcodes first-class, a pure-Python P-Code VM, and a `6510` SLEIGH processor module for
-Ghidra and pypcode, all of them cloudchaymber's. The `jennings` package supplies the opcode
-table, assembler and disassembler, and its py65-compatible `MPU` executes on this lifter and VM. Machine models
+Ghidra and pypcode, all of them cloudchaymber's, as is the opcode table. The `jennings` package
+supplies the assembler and disassembler, and its py65-compatible `MPU` executes on this lifter and VM. Machine models
 (memory maps, devices, interrupt sources) live in the packages that use this one.
 
 ## Lifter
 
-`cloudchaymber.isa` (`lift` re-exported by `deity_informant`):
+`cloudchaymber.isa`:
 
 - `lift(mem, pc)` gives `{"ops", "len", "cyc", "pen", "ctrl", "prov", "stk"}`, the raw P-Code
   of one instruction;
@@ -22,7 +22,7 @@ build is [native](native.md).
 
 ## VM
 
-`cloudchaymber.vm` (re-exported by `deity_informant`): `PcodeVM` interprets P-Code over a flat 64 KiB image: every access
+`cloudchaymber.vm`: `PcodeVM` interprets P-Code over a flat 64 KiB image: every access
 goes to `mem` through `_rd`/`_wr`, which a subclass (or a `mem` object with its own
 `__getitem__`/`__setitem__`) turns into a machine's memory map and devices. The drivers are
 `run_sub`, `run_irq` and `run_irq_driven`; the handler is fixed, or resolved per entry through
@@ -32,7 +32,8 @@ goes to `mem` through `_rd`/`_wr`, which a subclass (or a `mem` object with its 
 write. A machine that places them on its own cycles clears it, so the bus sees each once.
 
 ```python
-from deity_informant import lift, PcodeVM, run_sub
+from cloudchaymber.isa import lift
+from cloudchaymber.vm import PcodeVM, run_sub
 
 vm = PcodeVM(mem)
 run_sub(vm, entry, {}, lift)   # execute a subroutine to its RTS

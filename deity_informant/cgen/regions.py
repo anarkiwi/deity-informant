@@ -14,9 +14,7 @@ import functools
 import numpy as np
 from awhbitahl.coverage import cfg
 from cloudchaymber import masks
-from cloudchaymber.isa import lift
-from jennings.isa import pointer_bytes
-from jennings.opcodes import OPCODES
+from cloudchaymber.isa import OPCODES, lift, pointer_bytes
 
 from .facts import BRANCHES
 

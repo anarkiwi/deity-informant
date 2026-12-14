@@ -7,9 +7,9 @@ decodes the demo's illegals (stock-6502 rejection is covered in test_coverage).
 """
 
 from cloudchaymber.vm import PcodeVM, run_sub
-from jennings.opcodes import ILLEGAL_OPCODES
+from cloudchaymber.isa import ILLEGAL_OPCODES
 
-from deity_informant import lift
+from cloudchaymber.isa import lift
 
 from deity_informant.hello_world import EXPECTED, ORG, PROGRAM, STA_PC
 

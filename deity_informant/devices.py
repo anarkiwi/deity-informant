@@ -183,8 +183,7 @@ class Model:
 
 class State:
     """The abstract state of a model's devices: per canonical register the value its writes
-    hold (None unknown), the one before the last write and that write's cycle (None after a
-    wait of unknown length, :meth:`wait`)."""
+    hold (None unknown), the one before the last write and that write's cycle (None unknown)."""
 
     def __init__(self, model):
         self.model = model
@@ -209,10 +208,6 @@ class State:
         self.prev[c] = old
         self.vals[c] = value if r is None or r.fold is None else r.fold(old, value)
         self.when[c] = at
-
-    def wait(self):
-        """A wait of unknown length: the times of the writes so far are unknown."""
-        self.when = dict.fromkeys(self.when)
 
     def since(self, addr, at):
         """The machine cycles ``(lo, hi)`` from register ``addr``'s last write to CPU cycle

@@ -11,7 +11,8 @@ hand-computed NMS semantics.
 import numpy as np
 import pytest
 
-import deity_informant as P
+from cloudchaymber.isa import lift
+from cloudchaymber.vm import PcodeVM
 
 import _common as H
 
@@ -198,15 +199,15 @@ def test_shx_stores_x_and_high_plus_one():
 
 def test_sha_indy_high_byte_follows_pointer_under_cache():
     # SHA $93 (zp),Y: H+1 is the run-time pointer high byte, not a lifted constant.
-    vm = P.PcodeVM(bytearray(0x10000))
+    vm = PcodeVM(bytearray(0x10000))
     mem = vm.mem
     mem[PC], mem[PC + 1] = 0x93, ZP
     H.load_regs(vm, 0xFF, 0xFF, 0x03)
     cache, recs = {}, []
     for hi in (0x20, 0x40, 0xFE):
         mem[ZP], mem[ZP + 1] = 0x10, hi
-        recs.append(P.lift(mem, PC))
-        vm.step(PC, cache, P.lift)
+        recs.append(lift(mem, PC))
+        vm.step(PC, cache, lift)
         assert mem[(hi << 8) | 0x13] == hi + 1
     assert len(cache) == 1
     assert recs[0] == recs[1] == recs[2]

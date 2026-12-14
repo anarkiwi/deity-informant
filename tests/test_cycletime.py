@@ -1,4 +1,4 @@
-"""jennings.opcodes.CYCLES/EXTRA pinned by family rule, and by what the VM charges.
+"""cloudchaymber.isa.CYCLES/EXTRA pinned by family rule, and by what the VM charges.
 
 On the NMOS 6502 cost is a function of (class, addressing mode) alone, with no
 per-opcode exceptions, so a per-family table pins all 256 entries -- and catches
@@ -7,9 +7,10 @@ a single-entry typo.
 
 import pytest
 
-from jennings import opcodes as O
+from cloudchaymber import isa as O
 
-import deity_informant as P
+from cloudchaymber.isa import lift
+from cloudchaymber.vm import PcodeVM
 
 import _common as H
 
@@ -94,9 +95,9 @@ def test_rmw_indexed_absolute_is_a_fixed_seven():
 
 def _cycles(prog, a=0, x=0, y=0, sp=0xFF, p=0x20):
     """Cycles the VM charges for a single step of ``prog`` placed at ``H.PC``."""
-    vm = P.PcodeVM(H.image(prog, H.PC))
+    vm = PcodeVM(H.image(prog, H.PC))
     H.load_regs(vm, a, x, y, sp, p)
-    vm.step(H.PC, {}, P.lift)
+    vm.step(H.PC, {}, lift)
     return vm.cycles
 
 

@@ -109,7 +109,7 @@ reads of those two bytes are volatile.
 
 ```python
 from deity_informant import _native
-rec = _native.lift(mem, pc)               # == deity_informant.lift(mem, pc)
+rec = _native.lift(mem, pc)               # == cloudchaymber.isa.lift(mem, pc)
 cpu = _native.Cpu(reg=vm.reg, pc=pc, cycles=0)
 cpu.step(mem)                             # mem: 65536-byte bytearray; JAM raises RuntimeError
 n, jammed = cpu.run(mem, 1_000_000)

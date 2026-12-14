@@ -11,11 +11,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from cloudchaymber.isa import ILLEGAL_OPCODES, MODE_LEN, OPCODES as OPS, lift
 from jennings.devices.mpu6502 import MPU as _MPU
 from jennings.disassembler import Disassembler as _Disassembler
-from jennings.opcodes import ILLEGAL_OPCODES, MODE_LEN, OPCODES as OPS
-
-from cloudchaymber.isa import lift
 
 from .sleigh import build
 

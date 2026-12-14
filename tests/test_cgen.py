@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from jennings.opcodes import OPCODES
+from cloudchaymber.isa import OPCODES
 from wayward_eagle.c import text
 
 import wholeprog_progs as W

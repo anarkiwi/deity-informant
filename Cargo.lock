@@ -43,16 +43,16 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "cloudchaymber-flow"
-version = "0.2.0"
-source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.2.0#31930d8ce9a51641b7b5c47e7405e1c6992afa8c"
+version = "0.6.0"
+source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.6.0#5b4df59d7370cce1384355cbe78f5e33c8155d0a"
 dependencies = [
  "rustc-hash",
 ]
 
 [[package]]
 name = "cloudchaymber-pcode"
-version = "0.2.0"
-source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.2.0#31930d8ce9a51641b7b5c47e7405e1c6992afa8c"
+version = "0.6.0"
+source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.6.0#5b4df59d7370cce1384355cbe78f5e33c8155d0a"
 
 [[package]]
 name = "console"
@@ -264,7 +264,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "di-lift"
-version = "0.79.0"
+version = "0.80.0"
 dependencies = [
  "cloudchaymber-flow",
  "cloudchaymber-pcode",
@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "di-py"
-version = "0.79.0"
+version = "0.80.0"
 dependencies = [
  "cloudchaymber-pcode",
  "di-lift",

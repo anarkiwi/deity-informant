@@ -16,11 +16,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 import numpy as np
+from cloudchaymber.isa import OPCODES, is_memory, is_rmw
 from cloudchaymber.strided import Strided, fold
 from jennings.devices.mpu6502 import NativeMPU
-from jennings.isa import is_memory, is_rmw
 from jennings.memory import NativeMemory
-from jennings.opcodes import OPCODES
 from tqdm import tqdm
 
 __all__ = ["EA", "Facts", "Session", "collect"]

@@ -1,6 +1,6 @@
 """The SLEIGH 6510 illegal set must equal the templates' illegal set.
 
-This is the single-source-of-truth guard: the executable truth (jennings.opcodes, the tables
+This is the single-source-of-truth guard: the executable truth (cloudchaymber.isa, the tables
 cloudchaymber's templates are generated from) and the SLEIGH truth (6510_illegal.sinc) are independent
 encodings, so they must not silently diverge. Where pypcode is installed, this
 also compiles+loads the 6510 spec and asserts it decodes every illegal opcode
@@ -10,7 +10,7 @@ also compiles+loads the 6510 spec and asserts it decodes every illegal opcode
 import re
 
 import pytest
-from jennings.opcodes import ILLEGAL_OPCODES
+from cloudchaymber.isa import ILLEGAL_OPCODES
 
 from deity_informant.sleigh import LANGDIR, smc
 

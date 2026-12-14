@@ -20,7 +20,7 @@ from cloudchaymber import masks, ranges
 from cloudchaymber.flow.graph import Graph
 from cloudchaymber.flow.lattice import MustSet
 from cloudchaymber.flow.solve import solve
-from jennings.opcodes import MODE_LEN, OPCODES
+from cloudchaymber.isa import MODE_LEN, OPCODES
 from pycparser import c_ast
 from wayward_eagle.c import format_c
 
