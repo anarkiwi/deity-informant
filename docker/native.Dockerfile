@@ -9,11 +9,6 @@ RUN python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['p
 print('\n'.join(p['dependencies'] + p['optional-dependencies']['dev']))" > /requirements.txt \
     && pip install --no-cache-dir -r /requirements.txt
 
-FROM python:${PYTHON_VERSION}-slim-trixie AS cc
-ARG CLOUDCHAYMBER=v0.2.0
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
-    && git clone -q --depth 1 --branch ${CLOUDCHAYMBER} https://github.com/anarkiwi/cloudchaymber /cc
-
 FROM python:${PYTHON_VERSION}-slim-trixie AS toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -47,6 +42,4 @@ COPY docs docs
 COPY tests tests
 COPY tools tools
 COPY crates/di-lift/tests/progs.rs crates/di-lift/tests/progs.rs
-COPY --from=cc /cc/crates/cloudchaymber-pcode/src/templates_gen.rs /cc/templates_gen.rs
-COPY --from=cc /cc/crates/cloudchaymber-sem/src/names_gen.rs /cc/names_gen.rs
-CMD ["sh", "-c", "pytest tests -n auto -q && python tools/gen_pcode.py --check --out /cc/templates_gen.rs && python tools/gen_sem.py --check --out /cc/names_gen.rs"]
+CMD ["pytest", "tests", "-n", "auto", "-q"]

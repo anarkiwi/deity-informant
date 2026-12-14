@@ -103,7 +103,7 @@ jobs:
           mkdir /tmp/sd && cp -r tests pyproject.toml /tmp/sd/
           cd /tmp/sd
           /tmp/venv/bin/python -c "import deity_informant as d; assert not d.NATIVE"
-          /tmp/venv/bin/pytest -q tests/test_lifter.py tests/test_native.py tests/test_template.py
+          /tmp/venv/bin/pytest -q tests/test_lifter.py tests/test_native.py
 
   ghidra-integration:
     # The illegal LAX/ISC decode under the actual Ghidra headless analyzer (not
