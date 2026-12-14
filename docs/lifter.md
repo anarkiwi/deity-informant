@@ -55,7 +55,11 @@ deity-informant emit-sleigh [-o DIR] [--magic 0xEE] [--volatile START-END]  # bu
 The 6510 SLEIGH module is cloudchaymber's (`cloudchaymber.sleigh`, its docs/sleigh.md).
 `deity_informant/sleigh/` layers deity-informant's self-modifying-code constructors on it:
 
-- `smc.py`: the SMC context and overlay constructors;
+- `smc.py`: the SMC context and overlay constructors. Its stack accesses use the module's
+  `push8`/`pull8`, and its `JMP (ind)` reads its pointer within one page, as the module does.
+  `tests/test_smc_sleigh.py` translates each opcode with pypcode under every context bit and
+  runs it against cloudchaymber's templates. The only disagreement it allows is the module's
+  documented address-high page cross;
 - `build.py`: cloudchaymber's build with them included;
 - `pypcode_context()`: a loaded pypcode `Context` for the 6510.
 
