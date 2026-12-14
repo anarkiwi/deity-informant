@@ -9,7 +9,7 @@ import pytest
 from cloudchaymber.vm import PcodeVM
 from jennings import testing as ref
 
-from deity_informant import lift
+from cloudchaymber.isa import lift
 
 native = pytest.importorskip("deity_informant._native")
 

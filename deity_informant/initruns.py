@@ -14,11 +14,9 @@ import numpy as np
 from tqdm import tqdm
 
 from cloudchaymber import masks
+from cloudchaymber.isa import MEM_MODES as _MEM, OPCODES, length, pointer_bytes
 from jennings.devices.mpu6502 import NativeMPU
-from jennings.isa import length, pointer_bytes
 from jennings.memory import NativeMemory
-from jennings.opcodes import MEM_MODES as _MEM
-from jennings.opcodes import OPCODES
 
 from deity_informant import wholeprog
 from deity_informant.cgen.starts import Starts, State

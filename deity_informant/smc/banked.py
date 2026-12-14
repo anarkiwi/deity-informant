@@ -11,9 +11,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from cloudchaymber.isa import unpack_status
+from cloudchaymber.isa import OPCODES, unpack_status
 from cloudchaymber.vm import PcodeMPU, PcodeVM
-from jennings.opcodes import OPCODES
 
 from .. import records, wholeprog
 from ..trace import Facts

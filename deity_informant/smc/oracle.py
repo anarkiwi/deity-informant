@@ -11,9 +11,9 @@ import weakref
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+from cloudchaymber.isa import OPCODES
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
-from jennings.opcodes import OPCODES
 
 from .classify import Classifier, expected_writes, insn_reads
 from .machines import FLAT

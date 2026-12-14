@@ -5,9 +5,9 @@ import json
 import numpy as np
 import pytest
 from jennings.devices.mpu6502 import NativeMPU
-from jennings.isa import is_memory
+from cloudchaymber.isa import is_memory
 from jennings.memory import NativeMemory
-from jennings.opcodes import OPCODES
+from cloudchaymber.isa import OPCODES
 
 from wholeprog_progs import assemble
 

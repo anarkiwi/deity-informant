@@ -11,9 +11,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from itertools import product
 
-from cloudchaymber.isa import sentinel_lift
-from jennings.isa import is_rmw
-from jennings.opcodes import OPCODES as OPS
+from cloudchaymber.isa import OPCODES as OPS, is_rmw, sentinel_lift
 
 __all__ = [
     "CHANNELS",

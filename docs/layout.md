@@ -10,7 +10,7 @@ ranking and reporting; the lifter never reads it.
 `trace.collect(image, driver, ea=True)` observes every data access of the second pass and
 folds it per executed `(pc, opcode)` into fixed-size abstractions, so the evidence does not
 grow with the run (accesses are buffered up to `trace.EA.LIMIT` and folded in numpy between
-calls). An opcode's mode is jennings' (`jennings.opcodes.OPCODES`); the core makes exactly
+calls). An opcode's mode is cloudchaymber's (`cloudchaymber.isa.OPCODES`); the core makes exactly
 the mode's data accesses (two pointer bytes before an indirect access, a load and a store for
 a read-modify-write), which `tests/test_layout.py` checks for every opcode. `Facts.ea` is
 `{pc: {opcode: record}}`, kept by `Facts.to_dict`/`from_dict` (absent when empty):

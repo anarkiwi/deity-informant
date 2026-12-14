@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from jennings.opcodes import OPCODES as OPS
+from cloudchaymber.isa import OPCODES as OPS
 
 from deity_informant import NATIVE, records
 from deity_informant.smc import banked, feasible, generate, machines, space

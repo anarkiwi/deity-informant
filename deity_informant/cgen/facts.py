@@ -5,9 +5,7 @@ between instructions over the runs it claims, checked against the code they name
 from dataclasses import MISSING, dataclass, field, fields
 
 import numpy as np
-from cloudchaymber.isa import MODE_LEN, OPCODES, template
-from jennings.isa import RMW_MNEMONICS
-from jennings.opcodes import MEM_MODES
+from cloudchaymber.isa import MEM_MODES, MODE_LEN, OPCODES, RMW_MNEMONICS, template
 
 #: The flag register each conditional branch tests and the value it branches on.
 BRANCHES = {

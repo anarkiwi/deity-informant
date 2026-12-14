@@ -10,7 +10,8 @@ illegals are excluded here (py65 stubs them) and are covered by
 import numpy as np
 import pytest
 
-import deity_informant as P
+from cloudchaymber.isa import lift
+from cloudchaymber.vm import PcodeVM
 
 import _common as H
 
@@ -41,9 +42,9 @@ def _run_ref(mpu, mem, a, x, y, sp, p):
 
 
 def _run_vm(mem, a, x, y, sp, p):
-    vm = P.PcodeVM(mem)
+    vm = PcodeVM(mem)
     H.load_regs(vm, a, x, y, sp, p)
-    npc = vm.step(H.PC, {}, P.lift)
+    npc = vm.step(H.PC, {}, lift)
     return H.arch_state(vm) + (npc & 0xFFFF,), vm.cycles, bytes(vm.mem)
 
 
