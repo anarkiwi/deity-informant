@@ -1,7 +1,7 @@
 # deity-informant
 
-An NMOS 6510 toolkit. It has a 6510 to P-Code lifter with every documented illegal opcode, a
-P-Code VM, and a SLEIGH module for Ghidra. It also lifts whole programs to native code, and
+An NMOS 6510 toolkit on cloudchaymber's P-Code, which covers every documented illegal opcode
+and comes with its VM and SLEIGH module for Ghidra. It also lifts whole programs to native code, and
 translates 6502 machine code to structured C99, checked against a reference interpreter.
 It builds on [jennings](https://github.com/anarkiwi/jennings) (emulator, assembler),
 [cloudchaymber](https://github.com/anarkiwi/cloudchaymber) (P-Code semantics, VM, dataflow) and
@@ -31,7 +31,7 @@ c, h, info = cgen.translate(image, [(0x1003, "tick")], volatile=[(0xC000, 0xC020
 
 | Component | What it is | Doc |
 |---|---|---|
-| `lifter`, `cli`, `sleigh/` | instruction lifter (the P-Code VM is `cloudchaymber.vm`), console script, SLEIGH module | [lifter](docs/lifter.md) |
+| `cli`, `sleigh/` | console script and SLEIGH overlay over cloudchaymber's instruction lifter (`cloudchaymber.isa`), VM and SLEIGH module | [lifter](docs/lifter.md) |
 | `crates/`, `_native` | the whole-program lifter and the Python binding of cloudchaymber's P-Code IR | [native](docs/native.md) |
 | `wholeprog`, `trace` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |

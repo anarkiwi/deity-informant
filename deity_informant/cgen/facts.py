@@ -5,10 +5,16 @@ between instructions over the runs it claims, checked against the code they name
 from dataclasses import MISSING, dataclass, field, fields
 
 import numpy as np
+from cloudchaymber.isa import MODE_LEN, OPCODES, template
 from jennings.isa import RMW_MNEMONICS
+from jennings.opcodes import MEM_MODES
 
-from ..lifter import BRANCHES, MEM_MODES, MODE_LEN, OPCODES
-
+#: The flag register each conditional branch tests and the value it branches on.
+BRANCHES = {
+    OPCODES[op][0]: (["r", t.ctrl[1], 1], t.ctrl[2])
+    for op in sorted(OPCODES)
+    if (t := template(op)).ctrl[0] == "br"
+}
 #: Instructions that access the stack page whatever their operand.
 STACK = frozenset({"PHA", "PHP", "PLA", "PLP", "JSR", "RTS", "RTI", "BRK"})
 #: Instructions whose next instruction their bytes do not fix.

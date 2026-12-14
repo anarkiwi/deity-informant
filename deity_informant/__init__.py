@@ -1,9 +1,9 @@
-"""deity_informant -- a 6510 -> raw-P-Code lifter and pure-Python P-Code interpreter.
+"""deity_informant -- a 6510 whole-program lifter on cloudchaymber's P-Code.
 
 Two products from one opcode table:
 
-* **standalone** -- ``lift`` + ``PcodeVM`` run 6510 code (including every
-  documented NMOS illegal) as raw P-Code, with no Ghidra and no py65.
+* **standalone** -- ``lift`` + ``PcodeVM`` (``cloudchaymber.isa``, ``cloudchaymber.vm``) run
+  6510 code (including every documented NMOS illegal) as raw P-Code, with no Ghidra and no py65.
 * **Ghidra / pypcode backend** -- the ``6510`` SLEIGH module in :mod:`deity_informant.sleigh`
   (stock 6502 legal set + a generated illegal ``.sinc``) so Ghidra's disassembler
   *and* decompiler, and pypcode, become illegal-aware.
@@ -17,22 +17,13 @@ from __future__ import annotations
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 
+from cloudchaymber.isa import lift
 from cloudchaymber.vm import (
     PcodeVM,
     run_sub,
     run_irq,
     run_irq_driven,
     vector,
-)
-
-from .lifter import (
-    OPS,
-    MEM_MODES,
-    ILLEGAL_OPCODES,
-    MAGIC,
-    lift,
-    CYCLETIME,
-    EXTRACYCLES,
 )
 
 try:
@@ -48,13 +39,7 @@ except PackageNotFoundError:  # pragma: no cover - source tree without install m
     __version__ = "0+unknown"
 
 __all__ = [
-    "OPS",
-    "MEM_MODES",
-    "ILLEGAL_OPCODES",
-    "MAGIC",
     "lift",
-    "CYCLETIME",
-    "EXTRACYCLES",
     "PcodeVM",
     "run_sub",
     "run_irq",

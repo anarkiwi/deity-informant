@@ -1,10 +1,10 @@
 """Throw-away bus reads: lifts and both reference interpreters make the machine's."""
 
 import pytest
+from cloudchaymber.isa import lift
 from cloudchaymber.vm import PcodeVM, run_sub
 
 from deity_informant import NATIVE, records, wholeprog
-from deity_informant.lifter import lift
 from deity_informant.smc import banked
 from deity_informant.smc.witnesses import base_image
 

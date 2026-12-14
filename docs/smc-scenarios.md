@@ -47,7 +47,7 @@ A downstream package describes its own machine the same way and asks the same fu
 
 `deity_informant.smc.space` reads the axes off the CPU and the machine, never a hand list.
 
-- **writer x channel**: every opcode's P-Code template (`deity_informant.lifter.lift`) is
+- **writer x channel**: every opcode's P-Code template (`cloudchaymber.isa.lift`) is
   scanned for STORE micro-ops; each store's effective-address dataflow is walked to classify
   its channel (`zp`, `zp_indexed_wrap`, `abs`, `abs_indexed`, `indirect`, `sp_rel`,
   `unstable_high` for the SHA/SHX/SHY/TAS high-byte AND) and its RMW flag

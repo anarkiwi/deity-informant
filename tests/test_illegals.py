@@ -18,6 +18,8 @@ import _common as H
 py65 = pytest.importorskip("py65.devices.mpu6502")
 
 PC = H.PC
+#: NMS's ANE ($8B) and LXA ($AB) magic constant, the one cloudchaymber's templates use.
+MAGIC = 0xEE
 ZP = 0x50  # a zero-page cell clear of I/O
 
 
@@ -130,7 +132,7 @@ def test_lxa_magic_constant():
             mem[PC] = 0xAB
             mem[PC + 1] = imm
             vst, _ = _run_vm(bytes(mem), a, 0x00, 0, 0xFF, 0x20)
-            exp = (a | P.MAGIC) & imm
+            exp = (a | MAGIC) & imm
             assert (
                 vst[0] == exp and vst[1] == exp
             ), "LXA a=%02X imm=%02X -> A=%02X X=%02X exp=%02X" % (a, imm, vst[0], vst[1], exp)
@@ -145,7 +147,7 @@ def test_ane_magic_constant():
                 mem[PC] = 0x8B
                 mem[PC + 1] = imm
                 vst, _ = _run_vm(bytes(mem), a, x, 0, 0xFF, 0x20)
-                exp = (a | P.MAGIC) & x & imm
+                exp = (a | MAGIC) & x & imm
                 assert vst[0] == exp, "ANE a=%02X x=%02X imm=%02X -> %02X exp %02X" % (
                     a,
                     x,

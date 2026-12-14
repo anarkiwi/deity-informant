@@ -1,6 +1,6 @@
 # Native P-Code IR
 
-`deity_informant._native` is a Rust build of the lifter's output: every opcode's P-Code as a
+`deity_informant._native` is a Rust build of cloudchaymber's templates: every opcode's P-Code as a
 compact, allocation-free template, instantiation of an instruction into a caller-owned
 arena, and a reference interpreter step-for-step equal to `PcodeVM`. Wheels ship it; an
 sdist install (no Rust toolchain) has the pure-Python package only and
@@ -72,24 +72,17 @@ patches only the `BINDS` positions;
 
 ## Generation
 
-`tools/gen_pcode.py` emits `deity_informant.lifter.template(op)` for every opcode.
-`template` lifts the opcode under two sentinel sets in which the operand bytes and the
-zero-page pointer they name all differ. Ops, outputs, non-constant inputs, length, cycles
-and control/penalty kinds must be identical between the lifts; a constant that differs must
-have a `prov` entry whose slot reproduces it in both lifts, else it raises. Branch and jump
-targets and penalty bases are checked against the operands. The `(zp),Y` pointer unique is
-the 2-byte `INT_OR` word that `ZEXT(Y)` is added to.
-`--out` names the file written; with `--check` the tool fails where that file differs. CI
-checks cloudchaymber's `crates/cloudchaymber-pcode/src/templates_gen.rs` and
-`crates/cloudchaymber-sem/src/names_gen.rs` at the pinned tag, and
-`tests/test_gen_pcode.py` compares `cloudchaymber.isa.template` with the lifter's on all 256
-opcodes.
+The templates are cloudchaymber's: its `tools/lifter.py` is their source, and its
+`tools/gen_pcode.py` and `tools/gen_sem.py` generate `templates_gen.rs` and `names_gen.rs`.
+CI there checks that both are current
+([isa](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/isa.md)).
+deity-informant keeps no copy of the lifter.
 
 ## Semantics
 
 Each opcode's roles, dependences and bit rules (`cloudchaymber-sem`, `cloudchaymber.flow.semantics`)
 are cloudchaymber's ([flow](https://github.com/anarkiwi/cloudchaymber/blob/v0.2.0/docs/flow.md)).
-`tools/gen_sem.py` generates the names table `cloudchaymber-sem` reads them in.
+cloudchaymber's `tools/gen_sem.py` generates the names table `cloudchaymber-sem` reads them in.
 
 ## Interpreter
 

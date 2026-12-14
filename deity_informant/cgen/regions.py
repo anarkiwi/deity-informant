@@ -14,10 +14,11 @@ import functools
 import numpy as np
 from awhbitahl.coverage import cfg
 from cloudchaymber import masks
+from cloudchaymber.isa import lift
 from jennings.isa import pointer_bytes
 from jennings.opcodes import OPCODES
 
-from ..lifter import BRANCHES, lift
+from .facts import BRANCHES
 
 #: Widest address interval treated as bounded; wider accesses are of unknown address.
 BOUNDED = 0x200
