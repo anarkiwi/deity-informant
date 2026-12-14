@@ -1011,14 +1011,17 @@ pub struct Hold {
 }
 
 impl Hold {
-    /// Every byte of `free` holding one value in every run held.
-    pub fn new(free: &[(u16, Vec<u8>)]) -> Self {
+    /// Every byte of `free` holding one value in every run held, but those of `song_data`.
+    pub fn new(free: &[(u16, Vec<u8>)], song_data: &[u16]) -> Self {
         let mut held = FixedBitSet::with_capacity(0x10000);
         held.extend(
             (free.iter())
                 .filter(|(_, v)| v.windows(2).all(|w| w[0] == w[1]))
                 .map(|e| e.0 as usize),
         );
+        for &a in song_data {
+            held.set(a as usize, false);
+        }
         Hold {
             free: free.to_vec(),
             held,
@@ -1212,11 +1215,13 @@ impl<'a> Input<'a> {
         bank: Option<&'a BankMap>,
     ) -> Self {
         let free: FxHashMap<u16, Vec<u8>> = opts.free.iter().cloned().collect();
+        let song: FxHashSet<u16> = opts.song_data.iter().copied().collect();
         let known: FxHashMap<u16, Vec<u8>> = (opts.known.iter())
-            .filter(|e| free.contains_key(&e.0))
+            .filter(|e| free.contains_key(&e.0) && !song.contains(&e.0))
             .cloned()
             .collect();
-        let values = observed(&facts, &free, &known);
+        let mut values = observed(&facts, &free, &known);
+        values.retain(|a, _| !song.contains(a));
         let bits = |xs: &mut dyn Iterator<Item = u16>| {
             let mut b = FixedBitSet::with_capacity(0x10000);
             b.extend(xs.map(usize::from));
