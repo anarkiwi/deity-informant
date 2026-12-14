@@ -52,11 +52,11 @@ deity-informant emit-sleigh [-o DIR] [--magic 0xEE] [--volatile START-END]  # bu
 
 ## SLEIGH and Ghidra
 
-`deity_informant/sleigh/` holds:
+The 6510 SLEIGH module is cloudchaymber's (`cloudchaymber.sleigh`, its docs/sleigh.md).
+`deity_informant/sleigh/` layers deity-informant's self-modifying-code constructors on it:
 
-- `languages/6510.slaspec`: the stock 6502 spec plus `6510_illegal.sinc`;
-- `smc.py`: the SMC context constructors;
-- `build.py`;
+- `smc.py`: the SMC context and overlay constructors;
+- `build.py`: cloudchaymber's build with them included;
 - `pypcode_context()`: a loaded pypcode `Context` for the 6510.
 
 ```bash
@@ -64,8 +64,8 @@ deity-informant emit-sleigh -o "$GHIDRA_INSTALL_DIR/Ghidra/Processors/6510/data/
 ```
 
 This resolves the stock `6502.slaspec` and SLEIGH compiler from `$GHIDRA_INSTALL_DIR` or a
-`pypcode` install. The stock spec's `JSR`/`RTS` return address and `SBC` borrow are patched to
-the hardware's. The module's processor spec declares no volatile memory: each `--volatile
+`pypcode` install; cloudchaymber patches the stock spec to the hardware's stack, return
+addresses, pointers, pushed B bit and `SBC` borrow. The module's processor spec declares no volatile memory: each `--volatile
 START-END` (inclusive, repeatable) adds a `<volatile>` range, a machine's I/O, to the installed
 `6510.pspec`. Import an image as Raw Binary, language `6510:LE:16:default`.
 

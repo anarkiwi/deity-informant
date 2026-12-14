@@ -38,7 +38,7 @@ def test_emit_sleigh_installs_the_module(tmp_path):
     dst = tmp_path / "6510" / "data" / "languages"
     assert cli.main(["emit-sleigh", "-o", str(dst)]) == 0
     assert (dst / "6510.sla").stat().st_size > 0
-    assert {"6510.ldefs", "6510_smc.sinc", "6502.slaspec"} <= {p.name for p in dst.iterdir()}
+    assert {"6510.ldefs", "6510_overlay.sinc", "6502.slaspec"} <= {p.name for p in dst.iterdir()}
     assert (tmp_path / "6510" / "Module.manifest").is_file()
 
 
