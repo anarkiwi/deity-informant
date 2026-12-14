@@ -1,5 +1,5 @@
-"""The ``6510`` Ghidra/pypcode SLEIGH module: the ``languages/`` sources, the
-:mod:`.smc` context constructors, and :mod:`.build` to compile and install them."""
+"""The ``6510`` Ghidra/pypcode SLEIGH module: cloudchaymber's (``cloudchaymber.sleigh``) with
+the :mod:`.smc` context constructors layered on, compiled and installed by :mod:`.build`."""
 
 from __future__ import annotations
 
