@@ -13,12 +13,9 @@ import sys
 import time
 
 import numpy as np
-from jennings.coverage import certificate as V
-from jennings.coverage import components as C
-from jennings.coverage.facts import LIMIT, MAX_CYCLES
+from awhbitahl import certificate as V, components as C, runfacts
+from awhbitahl.facts import LIMIT, MAX_CYCLES
 from tqdm import tqdm
-
-from deity_informant import runfacts
 
 sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent)]
 import liftime  # noqa: E402  pylint: disable=wrong-import-position,wrong-import-order

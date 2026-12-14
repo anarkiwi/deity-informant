@@ -12,8 +12,8 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
+from awhbitahl.coverage.cfg import instruction_bytes
 from elftools.elf.elffile import ELFFile
-from jennings.coverage.cfg import instruction_bytes
 
 ORIGINS = ("trap", "dispatch", "cell", "arith16", "other")
 RUNTIME = re.compile(r"(?:rd|wr|oob_rd|oob_wr|codechk|rdC\d+)$")

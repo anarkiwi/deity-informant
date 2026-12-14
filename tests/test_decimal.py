@@ -6,9 +6,10 @@ carry with the decimal flag set (invalid BCD included), and the binary forms wit
 
 import pytest
 
+from cloudchaymber.vm import PcodeVM
 from jennings import testing as ref
 
-from deity_informant import PcodeVM, lift
+from deity_informant import lift
 
 native = pytest.importorskip("deity_informant._native")
 

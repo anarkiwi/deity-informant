@@ -3,8 +3,9 @@ against "No More Secrets" (NMOS 6510 Unintended Opcodes, 'unstable address high 
 
 import numpy as np
 import pytest
+from cloudchaymber.vm import PcodeVM
 
-from deity_informant import PcodeVM, lift, lifter
+from deity_informant import lift, lifter
 from deity_informant.lifter import Template, template
 
 import _common as H

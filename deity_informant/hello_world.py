@@ -24,9 +24,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from cloudchaymber.vm import PcodeVM, run_sub
 from jennings.opcodes import ILLEGAL_OPCODES, OPCODES as OPS
 
-from . import PcodeVM, lift, run_sub
+from . import lift
 
 ORG = 0x1000
 

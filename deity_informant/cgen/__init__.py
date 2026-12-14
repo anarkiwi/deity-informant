@@ -15,15 +15,16 @@ from types import SimpleNamespace
 from typing import Callable
 
 import numpy as np
-from jennings.coverage import cfg
+from awhbitahl.coverage import cfg
+from cloudchaymber import masks, ranges
+from cloudchaymber.flow.graph import Graph
+from cloudchaymber.flow.lattice import MustSet
+from cloudchaymber.flow.solve import solve
 from jennings.opcodes import MODE_LEN, OPCODES
 from pycparser import c_ast
 from wayward_eagle.c import format_c
 
-from .. import extents as table_extents, masks, ranges, wholeprog
-from ..flow.graph import Graph
-from ..flow.lattice import MustSet
-from ..flow.solve import solve
+from .. import extents as table_extents, wholeprog
 from ..trace import Facts
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer

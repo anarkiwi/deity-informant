@@ -13,13 +13,14 @@ from dataclasses import dataclass, field
 import numpy as np
 from tqdm import tqdm
 
+from cloudchaymber import masks
 from jennings.devices.mpu6502 import NativeMPU
-from jennings.memory import NativeMemory
 from jennings.isa import length, pointer_bytes
+from jennings.memory import NativeMemory
 from jennings.opcodes import MEM_MODES as _MEM
 from jennings.opcodes import OPCODES
 
-from deity_informant import masks, wholeprog
+from deity_informant import wholeprog
 from deity_informant.cgen.starts import Starts, State
 
 __all__ = ["Init", "reference", "run", "Run", "states", "X"]

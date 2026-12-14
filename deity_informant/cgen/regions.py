@@ -12,12 +12,12 @@ from __future__ import annotations
 import functools
 
 import numpy as np
-from jennings.coverage import cfg
+from awhbitahl.coverage import cfg
+from cloudchaymber import masks
 from jennings.isa import pointer_bytes
 from jennings.opcodes import OPCODES
 
 from ..lifter import BRANCHES, lift
-from .. import masks
 
 #: Widest address interval treated as bounded; wider accesses are of unknown address.
 BOUNDED = 0x200

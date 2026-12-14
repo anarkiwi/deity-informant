@@ -1,6 +1,6 @@
-"""The banked-machine oracle: label a program from a jennings MPU run over the bank map.
+"""The banked-machine oracle: label a program from a P-Code MPU run over the bank map.
 
-The jennings :class:`~jennings.devices.mpu6502.MPU` runs over :class:`BankedMemory`, which
+cloudchaymber's :class:`~cloudchaymber.vm.PcodeMPU` runs over :class:`BankedMemory`, which
 sees RAM through :data:`~.machines.BANKED`'s port, ROM and I/O window; interrupts are taken
 at scripted instruction counts or once per frame of cycles.
 """
@@ -11,12 +11,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from jennings.devices.mpu6502 import MPU
+from cloudchaymber.vm import PcodeMPU, PcodeVM
 from jennings.opcodes import OPCODES
 
 from .. import records, wholeprog
 from ..lifter import unpack_status
-from ..vm import PcodeVM
 from ..trace import Facts
 from .classify import Classifier, expected_reads, expected_writes, insn_reads
 from .machines import BANKED, PORT_MASK, PULL, banked_map, banked_rom
@@ -131,8 +130,8 @@ class _BusVM(PcodeVM):
             self.fetch_after = None
 
 
-class _BusMPU(MPU):
-    """A jennings MPU over :class:`_BusVM`."""
+class _BusMPU(PcodeMPU):
+    """cloudchaymber's P-Code MPU over :class:`_BusVM`."""
 
     VM = _BusVM
 

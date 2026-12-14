@@ -10,8 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-
-from .. import masks
+from cloudchaymber import masks
 
 #: Why a cell stays a byte, by the kind of access (or its absence) that keeps it there.
 WHY = ("", "indexed", "pointer", "unknown", "init", "family", "unaccessed")

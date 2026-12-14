@@ -9,11 +9,11 @@ from __future__ import annotations
 import collections
 from dataclasses import dataclass, field
 
-from . import masks, ranges
-from .flow import memory, semantics
-from .flow.graph import Graph, UnionFind, branch_target
-from .flow.lattice import Bits, Tags
-from .flow.solve import solve
+from cloudchaymber import masks, ranges
+from cloudchaymber.flow import memory, semantics
+from cloudchaymber.flow.graph import Graph, UnionFind, branch_target
+from cloudchaymber.flow.lattice import Bits, Tags
+from cloudchaymber.flow.solve import solve
 
 __all__ = ["Layout", "Overrun", "Program", "layout", "KINDS", "PROOFS", "ENTRIES"]
 

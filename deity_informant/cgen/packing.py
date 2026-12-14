@@ -10,8 +10,8 @@ from __future__ import annotations
 import re
 
 import numpy as np
+from cloudchaymber import masks
 
-from .. import masks
 from .cnodes import hexes
 
 #: Helpers that find an array by an address alone: where the ``.c`` has one, blocks stay whole.

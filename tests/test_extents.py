@@ -842,7 +842,7 @@ def test_a_branch_on_a_loaded_entry_keeps_the_indexes_whose_entries_take_it(pref
     assert replays(tmp_path, img, labels, c, info)
 
 
-@pytest.mark.parametrize("module", ["deity_informant.masks", "deity_informant.extents"])
+@pytest.mark.parametrize("module", ["cloudchaymber.masks", "deity_informant.extents"])
 def test_imports_first(module):
     """Each module imports first in a fresh interpreter: extents and masks form no cycle."""
     subprocess.run([sys.executable, "-c", f"import {module}"], check=True)

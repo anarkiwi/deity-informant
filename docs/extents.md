@@ -27,7 +27,7 @@ register at an address) types device stores.
 
 `Program` decodes each executed instruction in each form its fetches held
 (`flow.semantics.instance`), with its accesses at the locations the facts give, and finds
-reaching definitions over the executed edges as bitsets ([flow](flow.md#solving)), an exit
+reaching definitions over the executed edges as bitsets ([flow](https://github.com/anarkiwi/cloudchaymber/blob/v0.2.0/docs/flow.md#solving)), an exit
 reaching each entry through memory only. A branch on a register's zero takes the edge where it is zero with that register a
 literal zero.
 
@@ -89,13 +89,13 @@ operation over the tables it covers, not an overrun: it belongs to no table.
 
 ## Index ranges
 
-`deity_informant.ranges` finds, from the code alone, the bytes each indexed instruction's index
+`cloudchaymber.ranges` finds, from the code alone, the bytes each indexed instruction's index
 may hold (`index_ranges`, a `Range`: the values, their stride and why). It is a forward value-set
 analysis of `A`, `X`, `Y`, the flags and the decimal mode over every path from the entries,
 each instruction in each form its opcode cell may hold:
 
 - every opcode maps its inputs' value sets by its P-Code's value tables
-  ([flow](flow.md#values)): an immediate gives its byte, transfers copy, steps, logic, shifts
+  ([flow](https://github.com/anarkiwi/cloudchaymber/blob/v0.2.0/docs/flow.md#values)): an immediate gives its byte, transfers copy, steps, logic, shifts
   and rotates through the carry, `ADC`/`SBC` in either mode and the undocumented opcodes of
   modelled value are exact over the values they take; a value from a byte the code does not
   model is any byte;
@@ -110,7 +110,7 @@ each instruction in each form its opcode cell may hold:
   song data and what init leaves are no bound. An indexed store forgets the bytes its index
   reaches, an indirect one every byte; the volatile ranges and the stack page are never known;
 - `PHA`/`PLA` within a routine carry the value; a pull past what the routine pushed is any byte;
-- values derived from one stay related ([flow](flow.md#lattices), `Links`): a register an
+- values derived from one stay related ([flow](https://github.com/anarkiwi/cloudchaymber/blob/v0.2.0/docs/flow.md#lattices), `Links`): a register an
   instruction reads with more than one value is a root, and each register, pushed item and
   stored byte derived from it per root value its image (a table load by an index related to a
   root takes its entries'); narrowing one, on a branch edge, a store or a call's return,

@@ -21,7 +21,7 @@ The cycle tables are `jennings.opcodes.CYCLES`/`EXTRA`. The Rust build of the te
 
 ## VM
 
-`deity_informant/vm.py`: `PcodeVM` interprets P-Code over a flat 64 KiB image: every access
+`cloudchaymber.vm` (re-exported by `deity_informant`): `PcodeVM` interprets P-Code over a flat 64 KiB image: every access
 goes to `mem` through `_rd`/`_wr`, which a subclass (or a `mem` object with its own
 `__getitem__`/`__setitem__`) turns into a machine's memory map and devices. The drivers are
 `run_sub`, `run_irq` and `run_irq_driven`; the handler is fixed, or resolved per entry through

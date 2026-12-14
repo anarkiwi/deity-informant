@@ -3,6 +3,9 @@
 An NMOS 6510 toolkit. It has a 6510 to P-Code lifter with every documented illegal opcode, a
 P-Code VM, and a SLEIGH module for Ghidra. It also lifts whole programs to native code, and
 translates 6502 machine code to structured C99, checked against a reference interpreter.
+It builds on [jennings](https://github.com/anarkiwi/jennings) (emulator, assembler),
+[cloudchaymber](https://github.com/anarkiwi/cloudchaymber) (P-Code semantics, VM, dataflow) and
+[awhbitahl](https://github.com/anarkiwi/awhbitahl) (orbit and certified run facts).
 
 ## Install
 
@@ -28,15 +31,14 @@ c, h, info = cgen.translate(image, [(0x1003, "tick")], volatile=[(0xC000, 0xC020
 
 | Component | What it is | Doc |
 |---|---|---|
-| `lifter`, `vm`, `cli`, `sleigh/` | instruction lifter, P-Code VM, console script, SLEIGH module | [lifter](docs/lifter.md) |
-| `crates/`, `_native` | Rust P-Code IR and reference interpreter | [native](docs/native.md) |
+| `lifter`, `cli`, `sleigh/` | instruction lifter (the P-Code VM is `cloudchaymber.vm`), console script, SLEIGH module | [lifter](docs/lifter.md) |
+| `crates/`, `_native` | the whole-program lifter and the Python binding of cloudchaymber's P-Code IR | [native](docs/native.md) |
 | `wholeprog`, `trace` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |
 | `cgen/` | machine code as structured C99 | [cgen](docs/cgen.md) |
 | `cgen.facts`, `runfacts`, `initruns` | run facts the C generator is given, their producer, and the start states and provenance of an init's runs | [certified](docs/certified.md) |
 | `cgen.harness` | compiling a translation with a host harness and replaying it against the reference | [cgen](docs/cgen.md#validation) |
-| `extents`, `ranges` | table extents and overruns from run facts; index ranges from the code | [extents](docs/extents.md) |
-| `flow/` | the dataflow framework: opcode semantics from P-Code, lattices, graphs, solver, memory oracles | [flow](docs/flow.md) |
+| `extents` | table extents and overruns from run facts, over cloudchaymber's index ranges | [extents](docs/extents.md) |
 | `layout` | memory layout recovery | [layout](docs/layout.md) |
 | `tools/pcode2c.py` and others | a lift as C, MLIR and structured C | [structured](docs/structured.md) |
 | `smc/` | self-modifying code scenarios, machine descriptions and oracles | [smc-scenarios](docs/smc-scenarios.md) |

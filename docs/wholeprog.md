@@ -1260,7 +1260,7 @@ lift's phases (`prof::span`) summed since its last call, and clears them. Phases
 
 ## Orbit
 
-`deity_informant.orbit` runs a program's periodic entry on the reference CPU from a state and
+`awhbitahl.orbit` runs a program's periodic entry on the reference CPU from a state and
 follows the cells it carries across calls until they repeat; `orbit.orbit`, `orbit.cover` and
 `orbit.Runs` return the calls' accesses and control edges. It is no part of the lift: a check
 of facts the lift derives from the code.
