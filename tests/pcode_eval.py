@@ -2,7 +2,8 @@
 
 Each byte of a space holds one value per lane (a numpy array); a lane runs the ops its own
 branches take. Branches within an instruction go forward, so one pass over the ops in order
-runs every lane, each op writing only the lanes standing at it.
+runs every lane, each op writing only the lanes standing at it. A lane leaving the instruction
+by a branch, call or return stops there with its target in ``Machine.next_pc``.
 """
 
 from collections import defaultdict
@@ -49,6 +50,18 @@ def _bin(name, x, y, insize):
         "INT_MULT": lambda: x * y,
     }
     return np.asarray(ops[name](), np.uint64)
+
+
+class Image(dict):
+    """One space's bytes, each address's lanes holding the byte of ``base`` there until written."""
+
+    def __init__(self, base, lanes):
+        super().__init__()
+        self.base, self.lanes = base, lanes
+
+    def __missing__(self, addr):
+        self[addr] = np.full(self.lanes, np.uint64(self.base[addr]))
+        return self[addr]
 
 
 class Machine:
@@ -108,8 +121,14 @@ class Machine:
                 mem[int(a)] = np.where(hit, byte, mem[int(a)])
         self.stored = np.where(act, value, getattr(self, "stored", np.zeros(self.lanes, np.uint64)))
 
+    def leave(self, at, act, target, end):
+        """Stop the lanes ``act`` at ``target``."""
+        self.next_pc[act] = target[act] if np.ndim(target) else target
+        at[act] = end
+
     def run(self, ops):
         at = np.zeros(self.lanes, np.int64)
+        self.next_pc = np.full(self.lanes, -1, np.int64)
         for i, op in enumerate(ops):
             act = at == i
             if not act.any():
@@ -117,6 +136,13 @@ class Machine:
             name = op.opcode.name
             ins = op.inputs
             at[act] = i + 1
+            if name in ("BRANCHIND", "CALLIND", "RETURN"):
+                self.leave(at, act, self.read(ins[0]).astype(np.int64), len(ops))
+                continue
+            if name in ("BRANCH", "CBRANCH", "CALL") and ins[0].space.name != "const":
+                take = act & (name != "CBRANCH" or self.read(ins[1]) != 0)
+                self.leave(at, take, ins[0].offset, len(ops))
+                continue
             if name in ("BRANCH", "CBRANCH"):
                 to = i + int(signed(ins[0].offset, 4))
                 if to <= i:

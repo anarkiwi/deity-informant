@@ -68,10 +68,21 @@ BRANCHES = {
     0xF0: ("BEQ", "Z == 0"),
 }
 
-# smc_var=1 -- opcode cell whose other variant is the 1-byte terminator $60.
+# smc_var=1 -- opcode cell whose other variant is the 1-byte terminator $60, RTS: its return
+# address pulled from page 1 by cloudchaymber's pull8, plus one.
 RTS_GUARD = (
     "if (*:1 (smcp - 1) != 0x60) goto <base>; "
-    "SP = SP + 1; rt:2 = *:2 SP; SP = SP + 1; return [rt]; <base> "
+    "local rtlo:1 = 0; local rthi:1 = 0; pull8(rtlo); pull8(rthi); "
+    "local rt:2 = ((zext(rthi) << 8) | zext(rtlo)) + 1; return [rt]; <base> "
+)
+#: JMP (ind): the pointer's high byte read from the same page as its low byte.
+ADDRI = (
+    "local lo:2 = %s; local hi:2 = (lo & 0xFF00) | ((lo + 1) & 0x00FF); "
+    "tmp:2 = zext(*:1 lo) | (zext(*:1 hi) << 8); export tmp;" % WORD
+)
+#: JSR: the address of its last byte pushed to page 1, high byte first, by cloudchaymber's push8.
+PUSH_RETURN = (
+    "local ret:2 = inst_next - 1; local rethi:2 = ret >> 8; push8(rethi:1); push8(ret:1); "
 )
 
 
@@ -87,9 +98,7 @@ def _operand_lines():
             out.append(
                 "%s: %-10s is smc_var=1 & %s { %s%s%s }" % (sub, disp, pat, PRE, RTS_GUARD, body)
             )
-    out.append(
-        "ADDRI: (imm16) is smc_addr=1 & imm16 { %stmp:2 = %s; export *:2 tmp; }" % (PRE, WORD)
-    )
+    out.append("ADDRI: (imm16) is smc_addr=1 & imm16 { %s%s }" % (PRE, ADDRI))
     return out
 
 
@@ -98,7 +107,7 @@ def _control_lines():
     out = [
         ":JMP imm16 is smc_ctrl=1 & op=0x4C; imm16 { %slocal t:2 = %s; goto [t]; }" % (PRE, WORD),
         ":JSR imm16 is smc_ctrl=1 & op=0x20; imm16 "
-        "{ %s*:2 (SP-1) = inst_next; SP = SP-2; local t:2 = %s; call [t]; }" % (PRE, WORD),
+        "{ %s%slocal t:2 = %s; call [t]; }" % (PRE, PUSH_RETURN, WORD),
     ]
     out += [
         ":%s rel is smc_ctrl=1 & op=0x%02X; rel { %slocal t:2 = inst_next + sext(%s); "
