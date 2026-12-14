@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Callable
 
 import numpy as np
+from awhbitahl import facts as certified
 from awhbitahl.coverage import cfg
 from awhbitahl.trace import Facts
 from cloudchaymber import masks, ranges
@@ -933,6 +934,9 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     ran_accesses = (
         () if given is None else sorted((*k, sorted(at)) for k, at in given[0].accesses.items())
     )
+    song_data = (
+        () if given is None else np.flatnonzero(certified.song_data(given[0], image)).tolist()
+    )
 
     def entries_lift(guarded=()):
         """The lift of the entries but init, the bytes of one value no store writes held
@@ -952,6 +956,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             overrun=overrun,
             ran_accesses=ran_accesses,
             guarded=guarded,
+            song_data=song_data,
             **kw,
         )
 
@@ -1570,11 +1575,18 @@ def translate(  # pylint: disable=too-many-arguments
     it as translation units ``{file: text}`` (:mod:`.units`); ``overrun="zero"`` makes an
     access the memory map bounds read 0 or store nothing outside its object instead of
     trapping (*Memory*); ``proof`` gives what every run of the translation does and prints no
-    check those facts show never fails (*Certified facts*); ``placed`` puts each data block
+    check those facts show never fails (*Certified facts*), ``True`` the facts certified from
+    every one of ``states``, joined (:func:`deity_informant.runfacts.certify`, each state's
+    certificate cached); ``placed`` puts each data block
     at an address, its most read object at that object's origin (``info["placed"]``);
     ``tables`` gives the proof's table extents (*Table extents*): None those
     :func:`darc_cyty.extents.layout` detects, a :class:`darc_cyty.extents.Declaration` (or its
     JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none."""
+    if proof is True:
+        from .. import runfacts  # pylint: disable=import-outside-toplevel,cyclic-import
+
+        played = [pc for pc, _ in entries]
+        proof = runfacts.proven(image, played, volatile, states=list(states) or None)[0]
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None

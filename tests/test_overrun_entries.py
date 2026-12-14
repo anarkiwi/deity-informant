@@ -225,15 +225,15 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert exact(tmp_path, img, labels, c, info)
 
 
-def test_a_variable_only_the_code_s_index_reaches_is_mirrored(prefix, tmp_path):
-    """Parallel tables indexed by a byte an indexed store writes: the run facts bound the
-    index to the values stored there, short of the variable after the second, but the code
-    lets it reach the variable, so play's stores of it are mirrored: whether a store is
-    mirrored is the code's, one for every song."""
+def test_a_variable_no_proven_index_reaches_is_not_mirrored(prefix, tmp_path):
+    """Parallel tables indexed by a byte an indexed store writes: the code alone lets the
+    index reach the variable after the second, but the run facts bound it to the values
+    stored there, so the second has no overrun entries and play's stores of the variable are
+    not mirrored."""
     labels, img, c, info = lifted(prefix, SEQUENCED)
     assert entries(info, labels["hi"]) == []
     assert info["extents"]["counts"]["entries_variable"] == 0 and not info["unmirrored"]
-    assert re.search(r"(S_\w+) = v\d+ \+ 1;\n  (table\d+)\[3\] = \1;", T.body_of(c, "play"))
+    assert not re.search(r"table\d+\[3\] =", T.body_of(c, "play"))
     assert exact(tmp_path, img, labels, c, info)
 
 
@@ -289,9 +289,9 @@ def _guard_holds(test, v):
 def test_a_mirror_guard_is_one_test_of_the_bound_that_can_fail(
     base, step, n, anchor, span, tests
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    """A mirror into a table's overrun entries is guarded only where some address the code
-    gives its store lies outside the span, by one comparison holding exactly where the
-    address lies in it, the distance from the anchor wrapping as a 16-bit ``int`` does."""
+    """A mirror into a table's overrun entries is guarded only where some address the
+    certified runs give its store lies outside the span, by one comparison holding exactly
+    where the address lies in it, the distance from the anchor wrapping as a 16-bit ``int`` does."""
     sub = printer.binary("*", printer.var("v", 8), printer.lit(step, 8), 16)
     if base != anchor:
         sub = printer.plus(printer.lit((base - anchor) & 0xFFFF, 16), sub)

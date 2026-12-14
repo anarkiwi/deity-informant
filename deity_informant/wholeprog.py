@@ -85,6 +85,7 @@ def lift(
     ran_edges=(),
     ran_accesses=(),
     guarded=(),
+    song_data=(),
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """Lift ``entries`` of the program in ``image`` (the memory each entry starts from);
     ``cycles=True`` counts cycles and stamps volatile accesses with them; ``bank`` is a bank
@@ -125,7 +126,9 @@ def lift(
     they record, a branch arm none records a deopt of the same kind, and ``ran_accesses``
     ``[(pc, store, addresses)]`` the addresses each access site reached, its proven bound;
     ``guarded`` the store instructions the translation makes only inside their table objects
-    (darc-cyty's ``docs/extents.md``): no load reads a value forwarded from one, only memory."""
+    (darc-cyty's ``docs/extents.md``): no load reads a value forwarded from one, only memory;
+    with ``hold``, ``song_data`` the bytes never held, whatever value they hold in every run:
+    song data, which the lift reads as data (``docs/cgen.md``, *Init*)."""
     n = _native_or_raise()
     prog = n.lift_program(
         bytes(image),
@@ -159,6 +162,7 @@ def lift(
         ran_edges=sorted((int(a), int(b)) for a, b in ran_edges),
         ran_accesses=sorted((int(p), bool(s), sorted(map(int, at))) for p, s, at in ran_accesses),
         guarded=sorted({int(pc) for pc in guarded}),
+        song_data=sorted({int(a) for a in song_data}),
     )
     prog.backend = backend or BACKEND
     return prog

@@ -123,6 +123,9 @@ pub struct Opts {
     /// The store instructions made only inside their table objects (a translation's table
     /// extents): none is forwarded into a load ([`ir::mem::GUARD`]).
     pub guarded: Vec<u16>,
+    /// With `hold`, the bytes never held constant: song data, which the run facts show play
+    /// reads and neither writes nor executes, whatever value it holds in every start state.
+    pub song_data: Vec<u16>,
 }
 
 impl Opts {
@@ -167,6 +170,7 @@ impl Default for Opts {
             ran_edges: Vec::new(),
             ran_accesses: Vec::new(),
             guarded: Vec::new(),
+            song_data: Vec::new(),
         }
     }
 }
@@ -1573,7 +1577,7 @@ pub fn lift_banked(
     opts: Opts,
     bank: Option<&BankMap>,
 ) -> Program {
-    let mut hold = opts.hold.then(|| analysis::Hold::new(&opts.free));
+    let mut hold = opts.hold.then(|| analysis::Hold::new(&opts.free, &opts.song_data));
     loop {
         let o = hold
             .as_ref()

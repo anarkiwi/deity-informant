@@ -231,6 +231,11 @@ that the entries write too, holding one value in every state, is the value the d
 starts from (`driven`, [wholeprog](wholeprog.md#driver-loop)) and every value init leaves it
 (`known`), so a cursor init zeroes and the entries wrap is bounded at every call.
 
+Song data is never constant, and its values are never the lift's (wholeprog `song_data`):
+the bytes the certified runs of the song set load, minus those they may store, minus the bytes
+of the instructions they run (awhbitahl's `facts.song_data`), are read as data whatever value
+they hold in every state, so a song set of one song lifts the code as a set of many does.
+
 The constants' values are data: the other entries' functions read each as `K_<offset>`, the
 `.h`'s `#define`, named by the offset its variable would have (`S_<offset>`, *State*), and the
 `.c` holds no value computed from them. The lift loads a data operand of them from memory as
@@ -820,21 +825,18 @@ self-modified operand, [State](#state)), is *mirrored*: wherever play stores the
 redundant assign writes its new value to the view at its address,
 `V2_f00[v6] = v10 - 1; table5[0xD2 + v6] = V2_f00[v6];`, so a read past the extent reads what
 the original reads. The mirrors are the cells play stores among the bytes each clamped read
-of an indexed instruction may reach from its base by its index's code range
-([index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges), the copies' lift interval where a copy has none),
-not only as far as the runs reach (`printer.Module.mirror_spans`); an instruction is indexed by
-its opcode where the code holds it constant, whatever runs. Each mirror is written through the
-view of the nearest such read below it (`printer.Module.mirror_of`), whose length then holds
-it: a song whose runs reach a cell through another read, or not at all, mirrors it in the same
-view. A store of a promoted cell stays wherever such a read may read it, though no song's runs
-do: the dead stores dropped are those of cells no read reaches by the code.
+may reach from its base (`printer.Module.mirror_spans`): within its interval in the lift, and
+no further than its object's overrun entries reach, as the run facts of every start state of
+the song set prove them, so the `.c` is one for every state; each is written through the view
+of the nearest such read below it, whose length then holds it. A byte no proven index reaches
+is never mirrored.
 A mirror is made where the store's address may lie in the read's span: by the addresses the
-code gives its instruction (its copies' operands plus their index ranges,
-`printer.Module.code_addrs`), else its interval. A store none of whose addresses does has no
-mirror, one all of whose do an unguarded one; otherwise the guard is one comparison
-(`printer.CFunc.span_test`): the bound that can fail where the other cannot and no address lies
-below the view's anchor, else the 16-bit unsigned distance from the span's base within its
-length, `if ((uint16_t)(0xFFF4 + v1 * 0x31) <= 0x62)`, as llvm-mos's 16-bit `int` wraps.
+certified runs give its instruction (every copy's, `printer.Module.run_addrs`), else its
+interval where no copy runs. A store none of whose addresses does has no mirror, one all of
+whose do an unguarded one; otherwise the guard is one comparison (`printer.CFunc.span_test`):
+the bound that can fail where the other cannot and no address lies below the view's anchor,
+else the 16-bit unsigned distance from the span's base within its length,
+`if ((uint16_t)(0xFFF4 + v1 * 0x31) <= 0x62)`, as llvm-mos's 16-bit `int` wraps.
 A store of such a cell whose offset into the view the lift cannot name is a lift error, listed
 in `info["unmirrored"]` (its instruction), the target none.
 `info["extents"]` reports the layout with each object's overrun entries by kind, each indexed
