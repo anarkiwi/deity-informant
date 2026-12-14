@@ -275,3 +275,16 @@ def test_values_the_code_cannot_hold_are_refused(valued):
     _bad(facts, "cells of", img, cells={labels["tab"]: (1,)})
     _bad(facts, "cells of", img, cells={labels["cur"]: ()})
     _bad(facts, "scratch", img, scratch=frozenset({labels["tab"]}))
+
+
+def test_song_data_is_what_the_runs_load_but_store_or_execute(valued):
+    """Song data is every byte the runs load, but the bytes they may store (the counter, the
+    flag, the pointer) and the bytes of the instructions they run (the patched jump's operand):
+    the tables the code reads, and nothing else."""
+    img, labels, facts = valued
+    got = set(facts.song_data(img).tolist())
+    tab, ptrs, jlo = labels["tab"], labels["ptrs"], labels["jlo"]
+    assert set(range(tab, tab + 5)) | set(range(ptrs, ptrs + 4)) | set(range(jlo, jlo + 4)) == got
+    loads = set().union(*(at for (_, st), at in facts.accesses.items() if not st))
+    stores = set().union(*(at for (_, st), at in facts.accesses.items() if st))
+    assert got <= loads and not got & stores and labels["jmp"] + 1 not in got

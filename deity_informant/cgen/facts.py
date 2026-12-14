@@ -114,6 +114,23 @@ class Facts:
         """Whether instruction ``pc`` runs."""
         return pc in self.executed
 
+    def song_data(self, image):
+        """The song data, ascending: the bytes the runs load, minus those they may store,
+        minus the bytes of the instructions they execute (each opcode ``image`` or the runs'
+        fetches give it)."""
+        out = np.zeros(0x10000, dtype=bool)
+        for (_, store), at in self.accesses.items():
+            if not store and at:
+                out[np.fromiter(at, np.int64)] = True
+        for (_, store), at in self.accesses.items():
+            if store and at:
+                out[np.fromiter(at, np.int64)] = False
+        for pc in self.executed:
+            ops = self.fetches.get(pc, (image[pc],))
+            n = max(MODE_LEN[OPCODES[op][1]] if op in OPCODES else 1 for op in ops)
+            out[[(pc + k) & 0xFFFF for k in range(n)]] = False
+        return np.flatnonzero(out)
+
     def summary(self):
         """JSON-ready counts and the caller's records, for ``info["certified"]``."""
         return {

@@ -9,7 +9,7 @@ from __future__ import annotations
 import collections
 from dataclasses import dataclass, field
 
-from cloudchaymber import masks, ranges
+from cloudchaymber import masks
 from cloudchaymber.flow import memory, semantics
 from cloudchaymber.flow.graph import Graph, UnionFind, branch_target
 from cloudchaymber.flow.lattice import Bits, Tags
@@ -523,7 +523,6 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         classes(P, self.flow)
         self.tags, self.tagwhy = self.flow.tags, self.flow.tagwhy
         self.loops = inductions(P)
-        self.flowed = ranges.index_ranges(ranges.of_facts(P))
         self.copies = copies(P, self.site)
         self.joined, self.disagree = {}, []
         self._tables()
@@ -681,13 +680,16 @@ class Layout:  # pylint: disable=too-many-instance-attributes
 
     def values(self, k, flow=False):
         """The index values site ``k`` may take, ascending, with the runs': the code's range
-        (:meth:`code_ranges`), or with ``flow`` the value flow's over every copy of its
-        instruction (:func:`copies`); every byte where the code gives none."""
+        (:meth:`code_ranges`; every byte where the code gives none), or with ``flow`` those
+        the certified runs take at every copy of its instruction (:func:`copies`), which the
+        code's range only checks (:attr:`contradicted`)."""
         got = set(self.site[k]["ix"])
-        for q in self.copies.get(k, [k]) if flow else [k]:
-            r = (self.flowed.get(q[0]) if flow else None) or self.code.get(q[0])
-            got |= set(range(256)) if r is None or not r.values else set(r.values)
-            got |= self.site[q]["ix"]
+        if flow:
+            for q in self.copies.get(k, [k]):
+                got |= self.site[q]["ix"]
+            return sorted(got)
+        r = self.code.get(k[0])
+        got |= set(range(256)) if r is None or not r.values else set(r.values)
         return sorted(got)
 
     def _start(self):
@@ -1088,9 +1090,9 @@ class Layout:  # pylint: disable=too-many-instance-attributes
         return o["start"], min(o["end"], t.end if t.end is not None else o["end"])
 
     def reach(self, k):
-        """Past the last byte site ``k`` may access: its base plus the greatest index its
-        proven ranges give, the code's or, where less, the value flow's over its copies (song
-        data, :meth:`values`)."""
+        """Past the last byte site ``k`` may access: its base plus the greatest index its code
+        range gives or, where less, its certified runs take at any of its copies (song data,
+        :meth:`values`)."""
         return self.site[k]["base"] + min(self.values(k)[-1], self.values(k, flow=True)[-1]) + 1
 
     def kind(self, a):
@@ -1447,7 +1449,6 @@ class Declared(Layout):
         self._sites()
         self.code_ranges(code)
         self.loops, self.disagree, self.types, self.spans, self.diagnostics = {}, [], [], [], []
-        self.flowed = ranges.index_ranges(ranges.of_facts(P))
         self.copies = copies(P, self.site)
         self.block = {k for k in self.site if self._sweeps(self.addresses(k))}
         homes = collections.defaultdict(list)

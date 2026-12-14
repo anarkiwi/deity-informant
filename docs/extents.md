@@ -69,20 +69,12 @@ index the song loads, the values it loads. What one run reached never bounds a t
 An object's end is its tables' latest. A site whose code range ends past its table's end, as
 far as the code lets it read, is a diagnostic (`disagreements`), not a choice between them.
 
-**Value flow.** `ranges.of_facts(P)` gives a load from memory the values the bytes it
-reads hold over every song's certified orbit: a byte play may write the values the facts' cells
-give it, any other byte its value in the start state's image, the volatile ranges and the stack
-page every byte; each start state's own, then joined. An index loaded from a table and the
-arithmetic on it thus take the table's values. A register an indexed load fills remembers its
-index register and the load: a branch on its value (`N`/`Z` after the load or a transfer, a
-compare with an immediate) keeps the index register to the indexes whose entries take that edge
-(an index the runs never read the table at keeps every value), through a call that leaves the
-index register too, and a register one of several such loads by one index register fills keeps
-it to the indexes whose entries of any take the edge. A store of a register keeps the register
-to the bytes the facts' cells give the bytes it writes: the byte it stores is one of them. Sites at the same position of copies of one
-straight-line block (`copies`: the same opcodes, `COPY` or more, the same kind of access)
-share their value flow. These bounds are song data: they set extents and `.h` constants, never
-the `.c`, whose clamps come from the code ranges alone.
+**Value flow.** A site's value flow is the union of the indexes the certified runs take at it
+over every start state of the song set, at every copy of its instruction: sites at the same
+position of copies of one straight-line block (`copies`: the same opcodes, `COPY` or more, the
+same kind of access) share it. Nothing re-derives it statically; the code's index range only
+checks it (`contradicted`). These bounds are song data: they set extents and `.h` constants,
+never the `.c`, whose clamps come from the code ranges alone.
 
 A loop-bounded site sweeping every byte of its range across another table's start is a block
 operation over the tables it covers, not an overrun: it belongs to no table.
@@ -123,8 +115,7 @@ each instruction in each form its opcode cell may hold:
   resolves it; an instruction no modelled edge reaches starts knowing nothing.
 
 `ranges.of_lift` reads a lift (its instruction starts, constant bytes, opcode cells, resolved
-transfers and functions): its ranges are the only code ranges. `ranges.of_facts` reads the
-certified runs' executed instructions and edges with the value flow of [Ends](#ends). The lift
+transfers and functions): its ranges are the only code ranges. The lift
 computes the code's ranges first (`cgen.Program.ranges`) and builds the layout from them
 (`layout(..., code)`, `Layout.code_ranges`): each site's in `json()["ranges"]` (`lo`, `hi`,
 `count`, `stride`, `why`), and each site a run indexes outside its range in
@@ -151,7 +142,7 @@ Families of a wider stride index arrays of records already and make no type.
 An access of a site past its object's end overruns it. A store past it does nothing. A read
 past it reads what the original reads there: the object's *overrun entries*, from its end to
 the furthest byte its read sites' proven indexes reach (`Layout.reach`: the base plus the
-greatest index of the code's range or, where less, the value flow's over its copies; the
+greatest index of the code's range or, where less, the certified runs' over its copies; the
 latter is song data). Each overrun entry has a kind by the run facts (`Layout.kind`,
 `ENTRIES`):
 
