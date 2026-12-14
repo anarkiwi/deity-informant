@@ -8,10 +8,8 @@ import contextlib
 import fcntl
 
 import numpy as np
+from cloudchaymber.isa import STATUS_BITS, lift, pack_status, unpack_status
 from cloudchaymber.vm import PcodeVM
-
-from deity_informant import lift
-from deity_informant.lifter import STATUS_BITS, pack_status, unpack_status
 
 PC = 0x0800  # a code address clear of zero page / I/O for single-step fuzzing
 

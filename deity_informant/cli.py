@@ -15,8 +15,9 @@ from jennings.devices.mpu6502 import MPU as _MPU
 from jennings.disassembler import Disassembler as _Disassembler
 from jennings.opcodes import ILLEGAL_OPCODES, MODE_LEN, OPCODES as OPS
 
+from cloudchaymber.isa import lift
+
 from .sleigh import build
-from .lifter import lift
 
 
 def format_insn(mem, pc):

@@ -11,11 +11,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from cloudchaymber.isa import unpack_status
 from cloudchaymber.vm import PcodeMPU, PcodeVM
 from jennings.opcodes import OPCODES
 
 from .. import records, wholeprog
-from ..lifter import unpack_status
 from ..trace import Facts
 from .classify import Classifier, expected_reads, expected_writes, insn_reads
 from .machines import BANKED, PORT_MASK, PULL, banked_map, banked_rom

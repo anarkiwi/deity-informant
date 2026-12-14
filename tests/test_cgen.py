@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from jennings.opcodes import OPCODES
 from wayward_eagle.c import text
 
 import wholeprog_progs as W
@@ -22,7 +23,6 @@ import synthdev
 from _common import locked, striped_ram
 from deity_informant import NATIVE, cgen, initruns, runfacts, trace, wholeprog
 from deity_informant.cgen import harness, mlir, printer, regions, structure
-from deity_informant.lifter import OPS as OPCODES
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import cclones  # noqa: E402  pylint: disable=wrong-import-position

@@ -14,13 +14,13 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from cloudchaymber.isa import lift
 from cloudchaymber.masks import within
 from cloudchaymber.vm import PcodeVM, run_sub
 from tqdm import tqdm
 
 from .. import runfacts, wholeprog
 from . import translate
-from ..lifter import lift
 
 __all__ = [
     "CFLAGS",

@@ -35,16 +35,6 @@ jobs:
         run: deity-informant emit-sleigh
       - name: Test images
         run: python tools/testimages.py
-      - uses: actions/checkout@v7
-        with:
-          repository: anarkiwi/cloudchaymber
-          ref: v0.2.0
-          path: cc
-      # cloudchaymber's generated sources come from this lifter: they must match what it generates.
-      - name: Generated sources
-        run: |
-          python tools/gen_pcode.py --check --out cc/crates/cloudchaymber-pcode/src/templates_gen.rs
-          python tools/gen_sem.py --check --out cc/crates/cloudchaymber-sem/src/names_gen.rs
       # The duplication gate runs alone: its own processes take the machine's cores and
       # memory, which it would otherwise share with the test workers.
       - name: Duplication

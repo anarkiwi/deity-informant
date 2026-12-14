@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.78.1"
-description = "NMOS 6510 illegal-opcode toolkit: a standalone 6510 -> raw-P-Code lifter + pure-Python P-Code VM, and a 6510 Ghidra/pypcode SLEIGH processor module."
+version = "0.79.0"
+description = "NMOS 6510 toolkit on cloudchaymber's P-Code: whole-program lifting to native code and C, and a 6510 Ghidra/pypcode SLEIGH module with self-modifying-code constructors."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Software Development :: Disassemblers",
     "Topic :: System :: Emulators",
 ]
-dependencies = ["jennings>=0.38.1", "cloudchaymber>=0.4.0", "awhbitahl>=0.1.0", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.5.18"]
+dependencies = ["jennings>=0.38.1", "cloudchaymber>=0.5.0", "awhbitahl>=0.1.0", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.5.18"]
 
 [project.optional-dependencies]
 ghidra = ["pypcode"]
@@ -111,7 +111,5 @@ maturin = "native build tool, never imported"
 pysayme = "the gate itself"
 
 [tool.pysayme.allow]
-"deity_informant/lifter.py:_adc_decimal -> deity_informant/lifter.py:_sbc_decimal" = "different NMOS BCD algorithms: ADC adds nibbles with a >9 adjust and derives carry/N/V from the intermediate; SBC subtracts with two borrow masks and returns only the accumulator"
-"deity_informant/lifter.py:_adc -> deity_informant/lifter.py:_sbc" = "different p-code: ADC's carry is the OR of two INT_CARRYs and overflow uses ~(A^v); SBC's carry is a 16-bit compare and overflow uses (A^v); ADC also takes carry and N/V from the decimal path"
 "deity_informant/cgen/printer.py:_merge_tails -> wayward_eagle.c:unique_helpers" = "agree only on inputs neither transforms: _merge_tails folds an if's branch into the jumping statements after it, unique_helpers drops repeated helper definitions"
 "tools/pcodec.py:core -> wayward_eagle.c:unique_helpers" = "agree only on inputs neither transforms: core drops label markers from emitted lines, unique_helpers drops repeated helper definitions from c_ast nodes"

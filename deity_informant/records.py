@@ -10,8 +10,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import numpy as np
-
-from .lifter import pack_status, unpack_status
+from cloudchaymber.isa import pack_status, unpack_status
 
 __all__ = [
     "PHASES",

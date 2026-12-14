@@ -2,13 +2,13 @@
 
 The instruction-level core: a 6510 to raw-P-Code lifter with all 105 documented illegal
 opcodes first-class, a pure-Python P-Code VM, and a `6510` SLEIGH processor module for
-Ghidra and pypcode. The `jennings` package supplies the opcode table, assembler and
-disassembler, and its py65-compatible `MPU` executes on this lifter and VM. Machine models
+Ghidra and pypcode, all of them cloudchaymber's. The `jennings` package supplies the opcode
+table, assembler and disassembler, and its py65-compatible `MPU` executes on this lifter and VM. Machine models
 (memory maps, devices, interrupt sources) live in the packages that use this one.
 
 ## Lifter
 
-`deity_informant/lifter.py`:
+`cloudchaymber.isa` (`lift` re-exported by `deity_informant`):
 
 - `lift(mem, pc)` gives `{"ops", "len", "cyc", "pen", "ctrl", "prov", "stk"}`, the raw P-Code
   of one instruction;
@@ -16,8 +16,9 @@ disassembler, and its py65-compatible `MPU` executes on this lifter and VM. Mach
   operand-bound constants;
 - `pack_status`/`unpack_status` convert between the register file's flags and P.
 
-The cycle tables are `jennings.opcodes.CYCLES`/`EXTRA`. The Rust build of the templates is
-[native](native.md).
+The templates' source, cloudchaymber's `tools/lifter.py`, and their generation are described in
+cloudchaymber's [isa](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/isa.md). The Rust
+build is [native](native.md).
 
 ## VM
 
