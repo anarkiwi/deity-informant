@@ -83,6 +83,7 @@ def lift(
     overrun="trap",
     ran=None,
     ran_edges=(),
+    infeasible=(),
     ran_accesses=(),
     guarded=(),
     uncut=False,
@@ -123,7 +124,9 @@ def lift(
     instead of trapping (``"trap"``); ``ran`` the
     instruction starts the run facts show ran, any other lifted as a deopt (kind ``unrun``;
     None: every reached instruction lifted), ``ran_edges`` ``[(from, to)]`` the transfers
-    they record, a branch arm none records a deopt of the same kind, and ``ran_accesses``
+    they record, a branch arm none records a deopt of the same kind unless ``infeasible``
+    ``[(from, to)]`` holds it, proven infeasible (cloudchaymber's ``frontier.infeasible``): its
+    branch goes to the other arm; and ``ran_accesses``
     ``[(pc, store, addresses)]`` the addresses each access site reached, its proven bound;
     ``guarded`` the store instructions the translation makes only inside their table objects
     (darc-cyty's ``docs/extents.md``): no load reads a value forwarded from one, only memory; with
@@ -161,6 +164,7 @@ def lift(
         overrun=overrun,
         ran=None if ran is None else sorted(int(a) for a in ran),
         ran_edges=sorted((int(a), int(b)) for a, b in ran_edges),
+        infeasible=sorted((int(a), int(b)) for a, b in infeasible),
         ran_accesses=sorted((int(p), bool(s), sorted(map(int, at))) for p, s, at in ran_accesses),
         guarded=sorted({int(pc) for pc in guarded}),
         uncut=uncut,

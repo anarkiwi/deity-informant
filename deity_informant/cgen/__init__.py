@@ -18,7 +18,7 @@ import numpy as np
 from awhbitahl import facts as certified
 from awhbitahl.provenance import gather
 from awhbitahl.trace import Facts
-from cloudchaymber import masks, ranges
+from cloudchaymber import frontier, masks, ranges
 from cloudchaymber.flow.graph import STOPS, Graph
 from cloudchaymber.flow.lattice import MustSet
 from cloudchaymber.flow.solve import solve
@@ -754,6 +754,9 @@ class Program:  # pylint: disable=too-many-instance-attributes
     unran: list = ()
     #: What the code states added to :attr:`proof` (:func:`_given`), when given.
     observed: dict | None = None
+    #: ``{(branch, target): why}`` of the branch sides no run takes proven infeasible
+    #: (:func:`_infeasible`), lifted as no deopt.
+    infeasible: dict | None = None
     regs: dict | None = None
     bounded: dict | None = None
     init: tuple | None = None
@@ -913,6 +916,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     )
     ran = None if given is None else sorted(given[0].executed)
     ran_edges = () if given is None else sorted(given[0].edges)
+    dead = () if given is None else _infeasible(given[0], image, other, played, volatile)
 
     def entries_lift(guarded=()):
         """The lift of the entries but init, the bytes of one value no store writes held
@@ -932,6 +936,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             overrun=overrun,
             ran=ran,
             ran_edges=ran_edges,
+            infeasible=[k for k, _ in dead],
             ran_accesses=ran_accesses,
             uncut=uncut,
             guarded=guarded,
@@ -978,6 +983,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.pdefs = [_pdefs(prog)]
     if given is not None:
         p.proof, p.observed = given
+        p.infeasible = dict(dead)
         p.extents, p.ranges = layout, code
     p.stores = {"entries": trapinfo.stores(prog)}
     p.names = None if devices is None else devices.names
@@ -1008,6 +1014,29 @@ def _code_states(code_states):
         image, facts = s if isinstance(s, tuple) else (s, None)
         out.append((bytes(image)[:0x10000], facts))
     return out
+
+
+def _infeasible(facts, image, state, played, volatile):
+    """``{(branch, target): why}`` of the branch sides no run of ``facts`` takes that no path
+    from the ``played`` entries can take (cloudchaymber's ``frontier.infeasible``): every byte
+    of the code and every byte init stores (``state``'s) that the runs never store holds its
+    value in some start state (``state``'s, else ``image``), any other byte, song data among
+    them, any value; the runs' fetches are the code bytes they store."""
+    stored = np.flatnonzero(certified.footprint(facts, image)[1]).tolist()
+    images = [image] if state is None else [s.tobytes() for s in state.states]
+    fixed = [] if state is None else np.flatnonzero(state.mask).tolist()
+    got = frontier.infeasible(
+        images[0],
+        facts.executed,
+        facts.edges,
+        [q for q, _ in played],
+        stored=stored,
+        volatile=volatile,
+        fetches=facts.fetches,
+        states=images[1:],
+        fixed=fixed,
+    )
+    return sorted(got.items())
 
 
 def _given(proof, image, state, code_states):
@@ -1669,4 +1698,5 @@ def translate(  # pylint: disable=too-many-arguments
     info["starts"] = sorted(p.starts)
     info["song_data"] = [] if proof is None else certified.runs(certified.song_data(proof, image))
     info["prologue"] = None if _prologue(p) is None else "replayed"
+    info["infeasible"] = [[b, t, why] for (b, t), why in sorted((p.infeasible or {}).items())]
     return c, h, info

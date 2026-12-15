@@ -1243,8 +1243,8 @@ end:
 
 def test_an_untaken_arm_is_a_deopt_and_the_flag_read_once(prefix, tmp_path):
     """Without the facts the count's arm keeps its store and the flag is read again where
-    the arm rejoins; with them the arm no run takes is a deopt, so nothing stores the flag
-    and its one read serves the output."""
+    the arm rejoins; with them the arm no run takes is a deopt, the flag song data no proof
+    holds constant, so nothing stores the flag and its one read serves the output."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, RELOAD)
     plain, body = T.body_of(c0, "play"), T.body_of(c, "play")
     read = re.search(r"(\w+) = (\w+\[\w+\]);\n\s*if \(\(\1 & 0x20\) != 0\)", plain)
@@ -1254,6 +1254,55 @@ def test_an_untaken_arm_is_a_deopt_and_the_flag_read_once(prefix, tmp_path):
     assert read, body
     assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
     assert body.count(read[2]) == 1 and f", {read[1]});" in body
+    plays(tmp_path, img, labels, c, info, 2)
+
+
+#: :data:`RELOAD` with the flags init's: each start state holds them, play never stores them.
+INIT_FLAGS = RELOAD.replace(
+    "init:   RTS",
+    "init:   LDX #$02\nfill:   LDA seed,X\n        STA flag,X\n        DEX\n        BPL fill\n"
+    "        RTS\nseed:   .byte 1,2,3",
+)
+
+
+def test_an_arm_testing_bits_init_leaves_constant_is_dropped(prefix, tmp_path):
+    """The flags :data:`RELOAD` tests are init's, its bit clear in every one in every start
+    state and no run storing one: the arm no run takes is proven infeasible, no deopt and no
+    test, and the flag's one read serves the output. Both states replay."""
+    labels, img, _, (c, _, info) = both(prefix, INIT_FLAGS)
+    body, br = T.body_of(c, "play"), labels["br"]
+    assert info["infeasible"] == [[br, br + 2, f"Z is 1 before ${br:04X}"]]
+    assert not unrun_traps(info) and "trap(" not in body and "0x20" not in body
+    plays(tmp_path, img, labels, c, info, 2)
+
+
+#: Init leaves two bytes per song whose low bits differ, one in each: the bit play tests,
+#: their exclusive or, is set in every song, though each byte's differs between the songs.
+SONG_BITS = """
+init:   AND #$01
+        STA lo
+        EOR #$01
+        STA hi
+        RTS
+play:   LDA lo
+        EOR hi
+        AND #$01
+br:     BNE out
+        STA $C001
+out:    STA $C000
+        RTS
+lo:     .byte 0
+hi:     .byte 0
+end:
+"""
+
+
+def test_an_arm_testing_bits_that_differ_by_song_stays_a_deopt(prefix, tmp_path):
+    """No run takes the arm, but the bytes it tests hold other bits in each song, so no proof
+    holds across the start states: the arm is a deopt. Both states replay."""
+    labels, img, _, (c, _, info) = both(prefix, SONG_BITS)
+    assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
+    assert not info["infeasible"]
     plays(tmp_path, img, labels, c, info, 2)
 
 

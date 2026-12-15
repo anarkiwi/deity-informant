@@ -18,17 +18,23 @@ type Ran<'a> = (&'a [u16], &'a [(u16, u16)]);
 
 /// The lift of [`CODE`] (with its `RTS`) given what ran, if anything.
 fn lift(ran: Option<Ran>) -> Program {
-    lift_uncut(ran, false)
+    lift_opts(ran, false, &[])
 }
 
 /// [`lift`], with `uncut` the discovery without the run facts too ([`Opts::uncut`]).
 fn lift_uncut(ran: Option<Ran>, uncut: bool) -> Program {
+    lift_opts(ran, uncut, &[])
+}
+
+/// [`lift_uncut`], the branch arms `infeasible` proven infeasible ([`Opts::infeasible`]).
+fn lift_opts(ran: Option<Ran>, uncut: bool, infeasible: &[(u16, u16)]) -> Program {
     let mut code = CODE.to_vec();
     code.push(0x60);
     let img = image(&[(0x1000, &code)]);
     let opts = Opts {
         ran: ran.map(|r| r.0.to_vec()),
         ran_edges: ran.map_or(Vec::new(), |r| r.1.to_vec()),
+        infeasible: infeasible.to_vec(),
         uncut,
         ..Opts::default()
     };
@@ -92,6 +98,24 @@ fn a_branch_arm_no_transfer_takes_is_a_deopt() {
     assert_eq!(
         unrun(&p).iter().map(|w| (w.at, w.from)).collect::<Vec<_>>(),
         [(0x1008, Some(0x1003))]
+    );
+}
+
+#[test]
+fn an_infeasible_arm_is_no_deopt() {
+    // The branch was always taken, and its fall-through is proven infeasible.
+    let ran: Ran = (
+        &[0x1000, 0x1003, 0x1008, 0x100b],
+        &[(0x1000, 0x1003), (0x1003, 0x1008), (0x1008, 0x100b)],
+    );
+    let p = lift_opts(Some(ran), false, &[(0x1003, 0x1005)]);
+    assert!(unrun(&p).is_empty() && !stores_at(&p, 0x1005) && stores_at(&p, 0x1008));
+    // An arm the runs took is not dropped for being named: only an untaken one is.
+    let p = lift_opts(Some(ran), false, &[(0x1003, 0x1008)]);
+    assert!(stores_at(&p, 0x1008));
+    assert_eq!(
+        unrun(&p).iter().map(|w| (w.at, w.from)).collect::<Vec<_>>(),
+        [(0x1005, Some(0x1003))]
     );
 }
 

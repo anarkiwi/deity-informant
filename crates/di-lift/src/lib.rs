@@ -116,6 +116,10 @@ pub struct Opts {
     /// With [`Opts::ran`], the transfers the run facts record: a branch arm none records is
     /// a deopt ([`why::Kind::Unrun`]).
     pub ran_edges: Vec<(u16, u16)>,
+    /// With [`Opts::ran`], the branch arms `(branch, target)` none records that are proven
+    /// infeasible (cloudchaymber's `frontier.infeasible`): the branch goes to its other arm,
+    /// no deopt.
+    pub infeasible: Vec<(u16, u16)>,
     /// With [`Opts::ran`], per access site `(pc, store)` the addresses it reached in the
     /// certified runs: each access of the instruction takes those inside its interval as its
     /// proven bound.
@@ -178,6 +182,7 @@ impl Default for Opts {
             overrun_zero: false,
             ran: None,
             ran_edges: Vec::new(),
+            infeasible: Vec::new(),
             ran_accesses: Vec::new(),
             guarded: Vec::new(),
             uncut: false,
@@ -1295,6 +1300,9 @@ impl Runs {
                 g.joins = joins(vars, &arms, &self.copies);
             }
         }
+        g.dead = (opts.infeasible.iter().copied())
+            .filter(|e| !arms.contains(e))
+            .collect();
         g.arms = Some(arms);
         let own = ran_hulls(g, &opts.ran_accesses);
         for n in &self.mixed {
