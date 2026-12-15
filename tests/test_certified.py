@@ -1194,6 +1194,18 @@ def test_a_check_where_a_pointer_is_defined_is_proven_by_the_pointers_its_loads_
     assert not printer.Module.traced_inside(mod, f, check, 0)
 
 
+def test_a_byte_the_runs_store_takes_its_orbit_values_at_the_entry():
+    """Of the bytes init leaves, one the runs store takes every value the facts' cells give
+    it at the entry; one they never store, or whose values they do not bound, none."""
+    facts = cgen.facts.Facts(
+        accesses={(0x10, True): frozenset({0x7C, 0x7D}), (0x20, False): frozenset({0x7E})},
+        cells={0x7C: {0, 0xFF}},
+    )
+    free = {0x7C: [0xFF, 0xFF], 0x7D: [1, 1], 0x7E: [2, 2]}
+    assert cgen.orbit_values((facts,), free) == {0x7C: [0, 0xFF]}
+    assert cgen.orbit_values(None, free) == {}
+
+
 #: Each voice's flag bit 5 counts its byte up, then the flag is read again and written: no
 #: state sets the bit, so the count never runs.
 RELOAD = """

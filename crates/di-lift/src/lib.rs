@@ -131,10 +131,19 @@ pub struct Opts {
 
 impl Opts {
     /// These options with the bytes `h` holds constant: `held` those, `known` and `driven`
-    /// (where given) the bytes of `free` of one value it lets go, `free` the
+    /// (where given) the bytes of `free` of one value it lets go, each with every value
+    /// `known` gives it besides (the values the runs leave it at any call), `free` the
     /// others.
     fn holding(&self, h: &analysis::Hold) -> Opts {
-        let known = h.known();
+        let more: FxHashMap<u16, &Vec<u8>> = self.known.iter().map(|(a, v)| (*a, v)).collect();
+        let known: Vec<(u16, Vec<u8>)> = (h.known().into_iter())
+            .map(|(a, mut v)| {
+                v.extend(more.get(&a).into_iter().copied().flatten());
+                v.sort_unstable();
+                v.dedup();
+                (a, v)
+            })
+            .collect();
         Opts {
             free: h.free(),
             held: h.held.ones().map(|a| a as u16).collect(),
@@ -1639,7 +1648,13 @@ pub fn lift_banked(
     opts: Opts,
     bank: Option<&BankMap>,
 ) -> Program {
-    let mut hold = opts.hold.then(|| analysis::Hold::new(&opts.free));
+    let mut hold = opts.hold.then(|| {
+        let stored: Vec<u16> = (opts.ran_accesses.iter())
+            .filter(|(_, store, _)| *store)
+            .flat_map(|(_, _, at)| at.iter().copied())
+            .collect();
+        analysis::Hold::new(&opts.free, &stored)
+    });
     loop {
         let o = hold
             .as_ref()

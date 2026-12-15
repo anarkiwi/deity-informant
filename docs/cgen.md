@@ -231,7 +231,7 @@ that the entries write too, holding one value in every state, is the value the d
 starts from (`driven`, [wholeprog](wholeprog.md#driver-loop)) and every value init leaves it
 (`known`), so a cursor init zeroes and the entries wrap is bounded at every call.
 
-The song data is `info["song_data"]`: the bytes the certified runs of the song set load,
+The song data is `info["song_data"]`, inclusive runs `[(lo, hi)]`: the bytes the certified runs of the song set load,
 minus those they may store, minus the bytes of the instructions they run
 (awhbitahl's `facts.song_data`).
 
@@ -808,6 +808,11 @@ inside its object, is none, as is a check where a pair's pointer is defined whos
 `(zp),Y` load through the pair reads through a pointer inside it (`Facts.bases`): the access prints unchecked and leaves `info["unbounded"]`;
 `info["traced_bounds"]` lists those instructions. The same facts give each access the cells
 it touches.
+
+A byte the certified runs store is never held constant, whatever one value every start
+state leaves it (`ran_accesses`' stores, `analysis::Hold`): play's entry sees any state of
+the orbit, not only the start state. Of a byte init leaves at one value that the runs store,
+the entry's values are every value the facts' `cells` give it (`known`, `orbit_values`).
 
 ### Table extents
 
