@@ -13,7 +13,7 @@ Dependencies point one way, from the bottom of this table up:
 | [cloudchaymber](https://github.com/anarkiwi/cloudchaymber) | What code means without running it: the ISA tables (`cloudchaymber.isa`, the only copy), P-Code semantics and templates, the SLEIGH module, the reference VM, static analysis (flow, ranges, strided, masks), the frontier of unrun code and infeasibility proofs | Running programs; deciding anything from runs |
 | [jennings](https://github.com/anarkiwi/jennings) | Running code: the native NMOS 6510 core, assembler and disassembler (`jennings dis`/`xref`) | ISA tables of its own (it builds from cloudchaymber's); analysis; C64 knowledge |
 | [awhbitahl](https://github.com/anarkiwi/awhbitahl) | What running proves: observation, init provenance, certified run facts, orbits, segmentation and composition, synthetic facts for unrun code, the certificate cache, coverage | Table layout; lifting; static analysis beyond its own primitive rules |
-| [darc-cyty](https://github.com/anarkiwi/darc-cyty) | What memory is: tables and their extents, overrun entries, song data, mirrored variables and self-modified cells, records, external memory assertions and their contradictions with the facts | Running code; emitting C |
+| [darc-cyty](https://github.com/anarkiwi/darc-cyty) | What memory is: tables and their extents, overrun entries, mirrored variables and self-modified cells, records, external memory assertions and their contradictions with the facts; it takes song data from awhbitahl | Running code; emitting C |
 | deity-informant | Turning facts and the memory model into C: the IR, the native lift, object and region placement, the C printer | Re-deriving facts, layout or semantics the layers below give |
 
 Consumers: [gravity-inversion](https://github.com/anarkiwi/gravity-inversion) (SID playroutines,
@@ -105,7 +105,8 @@ there. A higher layer never keeps a copy, and no layer re-exports another's API.
 | Index ranges, value flow, unrun frontier, infeasibility | `cloudchaymber` (`ranges`, `flow`, `frontier`) |
 | Native execution | `jennings` |
 | Observation, init provenance | `awhbitahl` (`runfacts.collect`, `provenance`) |
-| Certified facts, orbits, composition, synthetic facts | `awhbitahl` (`runfacts`, `certificate`, `synth`) |
-| Tables, overruns, song data, mirrors, external assertions | `darc-cyty` |
+| Certified facts and their union over the song set, orbits, composition, synthetic facts | `awhbitahl` (`runfacts`, `facts`, `certificate`, `synth`) |
+| Song data and the footprint (certification uses them) | `awhbitahl` (`facts.song_data`, `footprint`) |
+| Tables, overruns, mirrors, records, external assertions | `darc-cyty` |
 | IR, objects, regions, C | `deity-informant` |
 | Song sets, variants, gates, the table oracle | the consumer (gravity-inversion) |
