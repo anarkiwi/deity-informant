@@ -18,12 +18,18 @@ type Ran<'a> = (&'a [u16], &'a [(u16, u16)]);
 
 /// The lift of [`CODE`] (with its `RTS`) given what ran, if anything.
 fn lift(ran: Option<Ran>) -> Program {
+    lift_uncut(ran, false)
+}
+
+/// [`lift`], with `uncut` the discovery without the run facts too ([`Opts::uncut`]).
+fn lift_uncut(ran: Option<Ran>, uncut: bool) -> Program {
     let mut code = CODE.to_vec();
     code.push(0x60);
     let img = image(&[(0x1000, &code)]);
     let opts = Opts {
         ran: ran.map(|r| r.0.to_vec()),
         ran_edges: ran.map_or(Vec::new(), |r| r.1.to_vec()),
+        uncut,
         ..Opts::default()
     };
     lift_with(
@@ -91,9 +97,40 @@ fn a_branch_arm_no_transfer_takes_is_a_deopt() {
 
 #[test]
 fn the_code_past_an_instruction_that_never_ran_stays_code() {
-    // Only the load and the branch ran: both stores and the RTS lie past the cut.
-    let p = lift(Some((&[0x1000, 0x1003], &[(0x1000, 0x1003)])));
+    // Only the load and the branch ran: both stores and the RTS lie past the cut, code the
+    // discovery without the run facts finds.
+    let p = lift_uncut(Some((&[0x1000, 0x1003], &[(0x1000, 0x1003)])), true);
     let code: Vec<u16> = p.code.iter().map(|c| c.0).collect();
     assert!((0x1000..0x100c).all(|a| code.contains(&a)));
     assert!(p.unran.contains(&0x100b) && !p.unran.contains(&0x1003));
+}
+
+#[test]
+fn a_self_modified_operand_reads_the_addresses_the_runs_give_it() {
+    // `LDA $C000; STA $100E; LDA $C001; STA $100D; LDA $2000; STA $C002; RTS`: the load at
+    // `$100C` reads through operand bytes the code writes from I/O.
+    let code = [
+        0xad, 0x00, 0xc0, 0x8d, 0x0e, 0x10, 0xad, 0x01, 0xc0, 0x8d, 0x0d, 0x10, 0xad, 0x00, 0x20,
+        0x8d, 0x02, 0xc0, 0x60,
+    ];
+    let img = image(&[(0x1000, &code)]);
+    let pcs = [0x1000, 0x1003, 0x1006, 0x1009, 0x100c, 0x100f, 0x1012];
+    let opts = Opts {
+        ran: Some(pcs.to_vec()),
+        ran_edges: pcs.windows(2).map(|w| (w[0], w[1])).collect(),
+        ran_accesses: vec![(0x100c, false, vec![0x3000, 0x3005])],
+        ..Opts::default()
+    };
+    let p = lift_with(
+        &img,
+        &entries(&[0x1000]),
+        &[(0xc000, 0xc100)],
+        &Facts::default(),
+        opts,
+    );
+    let set = p.addr_sets.iter().find(|s| s.0 == 0x100c && !s.1);
+    assert_eq!(
+        set.map(|s| s.2.clone()),
+        Some(vec![(0x3000, 0x3001), (0x3005, 0x3006)])
+    );
 }
