@@ -338,13 +338,13 @@ def test_proven_addresses_inside_their_objects_need_no_check(prefix, tmp_path):
     assert replay(tmp_path, c, h, img, labels, calls) == len(calls)
 
 
-def test_proven_addresses_outside_a_narrow_object_keep_its_check(prefix, tmp_path):
-    """A read whose certified addresses leave the object its operand names keeps the
-    object's check, as without the facts: what a run reads past it is song data, which
-    neither widens nor refutes an object of the code's. The C replays up to the first read
-    past the object, which traps."""
-    c, h, img, labels, _, _ = proven(prefix, WRAPREAD)
-    assert "CGEN_OBJ" in T.body_of(c, "entry")
+def test_proven_addresses_outside_a_narrow_object_are_clamped_by_them(prefix, tmp_path):
+    """A read whose certified addresses leave the object its operand names is clamped by
+    them, not checked: inside its region it reads plainly, past it through ``oob_rd``, and it
+    is no unbounded access. The C replays every call, the harness reading ``oob_rd``'s bytes
+    exactly."""
+    c, h, img, labels, _, gone = proven(prefix, WRAPREAD)
+    body = T.body_of(c, "entry")
+    assert gone and "CGEN_OBJ" not in body and "oob_rd(" in body
     calls = [("entry", 0)] * 12
-    with pytest.raises(AssertionError, match="trap"):
-        replay(tmp_path, c, h, img, labels, calls)
+    assert replay(tmp_path, c, h, img, labels, calls) == len(calls)

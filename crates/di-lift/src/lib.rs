@@ -123,9 +123,10 @@ pub struct Opts {
     /// The store instructions made only inside their table objects (a translation's table
     /// extents): none is forwarded into a load ([`ir::mem::GUARD`]).
     pub guarded: Vec<u16>,
-    /// With `hold`, the bytes never held constant: song data, which the run facts show play
-    /// reads and neither writes nor executes, whatever value it holds in every start state.
-    pub song_data: Vec<u16>,
+    /// With [`Opts::ran`], also discover the program without the run facts and take the
+    /// functions, class copies, joins and never-run code from it: a check of what the cut
+    /// discovery and the facts give by themselves, at the cost of a second whole discovery.
+    pub uncut: bool,
 }
 
 impl Opts {
@@ -170,7 +171,7 @@ impl Default for Opts {
             ran_edges: Vec::new(),
             ran_accesses: Vec::new(),
             guarded: Vec::new(),
-            song_data: Vec::new(),
+            uncut: false,
         }
     }
 }
@@ -911,8 +912,8 @@ fn unran(uncut: &analysis::Graph, g: &analysis::Graph) -> FixedBitSet {
 /// Per instruction start, the transfers of `uncut` into it by a fall-through, a branch or a
 /// jump that are not among the run facts' `arms`, in no copy of a class of copies (`copies`)
 /// either: an arm any copy takes is the class's.
-fn joins(
-    uncut: &analysis::Graph,
+fn joins<'v>(
+    vars: impl Iterator<Item = (u16, &'v [analysis::Var])>,
     arms: &FxHashSet<(u16, u16)>,
     copies: &FxHashMap<u16, Vec<Option<u16>>>,
 ) -> FxHashMap<u16, u32> {
@@ -925,7 +926,7 @@ fn joins(
             })
     };
     let mut out: FxHashMap<u16, u32> = FxHashMap::default();
-    for (&pc, vs) in &uncut.vars {
+    for (pc, vs) in vars {
         let mut to: Vec<u16> = (vs.iter())
             .flat_map(|v| match &v.flow {
                 Flow::Next(_) | Flow::Br { .. } | Flow::Jmp(_) => analysis::flow_succs(&v.flow),
@@ -1140,8 +1141,8 @@ struct Runs {
     executed: FixedBitSet,
     /// The instructions that ran.
     ran: FixedBitSet,
-    /// The program's discovery without the run facts.
-    uncut: analysis::Graph,
+    /// The program's discovery without the run facts, where [`Opts::uncut`] asks for it.
+    uncut: Option<analysis::Graph>,
     /// The copies taken to have run only for another's run, and their copy index.
     class_run: Vec<(u16, u16)>,
     /// The nodes of classes some of whose copies ran and some not.
@@ -1159,6 +1160,19 @@ struct Runs {
 impl Runs {
     fn new(cx: &Cx) -> Option<Self> {
         let ran = addr_bits(cx.opts.ran.as_ref()?.iter().copied());
+        let mut runs = Runs {
+            executed: ran.clone(),
+            ran,
+            uncut: None,
+            class_run: Vec::new(),
+            mixed: Vec::new(),
+            entries: FxHashSet::default(),
+            sites: FxHashMap::default(),
+            copies: FxHashMap::default(),
+        };
+        if !cx.opts.uncut {
+            return Some(runs);
+        }
         let uncut = discover(
             &cx.inp,
             true,
@@ -1176,39 +1190,65 @@ impl Runs {
             cx.fold(),
             &FxHashSet::default(),
         );
-        let entries = (plans.iter().skip(cx.roots.len()))
-            .filter(|p| p.inst.is_none() && ran.contains(p.pc as usize))
+        runs.entries = (plans.iter().skip(cx.roots.len()))
+            .filter(|p| p.inst.is_none() && runs.ran.contains(p.pc as usize))
             .map(|p| p.pc)
             .collect();
+        for f in (plans.iter().filter(|p| p.inst.is_none())).flat_map(|p| p.callees()) {
+            *runs.sites.entry(f.0).or_default() += 1;
+        }
+        if cx.fold() && cx.inp.bank.is_none() {
+            runs.classes(&uncut, &cx.roots);
+        }
+        runs.uncut = Some(uncut);
+        Some(runs)
+    }
+
+    /// The entries of functions `g` calls from instructions that ran, where no uncut
+    /// discovery gives them ([`Runs::entries`]).
+    fn entries_of(&self, g: &analysis::Graph) -> FxHashSet<u16> {
+        if self.uncut.is_some() {
+            return self.entries.clone();
+        }
+        (g.vars.iter())
+            .filter(|(pc, _)| self.ran.contains(**pc as usize))
+            .flat_map(|(_, vs)| vs.iter())
+            .flat_map(|v| match &v.flow {
+                Flow::Jsr { t, .. } => t.all().to_vec(),
+                _ => Vec::new(),
+            })
+            .filter(|t| self.ran.contains(*t as usize))
+            .collect()
+    }
+
+    /// The call sites of each function by entry: the uncut plans' ([`Runs::sites`]), else
+    /// the planned functions' calls in `plans`.
+    fn sites_of(&self, plans: &[func::Plan]) -> FxHashMap<u16, u32> {
+        if self.uncut.is_some() {
+            return self.sites.clone();
+        }
         let mut sites: FxHashMap<u16, u32> = FxHashMap::default();
         for f in (plans.iter().filter(|p| p.inst.is_none())).flat_map(|p| p.callees()) {
             *sites.entry(f.0).or_default() += 1;
         }
-        let mut runs = Runs {
-            executed: ran.clone(),
-            ran,
-            uncut,
-            class_run: Vec::new(),
-            mixed: Vec::new(),
-            entries,
-            sites,
-            copies: FxHashMap::default(),
-        };
-        if cx.fold() && cx.inp.bank.is_none() {
-            runs.classes(&cx.roots);
-        }
-        Some(runs)
+        sites
     }
 
-    /// Takes every copy of a class node to have run where one did.
-    fn classes(&mut self, roots: &[u16]) {
-        let calls: FxHashSet<u16> = (self.uncut.vars.values().flatten())
+    /// Takes every copy of a class node of `graph` to have run where one did: whether that
+    /// adds instructions to [`Runs::executed`].
+    fn classes(&mut self, graph: &analysis::Graph, roots: &[u16]) -> bool {
+        let before = self.executed.count_ones(..);
+        self.copies.clear();
+        self.mixed.clear();
+        self.class_run.clear();
+        let calls: FxHashSet<u16> = (graph.vars.values().flatten())
             .flat_map(|v| match &v.flow {
                 Flow::Jsr { t, .. } => t.all().to_vec(),
                 _ => Vec::new(),
             })
             .collect();
-        for c in inst::find(&self.uncut, roots, &calls) {
+        let found = inst::find(graph, roots, &calls);
+        for c in found {
             for n in &c.nodes {
                 for p in n.pcs.iter().flatten() {
                     self.copies.insert(*p, n.pcs.clone());
@@ -1228,15 +1268,25 @@ impl Runs {
             }
         }
         self.class_run.sort_unstable();
+        self.executed.count_ones(..) > before
     }
 
     /// Gives `g` the run facts' arms, the code they cut off and the bounds of the addresses
     /// they record.
     fn apply(&self, g: &mut analysis::Graph, opts: &Opts) {
         let arms: FxHashSet<(u16, u16)> = opts.ran_edges.iter().copied().collect();
-        g.joins = joins(&self.uncut, &arms, &self.copies);
+        match &self.uncut {
+            Some(u) => {
+                let vars = u.vars.iter().map(|(&pc, vs)| (pc, &vs[..]));
+                g.joins = joins(vars, &arms, &self.copies);
+                g.unran = unran(u, g);
+            }
+            None => {
+                let vars = g.vars.iter().map(|(&pc, vs)| (pc, &vs[..]));
+                g.joins = joins(vars, &arms, &self.copies);
+            }
+        }
         g.arms = Some(arms);
-        g.unran = unran(&self.uncut, g);
         let own = ran_hulls(g, &opts.ran_accesses);
         for n in &self.mixed {
             g.guarded.extend(class_guard(g, n, &self.ran, &own));
@@ -1494,7 +1544,11 @@ fn reachable(callees: &[Vec<u32>]) -> Vec<FixedBitSet> {
 /// takes more loads to read 0 outside their objects.
 /// With `hold`, None where a store of the program may write a byte it holds
 /// ([`analysis::Hold::settle`]): the lift is to start again from what it holds then.
-fn layout(cx: &Cx, runs: Option<&Runs>, mut hold: Option<&mut analysis::Hold>) -> Option<Layout> {
+fn layout(
+    cx: &Cx,
+    mut runs: Option<&mut Runs>,
+    mut hold: Option<&mut analysis::Hold>,
+) -> Option<Layout> {
     let o = cx.opts;
     let mut matched = true;
     let mut zeroed = FixedBitSet::with_capacity(0x10000);
@@ -1503,11 +1557,18 @@ fn layout(cx: &Cx, runs: Option<&Runs>, mut hold: Option<&mut analysis::Hold>) -
             held: &cx.held,
             driven: o.driven.as_deref(),
         });
-        let mut g = discover(&cx.inp, matched, reach, &zeroed, runs.map(|r| &r.executed));
-        if let Some(r) = runs {
+        let executed = runs.as_deref().map(|r| &r.executed);
+        let mut g = discover(&cx.inp, matched, reach, &zeroed, executed);
+        if let Some(r) = runs.as_deref_mut() {
+            // Without the uncut discovery the class copies are the cut graph's, to a fixpoint.
+            let folds = r.uncut.is_none() && cx.fold() && cx.inp.bank.is_none();
+            if folds && r.classes(&g, &cx.roots) {
+                continue;
+            }
             r.apply(&mut g, o);
         }
-        if let Some(more) = cx.place(&mut g, matched, &zeroed, runs) {
+        let runs_ref = runs.as_deref();
+        if let Some(more) = cx.place(&mut g, matched, &zeroed, runs_ref) {
             zeroed.extend(more);
             continue;
         }
@@ -1515,7 +1576,8 @@ fn layout(cx: &Cx, runs: Option<&Runs>, mut hold: Option<&mut analysis::Hold>) -
             return None;
         }
         let none = FxHashSet::default();
-        let l = Layout::new(cx, g, runs.map_or(&none, |r| &r.entries));
+        let given = runs_ref.map_or(none, |r| r.entries_of(&g));
+        let l = Layout::new(cx, g, &given);
         if l.private || !matched {
             return Some(l);
         }
@@ -1577,7 +1639,7 @@ pub fn lift_banked(
     opts: Opts,
     bank: Option<&BankMap>,
 ) -> Program {
-    let mut hold = opts.hold.then(|| analysis::Hold::new(&opts.free, &opts.song_data));
+    let mut hold = opts.hold.then(|| analysis::Hold::new(&opts.free));
     loop {
         let o = hold
             .as_ref()
@@ -1600,8 +1662,8 @@ fn lift_holding(
     hold: Option<&mut analysis::Hold>,
 ) -> Option<Program> {
     let cx = Cx::new(img, entries, volatile, facts, &opts, bank);
-    let runs = Runs::new(&cx);
-    let l = layout(&cx, runs.as_ref(), hold)?;
+    let mut runs = Runs::new(&cx);
+    let l = layout(&cx, runs.as_mut(), hold)?;
     let (g, plans, private) = (&l.g, &l.plans, l.private);
     let img: &[u8; 0x10000] = &g.img;
     let mut promote = FixedBitSet::with_capacity(plans.len());
@@ -1682,14 +1744,14 @@ fn lift_holding(
         ..Stats::default()
     };
     let tested = tested(&cx.inp.entries, opts.checked);
+    let sites = runs.as_ref().map(|r| r.sites_of(plans));
     let mut functions: Vec<Function> = (plans.iter().enumerate())
         .map(|(i, p)| {
             let (mut f, n) = emit::emit(&sh, p, tested.get(i), entry_port(facts, p), i);
             why::imply(&mut f);
             if p.inst.is_none() {
-                f.sites = runs
-                    .as_ref()
-                    .and_then(|r| r.sites.get(&p.pc))
+                f.sites = (sites.as_ref())
+                    .and_then(|s| s.get(&p.pc))
                     .map_or(0, |&n| n);
             }
             stats.tally(&n);

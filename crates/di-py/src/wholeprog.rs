@@ -1623,7 +1623,7 @@ pub fn reference_calls(
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", ran=None, ran_edges=vec![], ran_accesses=vec![], guarded=vec![], song_data=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", ran=None, ran_edges=vec![], ran_accesses=vec![], guarded=vec![], uncut=false))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1654,7 +1654,7 @@ pub fn lift_program(
     ran_edges: Vec<(u16, u16)>,
     ran_accesses: Vec<(u16, bool, Vec<u16>)>,
     guarded: Vec<u16>,
-    song_data: Vec<u16>,
+    uncut: bool,
 ) -> PyResult<Program> {
     let overrun_zero = match overrun {
         "trap" => false,
@@ -1692,7 +1692,7 @@ pub fn lift_program(
         ran_edges,
         ran_accesses,
         guarded,
-        song_data,
+        uncut,
     };
     Ok(Program::new(py.detach(|| {
         di_lift::lift_banked(&img, &es, &volatile, &f, opts, bank.as_ref())

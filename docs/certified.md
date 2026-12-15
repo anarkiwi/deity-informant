@@ -103,11 +103,12 @@ the one init leaves.
 
 ## Consumers
 
-The facts are of one program's runs on one song's data. The `.c` is the program's: two PSIDs
-that differ only in song data lift to the same `.c`, and only their `.h` differs (see
-[Song data](#song-data)). So the consumers take from the facts only what goes in the `.h`
-(extents, lengths, packing, placement and the overrun bounds), never the shape of the
-code.
+The facts are of one program's runs over its song set: the union of the certified runs of
+every start state of the set, every song and every variant's songs. The `.c` is the set's:
+one `.c` serves every song of the set, and only their `.h` differs (see
+[Song data](#song-data)). The facts are the lift's proof: the instructions they show ran
+and the transfers they record are the code, and they size the `.h` (extents, lengths,
+packing, placement and the overrun bounds).
 
 The C generator (`printer.Module.proven_set`) gives an access the addresses its instructions
 (every copy's) take, of its kind, met with its address interval, kept to its table's proven
@@ -121,11 +122,12 @@ Where an access has them:
   ([cgen](cgen.md#state), *Per-copy data*);
 - its data block object (`O<b>_<j>`, one per read site) has the extent its addresses give.
 
-An object is the code's: the facts neither widen nor refute one, since what one song's runs
-read is no bound on another's. An object check whose instructions never run, or whose
-addresses past the zero page all lie in the check's object, prints no check and leaves
-`info["unbounded"]`; `info["traced_bounds"]` lists those instructions. This is the one way the
-facts may still change the `.c`: a song whose runs leave such an object keeps its check.
+An object check whose instructions never run, or whose addresses past the zero page all lie
+in the check's object, or a check where a pair's pointer is defined whose every `(zp),Y`
+load through the pair reads through a pointer inside it (`Facts.bases`), prints no check and
+leaves `info["unbounded"]`; `info["traced_bounds"]` lists those instructions. What a song
+outside the set reads is no bound on it: a song whose runs leave such an object belongs in
+the set.
 
 A scratch byte lives in no memory (`cgen.scratch_bytes`) where the code alone shows it:
 every path through each entry, callees followed, stores it at a constant address before any
@@ -138,35 +140,40 @@ function, a parameter or result where a call carries it, and no global.
 
 ## Song data
 
-A different song may change only extents, sizes, packing and placement, which the `.h`
-names; the `.c` is decided by the code:
+A different song of the set may change only extents, sizes, packing and placement, which the
+`.h` names; the `.c` is decided by the code the union of the set's runs takes:
 
-- **Every arm is kept.** The lift does not cut code no run took: a branch arm, a computed
-  jump's target, a copy's instruction or a function no run reached keeps its code, as without
-  the facts. A store past its table's extent doing nothing is a separate mechanism
+- **What no run took is a deopt.** A branch arm, a computed jump's target, a copy's
+  instruction or a function no run of the set reached is a deopt (kind `unrun`; a computed
+  jump's other targets `ind`), its bytes constant code: a set holding a song that takes it
+  keeps its code. A store past its table's extent doing nothing is a separate mechanism
   ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md)).
 - **Objects are the code's.** An indexed access at a constant base plus a byte index is a
   view of the region or held span its code reach lies in, `array<n>` where some store takes
-  that base, else `table<n>`, numbered by first use in the code. Its clamp is the code's: an
-  access is clamped (`printer.Module.clamped`) where its index, by the code's
-  [index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges), may reach the next base an absolute instruction of
-  the code names (consecutive bases, or bases within the index's stride, are fields of one
-  record); the facts only check the ranges; a store's bound is the `.h`'s `<name>_END`, the
-  extent where the facts give one, else the code reach up to the first instruction byte. A
+  that base, else `table<n>`, numbered by first use in the code. Its clamp is the facts': an
+  access is clamped (`printer.Module.clamped`) where the index some copy of its instruction
+  takes over the certified runs reaches past its table object's extent or the next base an
+  absolute instruction of the code names (consecutive bases, or bases within the index's
+  stride, are fields of one record); the code's
+  [index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges) check the facts; a store's bound is the `.h`'s
+  `<name>_END`, the extent where the facts give one, else the certified reach. A
   read is plain, its view as long as its proven reach (the `.h`'s `_LEN`), and a promoted
-  cell some clamped read's code reach holds is mirrored into the view at its every store
+  cell some clamped read's certified reach holds is mirrored into the view at its every store
   ([cgen](cgen.md#table-extents)). A data block is one object per read site in
   code order, each read by a 16-bit offset, whatever packing saves. Device names come from
   the lift's address sets, and regions from the accesses of the code: a table object the
   facts prove adds no region bytes of its own.
-- **No song byte is folded.** A byte the facts bound to one value stays a byte of memory;
-  a patched operand stays the word the program stores there; the records promotion divides
-  are those the lift's own bounds prove.
+- **No song byte is folded.** A byte the certified runs store is never held constant,
+  whatever one value every start state leaves it; a patched operand stays the word the
+  program stores there; the records promotion divides are those the facts prove.
 
 ## What did not run
 
-With `proof`, `cgen.lift` lifts every instruction the code reaches, as without it. The value
-sets, regions, objects and checks are those of the code; the facts only size the `.h`. A computed transfer keeps every target the code gives.
+With `proof`, `cgen.lift` lifts the instructions the certified runs executed along the
+transfers they record (`wholeprog.lift`'s `ran` and `ran_edges`); any other instruction the
+code reaches is a deopt, and a computed transfer keeps the targets the runs took.
+`translate(..., uncut=True)` also discovers the program without the facts and takes the
+never-run code, the joins and the class copies from it, a check of the cut discovery.
 
 Copies the lift folds into one instance function share their facts: an access of a class takes
 the addresses of every copy that ran.

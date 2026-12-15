@@ -231,10 +231,9 @@ that the entries write too, holding one value in every state, is the value the d
 starts from (`driven`, [wholeprog](wholeprog.md#driver-loop)) and every value init leaves it
 (`known`), so a cursor init zeroes and the entries wrap is bounded at every call.
 
-Song data is never constant, and its values are never the lift's (wholeprog `song_data`):
-the bytes the certified runs of the song set load, minus those they may store, minus the bytes
-of the instructions they run (awhbitahl's `facts.song_data`), are read as data whatever value
-they hold in every state, so a song set of one song lifts the code as a set of many does.
+The song data is `info["song_data"]`: the bytes the certified runs of the song set load,
+minus those they may store, minus the bytes of the instructions they run
+(awhbitahl's `facts.song_data`).
 
 The constants' values are data: the other entries' functions read each as `K_<offset>`, the
 `.h`'s `#define`, named by the offset its variable would have (`S_<offset>`, *State*), and the
@@ -795,24 +794,36 @@ origin less where it then lies (the constant its reads still add). A block that 
 ### Certified facts
 
 `translate(..., proof=facts)` takes each instruction's data accesses over every run from the
-caller ([certified](certified.md)), checked against the code. They size the header (extents,
-lengths, packing, placement); they never cut code, fold a byte, or name, widen or refute an
-object. An object check whose instructions never run, or whose proven addresses past the
-zero page all lie inside its object, is none: the access prints unchecked and leaves
-`info["unbounded"]`; `info["traced_bounds"]` lists those instructions. Every arm the code
-reaches is lifted. The same facts give each access the cells it touches.
+caller ([certified](certified.md)): the union of the certified runs of every start state of
+the song set. They are the lift's proof, the code only checks them. The instructions they
+show ran and the transfers they record are the code: an instruction or a branch arm no run
+takes is a deopt (`wholeprog.lift`'s `ran` and `ran_edges`), its bytes constant code, and
+copies of one routine fold where the code's shapes of the cut discovery match. The joins
+come from the cut discovery; `translate(..., uncut=True)` discovers the program without the
+facts too and takes the joins, the never-run code and the class copies from it, a check of
+the cut discovery. The facts refute the memory map's accesses they place
+outside their bytes, and size the header (extents, lengths, packing, placement). An object
+check whose instructions never run, or whose proven addresses past the zero page all lie
+inside its object, is none, as is a check where a pair's pointer is defined whose every
+`(zp),Y` load through the pair reads through a pointer inside it (`Facts.bases`): the access prints unchecked and leaves `info["unbounded"]`;
+`info["traced_bounds"]` lists those instructions. The same facts give each access the cells
+it touches.
 
 ### Table extents
 
 With run facts, the tables indexed accesses read and write have the extents
-[extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md) proves; the regions are those the code's accesses touch. Whether an access is clamped is the code's (`printer.Module.clamped`): its
-index, by the code's [index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges), may reach the next base an
-absolute instruction names, consecutive bases and those within the index's stride being fields
-of one record, and of an index stepping over records (a stride over one) a field the code names
-in every record it reaches being that record's. An index the code bounds short of the next
-base reads and writes its view plainly. A clamped store is made only inside,
-`if (i < array0_END) array0[i] = v;`, the bound the header's (the proven extent, else the code
-reach up to the first instruction byte; a bound of a site at another base than the view's has
+[extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md) proves; the regions are those the code's accesses touch. Whether an
+access is clamped is the facts' (`printer.Module.clamped`): the index some copy of its
+instruction takes over the certified runs reaches past its table object's extent or the next
+base an absolute instruction names (`printer.Module.reaches_next`), consecutive bases and those within the index's stride being
+fields of one record, and of an index stepping over records (a stride over one) a field the
+code names in every record it reaches being that record's. An index the runs keep short of
+the next base and inside its table object's extent reads and writes its view plainly. The code's
+[index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges) bound the layout's extents where they bound the
+index, the certified reach where it is shorter, and check the facts: a run outside one is a
+contradiction (`info["extents"]`). A clamped store is made only inside,
+`if (i < array0_END) array0[i] = v;`, the bound the header's (the proven extent, else the
+certified reach, `printer.Module.run_reach`; a bound of a site at another base than the view's has
 the offset as suffix, `_END_10`, `_END_M32` below it); such a store with addresses past its
 extent is an `info["overruns"]` site with its object as `ok`.
 
