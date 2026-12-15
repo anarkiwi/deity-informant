@@ -663,7 +663,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   (power-on RAM), named by its address (`MEM_K31F0`), as a different machine model changes
   the `.h` alone.
 - `oob_rd`, a read outside every array its site may address, calls `trap(0xFFFF)`
-  (`OOB_TRAP`). With `CGEN_OOB_EXACT` defined it is `cgen_rd`, the byte the 6502 reads there:
+  (`OOB_TRAP`). Where the `.h`'s `CGEN_OOB_EXACT` (0 unless the build defines it) holds it is `cgen_rd`, the byte the 6502 reads there:
   a region's or span's live byte, an I/O register, and where no array holds the byte either a
   trap (`OOB_TRAP`: a byte of `loaded` or one init stores, data of the program the lift holds
   none of for the read, the `.h`'s `CGEN_PROG_ORG`/`_LEN` runs) or the machine's entry byte
@@ -679,13 +679,14 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   set, else its interval (each copy's in an instance) met with the run the lift bounds it to
   (`printer.Module.stored`). Exactly those of them no array holds are held, from the
   machine's entry bytes (`CGEN_RAM_ORG`/`_LEN`/`_AT` runs into `CGEN_RAM_INIT`, `CGEN_RAM_N`
-  bytes; `cgen_ram`), which the write sets and `cgen_rd` reads before the background table.
+  bytes, at least one; `cgen_ram`), which the write sets and `cgen_rd` reads before the background table.
   Any other byte, a constant byte of a held span or of the program (`CGEN_PROG_*`: the read
   traps, so its write does) included, keeps its value or traps (`OOB_TRAP`, invalid input).
   A store of unknown address may write every byte, so then every byte outside the arrays and
   the program is held: that store is residue to bound in the lift, not a cache's to absorb.
-  Defining `CGEN_OOB` replaces `oob_rd` and `oob_wr`
-  with the host's (`wr` then ends in its `oob_wr`). `trap` is declared `noreturn`
+  `oob_rd` and `oob_wr` are weak: a host linking its own replaces them. The `.c` holds no
+  preprocessor conditional: what a song or a target decides is the `.h`'s (`CGEN_IO_INIT`,
+  `CGEN_OOB_EXACT`, `CGEN_IX` by the target's pointer width). `trap` is declared `noreturn`
   and `leaf`: a host compiles it apart from the `.c`, and it calls back into nothing there.
   A store the lift found may hit constant code or a table it read is followed by `codechk`,
   which traps when a constant byte of a span would change.

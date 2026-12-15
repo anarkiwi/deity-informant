@@ -2099,6 +2099,10 @@ def assemble(src, org=0x1000, patch=None):
     return img, labels, (org, labels["end"])
 
 
+#: A preprocessor conditional.
+CONDITIONAL = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef|elif|else|endif)\b", re.M)
+
+
 def translate(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     prefix,
     img,
@@ -2112,7 +2116,8 @@ def translate(  # pylint: disable=too-many-arguments,too-many-positional-argumen
     acc=None,
 ):
     """``(c, h, info)`` of the program (``acc``: that value's ``.h``), ``entries[init]`` run
-    for the start states (:func:`starts`); every ``goto`` names a label of its function."""
+    for the start states (:func:`starts`); every ``goto`` names a label of its function, and
+    the ``.c`` holds no preprocessor conditional."""
     ents, states, prologue = starts(img, labels, entries, init, accs)
     out = cgen.translate(
         img,
@@ -2127,6 +2132,7 @@ def translate(  # pylint: disable=too-many-arguments,too-many-positional-argumen
         prologue=prologue,
     )
     assert not cmetrics.unlabeled(out[0])
+    assert not CONDITIONAL.search(out[0])
     return out if acc is None else (out[0], out[2]["headers"][acc], out[2])
 
 
@@ -2254,19 +2260,6 @@ def played(  # pylint: disable=too-many-arguments,too-many-positional-arguments
 def padded(src):
     """``src`` as is and with the bytes after its ``pad`` label moved three on."""
     return [src.replace("pad:\n", f"pad:\n{p}") for p in ("", "        .byte 0,0,0\n")]
-
-
-def plain(c):
-    """``c`` without the lines whose compiling ``CGEN_OOB`` or ``CGEN_OOB_EXACT`` decides."""
-    out, skip = [], []
-    for line in c.splitlines():
-        if line.startswith("#if"):
-            skip.append(bool(re.search(r"\bCGEN_OOB(?:_EXACT)?\b", line)))
-        if not any(skip):
-            out.append(line)
-        if line.startswith("#endif"):
-            skip.pop()
-    return "\n".join(out)
 
 
 def body_of(c, name):
@@ -2633,7 +2626,7 @@ def test_pointer_loaded_from_data_and_its_stack(prefix, tmp_path, src, bounded):
     c, h, info = translate(prefix, img, labels, loaded, entries=("init", "play"), init=0)
     assert not re.search(r"\brd\(", c) and ("rdC0(" in c) != bounded
     assert machine_guard(info, labels["call"] + 8) is not None
-    assert not re.search(r"\b(?:oob_wr|wr)\(", plain(c))
+    assert not re.search(r"\b(?:oob_wr|wr)\(", c)
     if bounded:
         assert machine_guard(info, labels["play"] + 2) is not None
         [(lo, hi)] = info["code_held"]
@@ -7092,7 +7085,7 @@ def test_null_voice_pointer_into_unpacked_records_is_bounded(prefix, tmp_path):
     lo, hi = p.reach[labels["read"]][:2]
     assert labels["vlo"] <= lo < labels["end"] and 0x3007 <= hi < 0x3100
     c, info, _ = each_state(prefix, tmp_path, UNPACK, (0, 1))
-    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in plain(c)
+    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in c
 
 
 #: The entry forming its pointer from a table of offsets plus the origin init leaves (a
@@ -7138,7 +7131,7 @@ def test_offsets_plus_init_origin_point_into_its_run(prefix, tmp_path):
     assert p.proven[labels["read"]][:2] == (labels["recs"], labels["end"] - 1)
     assert p.fixed.tolist() == [0xFD, 0xFE]
     c, info, _ = each_state(prefix, tmp_path, ORIGIN, (0,))
-    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in plain(c)
+    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in c
 
 
 #: :data:`INITREL` then adding ``A``'s low bit to the operands' low bytes.
@@ -7162,8 +7155,8 @@ def test_bounded_store_leaves_cells_to_promotion(prefix, tmp_path):
         c, info, labels = each_state(prefix, tmp_path / str(probe), src, (0, 1, 5))
         cells = info["state"]["cells"]
         assert {labels["o0"] + 1, labels["o1"] + 1}.isdisjoint(info["fixed"])
-        assert "unknown" not in cells["bytes"] and "cgen_var" not in plain(c)
-        assert cells["scalars"] >= 2 and not DISPATCH.search(plain(c))
+        assert "unknown" not in cells["bytes"] and "cgen_var" not in c
+        assert cells["scalars"] >= 2 and not DISPATCH.search(c)
 
 
 #: A pointer whose high byte is the argument reads, and writes, the immediate the entry patches.
@@ -7573,8 +7566,8 @@ def test_store_past_its_array_into_the_program_traps(prefix, tmp_path):
 
 @pytest.mark.parametrize("src", ["PUSH", "UNHELD_RMW", "ZPPTR", "STRAY", "CALLRET"])
 def test_dispatch_compiles_for_every_host(prefix, tmp_path, src):
-    """The dispatch compiles with no warning with the host's ``oob_*`` (``CGEN_OOB``), with
-    ``CGEN_OOB_EXACT`` and with neither."""
+    """The dispatch compiles with no warning with ``CGEN_OOB_EXACT`` and without, and links
+    beside a host's own ``oob_*``, which replace the ``.c``'s."""
     text = globals()[src]
     img, labels, loaded = assemble(text)
     kw = {"entries": ("init", "play"), "init": 0} if "init:" in text else {}
@@ -7582,9 +7575,18 @@ def test_dispatch_compiles_for_every_host(prefix, tmp_path, src):
     (tmp_path / "t.c").write_text(c)
     (tmp_path / "t.h").write_text(h)
     base = [f for f in harness.CFLAGS if f not in ("-DCGEN_OOB_EXACT", "-shared")]
-    for k, extra in enumerate(([], ["-DCGEN_OOB_EXACT"], ["-DCGEN_OOB"])):
+    for k, extra in enumerate(([], ["-DCGEN_OOB_EXACT"])):
         out = str(tmp_path / f"t{k}.o")
         subprocess.run(["gcc", *base, *extra, "-c", "-o", out, str(tmp_path / "t.c")], check=True)
+    host = [
+        "#include <stdint.h>",
+        *(["uint8_t oob_rd(uint16_t a) { return (uint8_t)a; }"] if "oob_rd(" in c else []),
+        *(["void oob_wr(uint16_t a, uint8_t v) { (void)a; (void)v; }"] if "oob_wr(" in c else []),
+    ]
+    (tmp_path / "host.c").write_text("\n".join(host) + "\n")
+    lib = str(tmp_path / "t.so")
+    cmd = ["gcc", *base, "-shared", "-o", lib, str(tmp_path / "t.c"), str(tmp_path / "host.c")]
+    subprocess.run(cmd, check=True)
 
 
 def test_background_table_is_exact_and_small():

@@ -43,16 +43,22 @@ uint8_t io_read(uint16_t a);
 void io_write(uint16_t a, uint8_t v);
 __attribute__((noreturn, leaf)) void trap(uint16_t k);
 """
-OOB = {"oob_rd": "uint8_t oob_rd(uint16_t a);", "oob_wr": "void oob_wr(uint16_t a, uint8_t v);"}
 #: Trap code of a read outside every array the program holds (not a ``CGEN_TRAPS`` index).
 OOB_TRAP = 0xFFFF
 #: The access helpers whose runtime traps ``OOB_TRAP`` on a byte it cannot keep exact.
 OOB_HELPERS = frozenset({"rd", "oob_rd", "wr", "oob_wr"})
-OOB_RD_TRAP = "uint8_t oob_rd(uint16_t a) {{ (void)a; trap(0x{:04X}); }}".format(OOB_TRAP)
+#: A helper a host may replace by linking its own.
+WEAK = "__attribute__((weak)) "
+#: ``oob_rd``: where the ``.h``'s ``CGEN_OOB_EXACT`` holds the byte the 6502 reads there
+#: (``cgen_rd``), else a trap (``OOB_TRAP``).
+OOB_RD = (
+    WEAK + "uint8_t oob_rd(uint16_t a) {{ if (CGEN_OOB_EXACT) return cgen_rd(a); "
+    "trap(0x{:04X}); }}"
+).format(OOB_TRAP)
 
-#: The element of array ``a`` at a 16-bit offset ``b`` plus a byte index ``y``, modulo 2^16 as
-#: the 6502's ``(zp),Y`` wraps: with 16-bit pointers the array's place at ``b`` indexed by
-#: ``y``, which the compiler can make a ``(zp),Y``.
+#: The ``.h``'s element of array ``a`` at a 16-bit offset ``b`` plus a byte index ``y``, modulo
+#: 2^16 as the 6502's ``(zp),Y`` wraps: with 16-bit pointers the array's place at ``b``
+#: indexed by ``y``, which the compiler can make a ``(zp),Y``.
 IX = """#if UINTPTR_MAX == 0xFFFF
 #define CGEN_IX(a, b, y) ((a) + (uint16_t)(b))[y]
 #else
@@ -184,14 +190,11 @@ UNHELD = [
     *(f"static const uint16_t BG_{k}[] = {{CGEN_BG_{k}}};" for k in ("ORG", "AT", "M")),
     "static const uint8_t BG[] = {CGEN_BG_INIT};",
 ]
-#: Not the host's ``oob_wr``.
-NOOB = "!defined(CGEN_OOB)"
 #: ``cgen_ram``: the byte at ``a`` of the bytes no array holds a store may write
 #: (``CGEN_RAM_*``: their runs, each run's offset into ``RAM`` and the entry bytes), else a
 #: null pointer.
 RAM = [
     "static uint8_t *cgen_ram(uint16_t a) {",
-    "#if CGEN_RAM_N",
     *_runs("RAM"),
     "static const uint16_t RAM_AT[] = {CGEN_RAM_AT};",
     "static uint8_t RAM[CGEN_RAM_N] = {CGEN_RAM_INIT};",
@@ -200,8 +203,6 @@ RAM = [
     "if (o < RAM_LEN[i])",
     "return RAM + RAM_AT[i] + o;",
     "}",
-    "#endif",
-    "(void)a;",
     "return 0;",
     "}",
 ]
@@ -221,7 +222,7 @@ def _unheld(ram):
     ``cgen_ram``, any other the machine's entry byte, its run's in the background table."""
     out = ["static uint8_t cgen_unheld(uint16_t a) {", *_within("PROG"), f"trap(0x{OOB_TRAP:04X});"]
     out.append("}")
-    out += _guarded(["uint8_t *r = cgen_ram(a);", "if (r)", "return *r;"], ram)
+    out += ["uint8_t *r = cgen_ram(a);", "if (r)", "return *r;"] if ram else []
     return out + [
         "uint16_t i = sizeof BG_ORG / sizeof *BG_ORG - 1;",
         "while (a < BG_ORG[i])",
@@ -310,7 +311,7 @@ def _unheld_h(mem, used, cases, program, ram=None):
             data = b"".join(bytes(mem.image[o : o + n]) for o, n in runs)
             out += [
                 f"#define CGEN_RAM_AT {hexes(at[:-1], 0) or '0'}",
-                f"#define CGEN_RAM_N {len(data)}",
+                f"#define CGEN_RAM_N {max(len(data), 1)}",
                 f"#define CGEN_RAM_INIT {hexes(data) or '0'}",
             ]
             rest &= ~mask
@@ -344,8 +345,7 @@ def _wr(vol, var=False, ext=False):
         "}",
     ]
     out += [f"if ({vol}) {{ io_write(a, v); return; }}"] if vol else []
-    tail = ["#ifdef CGEN_OOB", "oob_wr(a, v);", "#else", "cgen_unheld_wr(a, v);", "#endif"]
-    return out + tail + ["}"]
+    return out + ["cgen_unheld_wr(a, v);", "}"]
 
 
 def _block(mem, lo, hi):
@@ -584,17 +584,6 @@ def _block_objects_h(mem, mod, packs, extents):
     return out
 
 
-def _guarded(lines, conds):
-    """``lines`` compiled where one of the preprocessor conditions ``conds`` holds (``"1"``:
-    always), none when there are none."""
-    if not lines or not conds:
-        return []
-    if "1" in conds:
-        return lines
-    test = conds[0] if len(conds) == 1 else " || ".join(f"({c})" for c in conds)
-    return [f"#if {test}", *lines, "#endif"]
-
-
 def _dispatch(
     mem, helpers, used, cases, program, ram, ext=False
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
@@ -617,38 +606,29 @@ def _dispatch(
     sliced = [j for j in spans if j in slices]
     regions = [f"R{k}" for k, j in enumerate(slices) if j is None]
     writes = bool(helpers & {"wr", "oob_wr"})
-    exact = NOOB + " && defined(CGEN_OOB_EXACT)"
-    rd = ["1"] if "rd" in helpers else [exact] if "oob_rd" in helpers else []
-    unheld = rd + ([NOOB] if writes else [])
-    var = ["1"] if helpers & {"cgen_var", "rd"} else rd + ([NOOB] if "oob_wr" in helpers else [])
-    var = var if cases else []
+    reads = bool(helpers & {"rd", "oob_rd"})
+    var = bool(cases) and bool(helpers & {"cgen_var", "rd", "oob_rd", "oob_wr"})
     if var:
         used.add("CODE_ORG")
-        out += _guarded(_var(cases, ext), var)
-    if unheld:
+        out += _var(cases, ext)
+    if reads or writes:
         program = np.zeros(0x10000, dtype=bool) if program is None else program
         h = _unheld_h(mem, used, cases if var else (), program, ram if writes else None)
-        inner = ([NOOB] if unheld != [NOOB] else ["1"]) if writes else []
-        out += _guarded(UNHELD + _guarded(RAM, inner) + _unheld(inner), unheld)
-    out += _guarded(_rd(regions, vol, spans, bool(var)), rd)
+        out += UNHELD + (RAM if writes else []) + _unheld(writes)
+    if reads:
+        out += _rd(regions, vol, spans, var)
     if "rd" in helpers:
         out.append(
             f"{'' if ext else 'static inline '}uint8_t rd(uint16_t a) {{ return cgen_rd(a); }}"
         )
-    oob = sorted(helpers & set(OOB) | ({"oob_wr"} if writes else set()))
-    if oob:
-        out += ["#ifdef CGEN_OOB", *(OOB[h] for h in oob)]
-        if "oob_rd" in oob:
-            out += ["#else", "#ifdef CGEN_OOB_EXACT"]
-            out += [link + "uint8_t oob_rd(uint16_t a) { return cgen_rd(a); }", "#else"]
-            out += [link + OOB_RD_TRAP, "#endif"]
-        out.append("#endif")
+    if "oob_rd" in helpers:
+        out += [OOB_RD]
+        h += ["#ifndef CGEN_OOB_EXACT", "#define CGEN_OOB_EXACT 0", "#endif"]
     if writes:
-        out += _guarded(_unheld_wr(spans), [NOOB])
-        out += _guarded(_wr(vol, "cgen_var" in helpers, ext), ["1" if "wr" in helpers else NOOB])
+        out += _unheld_wr(spans) + _wr(vol, "cgen_var" in helpers, ext)
+    if "oob_wr" in helpers:
         own = VAR_WR if var and "cgen_var" not in helpers else []
-        oob_wr = [link + "void oob_wr(uint16_t a, uint8_t v) {", *own, "wr(a, v);", "}"]
-        out += _guarded(oob_wr, [NOOB] if "oob_wr" in helpers else [])
+        out += [WEAK + "void oob_wr(uint16_t a, uint8_t v) {", *own, "wr(a, v);", "}"]
     if "codechk" in helpers:
         out += [link + "__attribute__((noinline)) uint8_t codechk(uint16_t a, uint8_t v) {"]
         for j in spans:
@@ -1175,8 +1155,6 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     c = [units.Part((runtime, PROLOGUE.format(header=header)), units.EVERY)]
     if mod.hw_names:
         c.append(units.Part((runtime, _hw_defines(mod.hw_names)), units.EVERY))
-    if "CGEN_IX" in used:
-        c.append(units.Part((runtime, IX), units.EVERY))
     states = p.proof.states if p.proof is not None and not helpers & packing.FINDERS else ()
     mem.searched = mod.searched()
     for b in sorted(mem.blocks_used & mem.searched) if states else ():
@@ -1276,6 +1254,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         store += mod.state_h()
         store += _block_objects_h(mem, mod, mem.packs, extents)
         store += ([] if writes is None else _io_h(writes)) + unheld
+        store += IX.splitlines() if "CGEN_IX" in used else []
         traps_h = [key[1] for key in traps]
         return format_c(
             _header(mem, used, traps_h, mod.konsts, objs + store + extern, set(regions))
