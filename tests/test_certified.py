@@ -1710,6 +1710,18 @@ def test_a_byte_some_path_loads_before_storing_is_not_scratch():
     assert not cgen.scratch_bytes(p, funcs + [callee])
 
 
+def test_the_two_cells_of_a_word_share_one_storage():
+    """A pointer pair one of whose bytes stays memory keeps the other there too: the runs
+    hold both scratch, but the pair is one word to the instruction reading through it."""
+    p, funcs = scratch_program([])
+    image = bytearray(p.image)
+    image[0x1006:0x1008] = bytes([0xB1, 0xFB])
+    p.image, p.starts = bytes(image), p.starts | {0x1006}
+    assert cgen.scratch_bytes(p, funcs) == {0xFB, 0xFC}
+    p.proof = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
+    assert not cgen.scratch_bytes(p, funcs)
+
+
 def test_a_byte_the_runs_do_not_hold_scratch_is_state():
     """A pair every path stores before loading stays memory where the run facts do not hold
     it scratch: some run reads a value an earlier call left there."""
