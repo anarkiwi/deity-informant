@@ -1202,8 +1202,24 @@ def test_a_byte_the_runs_store_takes_its_orbit_values_at_the_entry():
         cells={0x7C: {0, 0xFF}},
     )
     free = {0x7C: [0xFF, 0xFF], 0x7D: [1, 1], 0x7E: [2, 2]}
-    assert cgen.orbit_values((facts,), free) == {0x7C: [0, 0xFF]}
-    assert cgen.orbit_values(None, free) == {}
+    image = np.zeros(0x10000, dtype=np.uint8)
+    assert cgen.orbit_values((facts,), free, image) == {0x7C: [0, 0xFF]}
+    assert cgen.orbit_values(None, free, image) == {}
+
+
+def test_a_pointer_pair_the_runs_store_takes_its_pointers_at_the_entry():
+    """Each byte of a ``(zp),Y`` pair the runs store takes its byte of the pointers its loads
+    read through (``bases``), the data access's; the cells' values where they bound it."""
+    image = np.zeros(0x10000, dtype=np.uint8)
+    image[0x20:0x22] = (0xB1, 0x02)
+    facts = cgen.facts.Facts(
+        accesses={(0x10, True): frozenset({0x02, 0x03, 0x04}), (0x20, False): frozenset()},
+        bases={(0x20, False, 0): {(0x02, 0)}, (0x20, False, 2): {(0x1A46, 1), (0x2B00, 0)}},
+        cells={0x04: {7}},
+    )
+    free = {0x02: [0x46], 0x03: [0x1A], 0x04: [0]}
+    got = cgen.orbit_values((facts,), free, image)
+    assert got == {0x02: [0x00, 0x46], 0x03: [0x1A, 0x2B], 0x04: [7]}
 
 
 #: Each voice's flag bit 5 counts its byte up, then the flag is read again and written: no

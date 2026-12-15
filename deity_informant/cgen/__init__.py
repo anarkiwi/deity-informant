@@ -959,7 +959,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             hold=other is not None,
             holds=holds,
             started=other is not None,
-            known=None if other is None else orbit_values(given, free),
+            known=None if other is None else orbit_values(given, free, image),
             driven=None if other is None else {},
             overrun=overrun,
             ran=ran,
@@ -1376,16 +1376,29 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     return (files if split else c_text), h_text, info
 
 
-def orbit_values(given, free):
+def orbit_values(given, free, image):
     """``{addr: values}``: per byte of ``free`` the certified runs store (``given``'s facts,
-    :func:`_given`), every value it holds at any call over the runs: the facts' ``cells``,
-    every value where they do not bound it. A byte no run stores keeps its start value."""
+    :func:`_given`), every value it holds at any call over the runs: the facts' ``cells``;
+    of a byte of a ``(zp),Y`` pointer pair, its byte of the pointers its loads read through
+    (``bases``). A byte no run stores keeps its start value, as does one neither bounds."""
     if given is None or not free:
         return {}
     facts = given[0]
     stored = {a for (_, store), at in facts.accesses.items() if store for a in at}
-    cells = facts.cells or {}
-    return {a: sorted(cells[a]) for a in free if a in stored and a in cells}
+    out = {a: set(v) for a, v in (facts.cells or {}).items() if a in free and a in stored}
+    pairs, bases = {}, facts.bases or {}
+    last = {}
+    for pc, store, i in bases:
+        if not store and OPCODES.get(image[pc], ("", ""))[1] == "indy":
+            last[pc] = max(i, last.get(pc, i))
+    for pc, i in last.items():
+        got, q = bases[(pc, False, i)], image[(pc + 1) & 0xFFFF]
+        pairs.setdefault(q, set()).update(b & 0xFF for b, _ in got)
+        pairs.setdefault((q + 1) & 0xFF, set()).update(b >> 8 for b, _ in got)
+    for a, v in pairs.items():
+        if a in free and a in stored and a not in out:
+            out[a] = v
+    return {a: sorted(v) for a, v in sorted(out.items())}
 
 
 def dead_pcs(p, funcs):
