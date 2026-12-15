@@ -5363,7 +5363,7 @@ def test_entry_is_lifted_from_each_start_state(prefix, tmp_path, probe):
     assert ops <= set(info["fixed"]) and labels["choice"] not in info["fixed"]
     assert "codechk(" not in c
     init = body_of(c, "init")
-    assert "io_write(IO_AT[i], IO_VAL[i]);" in init and "CP_" not in init
+    assert init == "void init(void) { CGEN_IO_INIT }"
     assert info["prologue"] == "replayed"
     body = body_of(c, "play")
     assert re.search(OPERAND_K, body) and not re.search(OPERAND_PTR, body)
@@ -5691,8 +5691,8 @@ def test_init_io_writes_are_replayed_in_order(prefix, tmp_path):
         assert info["prologue"] == "replayed" and "#define CGEN_IO_N 5\n" in h
         assert "#define CGEN_IO_AT 0xC013, 0xC012, 0xC011, 0xC010, 0xC020\n" in h
         assert "#define CGEN_IO_VAL 0x00, 0x00, 0x00, 0x00, 0x11\n" in h
-        init = body_of(c, "init")
-        assert init.count("io_write(") == 1 and "io_write(IO_AT[i], IO_VAL[i])" in init
+        assert "CGEN_IO_INIT" in body_of(c, "init") and "#if" not in c
+        assert h.count("io_write(0xC01") == 4 and "io_write(0xC020, 0x11);" in h
         assert len(re.findall(r"io_write\(0xC00[01], K_", c)) == 2
 
 
@@ -5817,7 +5817,7 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
         prologue=name,
         devices=synthdev.MODEL,
     )
-    assert info["prologue"] == "replayed" and "(void)io_read(IO_AT[i]);" in body_of(c, "init")
+    assert info["prologue"] == "replayed" and "(void)io_read(0xCA0D);" in h
     at = re.search(r"#define CGEN_IO_AT (.*)\n", h).group(1).split(", ")
     w = re.search(r"#define CGEN_IO_W (.*)\n", h).group(1).split(", ")
     assert ("0xCA0D", "0") in zip(at, w)
@@ -8335,7 +8335,10 @@ def test_a_word_read_twice_is_held_once():
     src = f"if (a) {{ R0[0] = b; if (c) {{ T[1] = T[{WORD}]; }} if (d) {{ T[2] = T[{WORD}]; }} }}"
     got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
     assert held == ["w0"]
-    want = f"w0 = 0; if (a) {{ R0[0] = b; w0 = {WORD}; if (c) {{ T[1] = T[w0]; }} if (d) {{ T[2] = T[w0]; }} }}"
+    want = (
+        f"w0 = 0; if (a) {{ R0[0] = b; w0 = {WORD};"
+        " if (c) { T[1] = T[w0]; } if (d) { T[2] = T[w0]; } }"
+    )
     assert _c(got).replace(" else { }", "") == _c(_word_body(want)[1:])
 
 

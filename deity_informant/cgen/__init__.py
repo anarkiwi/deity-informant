@@ -692,26 +692,8 @@ def _tagged(node, rec):
 
 def _init_c(name):
     """The prologue ``name``: the state's volatile writes and sensitive reads, in order, from
-    the ``.h`` (``CGEN_IO_*``, ``CGEN_IO_W`` 1 for a write); the state's memory is the
-    ``.h``'s data."""
-    return [
-        "#if CGEN_IO_N",
-        "static const uint16_t IO_AT[CGEN_IO_N] = {CGEN_IO_AT};",
-        "static const uint8_t IO_VAL[CGEN_IO_N] = {CGEN_IO_VAL};",
-        "static const uint8_t IO_W[CGEN_IO_N] = {CGEN_IO_W};",
-        "#endif",
-        f"void {name}(void) {{",
-        "#if CGEN_IO_N",
-        "for (uint16_t i = 0; i < CGEN_IO_N; ++i) {",
-        "if (IO_W[i]) {",
-        "io_write(IO_AT[i], IO_VAL[i]);",
-        "} else {",
-        "(void)io_read(IO_AT[i]);",
-        "}",
-        "}",
-        "#endif",
-        "}",
-    ]
+    the ``.h`` (``CGEN_IO_INIT``); the state's memory is the ``.h``'s data."""
+    return [f"void {name}(void) {{", "CGEN_IO_INIT", "}"]
 
 
 def _io_rows(st, k, sensitive):
@@ -725,6 +707,11 @@ def _io_h(rows):
     """The ``.h``'s replayed volatile accesses ``rows`` ``[(addr, value, write)]`` of the
     state, in order."""
     out = [f"#define CGEN_IO_N {len(rows)}"]
+    calls = [
+        f"io_write(0x{x:04X}, 0x{v:02X});" if w else f"(void)io_read(0x{x:04X});"
+        for x, v, w in rows
+    ]
+    out += [" \\\n  ".join(["#define CGEN_IO_INIT", *calls])]
     if rows:
         out += [
             f"#define CGEN_IO_AT {hexes((x for x, _, _ in rows), 4)}",

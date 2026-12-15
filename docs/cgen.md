@@ -255,8 +255,9 @@ The runs of bytes the runs stored are data the host holds (`holds`, `Program.wri
 entries' reads of them past the image are regions. The entries start from given states
 (wholeprog `started`): a pointer from a state's data stays in its data block (*Machine
 model*). The prologue of the `.c` replays, in order, the state's volatile writes and its reads of the
-`sensitive_reads` addresses, whose reads have effects (`CGEN_IO_N`, `CGEN_IO_AT`,
-`CGEN_IO_VAL`, `CGEN_IO_W` 1 for a write, 0 for a read), and nothing else: a poll with no
+`sensitive_reads` addresses, whose reads have effects (the `.h`'s `CGEN_IO_INIT` statements;
+`CGEN_IO_N`, `CGEN_IO_AT`, `CGEN_IO_VAL`, `CGEN_IO_W` 1 for a write, 0 for a read), and
+nothing else: a poll with no
 effect is not replayed, the state's memory is the `.h`'s data, and the host calls the
 prologue once, first.
 
