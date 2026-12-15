@@ -6,7 +6,8 @@ import pytest
 
 import wholeprog_progs as W
 from test_wholeprog import differential
-from deity_informant import NATIVE, devices, initruns, wholeprog
+from awhbitahl import provenance
+from deity_informant import NATIVE, devices, wholeprog
 
 ProcessPool = pytest.importorskip("pebble").ProcessPool
 
@@ -313,7 +314,7 @@ def test_seeded_pairs_need_no_check():
     each to its zero marker reads proven inside its run with no check."""
     src = walk_src(runs(0, [5, 9, 3, 12]), test="BEQ done")
     img, labels = W.assemble(src)
-    init = initruns.run(img, labels["init"], range(4), [W.IO])
+    init = provenance.run(img, labels["init"], range(4), [W.IO])
     image = init.states[0].tobytes()
     prog = wholeprog.lift(
         image,
@@ -451,7 +452,7 @@ def cursor_lift(src, entries=("play",), model=None):
     ``init`` leaves with ``A`` each of 0..3."""
     img, labels = W.assemble(src)
     img[0xC003] = 1
-    init = initruns.run(img, labels["init"], range(4), [W.IO])
+    init = provenance.run(img, labels["init"], range(4), [W.IO])
     image = init.states[0].tobytes()
     prog = wholeprog.lift(
         image,

@@ -6,7 +6,8 @@ from jennings.memory import NativeMemory
 
 import synthdev as D
 import wholeprog_progs as W
-from deity_informant import NATIVE, cgen, runfacts
+from awhbitahl import provenance
+from deity_informant import NATIVE, cgen
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 
@@ -18,7 +19,7 @@ IO_BLOCK = (0xC000, 0xD000)
 
 
 def machine(count=3, flag=0xC1, addr=0xC00D, volatile=VOLATILE):
-    """An :mod:`~deity_informant.initruns` machine on the jennings core with the display's line
+    """An :mod:`awhbitahl.provenance` machine on the jennings core with the display's line
     counter, ``addr`` answering 0 to its first ``count`` reads, then ``flag``; ``volatile``
     accesses logged ``(addr, value, write)``."""
 
@@ -59,7 +60,7 @@ def machine(count=3, flag=0xC1, addr=0xC00D, volatile=VOLATILE):
 def lifted(src, **kw):
     """``(program, labels)`` of ``src``'s ``init`` and ``play`` lifted on :func:`machine`."""
     img, labels = W.assemble(src, 0x1000)
-    states = runfacts.starts(img, labels["init"], VOLATILE, range(2), machine(**kw))
+    states = provenance.starts(img, labels["init"], VOLATILE, range(2), machine(**kw))
     p, _ = cgen.lift(
         img,
         [(labels["play"], "play")],

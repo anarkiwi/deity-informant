@@ -11,8 +11,9 @@ import json
 import sys
 from pathlib import Path
 
+from awhbitahl.provenance import State
+
 from . import translate
-from .starts import State
 
 
 def _int(text):

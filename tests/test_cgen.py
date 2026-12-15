@@ -21,8 +21,8 @@ from wayward_eagle.c import text
 import wholeprog_progs as W
 import synthdev
 from _common import locked, striped_ram
-from awhbitahl import trace
-from deity_informant import NATIVE, cgen, initruns, runfacts, wholeprog
+from awhbitahl import provenance, trace
+from deity_informant import NATIVE, cgen, runfacts, wholeprog
 from deity_informant.cgen import harness, mlir, printer, regions, structure
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -2145,7 +2145,7 @@ def starts(img, labels, entries, init=None, accs=None, **run):
         return ents, (), None
     pc, name = ents.pop(init)
     volatile = list(run.get("volatile", [W.IO]))
-    return ents, runfacts.starts(img, pc, volatile, accs, run.get("machine")), name
+    return ents, provenance.starts(img, pc, volatile, accs, run.get("machine")), name
 
 
 def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -6113,7 +6113,7 @@ def test_program_lifted_from_init_state_matches_the_reference():
     """The entry lifted from the state init leaves, every byte it stored a variable (``free``),
     makes the reference's accesses and leaves its memory (but the dead stack below SP)."""
     img, labels, loaded = assemble(INITREL)
-    state = initruns.run(img, labels["init"], [3], [W.IO])
+    state = provenance.run(img, labels["init"], [3], [W.IO])
     mem = bytearray(state.states[0].tobytes())
     prog = wholeprog.lift(
         mem, [labels["play"]], [W.IO], entry_sp=0xFD, loaded=loaded, free=state.values()
@@ -6135,7 +6135,7 @@ def test_cli_replays_the_given_prologue(prefix, tmp_path):
 
     img, labels, loaded = assemble(INITREL)
     (tmp_path / "prog.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
-    states = runfacts.starts(img, labels["init"], [W.IO])
+    states = provenance.starts(img, labels["init"], [W.IO])
     [path] = runfacts.write_states(states, tmp_path / "states")
     out = tmp_path / "prog.c"
     assert prefix is not None
