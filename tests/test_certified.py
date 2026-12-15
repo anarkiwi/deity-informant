@@ -1371,22 +1371,49 @@ tmp:    .byte 0
 cnt:    .byte 0
 end:
 """
+#: :data:`SCRATCH` with each function storing the byte before its own loads of it: play
+#: sends the counter through it, the subroutine the counter stepped.
+LOCAL = """
+init:   RTS
+play:   LDA cnt
+        CLC
+        ADC #$01
+        AND #$03
+        STA cnt
+        STA tmp
+        LDA tmp
+        STA $C010
+        JSR sub
+        RTS
+sub:    LDA cnt
+        STA tmp
+        INC tmp
+        LDA tmp
+        STA $C011
+        RTS
+tmp:    .byte 0
+cnt:    .byte 0
+end:
+"""
 
 
-def test_a_scratch_byte_lives_in_no_memory(prefix, tmp_path):
-    """The byte every call stores before loading it is the functions' own value, passed as a
-    register: no access reads or writes it, the device takes the counter's value and its
-    step, and both states replay."""
-    labels, img, (c0, h0, _), (c, h, info) = both(prefix, SCRATCH)
-    tmp, cnt = labels["tmp"], labels["cnt"]
+def _held(text, header, a):
+    """Whether C ``text`` with ``header`` accesses byte ``a`` in region ``R0``."""
+    org = int(re.search(r"#define R0_ORG 0x([0-9A-F]+)", header).group(1), 16)
+    return f"R0[{a - org}]" in text or f"R0[0x{a - org:X}]" in text
 
-    def at(text, header, a):
-        org = int(re.search(r"#define R0_ORG 0x([0-9A-F]+)", header).group(1), 16)
-        return f"R0[{a - org}]" in text or f"R0[0x{a - org:X}]" in text
 
-    assert at(c0, h0, tmp) and at(c0, h0, cnt)
-    assert not at(c, h, tmp) and at(c, h, cnt)
-    assert "io_write(0xC011, v1)" in T.body_of(c, "play")
+@pytest.mark.parametrize("src, memory", [(SCRATCH, True), (LOCAL, False)], ids=["crosses", "local"])
+def test_a_scratch_byte_is_memory_only_where_its_value_crosses_a_call(
+    prefix, tmp_path, src, memory
+):
+    """The byte every call stores before loading it: where play hands its value to a
+    subroutine and the subroutine hands it back, it lives across those calls and stays
+    memory, never an argument or a result; where each function stores it before its own
+    loads, it is each function's local and no access reads or writes it. The counter stays
+    memory either way, and both states replay."""
+    labels, img, _, (c, h, info) = both(prefix, src)
+    assert _held(c, h, labels["tmp"]) == memory and _held(c, h, labels["cnt"])
     plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -1661,9 +1688,11 @@ def scratch_program(entry_ops):
 
 
 def test_a_byte_some_path_loads_before_storing_is_not_scratch():
-    """Scratch is what the code stores before every load on every path: a load on an arm
-    before the stores, or in a callee called first, keeps the pair in memory whatever the
-    runs took; a callee storing it on every path to its return makes it scratch."""
+    """Scratch is what the runs hold scratch and each function stores before every load on
+    every path: a load on an arm before the stores, or in a callee called first, keeps the
+    pair in memory whatever the runs took, and so does a callee storing it on every path to
+    its return, its value then coming back from the call; a callee that stores it before
+    its own loads leaves it scratch, a local of each function."""
     load = ["LOAD", ["u", 1, 2], [["c", 0xFB, 2]], None, 0x0FF0]
     p, funcs = scratch_program([["CBRANCH", None, [["r", 9, 1]], 2, 0x0FF0]])
     funcs[0]["blocks"].append({"pc": 0x0FF0, "ops": [load, ["BRANCH", None, [], 1, 0x0FF0]]})
@@ -1677,6 +1706,16 @@ def test_a_byte_some_path_loads_before_storing_is_not_scratch():
     stores = funcs[0]["blocks"][1]["ops"][:2]
     callee["blocks"][0]["ops"][0:1] = stores
     assert cgen.scratch_bytes(p, funcs + [callee]) == {0xFB, 0xFC}
+    del funcs[0]["blocks"][1]["ops"][:2]
+    assert not cgen.scratch_bytes(p, funcs + [callee])
+
+
+def test_a_byte_the_runs_do_not_hold_scratch_is_state():
+    """A pair every path stores before loading stays memory where the run facts do not hold
+    it scratch: some run reads a value an earlier call left there."""
+    p, funcs = scratch_program([])
+    p.proof = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
+    assert cgen.scratch_bytes(p, funcs) == {0xFB}
 
 
 def test_a_byte_an_entry_check_reads_is_not_scratch():
