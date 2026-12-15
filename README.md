@@ -6,6 +6,7 @@ translates 6502 machine code to structured C99, checked against a reference inte
 It builds on [jennings](https://github.com/anarkiwi/jennings) (emulator, assembler),
 [cloudchaymber](https://github.com/anarkiwi/cloudchaymber) (P-Code semantics, VM, dataflow) and
 [awhbitahl](https://github.com/anarkiwi/awhbitahl) (orbit and certified run facts).
+How the libraries connect, and the rules each follows: [stack](docs/stack.md).
 
 ## Install
 
