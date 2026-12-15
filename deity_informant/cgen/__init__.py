@@ -957,7 +957,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             hold=other is not None,
             holds=holds,
             started=other is not None,
-            known=None if other is None else {},
+            known=None if other is None else orbit_values(given, free),
             driven=None if other is None else {},
             overrun=overrun,
             ran=ran,
@@ -1374,6 +1374,18 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     return (files if split else c_text), h_text, info
 
 
+def orbit_values(given, free):
+    """``{addr: values}``: per byte of ``free`` the certified runs store (``given``'s facts,
+    :func:`_given`), every value it holds at any call over the runs: the facts' ``cells``,
+    every value where they do not bound it. A byte no run stores keeps its start value."""
+    if given is None or not free:
+        return {}
+    facts = given[0]
+    stored = {a for (_, store), at in facts.accesses.items() if store for a in at}
+    cells = facts.cells or {}
+    return {a: sorted(cells[a]) for a in free if a in stored and a in cells}
+
+
 def dead_pcs(p, funcs):
     """The PCs of the instructions lifted only as another copy of their class ran
     (``class_run``) where the run facts show none of the copies the code serves
@@ -1644,6 +1656,6 @@ def translate(  # pylint: disable=too-many-arguments
     info["facts_edges"] = list(jf.edges) if jf is not None else []
     info["stats"] = stats
     info["starts"] = sorted(p.starts)
-    info["song_data"] = [] if proof is None else np.flatnonzero(certified.song_data(proof, image)).tolist()
+    info["song_data"] = [] if proof is None else certified.runs(certified.song_data(proof, image))
     info["prologue"] = None if _prologue(p) is None else "replayed"
     return c, h, info

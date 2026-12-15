@@ -1011,14 +1011,18 @@ pub struct Hold {
 }
 
 impl Hold {
-    /// Every byte of `free` holding one value in every run held.
-    pub fn new(free: &[(u16, Vec<u8>)]) -> Self {
+    /// Every byte of `free` holding one value in every run held, but those the certified
+    /// runs store (`stored`): a byte play writes holds another value at a later call.
+    pub fn new(free: &[(u16, Vec<u8>)], stored: &[u16]) -> Self {
         let mut held = FixedBitSet::with_capacity(0x10000);
         held.extend(
             (free.iter())
                 .filter(|(_, v)| v.windows(2).all(|w| w[0] == w[1]))
                 .map(|e| e.0 as usize),
         );
+        for &a in stored {
+            held.set(a as usize, false);
+        }
         Hold {
             free: free.to_vec(),
             held,
@@ -2017,6 +2021,18 @@ mod tests {
         let mut acc = Vec::new();
         absint(Template::of(op).ops(), b, &mut env, &mut acc);
         *acc.iter().rev().find(|a| !a.dummy).unwrap()
+    }
+
+    #[test]
+    fn a_byte_the_runs_store_is_never_held() {
+        let free = vec![
+            (0x7c, vec![0xff, 0xff]),
+            (0x7d, vec![1, 1]),
+            (0x7e, vec![1, 2]),
+        ];
+        let h = Hold::new(&free, &[0x7c]);
+        assert!(!h.held.contains(0x7c) && h.held.contains(0x7d) && !h.held.contains(0x7e));
+        assert_eq!(h.known(), vec![(0x7c, vec![0xff])]);
     }
 
     #[test]
