@@ -8314,3 +8314,70 @@ def test_constant_byte_pairs_read_as_one_word_are_one_name(prefix):
     assert words and not re.search(r"K_\w+ \| \(\(uint16_t\)K_\w+ << 8\)", body)
     got = {int(re.search(rf"#define W_{w} 0x([0-9A-F]+)", h).group(1), 16) for w in words}
     assert got == held
+
+
+def _word_body(src):
+    """The statements of ``src`` in a function with memory ``R0``, ``T`` and ``uint16_t``."""
+    from pycparser import c_parser  # pylint: disable=import-outside-toplevel
+
+    head = "typedef unsigned short uint16_t; unsigned char R0[2], T[9]; void g(void);"
+    ast = c_parser.CParser().parse(f"{head} void f(void) {{ {src} }}")
+    return ast.ext[-1].body.block_items
+
+
+LOCAL = {"a", "b", "c", "d", "h", "l", "v", "x", "y"}
+WORD = "R0[0] | ((uint16_t)R0[1] << 8)"
+
+
+def test_a_word_read_twice_is_held_once():
+    """A word of two memory cells printed in two arms is read once, before the statement
+    holding both, in the innermost list holding them; the cells' stores come first."""
+    src = f"if (a) {{ R0[0] = b; if (c) {{ T[1] = T[{WORD}]; }} if (d) {{ T[2] = T[{WORD}]; }} }}"
+    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
+    assert held == ["w0"]
+    want = f"w0 = 0; if (a) {{ R0[0] = b; w0 = {WORD}; if (c) {{ T[1] = T[w0]; }} if (d) {{ T[2] = T[w0]; }} }}"
+    assert _c(got).replace(" else { }", "") == _c(_word_body(want)[1:])
+
+
+def test_a_word_whose_cells_change_or_a_call_follows_is_read_where_printed():
+    """A store into a cell, a store at an index not constant, a call or a goto after the
+    first print keeps each print a read of memory."""
+    for between in ("R0[1] = 3;", "R0[x] = 3;", "g();"):
+        src = f"T[1] = T[{WORD}]; {between} T[2] = T[{WORD}];"
+        got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
+        assert not held and _c(got) == _c(_word_body(src))
+    src = f"l: T[1] = T[{WORD}]; T[2] = T[{WORD}]; goto l;"
+    assert not printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)[1]
+    src = f"T[1] = T[{WORD}]; T[3] = T[R0[0] | 1]; T[2] = T[{WORD}];"
+    assert printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)[1] == ["w0"]
+
+
+def test_a_word_a_variable_holds_reads_it():
+    """A variable assigned the word's value, through the variables stored in its cells, is
+    read for it, and a copy of it is that variable."""
+    src = (
+        "R0[1] = h; T[0] = 1; R0[0] = l; v = ((uint16_t)R0[1] << 8) | l;"
+        f" T[1] = T[v]; if (c) {{ T[2] = T[{WORD}]; }} x = {WORD}; T[3] = T[x];"
+    )
+    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
+    assert not held
+    text = _c(got)
+    assert "R0[0] |" not in text and "x" not in text.replace("0x", "")
+    assert "T[2] = T[v];" in text and "T[3] = T[v];" in text
+    src = f"R0[0] = l; v = {WORD}; l = 2; T[1] = T[{WORD}]; T[2] = T[{WORD}];"
+    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
+    assert held == ["w0"]
+    src = f"while (c) {{ x = y; y = 1; T[x] = 0; }} T[1] = T[{WORD}];"
+    assert _c(printer._fold_copies(_word_body(src), LOCAL)) == _c(_word_body(src))
+
+
+def test_a_copy_into_memory_stays():
+    """A copy into a variable that is not a local (state) is never folded away, nor a word
+    held in it."""
+    src = "S = y; T[S] = 0;"
+    assert _c(printer._fold_copies(_word_body(src), LOCAL)) == _c(_word_body(src))
+    src = f"S = {WORD}; T[1] = T[{WORD}]; T[2] = T[{WORD}];"
+    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
+    assert held == ["w0"] and _c(got).startswith(
+        f"w0 = {WORD.replace('(uint16_t)R0[1]', '((uint16_t) R0[1])')}"
+    )
