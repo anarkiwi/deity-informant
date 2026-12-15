@@ -7,7 +7,8 @@ checked against its records; any other banked program's outcome is its cells' li
 
 from __future__ import annotations
 
-from deity_informant import trace, wholeprog
+from awhbitahl import trace
+from deity_informant import wholeprog
 
 from .banked import lift_check
 from .expect import lift_reason

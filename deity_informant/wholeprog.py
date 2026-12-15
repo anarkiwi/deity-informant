@@ -7,10 +7,10 @@ varnodes ``[space, offset, size]``; ``Program.call`` executes it.
 from __future__ import annotations
 
 import numpy as np
+from awhbitahl.trace import Facts
 from tqdm import tqdm
 
 from . import _native
-from .trace import Facts
 
 __all__ = [
     "REGS",
@@ -125,7 +125,7 @@ def lift(
     they record, a branch arm none records a deopt of the same kind, and ``ran_accesses``
     ``[(pc, store, addresses)]`` the addresses each access site reached, its proven bound;
     ``guarded`` the store instructions the translation makes only inside their table objects
-    (``docs/extents.md``): no load reads a value forwarded from one, only memory."""
+    (darc-cyty's ``docs/extents.md``): no load reads a value forwarded from one, only memory."""
     n = _native_or_raise()
     prog = n.lift_program(
         bytes(image),

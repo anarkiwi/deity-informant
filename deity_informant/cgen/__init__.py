@@ -16,16 +16,17 @@ from typing import Callable
 
 import numpy as np
 from awhbitahl.coverage import cfg
+from awhbitahl.trace import Facts
 from cloudchaymber import masks, ranges
 from cloudchaymber.flow.graph import Graph
 from cloudchaymber.flow.lattice import MustSet
 from cloudchaymber.flow.solve import solve
 from cloudchaymber.isa import MODE_LEN, OPCODES
+from darc_cyty import extents as table_extents
 from pycparser import c_ast
 from wayward_eagle.c import format_c
 
-from .. import extents as table_extents, wholeprog
-from ..trace import Facts
+from .. import wholeprog
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
 from . import starts as start_states, structure, traps as trapinfo, units
@@ -771,7 +772,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
     overruns: list = ()
     #: The run facts the caller gave (:class:`.facts.Facts`), with its code states'.
     proof: run_facts.Facts | None = None
-    #: The table extents the run facts prove (:func:`.extents.layout`), with them.
+    #: The table extents the run facts prove (:func:`darc_cyty.extents.layout`), with them.
     extents: table_extents.Layout | None = None
     #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`).
     ranges: dict | None = None
@@ -1572,8 +1573,8 @@ def translate(  # pylint: disable=too-many-arguments
     check those facts show never fails (*Certified facts*); ``placed`` puts each data block
     at an address, its most read object at that object's origin (``info["placed"]``);
     ``tables`` gives the proof's table extents (*Table extents*): None those
-    :func:`.extents.layout` detects, a :class:`.extents.Declaration` (or its JSON form) the
-    declared ones, :data:`.extents.NONE` none."""
+    :func:`darc_cyty.extents.layout` detects, a :class:`darc_cyty.extents.Declaration` (or its
+    JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none."""
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None

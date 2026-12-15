@@ -1,7 +1,7 @@
 """``python -m deity_informant.cgen IMAGE --org ORG --entry PC:NAME ... -o OUT.c --header OUT.h``.
 
 Translates a raw program image loaded at ``ORG`` (the rest of memory zero) to C; ``--facts``
-(``trace.Facts`` JSON) supplies computed-jump targets only; each ``--state FILE`` (JSON
+(``awhbitahl.trace.Facts`` JSON) supplies computed-jump targets only; each ``--state FILE`` (JSON
 ``{label, memory, io, stored}``) is a start state with its own ``.h``, ``--prologue NAME`` the
 function replaying its volatile accesses.
 """
@@ -44,7 +44,7 @@ def main(argv=None):
         "--volatile", action="append", type=addr_range, default=[], help="LO-HI, HI excl."
     )
     ap.add_argument("--sensitive", action="append", type=_int, default=[], help="kept I/O read")
-    ap.add_argument("--facts", help="trace.Facts JSON for computed-jump targets")
+    ap.add_argument("--facts", help="awhbitahl.trace.Facts JSON for computed-jump targets")
     ap.add_argument("--state", action="append", type=state, default=[], help="start state JSON")
     ap.add_argument("--prologue", help="NAME of the function replaying a state's I/O")
     ap.add_argument("-o", "--out", required=True, help="the .c")
