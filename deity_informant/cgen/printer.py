@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import bisect
 import copy
+import functools
 import re
 import math
 import operator
@@ -4311,6 +4312,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.proof = None
         #: Per instruction and kind, the index of its last slot in the proven facts.
         self.last_slot = None
+        #: Per pointer object check ``(pc, object)`` the pair it checks.
+        self.obj_pairs = {}
         #: The register named at an address (``devices.Model.names``), or None, and the
         #: names the ``.c`` prints (``devices.Named`` by name).
         self.names, self.hw_names = None, {}
@@ -4359,9 +4362,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.mirrored, self.unmirrored = set(), set()
         #: The ``(pc, store)`` of every access :meth:`site_extent` was asked about.
         self.ext_seen = set()
-        #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`), and
-        #: per indexed access asked about (:meth:`clamped`) whether it is clamped.
-        self.ranges, self.clamps, self.contra, self.nexts = None, {}, None, {}
+        #: Per indexed access asked about (:meth:`clamped`) whether it is clamped.
+        self.clamps, self.contra, self.nexts = {}, None, {}
         #: The held spans whose bounds-checked readers find promoted cells' variables.
         self.var_spans, self.var_at = set(), []
         self.offsets, self.insn = {}, np.zeros(0x10000, dtype=bool)
@@ -4553,48 +4555,63 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         return sorted({a for q in pcs for a in self.own_accesses(q, True) if lo <= a <= hi})
 
-    def reaches_next(self, _name, pc):
-        """Whether the ``abs,X``/``abs,Y`` instruction at ``pc`` may reach the next table's
-        base (:meth:`next_table`), its index's values (the code's, :attr:`ranges`) a stride
-        apart; None where the code gives no range of its index or a run contradicts it."""
+    def index_values(self, pc, store):
+        """``(base, values)``: the constant operand of the ``abs,X``/``abs,Y`` instruction at
+        ``pc`` and the index values its accesses of the kind take over the certified runs
+        (each address less the operand, ascending); None where it has no such operand or
+        never ran."""
         base = self.operand(pc)
-        got = None if self.ranges is None else self.ranges.get(pc)
-        if base is None or got is None or pc in self.contradicted():
+        if base is None or self.proof is None or not self.proof.ran(pc):
             return None
-        if not got.values:
+        at = self.proof.accesses.get((pc, store), ())
+        return base, sorted({(a - base) & 0xFFFF for a in at})
+
+    def reaches_next(self, _name, pc, store=False):
+        """Whether the ``abs,X``/``abs,Y`` instruction at ``pc`` reaches past its table
+        object's extent or the next table's base (:meth:`next_table`) over the certified runs,
+        its index's values (:meth:`index_values`) a stride apart; None where it never ran or
+        has no constant operand."""
+        got = self.index_values(pc, store)
+        if got is None:
+            return None
+        base, values = got
+        if not values:
             return False
-        return base + got.values[-1] >= self.next_table(base, got.stride, got.values)
+        ext = self.extents.extent(pc, store)
+        if ext is not None and base + values[-1] >= ext[1]:
+            return True
+        stride = functools.reduce(math.gcd, (b - a for a, b in zip(values, values[1:])), 0)
+        return base + values[-1] >= self.next_table(base, max(stride, 1), values)
 
     def clamped(self, f, o):
         """Whether indexed access ``o`` of function ``f`` (:func:`indexed_base`) is made in its
         table object's extent (:meth:`site_extent`): a read past it reads its view's overrun
-        entries, a store past it is none. The code decides it: the index of some copy's
-        instruction may reach the next table's base (:meth:`reaches_next`), by its interval
-        where the lift has no values of it."""
+        entries, a store past it is none. The certified runs decide it: the index of some copy's
+        instruction that ran reaches the next table's base (:meth:`reaches_next`)."""
         c = indexed_base(f, o)
         if c is None or self.extents is None or not self.extents.objects:
             return False
-        got = [self.reaches_next(f.name, q) for q in self.copies_of(f.name, o.pc) if q is not None]
-        if got and None not in got:
-            out = any(got)
-        else:
-            rest = f.split(f.address(o))[1]
-            out = c + f.iv(rest)[1] >= self.next_table(c)
+        store = is_write(o)
+        pcs = [q for q in self.copies_of(f.name, o.pc) if q is not None]
+        out = any(self.reaches_next(f.name, q, store) for q in pcs)
         if o.pc is not None:
-            self.clamps[(o.pc, is_write(o))] = out
+            self.clamps[(o.pc, store)] = out
         return out
 
-    def code_reach(self, f, o):
+    def run_reach(self, f, o):
         """``(base, last)``: the bytes clamped access ``o`` of function ``f`` (:meth:`clamped`)
-        may take by the code alone, from its base up to its index's greatest value but never
-        into an instruction (:attr:`insn`): its table object is data. None where it is not
-        clamped."""
+        takes over the certified runs, from its base to the highest address any copy of its
+        instruction takes; None where it is not clamped."""
         if not self.clamped(f, o):
             return None
-        c = indexed_base(f, o)
-        top = min(c + f.iv(f.split(f.address(o))[1])[1], 0xFFFF)
-        at = np.flatnonzero(self.insn[c : top + 1])
-        return c, top if not at.size or at[0] == 0 else c + int(at[0]) - 1
+        c, store = indexed_base(f, o), is_write(o)
+        at = [
+            a
+            for q in self.copies_of(f.name, o.pc)
+            if q is not None
+            for a in self.own_accesses(q, store)
+        ]
+        return c, max([c] + [a for a in at if a >= c])
 
     def site_extent(self, f, o):
         """``(origin, end, reach)`` of the table object (:mod:`darc_cyty.extents`) every
@@ -4676,12 +4693,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 self.ext_sites[(q, store)] = (ext[0], ext[1], raw[0], raw[-1], ext[2])
         if not store:
             if ext is None:
-                top = min(c + f.iv(f.split(f.address(o))[1])[1], 0xFFFF)
+                top = self.run_reach(f, o)[1]
                 self.ext_len[anchor] = max(self.ext_len.get(anchor, 0), top + 1 - anchor)
             return sub, None
         suffix = "" if c == anchor else f"_{c - anchor:X}" if c > anchor else f"_M{anchor - c:X}"
         key = f"{name}_END{suffix}"
-        top = self.code_reach(f, o)[1] - anchor
+        top = self.run_reach(f, o)[1] - anchor
         self.konsts.setdefault(key, top + 1 if ext is None else ext[1] - anchor)
         return sub, compare("<", sub, named(key, 0, 0xFFFF, True))
 
@@ -4726,10 +4743,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                         continue
                     if not any(self.indexed(q) for q in self.copies_of(f.name, o.pc)):
                         continue
-                    top = c + f.iv(f.split(f.address(o))[1])[1]
                     ext = self.site_extent(f, o)
-                    if ext is not None:
-                        top = min(top, ext[2] - 1)
+                    top = self.run_reach(f, o)[1] if ext is None else ext[2] - 1
                     if top <= 0xFFFF:
                         self.spans.append((c, top, (f, o)))
             self.spans.sort(key=lambda s: (s[0], -s[1]))
@@ -4788,12 +4803,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
         at = self.proof.accesses.get((pc, store), frozenset())
         if store or OPS[self.mem.image[pc]][1] not in ("indx", "indy"):
             return at
+        i = self.last_slots().get((pc, False))
+        return at if i is None else self.proof.slots[(pc, False, i)]
+
+    def last_slots(self):
+        """``{(pc, store): i}``: the last access of each instruction the facts have slots of."""
         if self.last_slot is None:
             self.last_slot = {}
             for q, st, i in self.proof.slots:
                 self.last_slot[(q, st)] = max(i, self.last_slot.get((q, st), i))
-        i = self.last_slot.get((pc, False))
-        return at if i is None else self.proof.slots[(pc, False, i)]
+        return self.last_slot
 
     def block(self, f, o):
         """The runs ``[(lo, hi)]`` (``hi`` exclusive) of the data block access ``o`` of function
@@ -5000,12 +5019,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """``([(lo, hi)], why)``: the addresses access ``o`` of function ``f`` (address interval
         ``(lo, hi)``, per copy ``per``) may touch, and the :data:`state.WHY` code of its kind:
         the proven ones where the facts give them (:meth:`proven_set`) and ``proven``; a
-        clamped access with no extent its code reach (:meth:`code_reach`)."""
+        clamped access with no extent its certified reach (:meth:`run_reach`)."""
         got = self.proven_set(f, o) if proven else None
         if got is not None:
             runs = [(a, a + n - 1) for a, n in masks.runs(masks.mask(at=got))]
             return runs, INDEXED if got[-1] - got[0] < regions.BOUNDED else POINTER
-        reach = self.code_reach(f, o) if self.extents is not None else None
+        reach = self.run_reach(f, o) if self.extents is not None else None
         if reach is not None and self.site_extent(f, o) is None:
             return [(max(lo, reach[0]), min(hi, reach[1]))], INDEXED
         blk = self.block(f, o)
@@ -5477,18 +5496,39 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def traced_inside(self, f, o, j):
         """Whether the proven facts (:attr:`proof`) show the check of ``o`` in function ``f``
         into object ``j`` never fails: its instruction (every copy's) never runs, or each
-        address it takes past the zero page lies in the object."""
+        address it takes past the zero page lies in the object; of a check where its pointer
+        is defined, each pointer the loads through its pair read (:meth:`pair_pointers`)."""
         if self.proof is None:
             return False
         pcs = self.copy_pcs.get(f.name, {}).get(o.pc, [o.pc])
         ran = self.proof.addresses(pcs)
         at = [a for a in ran if a >= 0x100]
+        if not at and not any(OPS[self.mem.image[q]][1] in ("indx", "indy") for q in pcs):
+            at = [b for q in pcs for b in self.pair_pointers(q, j)]
         if any(self.proof.ran(q) for q in pcs) and (
             not at or not all(self.inside(j, a) for a in at)
         ):
             return False
         self.traced_proved.update(pcs)
         return True
+
+    def pair_pointers(self, pc, j):
+        """The pointer words every ``(zp),Y`` load through the pair object ``j``'s check at
+        ``pc`` checks (:attr:`obj_pairs`) reads over the certified runs
+        (:attr:`.facts.Facts.bases`), each load's last access; empty where the check names no
+        pair or such a load ran without them."""
+        q = self.obj_pairs.get((pc, j))
+        if q is None:
+            return []
+        last, image, out = self.last_slots(), self.mem.image, []
+        for pc_ in sorted(self.proof.executed):
+            if OPS[image[pc_]][1] != "indy" or image[(pc_ + 1) & 0xFFFF] != q:
+                continue
+            got = self.proof.bases.get((pc_, False, last.get((pc_, False), -1)))
+            if not got:
+                return []
+            out += [b for b, _ in got]
+        return out
 
     def inside(self, j, a):
         """Whether address ``a`` lies in object ``j`` (one of its runs)."""

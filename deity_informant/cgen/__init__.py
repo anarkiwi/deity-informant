@@ -775,8 +775,13 @@ class Program:  # pylint: disable=too-many-instance-attributes
     proof: run_facts.Facts | None = None
     #: The table extents the run facts prove (:func:`darc_cyty.extents.layout`), with them.
     extents: table_extents.Layout | None = None
-    #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`).
+    #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`), a
+    #: check of the run facts.
     ranges: dict | None = None
+    #: ``[(pc, copy)]`` run only as another copy of its class ran (``Program.class_run``).
+    class_run: list = ()
+    #: Code bytes of never-run instructions kept constant code (``Program.unran``).
+    unran: list = ()
     #: What the code states added to :attr:`proof` (:func:`_given`), when given.
     observed: dict | None = None
     regs: dict | None = None
@@ -899,6 +904,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     proof=None,
     code_states=(),
     tables=None,
+    uncut=False,
 ):
     """The static lift of ``entries`` as a :class:`Program` and its ``stats``; ``facts``
     give computed-jump targets only, ``loaded`` the ``(lo, hi)`` the program was loaded to,
@@ -911,7 +917,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     ``prologue`` names the function replaying a state's volatile accesses. ``overrun`` is
     ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of every start state
     (:class:`.facts.Facts`), with each code state's, is checked and held (:func:`_given`), its
-    table extents those ``tables`` gives (:func:`translate`)."""
+    table extents those ``tables`` gives (:func:`translate`); ``uncut=True`` checks the cut
+    discovery against the one without the run facts (``uncut`` of :func:`.wholeprog.lift`)."""
     if proof is not None and overrun != "trap":
         raise ValueError("run facts are of the machine's runs: overrun must be 'trap'")
     if proof is None and tables not in (None, table_extents.NONE):
@@ -934,9 +941,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     ran_accesses = (
         () if given is None else sorted((*k, sorted(at)) for k, at in given[0].accesses.items())
     )
-    song_data = (
-        () if given is None else np.flatnonzero(certified.song_data(given[0], image)).tolist()
-    )
+    ran = None if given is None else sorted(given[0].executed)
+    ran_edges = () if given is None else sorted(given[0].edges)
 
     def entries_lift(guarded=()):
         """The lift of the entries but init, the bytes of one value no store writes held
@@ -954,9 +960,11 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             known=None if other is None else {},
             driven=None if other is None else {},
             overrun=overrun,
+            ran=ran,
+            ran_edges=ran_edges,
             ran_accesses=ran_accesses,
+            uncut=uncut,
             guarded=guarded,
-            song_data=song_data,
             **kw,
         )
 
@@ -992,6 +1000,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     vars(p).update(_raw(prog))
     p.ptr_sets = {pc: set(w) for pc, w in prog.ptr_sets.items()}
     p.objects, p.parts, p.slack = list(prog.objects), dict(prog.parts), dict(prog.slack)
+    p.class_run, p.unran = list(prog.class_run), list(prog.unran)
     p.machine = frozenset(prog.machine)
     p.overruns = [
         {"pc": pc, "ok": [list(r) for r in ok], "addr": list(a)} for pc, ok, a in prog.overruns
@@ -1087,6 +1096,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         bool(p.sensitive),
         len(symbols),
         scratch_bytes(p, funcs),
+        dead_pcs(p, funcs),
     )
     run = mlir.runner(build=True) if prefix is None else prefix
     if run is None:
@@ -1095,6 +1105,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     times["mlir"] = time.perf_counter() - t0
     t1 = time.perf_counter()
     insn = code_bytes(p.image, p.starts)
+    insn[list(p.unran)] = True
     code, ran = insn.copy(), insn.copy()
     cells = np.zeros_like(code)
     tables = None
@@ -1121,7 +1132,13 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
     mod.proof, mod.placing = p.proof, placed
-    mod.extents, mod.ranges = p.extents, p.ranges
+    mod.obj_pairs = {
+        (w["at"], w["obj"]): w["pair"]
+        for fn in funcs
+        for w in fn.get("whys", ())
+        if w["kind"] == "objchk" and w.get("pair") is not None
+    }
+    mod.extents = p.extents
     mod.names = p.names
     mod.insn, mod.fixed = ran, fixed
     if p.fixed is not None:
@@ -1357,6 +1374,19 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     return (files if split else c_text), h_text, info
 
 
+def dead_pcs(p, funcs):
+    """The PCs of the instructions lifted only as another copy of their class ran
+    (``class_run``) where the run facts show none of the copies the code serves
+    (``copy_pcs``) ran: they never run, so each traps."""
+    if p.proof is None or not p.class_run:
+        return frozenset()
+    rows = {q: row for fn in funcs for row in fn.get("copy_pcs", ()) for q in row if q}
+    kept = {pc for pc, _ in p.class_run}
+    return frozenset(
+        pc for pc in kept if not any(p.proof.ran(q) for q in rows.get(pc, [pc]) if q is not None)
+    )
+
+
 def scratch_bytes(p, funcs):
     """The scratch bytes of the lifted ``funcs`` that live in no memory, with ``p``'s run
     facts: those every path of every entry stores before it loads them (:func:`stored_first`,
@@ -1561,6 +1591,7 @@ def translate(  # pylint: disable=too-many-arguments
     code_states=(),
     placed=False,
     tables=None,
+    uncut=False,
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
@@ -1575,18 +1606,14 @@ def translate(  # pylint: disable=too-many-arguments
     it as translation units ``{file: text}`` (:mod:`.units`); ``overrun="zero"`` makes an
     access the memory map bounds read 0 or store nothing outside its object instead of
     trapping (*Memory*); ``proof`` gives what every run of the translation does and prints no
-    check those facts show never fails (*Certified facts*), ``True`` the facts certified from
-    every one of ``states``, joined (:func:`deity_informant.runfacts.certify`, each state's
-    certificate cached); ``placed`` puts each data block
-    at an address, its most read object at that object's origin (``info["placed"]``);
+    check those facts show never fails (*Certified facts*), the caller's facts certified from
+    every one of ``states`` (:func:`deity_informant.runfacts.proven`); ``placed`` puts each
+    data block at an address, its most read object at that object's origin
+    (``info["placed"]``);
     ``tables`` gives the proof's table extents (*Table extents*): None those
     :func:`darc_cyty.extents.layout` detects, a :class:`darc_cyty.extents.Declaration` (or its
-    JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none."""
-    if proof is True:
-        from .. import runfacts  # pylint: disable=import-outside-toplevel,cyclic-import
-
-        played = [pc for pc, _ in entries]
-        proof = runfacts.proven(image, played, volatile, states=list(states) or None)[0]
+    JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none; ``uncut=True`` checks
+    the cut discovery against the one without the run facts (:func:`lift`)."""
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None
@@ -1606,6 +1633,7 @@ def translate(  # pylint: disable=too-many-arguments
         proof,
         code_states,
         tables,
+        uncut,
     )
     p.sensitive, p.loaded = tuple(sensitive_reads), loaded
     lift_time = time.perf_counter() - t0
@@ -1616,5 +1644,6 @@ def translate(  # pylint: disable=too-many-arguments
     info["facts_edges"] = list(jf.edges) if jf is not None else []
     info["stats"] = stats
     info["starts"] = sorted(p.starts)
+    info["song_data"] = [] if proof is None else np.flatnonzero(certified.song_data(proof, image)).tolist()
     info["prologue"] = None if _prologue(p) is None else "replayed"
     return c, h, info
