@@ -3437,13 +3437,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if how[0] != "var" or not made or not isinstance(made[-1], c_ast.Assignment):
             return []
         lo, hi = self.f.addr_iv(o)
-        span = self.mod.mirror_of(lo, hi)
+        pts = self.mod.run_addrs(self.f.name, o.pc, lo, hi)
+        span = self.mod.mirror_of(lo, hi, pts)
         if span is None:
             return []
         s0, s1, _ = span
-        pts = self.mod.run_addrs(self.f.name, o.pc, lo, hi)
-        if pts is not None and not any(s0 <= a <= s1 for a in pts):
-            return []
         got = self.mod.mirror_view(span, min(max(pts) if pts else hi, s1))
         if got is None:
             self.mod.unmirrored.add(o.pc)
@@ -4998,12 +4996,36 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.spans.sort(key=lambda s: (s[0], -s[1]))
         return self.spans
 
-    def mirror_of(self, lo, hi):
+    def mirror_of(self, lo, hi, at=None):
         """The :meth:`mirror_spans` span bytes ``lo`` to ``hi`` (inclusive) meet nearest above
-        its base, one holding them all where there is one; None where none."""
-        met = [s for s in self.mirror_spans() if s[0] <= hi and lo <= s[1]]
+        its base, one holding them all where there is one; None where none. Only a span whose
+        load reads a view and whose certified runs read a byte of the store (``at``, its
+        certified addresses, else every byte from ``lo`` to ``hi``) meets it: a load of
+        promoted cells reads the cells, and a byte no run of the load reads is never read
+        stale."""
+        want = set(range(lo, hi + 1) if at is None else at)
+        met = [
+            s
+            for s in self.mirror_spans()
+            if s[0] <= hi
+            and lo <= s[1]
+            and id(s[2][1]) not in s[2][0].promoted
+            and not want.isdisjoint(self.span_reads(s))
+        ]
         whole = [s for s in met if s[0] <= lo and hi <= s[1]]
         return max(whole or met, key=lambda s: (s[0], -s[1]), default=None)
+
+    def span_reads(self, span):
+        """The bytes the certified runs of every copy of the load of ``span``
+        (:meth:`mirror_spans`) read within it."""
+        lo, hi, (f, o) = span
+        return {
+            a
+            for q in self.copies_of(f.name, o.pc)
+            if q is not None
+            for a in self.own_accesses(q, False)
+            if lo <= a <= hi
+        }
 
     def mirror_view(self, span, last):
         """``(name, anchor)`` of the view of the load of ``span`` (:meth:`mirror_spans`) in
