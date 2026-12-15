@@ -846,7 +846,11 @@ may reach from its base (`printer.Module.mirror_spans`): within its interval in 
 no further than its object's overrun entries reach, as the run facts of every start state of
 the song set prove them, so the `.c` is one for every state; each is written through the view
 of the nearest such read below it, whose length then holds it. A byte no proven index reaches
-is never mirrored.
+is never mirrored. Only a read of a view takes a store's mirror, and only where its certified
+runs read a byte the store writes (`printer.Module.mirror_of`, `span_reads`): a read of
+promoted cells (per-voice state in the operands of blocks among the code, read across the
+blocks) reads their variables, and a view whose reads step over the stored bytes never reads
+them, so neither needs one.
 A mirror is made where the store's address may lie in the read's span: by the addresses the
 certified runs give its instruction (every copy's, `printer.Module.run_addrs`), else its
 interval where no copy runs. A store none of whose addresses does has no mirror, one all of
