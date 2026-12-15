@@ -1019,7 +1019,8 @@ def _infeasible(facts, image, state, played, volatile):
     from the ``played`` entries can take (cloudchaymber's ``frontier.infeasible``): every byte
     of the code and every byte init stores (``state``'s) that the runs never store holds its
     value in some start state (``state``'s, else ``image``), any other byte, song data among
-    them, any value; the runs' fetches are the code bytes they store."""
+    them, any value; an executed load reads the values of the addresses the runs give it
+    where each is such a byte; the runs' fetches are the code bytes they store."""
     stored = np.flatnonzero(certified.footprint(facts, image)[1]).tolist()
     images = [image] if state is None else [s.tobytes() for s in state.states]
     fixed = [] if state is None else np.flatnonzero(state.mask).tolist()
@@ -1033,6 +1034,7 @@ def _infeasible(facts, image, state, played, volatile):
         fetches=facts.fetches,
         states=images[1:],
         fixed=fixed,
+        reads={pc: at for (pc, store), at in facts.accesses.items() if not store},
     )
     return sorted(got.items())
 
