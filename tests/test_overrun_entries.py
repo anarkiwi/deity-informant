@@ -1,7 +1,7 @@
-"""Overrun entries (``docs/extents.md``, *Overruns*; ``docs/cgen.md``, *Table extents*): a
-read past a table reads on plainly into the bytes the original holds there, song data,
-unchanging code, a variable or a self-modified operand, each of the last two mirrored into the
-table wherever play stores it; a store past its object does nothing. Each replays exactly as
+"""Overrun entries (darc-cyty's ``docs/extents.md``, *Overruns*; ``docs/cgen.md``, *Table
+extents*): a read past a table reads on plainly into the bytes the original holds there, song
+data, unchanging code, a variable or a self-modified operand, each of the last two mirrored into
+the table wherever play stores it; a store past its object does nothing. Each replays exactly as
 the original."""
 
 import re

@@ -800,8 +800,8 @@ reaches is lifted. The same facts give each access the cells it touches.
 ### Table extents
 
 With run facts, the tables indexed accesses read and write have the extents
-[extents](extents.md) proves; the regions are those the code's accesses touch. Whether an access is clamped is the code's (`printer.Module.clamped`): its
-index, by the code's [index ranges](extents.md#index-ranges), may reach the next base an
+[extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md) proves; the regions are those the code's accesses touch. Whether an access is clamped is the code's (`printer.Module.clamped`): its
+index, by the code's [index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges), may reach the next base an
 absolute instruction names, consecutive bases and those within the index's stride being fields
 of one record, and of an index stepping over records (a stride over one) a field the code names
 in every record it reaches being that record's. An index the code bounds short of the next
@@ -813,7 +813,7 @@ extent is an `info["overruns"]` site with its object as `ok`.
 
 A read is a plain index, `table3[i]`, clamped or not: its view holds its ordinary entries and
 its *overrun entries*, the bytes past its extent its proven index reaches
-([extents](extents.md#overruns)), in memory order (the view's `_LEN`; `<name>_OVERRUN` the
+([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#overruns)), in memory order (the view's `_LEN`; `<name>_OVERRUN` the
 first overrun entry, where it has any). Song data and unchanging code there are the view's
 initial bytes. A byte the `.c` holds apart from the view, a promoted cell (a variable or a
 self-modified operand, [State](#state)), is *mirrored*: wherever play stores the cell, a
@@ -821,7 +821,7 @@ redundant assign writes its new value to the view at its address,
 `V2_f00[v6] = v10 - 1; table5[0xD2 + v6] = V2_f00[v6];`, so a read past the extent reads what
 the original reads. The mirrors are the cells play stores among the bytes each clamped read
 of an indexed instruction may reach from its base by its index's code range
-([index ranges](extents.md#index-ranges), the copies' lift interval where a copy has none),
+([index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges), the copies' lift interval where a copy has none),
 not only as far as the runs reach (`printer.Module.mirror_spans`); an instruction is indexed by
 its opcode where the code holds it constant, whatever runs. Each mirror is written through the
 view of the nearest such read below it (`printer.Module.mirror_of`), whose length then holds
@@ -841,9 +841,9 @@ in `info["unmirrored"]` (its instruction), the target none.
 access's clamp (`clamps`) and the counts of the clamped and unclamped.
 
 `translate(..., tables=...)` chooses the layout: `None` (the default) the one
-[extents](extents.md) detects; a declared layout (`extents.Declaration` or its JSON form,
-[extents](extents.md#declared-tables)) placed and checked by the same facts, the lift
-consuming it unchanged; `extents.NONE` (`"none"`) none, the lift with run facts making no
+[extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md) detects; a declared layout (`darc_cyty.extents.Declaration` or its JSON form,
+[extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#declared-tables)) placed and checked by the same facts, the lift
+consuming it unchanged; `darc_cyty.extents.NONE` (`"none"`) none, the lift with run facts making no
 extent object, no clamp and no `info["extents"]`, as a layout of no tables. A declared
 layout needs `proof`; its objects size the header as detected ones do, and the `.c` is the
 same.

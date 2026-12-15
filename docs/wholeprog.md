@@ -87,7 +87,7 @@ Inputs:
 | `once` | Each entry runs once, from `image` (an init): stores into code make cells only of what may run after them (*Init*). |
 | `devices` | A `devices.Model` of what the volatile addresses answer (*Devices*; default none: any byte). |
 | `holds` | `[(lo, hi)]`: bytes past the program the host holds as data besides those the lift's stores write (another lift's stores), which a pointer object's loads may read (*Pointer objects*). |
-| `guarded` | Store instructions a translation makes only inside their table objects ([extents](extents.md#overruns)): no load is given a value one stored, only memory. |
+| `guarded` | Store instructions a translation makes only inside their table objects ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#overruns)): no load is given a value one stored, only memory. |
 
 `trace.collect(image, driver)` runs `driver(session)` twice on the jennings native core over a
 copy of `image`: `session.call(pc, a)` is `run_to_rts`; `session.mem`/`session.mpu` are the

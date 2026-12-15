@@ -4346,7 +4346,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: Per access helper reading 0 or storing nothing outside an object (:meth:`zero_fn`),
         #: its name.
         self.zero_fns = {}
-        #: The table extents of the run facts (:mod:`deity_informant.extents`); per object
+        #: The table extents of the run facts (:mod:`darc_cyty.extents`); per object
         #: origin its length with its overrun entries, and its ordinary entries' where it has
         #: overrun entries; per ``(pc, store)`` printed in an extent object, where it overruns
         #: ``(start, end, lo, hi, reach)``: the object, its hull, past its proven reach.
@@ -4601,7 +4601,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return c, top if not at.size or at[0] == 0 else c + int(at[0]) - 1
 
     def site_extent(self, f, o):
-        """``(origin, end, reach)`` of the table object (:mod:`deity_informant.extents`) every
+        """``(origin, end, reach)`` of the table object (:mod:`darc_cyty.extents`) every
         copy of clamped access ``o`` of function ``f`` (:meth:`clamped`) that ran indexes at
         its fixed operand: from its base, or its start above it, to its end (exclusive);
         ``reach`` past the last byte its proven index reaches, its overrun entries from the
