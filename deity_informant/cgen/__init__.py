@@ -1429,7 +1429,8 @@ def scratch_bytes(p, funcs):
     constant address, and no check an entry makes before its first instruction reading them
     (:func:`_entry_loads`): that check reads memory. An access at another address reaches the
     bytes its instruction's facts give (every copy's), but for the pointer of a ``(zp),Y`` its
-    constant operand names. Every other byte is state and stays memory."""
+    constant operand names. The two cells of a word (:func:`regions.pointer_pairs`) share one
+    storage: where either stays memory both do. Every other byte is state and stays memory."""
     if p.proof is None:
         return frozenset()
     tops = {pc for pc, _ in p.entries}
@@ -1449,7 +1450,20 @@ def scratch_bytes(p, funcs):
     for fn in funcs:
         if fn["pc"] in tops:
             keep -= _entry_loads(fn)
-    return frozenset(keep)
+    return frozenset(_whole_words(keep, pointer_pairs(p.image, p.starts)))
+
+
+def _whole_words(keep, pairs):
+    """``keep`` without each byte of a pair (``{lo: hi}``: cells an instruction uses as one
+    word) whose other byte it lacks: the two cells of a word share one storage."""
+    keep, grown = set(keep), True
+    while grown:
+        grown = False
+        for lo, hi in pairs.items():
+            if (lo in keep) != (hi in keep):
+                keep -= {lo, hi}
+                grown = True
+    return keep
 
 
 def stored_locally(funcs):
