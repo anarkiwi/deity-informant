@@ -5033,14 +5033,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         mirror assign writes; written. None where none holds it. The span's bytes from the
         first the load's certified runs read are the ones that must be held."""
         lo, hi, (f, o) = span
-        read = [
-            a
-            for q in self.copies_of(f.name, o.pc)
-            if q is not None
-            for a in self.own_accesses(q, False)
-            if lo <= a <= last
-        ]
-        lo = min(read, default=lo)
+        lo = min((a for a in self.span_reads(span) if a <= last), default=lo)
         k = self.mem.region(lo, hi)
         if k is None and (j := self.mem.held_span(lo, hi)) is not None:
             k = ("held", j)
