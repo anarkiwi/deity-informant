@@ -8,7 +8,7 @@ another origin, give a byte-identical `.c`. Every path the static lift reaches i
 
 ```python
 from deity_informant import cgen
-from deity_informant.cgen.starts import State
+from awhbitahl.provenance import State
 
 states = [State(k, memory, io, stored) for k, (memory, io, stored) in enumerate(runs)]
 c, h, info = cgen.translate(image, [(0x1003, "tick")],
@@ -36,7 +36,7 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `facts` | `awhbitahl.trace.Facts`, used only for targets of computed jumps the code does not resolve (below) |
 | `loaded` | the `[lo, hi)` bytes the program was loaded to (default: its code span) |
 | `header` | the name the `.c` includes |
-| `states` | `cgen.starts.State`s (a label, the 64 KiB memory, the volatile accesses `(addr, value, write)` to replay first, the addresses written to leave it): the entries are lifted from every one, one `.h` each by its label (*Init*; none: from `image`) |
+| `states` | `awhbitahl.provenance.State`s (a label, the 64 KiB memory, the volatile accesses `(addr, value, write)` to replay first, the addresses written to leave it): the entries are lifted from every one, one `.h` each by its label (*Init*; none: from `image`) |
 | `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the start states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what the entries do from them ([certified](certified.md)) (*Init*) |
 | `prologue` | the name of the `void` function replaying a state's volatile accesses (none: no such function) |
 | `devices` | what the volatile addresses answer (*Devices*; default `None`: any byte) |
@@ -203,7 +203,7 @@ every operation, so a small line parser replaces a native dependency.
 
 ## Init
 
-`translate` runs nothing: the caller gives the start states (`states`, `cgen.starts.State`),
+`translate` runs nothing: the caller gives the start states (`states`, `awhbitahl.provenance.State`),
 each what a run of init (or any prologue) left, with the volatile accesses to replay and the
 addresses that run stored to, and the `.c` holds no code of the prologue's but a function
 (`prologue`) replaying a state's accesses. The entries are lifted once from all of them and
@@ -211,10 +211,9 @@ from `code_states` (64 KiB images that shape the code alone), so the `.c` is the
 every state and only the `.h` differs: `info["headers"]` holds each by its label, `h_text`
 the first's. A byte a run stored (where a state gives no addresses, one differing from the
 image) is a variable whose value is the state's, the `.h`'s initial data; a code state has no
-`.h`. `deity_informant.initruns` produces states by running an init routine once per value of
-`A` (`runfacts.starts`), which the tests and tools use. Its `Run` runs an entry tagging each
-byte it writes with its provenance: a constant of the code, a load from a key, a byte of a
-word chain, or `X`, anything else.
+`.h`. awhbitahl's [provenance](https://github.com/anarkiwi/awhbitahl/blob/main/docs/provenance.md) produces states by running an init routine once per
+value of `A` (`awhbitahl.provenance.starts`), which the tests and tools use, and gathers them
+(`gather`); its `Run` tags each byte an entry writes with its provenance.
 
 The bytes the states hold **constant** are the exception (wholeprog `hold`): a byte a run
 stored holding one value in every state given (every start state and every code state) that

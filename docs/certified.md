@@ -69,7 +69,8 @@ machine's runs, which the zero rule's reads leave.
 awhbitahl's (`awhbitahl.runfacts.certify` and `observe`)
 (`python -m deity_informant.runfacts` prints their summary or writes the start states):
 
-- `starts` runs init (`deity_informant.initruns.run`) once per value of `A` for the start states;
+- the start states are init's runs once per value of `A` (`awhbitahl.provenance.starts`,
+  [provenance](https://github.com/anarkiwi/awhbitahl/blob/main/docs/provenance.md));
 - `certify` proves an entry called again and again with `A = 0` from each:
   `awhbitahl.certificate.certify` gives a certificate (the feed locations, their
   preperiod and period, and every access and edge of the calls up to the feed's repeat), and

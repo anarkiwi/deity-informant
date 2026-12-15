@@ -17,6 +17,7 @@ from typing import Callable
 import numpy as np
 from awhbitahl import facts as certified
 from awhbitahl.coverage import cfg
+from awhbitahl.provenance import gather
 from awhbitahl.trace import Facts
 from cloudchaymber import masks, ranges
 from cloudchaymber.flow.graph import Graph
@@ -30,7 +31,7 @@ from wayward_eagle.c import format_c
 from .. import wholeprog
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
-from . import starts as start_states, structure, traps as trapinfo, units
+from . import structure, traps as trapinfo, units
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
 
@@ -877,9 +878,9 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     give computed-jump targets only, ``loaded`` the ``(lo, hi)`` the program was loaded to,
     ``sensitive`` the volatile addresses whose throw-away reads are kept and ``devices`` what
     they answer (:mod:`deity_informant.devices`, None: any byte). With ``states``
-    (:class:`.starts.State`; none: from ``image``) the entries are lifted from every one,
-    every byte their runs stored a variable but those the lift holds constant (``hold`` of
-    :func:`.wholeprog.lift`: of one value in every state, written by no store), and
+    (:class:`awhbitahl.provenance.State`; none: from ``image``) the entries are lifted from
+    every one, every byte their runs stored a variable but those the lift holds constant
+    (``hold`` of :func:`.wholeprog.lift`: of one value in every state, written by no store), and
     from each of ``code_states`` (memory images, or ``(image, facts)``) besides (*Init*);
     ``prologue`` names the function replaying a state's volatile accesses. ``overrun`` is
     ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of every start state
@@ -895,7 +896,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     played, state, other = entries, None, None
     kw = {"entry_sp": emit.ENTRY_REGS[3], "loaded": loaded, "fold": True, "devices": devices}
     if states:
-        state = start_states.gather(image, list(states), volatile)
+        state = gather(image, list(states), volatile)
         other = state.with_states([s for s, _ in code_states])
         image = state.states[0].tobytes()
     elif code_states:
@@ -1617,9 +1618,9 @@ def translate(  # pylint: disable=too-many-arguments
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
     ranges whose reads at ``sensitive_reads`` (and the reads ``devices`` says change the
     device) are kept and ``devices`` what they answer; ``facts`` supply computed-jump targets only;
-    the entries are lifted from every one of ``states`` (:class:`.starts.State`; none: from
-    ``image``) and of ``code_states`` (memory images, or ``(image, facts)``, shaping the code
-    alone), one ``.c`` for all, the ``.h`` each state's by its label (``info["headers"]``,
+    the entries are lifted from every one of ``states`` (:class:`awhbitahl.provenance.State`;
+    none: from ``image``) and of ``code_states`` (memory images, or ``(image, facts)``, shaping
+    the code alone), one ``.c`` for all, the ``.h`` each state's by its label (``info["headers"]``,
     ``h_text`` the first's), ``prologue`` the name of the function replaying its volatile
     accesses;
     ``lines`` marks the ``.c`` with ``#line`` directives (*Translation cost*); ``split`` gives

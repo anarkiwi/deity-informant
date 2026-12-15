@@ -1,17 +1,18 @@
-"""Start states and run facts for the C generator: a prologue entry run once per value of ``A``
-gives the start states, and an entry called again and again is proven from each by an awhbitahl
-certificate or, from a code state, observed (docs/certified.md)."""
+"""Run facts for the C generator: an entry called again and again is proven from each start
+state (:func:`awhbitahl.provenance.starts`, a prologue entry run once per value of ``A``) by an
+awhbitahl certificate or, from a code state, observed (docs/certified.md)."""
 
 import argparse
 import json
 import sys
 from pathlib import Path
 
+from awhbitahl import provenance
 from awhbitahl import runfacts as R
 from awhbitahl.facts import LIMIT
+
 from awhbitahl.runfacts import ASSUMED, CODE_CALLS, Unproven
 
-from . import initruns
 from .cgen.facts import Facts
 
 __all__ = [
@@ -22,7 +23,6 @@ __all__ = [
     "main",
     "observe",
     "proven",
-    "starts",
     "write_states",
 ]
 
@@ -47,22 +47,13 @@ def observe(state, pc, volatile, calls=CODE_CALLS):
     return Facts(*R.observe(state, pc, volatile, calls))
 
 
-def starts(image, init, volatile, accs=None, machine=None):
-    """The start states (:class:`~deity_informant.cgen.starts.State`) ``init`` (a pc) leaves
-    on ``image`` for each value of ``A`` in ``accs`` (default ``[0]``) on ``machine``."""
-    vals = sorted(set(range(1) if accs is None else accs))
-    if not vals:
-        raise ValueError("accs must name at least one value of A")
-    return initruns.states(initruns.run(image, init, vals, volatile, machine))
-
-
 def proven(image, played, volatile, init=None, **kw):
     """``(facts, code_states)``: the certified :class:`Facts` of the entry pcs ``played`` from
     each of ``kw["states"]`` (else what ``init`` leaves per ``accs`` on ``machine``, else
     ``image``), and each ``code_states`` image (or ``(image, calls)``) with what they do."""
     states, code_states = kw.get("states"), kw.get("code_states", ())
     if states is None and init is not None:
-        states = starts(image, init, volatile, kw.get("accs"), kw.get("machine"))
+        states = provenance.starts(image, init, volatile, kw.get("accs"), kw.get("machine"))
     states = states or []
     memories = [s.memory for s in states] or [bytes(image)]
     out = Facts()
@@ -121,7 +112,7 @@ def main(argv=None):
     image[args.org : args.org + len(raw)] = raw[: 0x10000 - args.org]
     vol = [tuple(_int(x) for x in v.split("-")) for v in args.volatile]
     accs = [_int(x) for x in args.states.split(",")]
-    states = [] if args.init is None else starts(image, args.init, vol, accs)
+    states = [] if args.init is None else provenance.starts(image, args.init, vol, accs)
     if args.write_states:
         for path in write_states(states, args.write_states):
             print(path)

@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from awhbitahl import provenance
 from cloudchaymber.isa import lift
 from cloudchaymber.masks import within
 from cloudchaymber.vm import PcodeVM, run_sub
@@ -390,7 +391,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     played, states = list(entries), ()
     if init:
         played = [(pc, n) for pc, n in entries if n != init]
-        states = runfacts.starts(image, pcs[init], volatile, inits or None)
+        states = provenance.starts(image, pcs[init], volatile, inits or None)
     facts = None
     if proof:
         facts, _ = runfacts.proven(image, [pc for pc, _ in played], volatile, states=states or None)
