@@ -225,12 +225,33 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert exact(tmp_path, img, labels, c, info)
 
 
-def test_a_store_no_view_can_mirror_is_unmirrored(prefix, monkeypatch):
+def _no_view(_native):
+    """``Module.mirror_view`` finding no region or held span for the table's view."""
+    return lambda *_: None
+
+
+def _past_ffff(native):
+    """``Module.site_extent`` whose reach runs past $FFFF."""
+
+    def site_extent(mod, f, o):
+        got = native(mod, f, o)
+        return None if got is None else (*got[:2], 0x10001)
+
+    return site_extent
+
+
+@pytest.mark.parametrize(
+    "method, patched",
+    [("mirror_view", _no_view), ("site_extent", _past_ffff)],
+    ids=["no-view", "past-ffff"],
+)
+def test_a_load_with_no_span_to_mirror_into_is_unmirrored(prefix, monkeypatch, method, patched):
     """Where no region or held span holds the table's view (a layout whose regions split
-    around the variable the reads reach), the store the table's reads see is recorded as
-    unmirrored, never dropped, so a lift whose overrun reads would read a stale entry fails
-    its checks."""
-    monkeypatch.setattr(printer.Module, "mirror_view", lambda *_: None)
+    around the variable the reads reach), or a table load's reach runs past $FFFF, there is no
+    span to mirror into: the store the table's reads see is recorded as unmirrored, never
+    dropped, so a lift whose overrun reads would read a stale entry fails its checks, and no
+    store is mirrored for it."""
+    monkeypatch.setattr(printer.Module, method, patched(getattr(printer.Module, method)))
     labels, _, c, info = lifted(prefix, VARIABLE)
     assert info["unmirrored"]
     assert all(labels["play"] <= pc < labels["end"] for pc in info["unmirrored"])

@@ -4976,7 +4976,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         A load of a fixed address per copy, its copies' index alone stepping it, reads its own
         cells, never past them. A store of play to such a byte that the ``.c`` holds apart, a
         promoted cell's, is mirrored in a load's view (:meth:`CFunc.mirrors`); a cell no span
-        holds nor load reads is unread."""
+        holds nor load reads is unread. A load reading past the address space has no span: it
+        is unmirrored, never dropped."""
         if self.spans is None:
             self.spans = []
             for f in self.funcs if self.proof is not None and self.extents is not None else ():
@@ -4992,6 +4993,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     top = self.run_reach(f, o)[1] if ext is None else ext[2] - 1
                     if top <= 0xFFFF:
                         self.spans.append((c, top, (f, o)))
+                    else:
+                        self.unmirrored.add(o.pc)
             self.spans.sort(key=lambda s: (s[0], -s[1]))
         return self.spans
 
