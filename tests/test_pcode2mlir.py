@@ -12,7 +12,8 @@ import pytest
 
 import wholeprog_progs as W
 from _common import locked
-from deity_informant import NATIVE, trace, wholeprog
+from awhbitahl import trace
+from deity_informant import NATIVE, wholeprog
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import cmetrics  # noqa: E402  pylint: disable=wrong-import-position

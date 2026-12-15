@@ -16,6 +16,7 @@ from typing import Callable
 
 import numpy as np
 from awhbitahl.coverage import cfg
+from awhbitahl.trace import Facts
 from cloudchaymber import masks, ranges
 from cloudchaymber.flow.graph import Graph
 from cloudchaymber.flow.lattice import MustSet
@@ -26,7 +27,6 @@ from pycparser import c_ast
 from wayward_eagle.c import format_c
 
 from .. import wholeprog
-from ..trace import Facts
 
 from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
 from . import starts as start_states, structure, traps as trapinfo, units

@@ -2,34 +2,9 @@
 
 `deity_informant.layout.build(prog, facts, image, volatile)` recovers a program's data layout
 (multi-byte words, pointers, address tables, record arrays and parallel arrays) from a lifted
-[`Program`](wholeprog.md#python) and the effective-address evidence of a run. The map is for
+[`Program`](wholeprog.md#python) and the effective-address evidence of a run
+(`awhbitahl.trace.collect(..., ea=True)`, [trace](https://github.com/anarkiwi/awhbitahl/blob/main/docs/trace.md#effective-address-evidence)). The map is for
 ranking and reporting; the lifter never reads it.
-
-## Effective-address evidence
-
-`trace.collect(image, driver, ea=True)` observes every data access of the second pass and
-folds it per executed `(pc, opcode)` into fixed-size abstractions, so the evidence does not
-grow with the run (accesses are buffered up to `trace.EA.LIMIT` and folded in numpy between
-calls). An opcode's mode is cloudchaymber's (`cloudchaymber.isa.OPCODES`); the core makes exactly
-the mode's data accesses (two pointer bytes before an indirect access, a load and a store for
-a read-modify-write), which `tests/test_layout.py` checks for every opcode. `Facts.ea` is
-`{pc: {opcode: record}}`, kept by `Facts.to_dict`/`from_dict` (absent when empty):
-
-| Field | Meaning |
-|---|---|
-| `mode` | `zp`, `abs`, `zpx`, `zpy`, `absx`, `absy`, `indx` or `indy` |
-| `n` | executions |
-| `addr` | the data addresses |
-| `index` | the index register's values (`X` for `zpx`/`absx`/`indx`, else `Y`) |
-| `base` | the operand base (`address - index`, in page 0 for `zp` modes), or the zero-page pointer's address for `(zp),Y` and the operand for `(zp,X)` |
-| `ptr` | the pointer values (`(zp),Y`: `address - Y`; `(zp,X)`: the address) |
-
-Each interval is `cloudchaymber.strided.Strided` (`Strided.from_list`, or
-`trace.EA.strided(record, field)`) serialized as `[lo, hi, stride, bits]`: the least strided
-interval `{lo + k * stride}` holding every value seen (Balakrishnan and Reps' value-set
-analysis; stride 0 for one value) and `bits`, a hexadecimal bit set of the lattice points seen
-(bit `k` for `lo + k * stride`), `null` once the lattice exceeds `strided.CAP` points. An
-8-bit index is therefore always exact.
 
 ## Constraints
 

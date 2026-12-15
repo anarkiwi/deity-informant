@@ -33,7 +33,7 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `entries` | `(pc, name)`: each becomes `void name(uint8_t a)`, `a` the accumulator, or `void name(uint8_t a, uint8_t p)` where its code reads a flag before writing it (`info["status"]`) |
 | `volatile` | `[(lo, hi)]` I/O ranges (`hi` exclusive): their writes are kept in order |
 | `sensitive_reads` | I/O addresses whose reads are kept, throw-away reads included |
-| `facts` | `trace.Facts`, used only for targets of computed jumps the code does not resolve (below) |
+| `facts` | `awhbitahl.trace.Facts`, used only for targets of computed jumps the code does not resolve (below) |
 | `loaded` | the `[lo, hi)` bytes the program was loaded to (default: its code span) |
 | `header` | the name the `.c` includes |
 | `states` | `cgen.starts.State`s (a label, the 64 KiB memory, the volatile accesses `(addr, value, write)` to replay first, the addresses written to leave it): the entries are lifted from every one, one `.h` each by its label (*Init*; none: from `image`) |

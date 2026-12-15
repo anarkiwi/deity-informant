@@ -11,7 +11,8 @@ from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
 import wholeprog_progs as W
-from deity_informant import NATIVE, trace, wholeprog
+from awhbitahl import trace
+from deity_informant import NATIVE, wholeprog
 from deity_informant.smc import banked, machines
 from deity_informant.smc.witnesses import base_image
 from wholeprog_progs import (
@@ -387,13 +388,11 @@ def test_matches_constant_code():
     assert not prog.matches(mem)
 
 
-def test_facts_roundtrip():
+def test_facts_as_a_dict_lift_as_the_facts():
     img, labels = assemble(TOGGLE)
     f = facts_for(img, [labels["entry"]], [(0, 0)] * 2)
-    g = trace.Facts.loads(f.dumps())
-    assert g == f and f.writes and f.edges and f.starts
     p1 = wholeprog.lift(img, [labels["entry"]], [IO], f)
-    p2 = wholeprog.lift(img, [labels["entry"]], [IO], g.to_dict())
+    p2 = wholeprog.lift(img, [labels["entry"]], [IO], trace.Facts.loads(f.dumps()).to_dict())
     assert p1.stats == p2.stats
 
 

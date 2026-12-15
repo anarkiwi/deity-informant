@@ -21,7 +21,8 @@ from wayward_eagle.c import text
 import wholeprog_progs as W
 import synthdev
 from _common import locked, striped_ram
-from deity_informant import NATIVE, cgen, initruns, runfacts, trace, wholeprog
+from awhbitahl import trace
+from deity_informant import NATIVE, cgen, initruns, runfacts, wholeprog
 from deity_informant.cgen import harness, mlir, printer, regions, structure
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))

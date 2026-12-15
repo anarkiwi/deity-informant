@@ -1,19 +1,13 @@
-"""Strided intervals, effective-address facts and layout recovery on programs of known layout."""
+"""Layout recovery on programs of known layout, from their effective-address facts."""
 
 import json
 
-import numpy as np
 import pytest
-from jennings.devices.mpu6502 import NativeMPU
-from cloudchaymber.isa import is_memory
-from jennings.memory import NativeMemory
-from cloudchaymber.isa import OPCODES
 
 from wholeprog_progs import assemble
 
-from cloudchaymber.strided import CAP, Strided, fold
-
-from deity_informant import NATIVE, layout, trace, wholeprog
+from awhbitahl import trace
+from deity_informant import NATIVE, layout, wholeprog
 
 native = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 IO = [(0xC000, 0xC100)]
@@ -190,90 +184,12 @@ def _pr(got, want):
     return hit / len(got), hit / len(want)
 
 
-def test_strided_basics():
-    s = Strided.of([14, 0, 7])
-    assert (s.lo, s.hi, s.stride, s.count, s.points) == (0, 14, 7, 3, 3)
-    assert s.values() == [0, 7, 14] and 7 in s and 8 not in s and 21 not in s
-    j = s.join(Strided.of([3]))
-    assert (j.stride, j.values()) == (1, [0, 3, 7, 14]) and 4 not in j
-    assert Strided.from_list(json.loads(json.dumps(j.to_list()))) == j
-    one = Strided.of([5])
-    assert (one.stride, one.count, one.values(), 5 in one) == (0, 1, [5], True)
-    wide = Strided.of(range(0, 2 * CAP + 2, 2))
-    assert (wide.stride, wide.bits, wide.count, wide.values()) == (2, None, None, None)
-    assert 6 in wide and 7 not in wide and Strided.from_list(wide.to_list()) == wide
-    assert wide.join(one).bits is None
-
-
-def test_fold_matches_whole():
-    rng = np.random.default_rng(1)
-    keys = rng.integers(0, 6, 4000)
-    vals = rng.integers(0, 40, 4000) * (keys + 1) + keys
-    state = {}
-    for part in np.array_split(np.arange(4000), 7):
-        fold(state, keys[part], vals[part])
-    assert fold(state, [], []) is state
-    for k in range(6):
-        assert state[k] == Strided.of(vals[keys == k].tolist())
-
-
 def test_union_find_offsets():
     uf = layout.UnionFind()
     assert uf.union(10, 13, 3) and uf.union(13, 20, 7) and uf.union(5, 10, 5)
     assert uf.find(20) == (5, 15) and uf.union(10, 20, 10)
     assert not uf.union(10, 20, 9)
     assert uf.groups([5, 10, 13, 20, 99]) == {5: {5: 0, 10: 5, 13: 8, 20: 15}, 99: {99: 0}}
-
-
-def test_accesses_per_instruction():
-    """Each memory instruction makes the data accesses the EA fold expects, in order."""
-    for op, (_, md) in OPCODES.items():
-        if trace._MODE[op] < 0:  # pylint: disable=protected-access
-            assert md not in trace.MODES or not is_memory(op)
-            continue
-        mem = NativeMemory(bytes(0x80) + b"\x00\x20" + bytes(0xF7E) + bytes([op, 0x80, 0x10, 0x60]))
-        mpu = NativeMPU(memory=mem)
-        seen = []
-        mem.observe_data_access(on_read=seen.append, on_write=lambda a, v, s=seen: s.append(a))
-        mpu.run_to_rts(0x1000, 0, 100)
-        mem.observe_data_access()
-        assert len(seen) == trace._K[op], (hex(op), md, seen)  # pylint: disable=protected-access
-        if md in ("indx", "indy"):
-            assert seen[:2] == [0x80, 0x81], hex(op)
-
-
-def test_ea_facts():
-    _, lab, facts, _ = _run(PROGRAM, init=CHANNELS)
-    ea = facts.ea
-    (rec,) = ea[lab["voice"]].values()
-    assert rec["mode"] == "absx" and rec["n"] == 40 * 3
-    assert trace.EA.strided(rec, "index").values() == [0, 7, 14]
-    assert trace.EA.strided(rec, "base").values() == [0x1800]
-    assert trace.EA.strided(rec, "addr").values() == [0x1800, 0x1807, 0x180E]
-    (ind,) = ea[lab["rd"]].values()
-    assert ind["mode"] == "indy" and trace.EA.strided(ind, "base").values() == [0xFB]
-    assert trace.EA.strided(ind, "ptr").values() == [lab["d0"], lab["d1"]]
-    assert trace.EA.strided(ind, "index").values() == [0, 1, 2]
-    assert trace.EA.strided(rec, "ptr") is None
-    back = trace.Facts.loads(facts.dumps())
-    assert back.ea == facts.ea and back.to_dict() == facts.to_dict()
-    assert "ea" not in trace.Facts().to_dict()
-
-
-def test_ea_bounded(monkeypatch):
-    """The evidence is a fixed size per instruction however many calls ran."""
-    monkeypatch.setattr(trace.EA, "LIMIT", 64)
-    sizes = []
-    for calls in (10, 10_000):
-        _, _, facts, _ = _run(SPLIT, calls)
-        sizes.append(
-            {
-                (pc, op): {k: v for k, v in r.items() if k != "n"}
-                for pc, ops in facts.ea.items()
-                for op, r in ops.items()
-            }
-        )
-    assert sizes[0] == sizes[1]
 
 
 @native

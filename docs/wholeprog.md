@@ -30,7 +30,8 @@ The Rust core is `crates/di-lift`; `deity_informant._native` exposes it.
 ## Python
 
 ```python
-from deity_informant import trace, wholeprog
+from awhbitahl import trace
+from deity_informant import wholeprog
 
 facts = trace.collect(state, lambda s: [s.call(tick) for _ in range(3000)])
 prog = wholeprog.lift(state, [tick], volatile=[(lo, hi)], facts=facts)   # cycles=False
@@ -76,7 +77,7 @@ Inputs:
 | `image` | 64 KiB memory every entry starts from (e.g. after an init routine ran). |
 | `entries` | `pc` or `(pc, {"a": [values], ...})`; a single value is assumed (guarded) at entry. |
 | `volatile` | `[(lo, hi)]` address ranges whose accesses are kept verbatim, in order, at their cycle. |
-| `facts` | `trace.Facts` (or its dict): executed `starts`, `(pc, next)` `edges`, stored values `writes` per address, `page1` sites with the `[lo, hi]` page-1 addresses each reached, stack `heights` per start, `entry_sp` values per entry, with a bank map the configurations (`banks`) each start ran in and the port registers (`entry_port`) each entry was called with. The effective-address evidence `ea` ([layout](layout.md#effective-address-evidence)) is ignored. |
+| `facts` | `awhbitahl.trace.Facts` (or its dict): executed `starts`, `(pc, next)` `edges`, stored values `writes` per address, `page1` sites with the `[lo, hi]` page-1 addresses each reached, stack `heights` per start, `entry_sp` values per entry, with a bank map the configurations (`banks`) each start ran in and the port registers (`entry_port`) each entry was called with. The effective-address evidence `ea` ([trace](https://github.com/anarkiwi/awhbitahl/blob/main/docs/trace.md#effective-address-evidence)) is ignored. |
 | `bank` | A bank map memory is seen through (default flat): the port's direction and data cells, `mask` and `pull` bits, `lut` (configuration per effective port value, undriven bits high) and per configuration each 256-byte page as RAM, a constant ROM image or I/O. `deity_informant.smc.machines.banked_map()` is the synthetic banked machine's. |
 | `cycles` | Count cycles (default off): `CY`, cycle-budget checks, volatile accesses at their cycle. |
 | `optimize` | Optimize (default on); off keeps the emitted P-Code. |
@@ -89,11 +90,8 @@ Inputs:
 | `holds` | `[(lo, hi)]`: bytes past the program the host holds as data besides those the lift's stores write (another lift's stores), which a pointer object's loads may read (*Pointer objects*). |
 | `guarded` | Store instructions a translation makes only inside their table objects ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#overruns)): no load is given a value one stored, only memory. |
 
-`trace.collect(image, driver)` runs `driver(session)` twice on the jennings native core over a
-copy of `image`: `session.call(pc, a)` is `run_to_rts`; `session.mem`/`session.mpu` are the
-core. The traced pass gives starts and transfers, the observed pass the values stored to each
-address (the lift uses those of reached code bytes) and the instructions whose accesses other than pushes and pulls reached
-page 1 (`page1`). `Facts.dumps()`/`loads()` serialize them as JSON. A host's machine records the same facts for a banked program, plus `banks` and `entry_port`
+`awhbitahl.trace.collect(image, driver)` gathers the facts ([trace](https://github.com/anarkiwi/awhbitahl/blob/main/docs/trace.md)); the lift uses the
+stored values of reached code bytes. A host's machine records the same facts for a banked program, plus `banks` and `entry_port`
 (`deity_informant.smc.banked.BankedOracle.facts()` for the synthetic banked machine), and
 records each call's halt, registers, I/O accesses and RAM ([records](records.md)).
 `Program.check` replays those records against a lift in one native loop, carrying the lift's

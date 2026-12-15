@@ -35,7 +35,7 @@ c, h, info = cgen.translate(image, [(0x1003, "tick")], volatile=[(0xC000, 0xC020
 |---|---|---|
 | `cli`, `sleigh/` | console script and SLEIGH overlay over cloudchaymber's instruction lifter (`cloudchaymber.isa`), VM and SLEIGH module | [lifter](docs/lifter.md) |
 | `crates/`, `_native` | the whole-program lifter and the Python binding of cloudchaymber's P-Code IR | [native](docs/native.md) |
-| `wholeprog`, `trace` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
+| `wholeprog` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |
 | `cgen/` | machine code as structured C99 | [cgen](docs/cgen.md) |
 | `cgen.facts`, `runfacts`, `initruns` | run facts the C generator is given, their producer, and the start states and provenance of an init's runs | [certified](docs/certified.md) |

@@ -12,7 +12,8 @@ import sys
 import time
 from pathlib import Path
 
-from deity_informant import trace, wholeprog
+from awhbitahl import trace
+from deity_informant import wholeprog
 
 
 def num(s):

@@ -11,11 +11,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from awhbitahl.trace import Facts
 from cloudchaymber.isa import OPCODES, unpack_status
 from cloudchaymber.vm import PcodeMPU, PcodeVM
 
 from .. import records, wholeprog
-from ..trace import Facts
 from .classify import Classifier, expected_reads, expected_writes, insn_reads
 from .machines import BANKED, PORT_MASK, PULL, banked_map, banked_rom
 from .oracle import Run, writer_of
@@ -137,7 +137,7 @@ class _BusMPU(PcodeMPU):
 
 @dataclass
 class _Facts:
-    """The facts a run's calls gather, as :class:`~deity_informant.trace.Facts` holds them."""
+    """The facts a run's calls gather, as :class:`~awhbitahl.trace.Facts` holds them."""
 
     starts: dict = field(default_factory=lambda: defaultdict(set))
     edges: set = field(default_factory=set)
@@ -353,7 +353,7 @@ class BankedOracle:  # pylint: disable=too-many-instance-attributes
         return Run(self.cls.cells, self.cls.unclassified, ok, self.cls.first)
 
     def facts(self):
-        """The :class:`~deity_informant.trace.Facts` of the run's calls; ``banks`` holds the
+        """The :class:`~awhbitahl.trace.Facts` of the run's calls; ``banks`` holds the
         effective port bits each start ran under."""
         return self.gathered.facts()
 

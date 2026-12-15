@@ -7,10 +7,10 @@ varnodes ``[space, offset, size]``; ``Program.call`` executes it.
 from __future__ import annotations
 
 import numpy as np
+from awhbitahl.trace import Facts
 from tqdm import tqdm
 
 from . import _native
-from .trace import Facts
 
 __all__ = [
     "REGS",

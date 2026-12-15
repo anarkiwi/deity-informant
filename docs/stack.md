@@ -104,7 +104,7 @@ there. A higher layer never keeps a copy, and no layer re-exports another's API.
 | Instruction semantics, reference VM | `cloudchaymber` (semantics, `vm`) |
 | Index ranges, value flow, unrun frontier, infeasibility | `cloudchaymber` (`ranges`, `flow`, `frontier`) |
 | Native execution | `jennings` |
-| Observation, init provenance | `awhbitahl` (`runfacts.collect`, `provenance`) |
+| Observation, init provenance | `awhbitahl` (`trace`, `runfacts`, `provenance`) |
 | Certified facts and their union over the song set, orbits, composition, synthetic facts | `awhbitahl` (`runfacts`, `facts`, `certificate`, `synth`) |
 | Song data and the footprint (certification uses them) | `awhbitahl` (`facts.song_data`, `footprint`) |
 | Tables, overruns, mirrors, records, external assertions | `darc-cyty` |
