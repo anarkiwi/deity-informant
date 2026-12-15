@@ -1379,13 +1379,20 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
 def orbit_values(given, free, image):
     """``{addr: values}``: per byte of ``free`` the certified runs store (``given``'s facts,
     :func:`_given`), every value it holds at any call over the runs: the facts' ``cells``;
+    of a byte only fetched as an instruction byte, the values its fetches take (``fetches``);
     of a byte of a ``(zp),Y`` pointer pair, its byte of the pointers its loads read through
-    (``bases``). A byte no run stores keeps its start value, as does one neither bounds."""
+    (``bases``). A byte no run stores keeps its start value, as does one none of these
+    bound."""
     if given is None or not free:
         return {}
     facts = given[0]
-    stored = {a for (_, store), at in facts.accesses.items() if store for a in at}
+    stored, loaded = set(), set()
+    for (_, store), at in facts.accesses.items():
+        (stored if store else loaded).update(at)
     out = {a: set(v) for a, v in (facts.cells or {}).items() if a in free and a in stored}
+    for a, v in (facts.fetches or {}).items():
+        if a in free and a in stored and a not in loaded:
+            out.setdefault(a, set()).update(v)
     pairs, bases = {}, facts.bases or {}
     last = {}
     for pc, store, i in bases:

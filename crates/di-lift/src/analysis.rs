@@ -1193,6 +1193,9 @@ pub struct Input<'a> {
     pub free: FxHashMap<u16, Vec<u8>>,
     /// The values of the variables in `free` the host's init's lift bounds.
     pub known: FxHashMap<u16, Vec<u8>>,
+    /// Per access site `(pc, store)` the addresses the certified runs give it
+    /// ([`crate::Opts::ran_accesses`]).
+    pub ran_at: FxHashMap<(u16, bool), Vec<u16>>,
     /// Each entry runs once ([`discover`]).
     pub once: bool,
     pub entry_sp: Option<u8>,
@@ -1238,6 +1241,9 @@ impl<'a> Input<'a> {
             devices: &opts.devices,
             free,
             known,
+            ran_at: (opts.ran_accesses.iter())
+                .map(|(pc, store, at)| ((*pc, *store), at.clone()))
+                .collect(),
             once: opts.once,
             entry_sp: opts.entry_sp,
             values,
@@ -1634,6 +1640,22 @@ impl Fixpoint<'_> {
                     for x in acc.iter().filter(|x| !x.dummy) {
                         if let Some(a) = x.addr.value() {
                             ran_sets.entry((pc, x.store)).or_default().insert(a as u16);
+                        }
+                    }
+                }
+                // An access through self-modified operand bytes reaches the addresses the
+                // certified runs give it, never a product of its operand bytes' values.
+                for (&pc, vs) in vars.iter() {
+                    let Some(v) = vs.first() else {
+                        continue;
+                    };
+                    let len = Template::of(v.op).len as u16;
+                    if !(1..len).any(|i| cells.contains(pc.wrapping_add(i) as usize)) {
+                        continue;
+                    }
+                    for store in [false, true] {
+                        if let Some(at) = inp.ran_at.get(&(pc, store)) {
+                            ran_sets.entry((pc, store)).or_default().extend(at);
                         }
                     }
                 }
