@@ -521,6 +521,26 @@ impl<'a> Em<'a, '_> {
         self.cur = save;
         b
     }
+    /// Whether branch arm `pc` of the current instruction is proven infeasible
+    /// ([`Graph::dead`]): in an instance function, in every copy holding the branch.
+    fn dead(&self, pc: u16) -> bool {
+        let (from, dead) = (self.ipc, &self.sh.g.dead);
+        if dead.is_empty() {
+            return false;
+        }
+        match self.plan.inst.as_ref().filter(|_| self.mem.is_some()) {
+            Some(x) => match (x.node.get(&from), x.node.get(&pc)) {
+                (Some(&i), Some(&j)) => {
+                    let (a, b) = (&x.c.nodes[i as usize].pcs, &x.c.nodes[j as usize].pcs);
+                    let mut own = a.iter().zip(b).filter(|e| e.0.is_some()).peekable();
+                    own.peek().is_some()
+                        && own.all(|e| matches!(e, (Some(p), Some(q)) if dead.contains(&(*p, *q))))
+                }
+                _ => false,
+            },
+            None => dead.contains(&(from, pc)),
+        }
+    }
     /// A temporary; numbering restarts per instruction start, as temporaries never outlive
     /// the blocks one instruction start emits.
     fn temp(&mut self, size: u8) -> Vn {
@@ -2101,9 +2121,21 @@ impl<'a> Em<'a, '_> {
                             self.pend.1.push(z);
                         }
                         self.flush();
-                        let (bt, bf) = (self.arm(*a), self.arm(*f));
-                        self.emit(Opc::CBranch, NONE, c, NONE, bt);
-                        self.emit(Opc::Branch, NONE, NONE, NONE, bf);
+                        match (self.dead(*a), self.dead(*f)) {
+                            (true, false) => {
+                                let bf = self.arm(*f);
+                                self.emit(Opc::Branch, NONE, NONE, NONE, bf);
+                            }
+                            (false, true) => {
+                                let bt = self.arm(*a);
+                                self.emit(Opc::Branch, NONE, NONE, NONE, bt);
+                            }
+                            _ => {
+                                let (bt, bf) = (self.arm(*a), self.arm(*f));
+                                self.emit(Opc::CBranch, NONE, c, NONE, bt);
+                                self.emit(Opc::Branch, NONE, NONE, NONE, bf);
+                            }
+                        }
                     }
                     Tg::Calc(ts) => {
                         self.flush();
