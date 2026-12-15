@@ -1417,6 +1417,73 @@ def test_a_scratch_byte_is_memory_only_where_its_value_crosses_a_call(
     plays(tmp_path, img, labels, c, info, 9)
 
 
+#: :data:`LOCAL` with its bytes at addresses ``tmp`` and ``cnt`` and the pointer pair ``ptr``
+#: whose high byte play's caller sets around a call, its low byte the callee.
+PLACED = """
+init:   RTS
+play:   LDA {cnt}
+        CLC
+        ADC #$01
+        AND #$03
+        STA {cnt}
+        STA {tmp}
+        LDA {tmp}
+        STA $C010
+        JSR sub
+        LDA #hi(tab)
+        STA $FC
+        JSR rd
+        RTS
+sub:    LDA {cnt}
+        STA {tmp}
+        INC {tmp}
+        LDA {tmp}
+        STA $C011
+        RTS
+rd:     LDA #lo(tab)
+        STA $FB
+        LDY {cnt}
+        LDA ($FB),Y
+        STA $C012
+        RTS
+tab:    .byte 5,6,7,8
+end:
+"""
+
+
+def _shape(text):
+    """C ``text`` with its memory's names (regions, scalars, data) and constants left out."""
+    text = re.sub(r"\b(?:[RC]\d+|S_\w+)\b", "M", text)
+    return re.sub(r"\b0x[0-9A-F]+\b|\b\d+\b", "K", text)
+
+
+def test_storage_does_not_depend_on_the_address_class(prefix, tmp_path, monkeypatch):
+    """The same program with its bytes (outside the image) in zero page or past it keeps the
+    same bytes memory and prints the same C: the counter whose value lives across calls is
+    memory, the byte each function stores first no access, wherever they lie; the pointer
+    pair, whose bytes the runs hold scratch, stays memory as a whole, since its high byte's
+    value crosses the call into the function reading through it; and both states replay."""
+    seen = []
+    native = cgen.scratch_bytes
+
+    def scratch_bytes(p, funcs):
+        got = native(p, funcs)
+        if p.proof is not None:
+            seen.append((set(p.proof.scratch), set(got)))
+        return got
+
+    monkeypatch.setattr(cgen, "scratch_bytes", scratch_bytes)
+    shapes = []
+    for tmp, cnt in (("$F0", "$F1"), ("$2F00", "$2F01")):
+        labels, img, _, (c, h, info) = both(prefix, PLACED.format(tmp=tmp, cnt=cnt))
+        facts, local = seen[-1]
+        assert {0xFB, 0xFC} <= facts and not {0xFB, 0xFC} & local
+        assert "_ORG 0x00FB" in h
+        shapes.append(_shape(c))
+        plays(tmp_path, img, labels, c, info, 9)
+    assert shapes[0] == shapes[1]
+
+
 #: Play steps a counter and stores a mode it then tests from a table whose entries the counter
 #: reaches all hold 0, the one past them not.
 CONSTANT = """
