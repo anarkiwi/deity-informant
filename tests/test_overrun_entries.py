@@ -225,6 +225,18 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert exact(tmp_path, img, labels, c, info)
 
 
+def test_a_store_no_view_can_mirror_is_unmirrored(prefix, monkeypatch):
+    """Where no region or held span holds the table's view (a layout whose regions split
+    around the variable the reads reach), the store the table's reads see is recorded as
+    unmirrored, never dropped, so a lift whose overrun reads would read a stale entry fails
+    its checks."""
+    monkeypatch.setattr(printer.Module, "mirror_view", lambda *_: None)
+    labels, _, c, info = lifted(prefix, VARIABLE)
+    assert info["unmirrored"]
+    assert all(labels["play"] <= pc < labels["end"] for pc in info["unmirrored"])
+    assert not re.search(r"table\d+\[3\] =", T.body_of(c, "play"))
+
+
 def test_a_variable_no_proven_index_reaches_is_not_mirrored(prefix, tmp_path):
     """Parallel tables indexed by a byte an indexed store writes: the code alone lets the
     index reach the variable after the second, but the run facts bound it to the values
