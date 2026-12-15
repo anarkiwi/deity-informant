@@ -3432,7 +3432,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         the value play stores there, the cell's, so its reads stay plain. Made where the
         address lies in the span, by the store's certified addresses (:meth:`Module.run_addrs`)
         where it runs, else its interval: none where none does, unguarded where all do, else
-        guarded by the one bound test that can fail (:meth:`span_test`)."""
+        guarded by the one bound test that can fail (:meth:`span_test`). A store whose span
+        no view holds, or whose offset in it has no expression, is unmirrored, never dropped."""
         if how[0] != "var" or not made or not isinstance(made[-1], c_ast.Assignment):
             return []
         lo, hi = self.f.addr_iv(o)
@@ -3445,6 +3446,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return []
         got = self.mod.mirror_view(span, min(max(pts) if pts else hi, s1))
         if got is None:
+            self.mod.unmirrored.add(o.pc)
             return []
         name, anchor = got
         sub = self.cell_offset(o, anchor)
@@ -3899,9 +3901,13 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if len(self.f.live_res) != 1 or not self.f.private:
             while body and isinstance(body[-1], c_ast.Return) and body[-1].expr is None:
                 body.pop()
-        body = _drop_unread(body)
+        before = cs.names_in(list(cs.walk(body)))
+        body = _drop_unread(_forward_results(body))
+        gone = before - cs.names_in(list(cs.walk(body)))
         structured = _goto_edges(body)
-        locals_ = [cn.decl(v, self.types[v]) for v in sorted(self.types, key=cs.order)]
+        locals_ = [
+            cn.decl(v, self.types[v]) for v in sorted(self.types, key=cs.order) if v not in gone
+        ]
         self.head_decl = head
         got = reduce_function(
             cn.define(head, [*locals_, *body]),
@@ -4034,6 +4040,67 @@ def _drop_unread(items):
         if cn.key(out) == cn.key(items):
             return out
         items = out
+
+
+def _copy_of(st):
+    """``(destination, source)`` of a copy statement ``dst = src;`` of variables, else None."""
+    if (
+        isinstance(st, c_ast.Assignment)
+        and st.op == "="
+        and isinstance(st.lvalue, c_ast.ID)
+        and isinstance(st.rvalue, c_ast.ID)
+    ):
+        return st.lvalue.name, st.rvalue.name
+    return None
+
+
+def _forward_results(items, reg=lambda name: name.startswith("rv")):
+    """``items`` without the copy of a variable back into the register variable (``reg``) it
+    was copied from, ``r = v`` after ``v = r`` in one statement list with only other copies
+    between that write neither: ``r`` still holds the value; then without ``v = r`` where
+    nothing reads ``v``. A call's results left in the register variables pass through a
+    function returning them as they are."""
+
+    backs = []
+
+    def back(lst, k):
+        pair = _copy_of(lst[k])
+        if pair is None or not reg(pair[0]) or reg(pair[1]):
+            return False
+        r, v = pair
+        for prev in reversed(lst[:k]):
+            p = _copy_of(prev)
+            if p is None or p == (v, r) or r == p[0] or v == p[0]:
+                break
+        else:
+            return False
+        if p == (v, r):
+            backs.append(r)
+        return p == (v, r)
+
+    out = _without(items, back)
+    if not backs:
+        return items
+    read = cs.reads_in(out)
+
+    def unread(lst, k):
+        pair = _copy_of(lst[k])
+        return pair is not None and reg(pair[1]) and not reg(pair[0]) and pair[0] not in read
+
+    return _without(out, unread)
+
+
+def _without(items, gone):
+    """``items`` without each statement ``lst[k]`` at any depth for which ``gone(lst, k)``
+    holds, ``lst`` the statement list holding it."""
+    out = []
+    for k, st in enumerate(items):
+        if gone(items, k):
+            continue
+        if cs.children(st):
+            st = cs.rebuild(st, [_without(sub, gone) for sub in cs.children(st)])
+        out.append(st)
+    return out
 
 
 def _drop(items, read):
@@ -4760,8 +4827,17 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def mirror_view(self, span, last):
         """``(name, anchor)`` of the view of the load of ``span`` (:meth:`mirror_spans`) in
         the region, else held span, holding it, its length holding ``last``, the last byte a
-        mirror assign writes; written. None where none holds it."""
+        mirror assign writes; written. None where none holds it. The span's bytes from the
+        first the load's certified runs read are the ones that must be held."""
         lo, hi, (f, o) = span
+        read = [
+            a
+            for q in self.copies_of(f.name, o.pc)
+            if q is not None
+            for a in self.own_accesses(q, False)
+            if lo <= a <= last
+        ]
+        lo = min(read, default=lo)
         k = self.mem.region(lo, hi)
         if k is None and (j := self.mem.held_span(lo, hi)) is not None:
             k = ("held", j)

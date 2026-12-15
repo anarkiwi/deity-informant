@@ -6345,6 +6345,38 @@ def test_copies_provenance():
     assert printer._copies([5], {}) == [5]
 
 
+def _body(src):
+    """The statements of ``void f(void) { src }``."""
+    from pycparser import c_parser  # pylint: disable=import-outside-toplevel
+
+    ast = c_parser.CParser().parse(f"void g(void); void f(void) {{ {src} }}")
+    return ast.ext[-1].body.block_items
+
+
+def _c(items):
+    """``items`` as C on one line."""
+    from pycparser import c_ast  # pylint: disable=import-outside-toplevel
+    from pycparser.c_generator import CGenerator  # pylint: disable=import-outside-toplevel
+
+    return " ".join(CGenerator().visit(c_ast.Compound(items)).split())[2:-2]
+
+
+def test_results_pass_through_unchanged():
+    """A call's results copied out of the register variables and back unchanged (only other
+    copies between) are left where they are: both copies go when nothing else reads the
+    copy, the copy out stays when something does, and a register written between, a call
+    between or a copy back of another value keeps the copy back."""
+    got = printer._forward_results(_body("g(); a = rv1; b = rv2; rv1 = a; rv2 = b; return;"))
+    assert _c(got) == "g(); return;"
+    got = printer._forward_results(_body("g(); a = rv1; rv1 = a; rv2 = a;"))
+    assert _c(got) == "g(); a = rv1; rv2 = a;"
+    kept = ["g(); a = rv1; rv1 = 3; rv1 = a;", "a = rv1; g(); rv1 = a;", "a = rv2; rv1 = a;"]
+    for src in kept:
+        assert _c(printer._forward_results(_body(src))) == _c(_body(src))
+    nested = printer._forward_results(_body("if (x) { g(); a = rv1; rv1 = a; }"))
+    assert _c(nested).startswith("if (x) { g(); }") and "rv1" not in _c(nested)
+
+
 def test_operand_patched_from_constants_is_a_known_store(prefix, tmp_path):
     """An operand written with a byte the code stored at a constant address holds its value:
     the store through it has a known address, so needs no code check."""
