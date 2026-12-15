@@ -67,10 +67,12 @@ there. A higher layer never keeps a copy, and no layer re-exports another's API.
 
 ### Synthetic facts (awhbitahl)
 
-- A synthetic state varies only the bytes play stores, init-only bytes over the values init leaves
-  for some song of the set, and registers over the values their callers give them. Song data and
-  unchanging code stay as the tune has them.
-- Synthetic facts shape code (paths, copies, folding), never table extents or header sizes.
+- A synthetic state varies the bytes play stores, init-only bytes over the values init leaves for
+  some song of the set, song data at the bytes the song set reads, and registers over the values
+  their callers give them. It varies only the bits the frontier branch needs. Unchanging code stays
+  as the tune has it, and a pointer or index varies only over the addresses the song set reads.
+- Synthetic facts shape code (paths, copies, folding), never table extents, song data or header
+  sizes.
 - Every frontier ends as closed, proven infeasible, needing song data the set lacks, or open with
   what was tried.
 
