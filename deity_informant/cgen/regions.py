@@ -12,8 +12,8 @@ from __future__ import annotations
 import functools
 
 import numpy as np
-from awhbitahl.coverage import cfg
 from cloudchaymber import masks
+from cloudchaymber.flow import graph as cfg
 from cloudchaymber.isa import OPCODES, lift, pointer_bytes
 
 from .facts import BRANCHES

@@ -15,10 +15,9 @@ from types import SimpleNamespace
 from typing import Callable
 
 import numpy as np
-from awhbitahl.coverage import cfg
 from awhbitahl.trace import Facts
 from cloudchaymber import masks, ranges
-from cloudchaymber.flow.graph import Graph
+from cloudchaymber.flow.graph import STOPS, Graph
 from cloudchaymber.flow.lattice import MustSet
 from cloudchaymber.flow.solve import solve
 from cloudchaymber.isa import MODE_LEN, OPCODES
@@ -42,6 +41,9 @@ uint8_t io_read(uint16_t a);
 void io_write(uint16_t a, uint8_t v);
 __attribute__((noreturn, leaf)) void trap(uint16_t k);
 """
+_JMP, _JSR = 0x4C, 0x20
+#: Opcodes leaving through a computed target: ``JMP (ind)``, ``RTS``, ``RTI``, ``BRK``, the JAMs.
+_EXIT = STOPS - {_JMP}
 OOB = {"oob_rd": "uint8_t oob_rd(uint16_t a);", "oob_wr": "void oob_wr(uint16_t a, uint8_t v);"}
 #: Trap code of a read outside every array the program holds (not a ``CGEN_TRAPS`` index).
 OOB_TRAP = 0xFFFF
@@ -79,8 +81,8 @@ def jump_facts(facts, image):
     edges = {
         (src, dst)
         for src, dst in f.edges
-        if image[src] in cfg.EXIT
-        or image[src] in (cfg.JMP, cfg.JSR)
+        if image[src] in _EXIT
+        or image[src] in (_JMP, _JSR)
         and dst != image[(src + 1) & 0xFFFF] | image[(src + 2) & 0xFFFF] << 8
     }
     return Facts(edges=sorted(edges))

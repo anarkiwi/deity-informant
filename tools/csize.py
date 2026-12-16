@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
-from awhbitahl.coverage.cfg import instruction_bytes
+from cloudchaymber.flow.graph import instruction_bytes
 from elftools.elf.elffile import ELFFile
 
 ORIGINS = ("trap", "dispatch", "cell", "arith16", "other")
