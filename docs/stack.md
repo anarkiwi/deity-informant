@@ -7,6 +7,7 @@ connect. This is the only description of the stack. Other repos link here and do
 
 | Term | Meaning | Owner |
 |---|---|---|
+| disassembly | Instructions, byte classes and labels of an image, rendered as text or as ACME source that reassembles to the same bytes | dejennings |
 | memory map | The machine's hardware address map: chip windows, CPU port, banking, vectors | vagrant-moses (`memmap`, `bus`) |
 | memory model | The program's memory objects: tables, extents, records, words, pointers, overrun entries, mirrors | darc-cyty |
 | record table | A table whose entries are records of fields | darc-cyty |
@@ -18,6 +19,7 @@ connect. This is the only description of the stack. Other repos link here and do
 | variant | A program image of the same player with other song data, declared by the consumer, with its own header | the consumer |
 | song data | The bytes play reads, minus those it may write, minus those it executes | awhbitahl (`facts.song_data`) |
 | frontier | The branch sides and code that no certified run takes | cloudchaymber (`frontier`) |
+| unreachable | A branch side the code itself never takes, whatever any byte holds (*Unreachable code*) | cloudchaymber (`frontier`) |
 
 ## Layers
 
@@ -25,8 +27,9 @@ Dependencies point one way. Each library depends only on the libraries above it 
 
 | Library | Job | Owns | Never |
 |---|---|---|---|
-| cloudchaymber | What code means without running it | `isa`, `opcodes`, `alu` (the only opcode tables, modes, lengths, cycles, P-Code templates, NMOS ALU, instruction walker); `flow` (roles, dependences, bit rules, lattices, graphs, solver, memory oracles); `ranges`, `vsa`, `masks`, `strided`; `frontier` (unrun code, infeasible sides); `vm` (the reference interpreter of the semantics); `sleigh` | Producing facts from runs; holding any copy of run facts beyond its oracle inputs |
-| jennings | Executing code natively, deciding nothing | the native NMOS 6510 core, bus, banked `NativeMemory`, the device C ABI (`machine`), assembler, disassembler, ACME, the py65 surface | ISA tables of its own; analysis; machine-specific knowledge |
+| cloudchaymber | What code means without running it | `isa`, `opcodes`, `alu` (the only opcode tables, modes, lengths, cycles, P-Code templates, NMOS ALU, instruction walker); `flow` (roles, dependences, bit rules, lattices, graphs, solver, memory oracles); `ranges`, `vsa`, `masks`, `strided`; `frontier` (unrun code, unreachable sides); `vm` (the reference interpreter of the semantics); `sleigh` | Producing facts from runs; holding any copy of run facts beyond its oracle inputs |
+| jennings | Executing code natively, deciding nothing | the native NMOS 6510 core, bus, banked `NativeMemory`, the device C ABI (`machine`), assembler, ACME, the py65 surface | ISA tables of its own; analysis; disassembly; machine-specific knowledge |
+| dejennings | Presenting code without running it | linear sweep, the recursive-descent driver (over cloudchaymber's successors, resolution and unreachable sides), byte classes, CPU-port banking and hardware names (from vagrant-moses' memory map), labels and symbol files, cross references, text, ACME source and its round trip through jennings' assembler, the py65-compatible instruction text, file loaders, the disassembling CLI | Deciding successors, computed targets or unreachable sides itself; importing awhbitahl or darc-cyty (run facts and extents enter as plain data); C |
 | awhbitahl | What running proves | `trace` (observation), `provenance` (init's runs, start states, byte provenance), `memo`, `orbit`, `runfacts`, `certificate`, `components`, `segments`, `compose`, `facts` (the facts types, their union over the song set, footprint, song data), `synth`, run taint, `coverage` | Static analysis over code; memory objects; C |
 | darc-cyty | What the program's memory is | `extents` (tables, extents and their proofs, records, index families, overrun entries by kind), mirror decisions, external memory assertions and their contradictions; layout recovery (words, pointers, address tables) | Running code; static analysis over code beyond its use of cloudchaymber; storage choices in C; emitting C |
 | wayward-eagle | Making C readable without machine knowledge | `c` (load, rewrites, `reduce_function`, printer, `format_c`), `census`, the `wayward-census` budget adapter | Any 6502, machine or facts knowledge |
@@ -36,7 +39,7 @@ Beside the layers:
 
 | Library | Job | Position |
 |---|---|---|
-| vagrant-moses | The C64 machine: memory map, bus, ROMs, chips, cycle-exact machine, the C64 device model and volatile ranges the lift takes | Platform. Its core depends on jennings only. Its `lift` and `cgen` extras are a deity-informant consumer. |
+| vagrant-moses | The C64 machine: memory map, bus, ROMs, chips, cycle-exact machine, the C64 device model and volatile ranges the lift takes | Platform. Its core depends on jennings only, and dejennings depends on that core. Its `lift` and `cgen` extras are a deity-informant consumer. |
 | pysidtracker | SID containers, tracker formats and SID-specific tooling | Consumer of jennings, cloudchaymber, awhbitahl and vagrant-moses |
 | stairclymer | A 6502 superoptimiser over cloudchaymber's semantics | Consumer of cloudchaymber |
 | gravity-inversion | SID playroutines lifted: song sets, variants, the table oracle, external assertions, gates | Consumer of all of the above |
@@ -46,15 +49,20 @@ Inputs and outputs that cross each boundary:
 
 | From | To | Data |
 |---|---|---|
-| cloudchaymber | all | opcode tables and templates, `flow.semantics.Role`, bit rules, `flow.graph.Graph`, ranges and value sets, `frontier.Frontier`, `infeasible` `{(branch, target): why}` |
+| cloudchaymber | all | opcode tables and templates, `flow.semantics.Role`, bit rules, `flow.graph.Graph`, ranges and value sets, `frontier.Frontier`, unreachable sides `{(branch, target): why}` (`frontier.infeasible`) |
 | jennings | awhbitahl | `NativeMPU`/`NativeMemory`, saved states, per-access records, device hooks |
+| cloudchaymber | dejennings | `flow.graph` `LEN`/`STOPS`/`successors`/`return_edges`/`instruction_bytes`, `vsa.step`, `vsa.resolve.Tables`, `frontier.infeasible` |
+| jennings | dejennings | the ACME assembler (`acme.Acme`, `canonical`), symbol-file reading, the 6510 for traced calls |
+| vagrant-moses | dejennings | memory map and banking, register and KERNAL names, vectors, the volatile I/O window, BASIC `SYS` lines |
+| awhbitahl, darc-cyty, consumer | dejennings | run facts as a plain-data `Oracle`, extents as plain-data `Extent`s, symbols |
+| dejennings | awhbitahl, consumers | `Listing` (instructions, byte classes, labels, rows, resolutions, unresolved transfers, pruned sides, banks), text, ACME source |
 | consumer | awhbitahl | image, init and play entries, songs, declared variants, volatile ranges, device machine |
 | awhbitahl | darc-cyty, deity-informant, consumers | `provenance.State` start states, `runfacts.Certified`, `facts.Facts` and their union, `synth.Synthesized` (each fact's provenance: song or synthetic), `facts.footprint`/`song_data` masks, `trace` observed facts (diagnostics) |
 | consumer | darc-cyty | external assertions (`Declaration`: table layouts and any other declared memory fact) |
 | darc-cyty | deity-informant | `Layout`: objects, extents with proofs, overrun entries by kind, mirrors `(store site, bytes, object)`, contradictions |
 | wayward-eagle | deity-informant, consumers | C ASTs and text; census counts |
 | vagrant-moses | consumers | memory map, the C64 device model (a deity-informant `devices.Model`), volatile ranges, entries, the machine for replay |
-| deity-informant | consumers | `.c`, one `.h` per state of the song set, `info` (deopts, infeasible sides, extents, mirrors, checks) |
+| deity-informant | consumers | `.c`, one `.h` per state of the song set, `info` (deopts, unreachable sides, extents, mirrors, checks) |
 
 ## Placing a capability
 
@@ -66,19 +74,24 @@ Ask in order and stop at the first yes:
    that semantics as a reference? Then cloudchaymber.
 3. Does it decide something about code without running it (control flow, decode walks, value
    sets, ranges, static need and stored bits, computed-jump targets, self-modification by value
-   sets, frontier, infeasibility)? Then cloudchaymber. Run facts may enter only as oracle
-   inputs (`flow.memory`).
+   sets, frontier, unreachable sides)? Then cloudchaymber. Run facts may enter only as oracle
+   inputs (`flow.memory`). The descent that drives these to present a listing is dejennings'
+   (rule 5).
 4. Does it execute code and decide nothing? Then jennings.
-5. Does it run the program and conclude anything from the runs (observation, provenance, start
+5. Does it present code as instructions, byte classes, labels, cross references, listings or
+   source, or prove such source reassembles? Then dejennings. Per-instruction semantics,
+   successor primitives, computed-target resolution and unreachable sides stay cloudchaymber's;
+   dejennings drives them.
+6. Does it run the program and conclude anything from the runs (observation, provenance, start
    states, orbits, certificates, composition, synthetic facts, run taint, coverage, footprint,
    song data)? Then awhbitahl.
-6. Is it about the program's memory objects (tables, extents, records, words, pointers,
+7. Is it about the program's memory objects (tables, extents, records, words, pointers,
    overrun entries, which stores need mirrors, external assertions, layout recovery)? Then
    darc-cyty.
-7. Is it a C rewrite or a C measure that needs no machine knowledge? Then wayward-eagle.
-8. Does it turn facts and the memory model into IR or C (storage, deopts, structuring,
+8. Is it a C rewrite or a C measure that needs no machine knowledge? Then wayward-eagle.
+9. Does it turn facts and the memory model into IR or C (storage, deopts, structuring,
    printing, emitting decided mirrors, replaying the lift)? Then deity-informant.
-9. Is it specific to a player family, a song set, a corpus, a gate or a budget? Then the
+10. Is it specific to a player family, a song set, a corpus, a gate or a budget? Then the
    consumer. A generic ratchet goes to virtuous-cycles.
 
 Tie-breakers:
@@ -91,7 +104,7 @@ Tie-breakers:
   lower inputs and then moved. It never moves down by importing upward.
 - **Decide or emit.** The layer that decides owns the rule, and the layer that emits takes the
   decision as data. darc-cyty decides mirrors and deity-informant prints them.
-  cloudchaymber proves sides infeasible, awhbitahl gives the proof's inputs, and
+  cloudchaymber proves sides unreachable, awhbitahl gives the proof's inputs, and
   deity-informant folds the sides.
 - **Generic or specific.** Anything that holds for any 6502 program goes in a library. Player,
   tune or corpus knowledge stays in the consumer.
@@ -110,7 +123,7 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
    play's whole orbit: executed code, edges, accesses per site, cells, stored values, fetches
    and pointer bases. awhbitahl `facts` gives their union.
 3. cloudchaymber gives the **frontier** of the union. awhbitahl **synthesizes** facts for it,
-   and cloudchaymber proves the sides no variable bit can reach **infeasible**. Each fact
+   and cloudchaymber proves the sides the code itself never takes **unreachable**. Each fact
    carries its provenance: song or synthetic.
 4. darc-cyty builds the **memory model** from the song facts, cloudchaymber's code bounds and
    the external assertions.
@@ -169,17 +182,16 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
   addresses the song set reads.
 - Synthetic facts shape code (paths, copies, folding), never table extents, song data or header
   sizes.
-- Every frontier side ends in one of four ways: closed by a synthetic run; proven infeasible;
+- Every frontier side ends in one of four ways: closed by a synthetic run; proven unreachable;
   needing a byte or address no state of the set reads; or open, with what was tried.
 
-### Infeasibility (cloudchaymber proves, deity-informant folds)
+### Unreachable code (cloudchaymber proves, deity-informant folds)
 
-- A side is infeasible only where no value its tested bytes may hold takes it: fixed bits (see
-  *Song set and song data*), and for a stored byte the values its stores may leave
-  (`frontier.stored_bits`). The proof always takes the fixed bytes explicitly, and nothing
-  defaults song data to fixed.
-- An arm whose test song data or a stored byte can satisfy is never folded. Synthetic facts
-  close it, or it stays a deopt reported open.
+- A branch side is unreachable only where the code itself makes it so, whatever any byte
+  holds: a flag fixed by instructions, a repeated test of a byte nothing stores in between, or
+  a guard on every path. A side that depends on any data value, whether song data, stored
+  bytes or patched code, is never unreachable: synthetic facts close it, or it stays a deopt
+  reported open.
 
 ### Memory (darc-cyty)
 
@@ -228,8 +240,9 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 | P-Code templates, roles, dependences, bit rules | `cloudchaymber` (`isa`, `flow.semantics`, `cloudchaymber-sem`) |
 | Reference interpreter, SLEIGH module | `cloudchaymber` (`vm`, `sleigh`) |
 | Control flow, control dependence, instruction bytes of executed code | `cloudchaymber.flow.graph` |
-| Index ranges, value sets, static SMC and computed-jump targets, frontier, infeasibility | `cloudchaymber` (`ranges`, `vsa`, `frontier`) |
-| Native execution, assembler, disassembler | `jennings` |
+| Index ranges, value sets, static SMC and computed-jump targets, frontier, unreachable sides | `cloudchaymber` (`ranges`, `vsa`, `frontier`; the proof is `frontier.infeasible` until its next release renames it) |
+| Native execution, assembler | `jennings` |
+| Disassembly: linear sweep, recursive descent, byte classes, banking, labels, cross references, text, ACME source and its round trip, the disassembling CLI | `dejennings` |
 | C64 memory map, chips, machine, device model, volatile ranges | `vagrant-moses` (`memmap`, `bus`, `machine`, `lift.devices`, `cgen`) |
 | Observation (observed facts, effective-address evidence) | `awhbitahl.trace` |
 | Init's runs, start states, byte provenance | `awhbitahl.provenance` |
