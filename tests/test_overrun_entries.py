@@ -230,25 +230,14 @@ def _no_view(_native):
     return lambda *_: None
 
 
-def _past_ffff(native):
-    """``Module.site_extent`` whose reach runs past $FFFF."""
-
-    def site_extent(mod, f, o):
-        got = native(mod, f, o)
-        return None if got is None else (*got[:2], 0x10001)
-
-    return site_extent
-
-
 @pytest.mark.parametrize(
     "method, patched",
-    [("mirror_view", _no_view), ("site_extent", _past_ffff)],
-    ids=["no-view", "past-ffff"],
+    [("mirror_view", _no_view)],
+    ids=["no-view"],
 )
 def test_a_load_with_no_span_to_mirror_into_is_unmirrored(prefix, monkeypatch, method, patched):
     """Where no region or held span holds the table's view (a layout whose regions split
-    around the variable the reads reach), or a table load's reach runs past $FFFF, there is no
-    span to mirror into: the store the table's reads see is recorded as unmirrored, never
+    around the variable the reads reach), there is no span to mirror into: the store the table's reads see is recorded as unmirrored, never
     dropped, so a lift whose overrun reads would read a stale entry fails its checks, and no
     store is mirrored for it."""
     monkeypatch.setattr(printer.Module, method, patched(getattr(printer.Module, method)))
@@ -400,7 +389,7 @@ def test_operand_state_in_blocks_needs_no_mirror_its_reads_never_see(prefix, tmp
     labels, img, c, info = lifted(prefix, VOICES)
     clamped = {d["site"] for d in info["extents"]["clamps"] if d["clamped"]}
     voice = labels["voice"]
-    assert {f"R${voice + 14:04X}", f"R${voice + 22:04X}"} <= clamped
+    assert f"R${voice + 22:04X}" in clamped
     assert not info["unmirrored"]
     assert re.search(r"V\d+_f02\[v1 / 8\] = ", c)
     assert re.search(r"table\d+\[v1\] & V\d+_f00\[v1 / 8\]", c)

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 import networkx as nx
 import numpy as np
 from cloudchaymber import masks, strided
-from darc_cyty.cells import INDEXED, POINTER, UNKNOWN, Cells
+from darc_cyty.cells import INDEXED, POINTER, UNKNOWN, Cells, classify
 from darc_cyty.cells import cells as decide_cells
 from cloudchaymber.isa import MODE_LEN, OPCODES as OPS
 from pycparser import c_ast
@@ -5311,14 +5311,15 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def promote(self):
         """Take darc-cyty's cell decisions (:func:`darc_cyty.cells.cells`, over the promotion
-        candidates :meth:`objects`) less the cells some lifted access cannot reach as a
-        variable (:func:`_expressible`), and mark each access of a cell (``f.promoted``): a
+        candidates :meth:`objects`; without run facts its ``classify`` over the lift's own
+        address sets) less the cells some lifted access cannot reach as a variable
+        (:func:`_expressible`), and mark each access of a cell (``f.promoted``): a
         scalar's address, or a field's struct, field and element (a value of the copy index)."""
         why, found = np.zeros(0x10000, dtype=np.int8), []
         lift = np.zeros(0x10000, dtype=np.int8)
         if self.decided is None and self.extents is not None and self.extents.objects is not None:
             self.decided = decide_cells(self.extents, self.objects())
-        held = (self.decided or Cells()).mask()
+        held = self.objects() if self.decided is None else self.decided.mask()
         for f in self.funcs:
             for o, (lo, hi), per in f.accesses():
                 if id(o) in f.dropped or o.name == "func.call" and self.mem.is_volatile(lo, hi):
@@ -5353,7 +5354,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for _, _, a, v in found:
             if isinstance(v, tuple) and lift[a].any():
                 why[a] = np.where(why[a] == 0, INDEXED, why[a])
-        self.state = st = _expressible(self.decided or Cells(), found, why)
+        decided = self.decided
+        if decided is None:
+            decided = Cells(*classify(held, [a for _, _, a, _ in found], why))
+        self.state = st = _expressible(decided, found, why)
         self.var_at = self.var_cases()
         made, gone = {}, set(st.unread)
         for f, o, one, v in found:

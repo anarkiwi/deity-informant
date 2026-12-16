@@ -4299,7 +4299,7 @@ def test_op_semantics(prefix, tmp_path, name):
 
 def test_cli_writes_c_and_header(prefix, tmp_path):
     # pylint: disable=import-outside-toplevel
-    from deity_informant.cgen.__main__ import main, write_states
+    from deity_informant.cgen.__main__ import main
 
     img, labels = W.assemble(W.JUMPTAB)
     pc = labels["entry"]
@@ -5131,7 +5131,13 @@ def test_copies_operand_cells_indexed_directly(prefix, tmp_path):
     c, _, info = check(prefix, tmp_path, VOICES, entry_calls(range(4), 6))
     assert not re.search(r"\b(?:rd|wr)\(|0x18", c)
     assert len(re.findall(r"\bV0_f00\[v1\]", c)) == 3
-    assert info["state"]["cells"] == {"scalars": 0, "fields": 3, "unread": 0, "bytes": {}}
+    assert info["state"]["cells"] == {
+        "scalars": 0,
+        "fields": 3,
+        "unread": 0,
+        "mirrors": 0,
+        "bytes": {},
+    }
     at = info["state"]["vars"]
     assert sorted(at) == [f"V0_f00[{e}]" for e in range(3)]
     assert sorted(at.values()) == list(at.values()) and set(at.values()) <= set(
@@ -5197,7 +5203,13 @@ def test_patched_operand_is_a_scalar(prefix, tmp_path):
     c, h, info = check(prefix, tmp_path, PATCHED, entry_calls([0, 0x80, 0x81, 1], 3))
     assert "uint8_t S_8 = S_8_INIT;" in c and "S_8 = S_8 + 1;" in c and "R0" not in c
     assert "#define S_8_INIT 0x10" in h
-    assert info["state"]["cells"] == {"scalars": 1, "fields": 0, "unread": 0, "bytes": {}}
+    assert info["state"]["cells"] == {
+        "scalars": 1,
+        "fields": 0,
+        "unread": 0,
+        "mirrors": 0,
+        "bytes": {},
+    }
     assert info["state"]["vars"] == {"S_8": 0x1008}
     img, labels = W.assemble(PATCHED, 0x2345)
     assert translate(prefix, img, labels, (0x2345, labels["end"]))[0] == c
@@ -6109,7 +6121,7 @@ def test_program_lifted_from_init_state_matches_the_reference():
 
 def test_cli_replays_the_given_prologue(prefix, tmp_path):
     # pylint: disable=import-outside-toplevel
-    from deity_informant.cgen.__main__ import main
+    from deity_informant.cgen.__main__ import main, write_states
 
     img, labels, loaded = assemble(INITREL)
     (tmp_path / "prog.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
@@ -7163,7 +7175,13 @@ def test_unbounded_pointer_finds_the_promoted_cell(prefix, tmp_path):
     _, labels, _ = assemble(VARPTR)
     hi = labels["lv"] + 1 >> 8
     c, _, info = check(prefix, tmp_path, VARPTR, entry_calls([hi], 4))
-    assert info["state"]["cells"] == {"scalars": 1, "fields": 0, "unread": 0, "bytes": {}}
+    assert info["state"]["cells"] == {
+        "scalars": 1,
+        "fields": 0,
+        "unread": 0,
+        "mirrors": 0,
+        "bytes": {},
+    }
     reader = c[c.index("uint8_t rdC0(") :]
     assert "cgen_var_at(a)" in reader[: reader.index("}")] and re.search(r"\bwr\(", c)
 

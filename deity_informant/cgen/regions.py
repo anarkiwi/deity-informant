@@ -18,9 +18,9 @@ from cloudchaymber.isa import OPCODES, lift, pointer_bytes, template
 
 #: The flag each conditional branch tests, and the value that takes it, by mnemonic.
 BRANCHES = {
-    OPCODES[op][0]: (["r", t.ctrl[1], 1], t.ctrl[2])
-    for op in sorted(OPCODES)
-    if (t := template(op)).ctrl[0] == "br"
+    OPCODES[op][0]: (["r", ctrl[1], 1], ctrl[2])
+    for op, ctrl in ((op, template(op).ctrl) for op in sorted(OPCODES))
+    if ctrl[0] == "br"
 }
 #: Widest address interval treated as bounded; wider accesses are of unknown address.
 BOUNDED = 0x200
