@@ -1,114 +1,246 @@
 # The stack
 
-The libraries that lift a 6502 program, usually a C64 SID playroutine, to C, and how they connect.
-This is the single description of the stack: the other libraries' docs link here rather than
-repeating it.
+The libraries that lift a 6502 program, usually a C64 SID playroutine, to C, and how they
+connect. This is the only description of the stack. Other repos link here and do not repeat it.
+
+## Terms
+
+| Term | Meaning | Owner |
+|---|---|---|
+| memory map | The machine's hardware address map: chip windows, CPU port, banking, vectors | vagrant-moses (`memmap`, `bus`) |
+| memory model | The program's memory objects: tables, extents, records, words, pointers, overrun entries, mirrors | darc-cyty |
+| record table | A table whose entries are records of fields | darc-cyty |
+| call records | A machine's per-call registers, I/O and RAM, which the lift is replayed against | deity-informant (`records`) |
+| observed facts | What one run is seen to do. Diagnostic only, never a proof | awhbitahl (`trace`) |
+| certified facts | Exact facts over a routine's whole orbit from one start state, proven by a verified certificate | awhbitahl (`runfacts`) |
+| synthetic facts | Certified facts of runs from synthesized states that reach code the song set leaves unrun | awhbitahl (`synth`) |
+| song set | The start states the lift serves: init's state for every song of the program, plus every variant the consumer declares | the consumer chooses it; awhbitahl `provenance` computes it |
+| variant | A program image of the same player with other song data, declared by the consumer, with its own header | the consumer |
+| song data | The bytes play reads, minus those it may write, minus those it executes | awhbitahl (`facts.song_data`) |
+| frontier | The branch sides and code that no certified run takes | cloudchaymber (`frontier`) |
 
 ## Layers
 
-Dependencies point one way, from the bottom of this table up:
+Dependencies point one way. Each library depends only on the libraries above it in this table:
 
-| Library | Its job | Not its job |
+| Library | Job | Owns | Never |
+|---|---|---|---|
+| cloudchaymber | What code means without running it | `isa`, `opcodes`, `alu` (the only opcode tables, modes, lengths, cycles, P-Code templates, NMOS ALU, instruction walker); `flow` (roles, dependences, bit rules, lattices, graphs, solver, memory oracles); `ranges`, `vsa`, `masks`, `strided`; `frontier` (unrun code, infeasible sides); `vm` (the reference interpreter of the semantics); `sleigh` | Producing facts from runs; holding any copy of run facts beyond its oracle inputs |
+| jennings | Executing code natively, deciding nothing | the native NMOS 6510 core, bus, banked `NativeMemory`, the device C ABI (`machine`), assembler, disassembler, ACME, the py65 surface | ISA tables of its own; analysis; machine-specific knowledge |
+| awhbitahl | What running proves | `trace` (observation), `provenance` (init's runs, start states, byte provenance), `memo`, `orbit`, `runfacts`, `certificate`, `components`, `segments`, `compose`, `facts` (the facts types, their union over the song set, footprint, song data), `synth`, run taint, `coverage` | Static analysis over code; memory objects; C |
+| darc-cyty | What the program's memory is | `extents` (tables, extents and their proofs, records, index families, overrun entries by kind), mirror decisions, external memory assertions and their contradictions; layout recovery (words, pointers, address tables) | Running code; static analysis over code beyond its use of cloudchaymber; storage choices in C; emitting C |
+| wayward-eagle | Making C readable without machine knowledge | `c` (load, rewrites, `reduce_function`, printer, `format_c`), `census`, the `wayward-census` budget adapter | Any 6502, machine or facts knowledge |
+| deity-informant | Turning facts and the memory model into C | `wholeprog` and `crates/` (IR, native lift, deopts), `cgen` (storage, regions and packing, structuring, printing, emitting mirrors, the harness), `devices` (the device-model type), `records`, `sleigh` (the SMC overlay), `smc` (the lifter's SMC scenario corpus) | Producing or merging facts; deciding extents, overruns or mirrors; static analysis cloudchaymber gives; re-exporting another library |
+
+Beside the layers:
+
+| Library | Job | Position |
 |---|---|---|
-| [cloudchaymber](https://github.com/anarkiwi/cloudchaymber) | What code means without running it: the ISA tables (`cloudchaymber.isa`, the only copy), P-Code semantics and templates, the SLEIGH module, the reference VM, static analysis (flow, ranges, strided, masks), the frontier of unrun code and infeasibility proofs | Running programs; deciding anything from runs |
-| [jennings](https://github.com/anarkiwi/jennings) | Running code: the native NMOS 6510 core, assembler and disassembler (`jennings dis`/`xref`) | ISA tables of its own (it builds from cloudchaymber's); analysis; C64 knowledge |
-| [awhbitahl](https://github.com/anarkiwi/awhbitahl) | What running proves: observation, init provenance, certified run facts, orbits, segmentation and composition, synthetic facts for unrun code, the certificate cache, coverage | Table layout; lifting; static analysis beyond its own primitive rules |
-| [darc-cyty](https://github.com/anarkiwi/darc-cyty) | What memory is: tables and their extents, overrun entries, mirrored variables and self-modified cells, records, external memory assertions and their contradictions with the facts; it takes song data from awhbitahl | Running code; emitting C |
-| deity-informant | Turning facts and the memory model into C: the IR, the native lift, object and region placement, the C printer | Re-deriving facts, layout or semantics the layers below give |
+| vagrant-moses | The C64 machine: memory map, bus, ROMs, chips, cycle-exact machine, the C64 device model and volatile ranges the lift takes | Platform. Its core depends on jennings only. Its `lift` and `cgen` extras are a deity-informant consumer. |
+| pysidtracker | SID containers, tracker formats and SID-specific tooling | Consumer of jennings, cloudchaymber, awhbitahl and vagrant-moses |
+| stairclymer | A 6502 superoptimiser over cloudchaymber's semantics | Consumer of cloudchaymber |
+| gravity-inversion | SID playroutines lifted: song sets, variants, the table oracle, external assertions, gates | Consumer of all of the above |
+| virtuous-cycles | Metric budgets that can only tighten | Generic tool with no stack knowledge. Consumers configure it. |
 
-Consumers: [gravity-inversion](https://github.com/anarkiwi/gravity-inversion) (SID playroutines,
-their song sets and the lift gates), [vagrant-moses](https://github.com/anarkiwi/vagrant-moses)
-(the C64 machine, banked memory), [pysidtracker](https://github.com/anarkiwi/pysidtracker),
-[stairclymer](https://github.com/anarkiwi/stairclymer) (superoptimisation).
+Inputs and outputs that cross each boundary:
 
-A capability lives in exactly one layer. A layer that needs something a lower layer lacks adds it
-there. A higher layer never keeps a copy, and no layer re-exports another's API.
+| From | To | Data |
+|---|---|---|
+| cloudchaymber | all | opcode tables and templates, `flow.semantics.Role`, bit rules, `flow.graph.Graph`, ranges and value sets, `frontier.Frontier`, `infeasible` `{(branch, target): why}` |
+| jennings | awhbitahl | `NativeMPU`/`NativeMemory`, saved states, per-access records, device hooks |
+| consumer | awhbitahl | image, init and play entries, songs, declared variants, volatile ranges, device machine |
+| awhbitahl | darc-cyty, deity-informant, consumers | `provenance.State` start states, `runfacts.Certified`, `facts.Facts` and their union, `synth.Synthesized` (each fact's provenance: song or synthetic), `facts.footprint`/`song_data` masks, `trace` observed facts (diagnostics) |
+| consumer | darc-cyty | external assertions (`Declaration`: table layouts and any other declared memory fact) |
+| darc-cyty | deity-informant | `Layout`: objects, extents with proofs, overrun entries by kind, mirrors `(store site, bytes, object)`, contradictions |
+| wayward-eagle | deity-informant, consumers | C ASTs and text; census counts |
+| vagrant-moses | consumers | memory map, the C64 device model (a deity-informant `devices.Model`), volatile ranges, entries, the machine for replay |
+| deity-informant | consumers | `.c`, one `.h` per state of the song set, `info` (deopts, infeasible sides, extents, mirrors, checks) |
+
+## Placing a capability
+
+Ask in order and stop at the first yes:
+
+1. Is it about one machine's hardware (address windows, chips, ROMs, banking, device behaviour)?
+   Then vagrant-moses. SID containers and tracker formats go to pysidtracker.
+2. Does it say what an instruction is or does (tables, P-Code, ALU, bit rules), or interpret
+   that semantics as a reference? Then cloudchaymber.
+3. Does it decide something about code without running it (control flow, decode walks, value
+   sets, ranges, static need and stored bits, computed-jump targets, self-modification by value
+   sets, frontier, infeasibility)? Then cloudchaymber. Run facts may enter only as oracle
+   inputs (`flow.memory`).
+4. Does it execute code and decide nothing? Then jennings.
+5. Does it run the program and conclude anything from the runs (observation, provenance, start
+   states, orbits, certificates, composition, synthetic facts, run taint, coverage, footprint,
+   song data)? Then awhbitahl.
+6. Is it about the program's memory objects (tables, extents, records, words, pointers,
+   overrun entries, which stores need mirrors, external assertions, layout recovery)? Then
+   darc-cyty.
+7. Is it a C rewrite or a C measure that needs no machine knowledge? Then wayward-eagle.
+8. Does it turn facts and the memory model into IR or C (storage, deopts, structuring,
+   printing, emitting decided mirrors, replaying the lift)? Then deity-informant.
+9. Is it specific to a player family, a song set, a corpus, a gate or a budget? Then the
+   consumer. A generic ratchet goes to virtuous-cycles.
+
+Tie-breakers:
+
+- **Static or dynamic.** A result that depends on running the original program is
+  awhbitahl's. A computation that only reads run facts as inputs goes to cloudchaymber if it
+  is over code, or darc-cyty if it is over memory objects.
+- **Lowest sufficient layer.** A capability goes in the lowest layer that already has all its
+  inputs. One that reads a higher layer's output, such as the lifted IR, is first restated on
+  lower inputs and then moved. It never moves down by importing upward.
+- **Decide or emit.** The layer that decides owns the rule, and the layer that emits takes the
+  decision as data. darc-cyty decides mirrors and deity-informant prints them.
+  cloudchaymber proves sides infeasible, awhbitahl gives the proof's inputs, and
+  deity-informant folds the sides.
+- **Generic or specific.** Anything that holds for any 6502 program goes in a library. Player,
+  tune or corpus knowledge stays in the consumer.
+- **Tools follow capability.** A diagnostic lives in the `tools/` of the repo that owns what it
+  measures. A consumer tool only composes library calls and never re-implements them.
+
+One owner per capability. A layer that needs something a lower layer lacks adds it there. No
+layer keeps a copy of another's capability or re-exports its API, and shims are never used.
 
 ## Data flow
 
-1. The consumer gives the **song set**: every start state the lift must serve. For a tune that is
-   every song plus every patched variant. Init's runs give the start states and their provenance
-   (awhbitahl).
-2. awhbitahl **certifies** play from every start state of the set. Certified facts are exact over
-   play's whole orbit: executed code, edges, accesses per site, cells, stored values, fetches,
-   pointer bases.
-3. awhbitahl's **synthetic facts** run the code the song set leaves unrun, so every statically
-   reachable path has facts. Each fact carries its provenance: song or synthetic.
-4. darc-cyty builds the **memory model** from the certified facts, cloudchaymber's code bounds and
-   any external assertions.
-5. deity-informant **lifts** once, from the union over the song set, to one plain C file per tune
-   plus one header per song or variant.
-6. The consumer **gates** the result: replay against the original, zero unbounded accesses, and
-   readability and size budgets.
+1. The consumer gives the **song set**: the program, its songs and its declared variants.
+   awhbitahl `provenance` runs init for each one and gives the start states and their
+   provenance.
+2. awhbitahl **certifies** play from every start state. The certified facts are exact over
+   play's whole orbit: executed code, edges, accesses per site, cells, stored values, fetches
+   and pointer bases. awhbitahl `facts` gives their union.
+3. cloudchaymber gives the **frontier** of the union. awhbitahl **synthesizes** facts for it,
+   and cloudchaymber proves the sides no variable bit can reach **infeasible**. Each fact
+   carries its provenance: song or synthetic.
+4. darc-cyty builds the **memory model** from the song facts, cloudchaymber's code bounds and
+   the external assertions.
+5. deity-informant **lifts** once from the union and the model. The result is one plain `.c`
+   and one `.h` per state of the song set.
+6. wayward-eagle's reducer is applied inside the lift. The consumer then **gates** the
+   result: exact replay against the original, zero unbounded accesses, zero unmirrored stores,
+   and readability and size budgets (virtuous-cycles, wayward-eagle's census).
 
 ## Rules
 
 ### Facts
 
 - Certified run facts are the lift's proof. Nothing they give is re-derived statically.
-- The proof is the union of certified facts over the song set. One `.c` serves every song of the
-  set, with song-specific sizes and constants only in the headers, in plain C with no conditionals.
+  Observed facts never prove anything.
+- The proof is the union of certified facts over the song set. One `.c` serves the set.
+  Song-specific sizes and constants are only in the headers, in plain C with no conditionals.
 - A fact outside a static bound is a lift error, never a residue to accept.
-- Static analysis narrows or checks a decision. It widens one only where the code genuinely bounds
-  it: a mask, a compare or a loop bound gives a table's true end. A range that is only the domain
-  of a value loaded from song data bounds nothing.
-- A lift or certification that doesn't finish in seconds has a wrong fact to find. Caps, budgets
-  and timeouts are never raised.
+- Static analysis narrows or checks a decision. It widens one only where the code genuinely
+  bounds it (a mask, a compare, a loop bound). A range that is only the domain of a value
+  loaded from song data bounds nothing.
+- A lift or certification that doesn't finish in seconds has a wrong fact to find. Caps,
+  budgets and timeouts are never raised.
+
+### Song set and song data (awhbitahl computes, the consumer chooses)
+
+- The song set holds real states only: the program's songs and the variants the consumer
+  declares. Code that the set leaves unrun is reached by synthetic facts. No layer patches
+  song data to reach code.
+- Song data is constant within a state. Across the set it is the song set's: extents, data
+  sizes and headers come from the set's own states, never from synthetic ones.
+- For code, song data is variable: synthetic facts vary it.
+- A byte is variable if play stores it, if it is song data, or if it is an init-only byte
+  whose tested bits differ between states. A byte is fixed if it is unchanging code, or an
+  init-only byte that holds the same tested bits in every state.
 
 ### Orbits and certification (awhbitahl)
 
-- Close orbits and key situations on the bits control needs, not whole bytes.
+- Close orbits and key situations on the bits control needs, not on whole bytes, and on
+  delineated state: index cells of delineated tables, the overrun entries that certified
+  accesses reach, and bytes live at the call boundary.
 - When the full state repeats within a call budget, certify directly from that orbit. Compose
   segments only for orbits too long to run.
-- Bytes play never stores are constants. An indexed read of constant data depends only on its
-  index bits. An overrun read depends only on the bytes its certified accesses reach.
-- A composed certificate is verified independently of the composition: every tabulated transition
-  rerun natively, plus a bounded prefix replay.
+- Bytes play never stores are constants of a state. An indexed read of constant data depends
+  only on its index bits. An overrun read depends only on the bytes its certified accesses
+  reach.
+- A composed certificate is verified independently of the composition: every tabulated
+  transition is rerun natively, plus a bounded prefix replay.
 
 ### Synthetic facts (awhbitahl)
 
-- A synthetic state varies the bytes play stores, init-only bytes over the values init leaves for
-  some song of the set, song data at the bytes the song set reads, and registers over the values
-  their callers give them. It varies only the bits the frontier branch needs. Unchanging code stays
-  as the tune has it, and a pointer or index varies only over the addresses the song set reads.
+- A synthetic state varies the bytes play stores, init-only bytes over the values init leaves
+  for some song of the set, song data at the bytes the song set reads, and registers over the
+  values their callers give them. It varies only the bits the frontier branch needs.
+  Unchanging code stays as the program has it, and a pointer or index varies only over the
+  addresses the song set reads.
 - Synthetic facts shape code (paths, copies, folding), never table extents, song data or header
   sizes.
-- Every frontier ends as closed, proven infeasible, needing song data the set lacks, or open with
-  what was tried.
+- Every frontier side ends in one of four ways: closed by a synthetic run; proven infeasible;
+  needing a byte or address no state of the set reads; or open, with what was tried.
+
+### Infeasibility (cloudchaymber proves, deity-informant folds)
+
+- A side is infeasible only where no value its tested bytes may hold takes it: fixed bits (see
+  *Song set and song data*), and for a stored byte the values its stores may leave
+  (`frontier.stored_bits`). The proof always takes the fixed bytes explicitly, and nothing
+  defaults song data to fixed.
+- An arm whose test song data or a stored byte can satisfy is never folded. Synthetic facts
+  close it, or it stays a deopt reported open.
 
 ### Memory (darc-cyty)
 
 - Tables are declared at their true extents, in the original memory order.
-- A table that play reads past carries annotated overrun entries for the bytes it reaches. Song
-  data and unchanging code are ordinary bytes. A variable or self-modified code byte is mirrored by
-  a redundant assign wherever play stores it.
-- Song data is the bytes play reads, minus those it may write, minus those it executes, each load
-  site at its exact addresses.
-- External memory assertions (table layouts, and any other declared fact about memory) are always
-  accepted as input. Where an assertion and the facts disagree, the model reports a contradiction
-  and never silently picks one.
+- A table that play reads past carries annotated overrun entries for the bytes it reaches.
+  Song data and unchanging code are ordinary bytes. A variable or self-modified code byte is
+  mirrored.
+- darc-cyty decides mirrors. A store gets one into an object only where a load of that object
+  is a view read, and some certified run of the load reads a byte the store writes. A store
+  outside its object does nothing.
+- Overrun entries into the next declared object are that object's storage, never copies.
+- External memory assertions (table layouts and any other declared fact about memory) are
+  always accepted as input. Where an assertion and the facts disagree, the model reports a
+  contradiction and never silently picks one.
+- darc-cyty takes the footprint and song data from awhbitahl and never recomputes them.
 
 ### Lifting (deity-informant)
 
-- The native lift is given the certified executed set and edges. Code no fact reaches is a
-  de-optimisation exit, not analysed code.
-- Self-modified opcodes and patched jump operands are operations assigned where play stores them,
-  never flags tested at the site.
+- The native lift is given the certified executed set and edges, synthetic ones included.
+  Code no fact reaches is a de-optimisation exit, not analysed code. Discovery without facts
+  is a check, never a source of code.
+- Self-modified opcodes and patched jump operands are operations assigned where play stores
+  them, never flags tested at the site.
 - An access through a self-modified operand takes its addresses from the certified accesses at
   that site.
 - An access is served by the object that holds its addresses, whatever established them.
+- Every mirror darc-cyty decides is printed as a redundant assign wherever play stores the
+  byte. No mirror is dropped.
+- Storage is decided by the facts, never by the address class. A byte is a local only where
+  the facts hold it scratch and no value of it crosses a call. The two cells of a word share
+  one storage.
+
+### Readability and gates
+
+- deity-informant applies wayward-eagle's rewrites. Rewrites that need machine facts are
+  deity-informant's, and C-only rewrites are wayward-eagle's.
+- The consumer owns the gates and budgets. Budgets only tighten, and a loosening is accepted
+  only by the user.
 
 ## Where things live
 
 | Concept | Owner |
 |---|---|
-| Opcode tables, modes, lengths, cycles | `cloudchaymber.isa` |
-| Instruction semantics, reference VM | `cloudchaymber` (semantics, `vm`) |
-| Index ranges, value flow, unrun frontier, infeasibility | `cloudchaymber` (`ranges`, `flow`, `frontier`) |
-| Native execution | `jennings` |
-| Observation, init provenance | `awhbitahl` (`trace`, `runfacts`, `provenance`) |
-| Certified facts and their union over the song set, orbits, composition, synthetic facts | `awhbitahl` (`runfacts`, `facts`, `certificate`, `synth`) |
-| Song data and the footprint (certification uses them) | `awhbitahl` (`facts.song_data`, `footprint`) |
-| Tables, overruns, mirrors, records, external assertions | `darc-cyty` |
-| IR, objects, regions, C | `deity-informant` |
-| Song sets, variants, gates, the table oracle | the consumer (gravity-inversion) |
+| Opcode tables, modes, lengths, cycles, instruction walker | `cloudchaymber.isa` (`opcodes`) |
+| ALU (ADC/SBC, decimal mode, ARR/RRA/ISC) | `cloudchaymber.alu` |
+| P-Code templates, roles, dependences, bit rules | `cloudchaymber` (`isa`, `flow.semantics`, `cloudchaymber-sem`) |
+| Reference interpreter, SLEIGH module | `cloudchaymber` (`vm`, `sleigh`) |
+| Control flow, control dependence, instruction bytes of executed code | `cloudchaymber.flow.graph` |
+| Index ranges, value sets, static SMC and computed-jump targets, frontier, infeasibility | `cloudchaymber` (`ranges`, `vsa`, `frontier`) |
+| Native execution, assembler, disassembler | `jennings` |
+| C64 memory map, chips, machine, device model, volatile ranges | `vagrant-moses` (`memmap`, `bus`, `machine`, `lift.devices`, `cgen`) |
+| Observation (observed facts, effective-address evidence) | `awhbitahl.trace` |
+| Init's runs, start states, byte provenance | `awhbitahl.provenance` |
+| Orbits, certificates, segments, composition | `awhbitahl` (`memo`, `orbit`, `certificate`, `segments`, `compose`) |
+| Facts types and their union over the song set | `awhbitahl` (`runfacts.Certified`, `facts.Facts`, `facts.union`/`join`) |
+| Synthetic facts and provenance song/synthetic | `awhbitahl.synth` (to add) |
+| Footprint, song data | `awhbitahl.facts` (`footprint`, `song_data`) |
+| Code coverage | `awhbitahl.coverage` |
+| Tables, extents, records, overrun entries, mirror decisions, external assertions, layout recovery | `darc_cyty.extents` (layout recovery and mirrors: to add) |
+| C readability rewrites and census | `wayward_eagle` (`c`, `census`) |
+| IR, native lift, storage, regions, packing, structuring, printing, harness | `deity_informant` (`wholeprog`, `crates/`, `cgen`) |
+| Device-model type, call records, SMC overlay and scenario corpus | `deity_informant` (`devices`, `records`, `sleigh`, `smc`) |
+| Song sets, variants, the table oracle, declared layouts, gates | the consumer (gravity-inversion) |
+| Budgets | `virtuous-cycles`, configured by the consumer |
