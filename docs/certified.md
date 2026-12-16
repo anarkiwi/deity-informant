@@ -150,11 +150,13 @@ A different song of the set may change only extents, sizes, packing and placemen
   keeps its code. A store past its table's extent doing nothing is a separate mechanism
   ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md)).
 - **What no path can take is dropped.** A branch arm no run took whose flag the code fixes,
-  with every byte the runs never store holding its value in some start state of the set
+  every byte of the code and every byte init stores that no run of the set stores holding
+  its value in some start state of the set
   ([frontier](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/frontier.md), a load
   through an index reading the bytes its index reaches), is no deopt: the branch goes to its
   other arm (`info["infeasible"]`, each side's branch, target and the flag's value). Where
-  the tested bits differ between start states the flag is open and the arm stays a deopt.
+  the tested bits differ between start states, or come from song data, the flag is open and
+  the arm stays a deopt.
 - **Objects are the code's.** An indexed access at a constant base plus a byte index is a
   view of the region or held span its code reach lies in, `array<n>` where some store takes
   that base, else `table<n>`, numbered by first use in the code. Its clamp is the facts': an
