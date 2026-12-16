@@ -1,6 +1,6 @@
 """Run facts (``docs/certified.md``): the entry certified and verified by the producer
-(``tools/runfacts.py``) from each state init leaves and each code state, anything unproven
-refused, and the C generator lifting with the facts it is given."""
+(awhbitahl's ``runfacts.certify``) from each state init leaves, anything unproven refused, and
+the C generator lifting with the facts it is given and the synthetic facts of its frontier."""
 
 import re
 import types
@@ -10,8 +10,9 @@ import pytest
 
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant import cgen, runfacts, wholeprog
-from deity_informant.cgen import facts as cfacts, printer, traps
+from awhbitahl import facts as cfacts, provenance, runfacts, synth
+from deity_informant import cgen, wholeprog
+from deity_informant.cgen import printer, traps
 
 pytestmark = T.pytestmark
 
@@ -63,19 +64,30 @@ def started(img, labels, entries, accs=None):
     return T.starts(img, labels, entries, init, accs)
 
 
-def proof(img, labels, entries, code_states=(), **init):
-    """``(facts, code_states)`` the producer certifies for the entries but init."""
+def proven(image, played, volatile, init=None, states=None):
+    """The certified facts of the entry pcs ``played`` from each of ``states`` (else what
+    ``init`` leaves, else ``image``), unioned over the entries."""
+    if states is None and init is not None:
+        states = provenance.starts(image, init, volatile)
+    memories = [s.memory for s in states or ()] or [bytes(image)]
+    out = cfacts.Facts()
+    for pc in played:
+        out |= runfacts.certify(memories, pc, volatile)
+    return out
+
+
+def proof(img, labels, entries, **init):
+    """The facts the producer certifies for the entries but init."""
     ents, states, _ = started(img, labels, entries, init.get("accs"))
-    played = [pc for pc, _ in ents]
-    return runfacts.proven(img, played, [T.W.IO], code_states=code_states, states=states)
+    return proven(img, [pc for pc, _ in ents], [T.W.IO], states=states)
 
 
-def lifted(src, entries=("init", "play"), code_states=(), **kw):
+def lifted(src, entries=("init", "play"), **kw):
     """``(Program, labels)`` of ``src`` lifted with its run facts certified."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, entries, [0])
-    facts, seen = proof(img, labels, entries, code_states, accs=[0])
-    kw.update(states=states, prologue=name, proof=facts, code_states=seen)
+    facts = proof(img, labels, entries, accs=[0])
+    kw.update(states=states, prologue=name, proof=facts)
     p, _ = cgen.lift(img, ents, [T.W.IO], loaded=loaded, **kw)
     return p, labels
 
@@ -130,7 +142,7 @@ def test_translate_reports_its_facts(prefix):
     """``info["certified"]`` names how each entry is proven and what is assumed."""
     img, labels, loaded = T.assemble(WRAP)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
     kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
     _, _, info = cgen.translate(img, ents, [T.W.IO], (), proof=facts, **kw)
     assert info["certified"]["entries"] == {f"{labels['play']:04x}": "certificate"}
@@ -156,55 +168,34 @@ end:
 """
 
 
-def code_state(src, **at):
-    """``src``'s image with the bytes at the labels ``at`` set."""
-    img, labels, _ = T.assemble(src)
-    out = np.frombuffer(bytes(img), np.uint8).copy()
-    for name, v in at.items():
-        out[labels[name]] = v
-    return out
-
-
-def test_code_states_add_what_play_is_seen_to_do():
-    """A code state is run, not certified: the entry counting from it, which never repeats, adds
-    the instructions and accesses it is seen to make, no certificate, and ``info`` counts
-    them."""
-    p, labels = lifted(GATED)
-    assert not p.proof.ran(labels["count"])
-    on = code_state(GATED, on=1)
-    q, _ = lifted(GATED, code_states=[(on, 8)])
-    assert q.proof.ran(labels["count"]) and len(q.proof.certificates) == len(p.proof.certificates)
-    assert q.proof.accesses[(labels["count"], True)] == frozenset({labels["lo"]})
-    assert q.proof.proven == {labels["play"]: "certificate"}
-    added = q.proof.executed - p.proof.executed
-    assert (
-        q.observed
-        == {
-            "states": 1,
-            "executed": len(added),
-            "edges": len(q.proof.edges - p.proof.edges),
-        }
-        and labels["count"] in added
-    )
-    img, labels, loaded = T.assemble(GATED)
-    ents, states, name = started(img, labels, ("init", "play"))
-    facts, seen = proof(img, labels, ("init", "play"), [on])
+def synthesized(src, entries=("init", "play")):
+    """``(image, entries, kw, synthetic)`` of ``src``: its translate arguments with the song
+    set's certified facts, and the synthetic facts of play's frontier."""
+    img, labels, loaded = T.assemble(src)
+    ents, states, name = started(img, labels, entries, [0])
+    facts = proof(img, labels, entries, accs=[0])
+    syn = synth.synth(states, labels["play"], [T.W.IO], facts, quiet=True)
     kw = {"loaded": loaded, "states": states, "prologue": name, "proof": facts}
-    _, _, info = cgen.translate(img, ents, [T.W.IO], code_states=seen, **kw)
-    assert info["code_states"]["states"] == 1 and info["code_states"]["executed"] >= 1
+    return img, ents, kw, syn
 
 
-@pytest.mark.parametrize("op", ["jmp", "lda"], ids=["spins", "volatile"])
-def test_a_code_state_that_fails_is_named(op):
-    """A code state whose entry does not return (it spins), or loads a volatile address, is
-    refused, the error naming it."""
-    _, labels, _ = T.assemble(GATED)
-    bad = code_state(GATED, on=1)
-    at = labels["count"]
-    word = at if op == "jmp" else 0xC000
-    bad[at : at + 3] = [0x4C if op == "jmp" else 0xAD, word & 0xFF, word >> 8]
-    with pytest.raises(runfacts.Unproven, match="code state 0: .*(return|volatile)"):
-        lifted(GATED, code_states=[bad])
+def test_unreachable_sides_fold_and_synthetic_facts_change_no_header(prefix):
+    """A side the synthetic facts find unreachable (play's count, gated by a byte only init
+    stores) folds: no deopt, its arm lifted as the other; the extents, mirrors, song data and
+    headers are the song set's, byte for byte, with or without the synthetic facts."""
+    img, ents, kw, syn = synthesized(GATED)
+    sides = {(s.branch, s.target): s.outcome for s in syn.sides}
+    assert "unreachable" in sides.values()
+    plain = cgen.translate(img, ents, [T.W.IO], prefix=prefix, **kw)
+    joined = cgen.translate(img, ents, [T.W.IO], prefix=prefix, synthetic=syn, **kw)
+    assert not plain[2]["unreachable"]
+    assert {(b, t) for b, t, _ in joined[2]["unreachable"]} == {
+        k for k, v in sides.items() if v == "unreachable"
+    }
+    assert plain[1] == joined[1] and plain[2]["headers"] == joined[2]["headers"]
+    for key in ("song_data", "extents", "mirrors"):
+        assert plain[2].get(key) == joined[2].get(key)
+    assert len(joined[0]) < len(plain[0])
 
 
 #: :data:`test_cgen.STRIDED_CALLED` with a load the lift bounds only by a whole byte of index,
@@ -217,7 +208,7 @@ STRIDED_NEAR = T.STRIDED_CALLED.replace(
 def strided_c(prefix, src, certified_):
     """The ``.c`` of ``src``'s entry, its facts certified or not."""
     img, labels, loaded = T.assemble(src)
-    facts = proof(img, labels, ("entry",))[0] if certified_ else None
+    facts = proof(img, labels, ("entry",)) if certified_ else None
     c, _, _ = cgen.translate(
         img,
         [(labels["entry"], "entry")],
@@ -282,7 +273,7 @@ def test_states_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     search; the ``.c`` is one text, and every state replays from its own header."""
     img, labels, loaded = T.assemble(STATES_SRC)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0, 1])
+    facts = proof(img, labels, ("init", "play"), accs=[0, 1])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -362,15 +353,18 @@ def both(prefix, src, **opts):
 def translated(prefix, src, *variants):
     """``(labels, img, *out)``: ``src``'s ``(c, h, info)`` translated from both start states
     once per ``variants``, each ``translate``'s options (a function of the labels), with the
-    run facts but where its ``proof`` is False."""
+    run facts but where its ``proof`` is False, and play's synthetic facts where its
+    ``synthetic`` is True."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0, 1])
+    facts = proof(img, labels, ("init", "play"), accs=[0, 1])
     kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
     out = []
     for v in variants:
         v = v(labels) if callable(v) else v
         v = {**v, "proof": None if v.get("proof") is False else facts}
+        if v.get("synthetic") is True:
+            v["synthetic"] = synth.synth(states, labels["play"], [T.W.IO], facts, quiet=True)
         out.append(cgen.translate(img, ents, [T.W.IO], (), header="t.h", **kw, **v))
     return labels, img, *out
 
@@ -477,17 +471,17 @@ VOICES = (
 
 
 def test_copies_share_what_any_of_them_ran(prefix):
-    """The cut discovery gives the copies the shapes their own runs take, so they do not
-    fold and each copy's untaken arm is a deopt; with ``uncut`` the copies are the
-    discovery's without the facts and share their facts: the count only the first voice runs
-    is the class's, so the copies fold and no path traps, each copy's count a field over the
-    copies."""
+    """The song set's facts give the copies the shapes their own runs take, so they do not
+    fold and each copy's untaken arm is a deopt; with the synthetic facts, which run each
+    copy's count, the copies share their shapes: they fold and no path traps, each copy's
+    count a field over the copies."""
     img, labels, loaded = T.assemble(VOICES)
-    facts = proof(img, labels, ("entry",))[0]
+    facts = proof(img, labels, ("entry",))
+    syn = synth.synth([bytes(img)], labels["entry"], [T.W.IO], facts, quiet=True)
     ents = [(labels["entry"], "entry")]
     out = [
         cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, **kw)
-        for kw in ({"proof": None}, {"proof": facts}, {"proof": facts, "uncut": True})
+        for kw in ({"proof": None}, {"proof": facts}, {"proof": facts, "synthetic": syn})
     ]
     (c0, _, _), (_, _, cut), (c, _, info) = out
     assert (cut["stats"]["instances"], cut["stats"]["instance_copies"]) == (0, 0)
@@ -557,7 +551,7 @@ def test_a_tables_length_is_what_its_reads_take(prefix):
     """With the facts, a table that is a view into a longer region is as long as its sites'
     reads in the state's run take, not to the region's end."""
     img, labels, loaded = T.assemble(VIEW)
-    facts = proof(img, labels, ("play",))[0]
+    facts = proof(img, labels, ("play",))
     ents = [(labels["play"], "play")]
     _, h, _ = cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, proof=facts)
     defs = dict(re.findall(r"#define (\w+) (\S+)", h))
@@ -601,7 +595,7 @@ def test_a_read_kept_to_one_run_of_the_block_packs_per_state(prefix, tmp_path):
     header packs to the bytes the state reads, its read site's own object."""
     img, labels, loaded = T.assemble(ONERUN)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -632,7 +626,7 @@ def test_a_block_of_one_run_packs_whatever_it_saves(prefix, tmp_path):
     song data, and the code reads it the same way whatever it saves."""
     img, labels, loaded = T.assemble(NEARLY)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -693,7 +687,7 @@ def test_a_block_of_one_segment_per_state_is_indexed_directly(prefix, tmp_path):
     indexed by the address less that span's origin, with no part search."""
     img, labels, loaded = T.assemble(SPANS)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0, 1])
+    facts = proof(img, labels, ("init", "play"), accs=[0, 1])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -738,7 +732,7 @@ def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
     called."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -1197,13 +1191,13 @@ def test_a_check_where_a_pointer_is_defined_is_proven_by_the_pointers_its_loads_
 def test_a_byte_the_runs_store_takes_its_orbit_values_at_the_entry():
     """Of the bytes init leaves, one the runs store takes every value the facts' cells give
     it at the entry; one they never store, or whose values they do not bound, none."""
-    facts = cgen.facts.Facts(
+    facts = cfacts.Facts(
         accesses={(0x10, True): frozenset({0x7C, 0x7D}), (0x20, False): frozenset({0x7E})},
         cells={0x7C: {0, 0xFF}},
     )
     free = {0x7C: [0xFF, 0xFF], 0x7D: [1, 1], 0x7E: [2, 2]}
     image = np.zeros(0x10000, dtype=np.uint8)
-    assert cgen.orbit_values((facts,), free, image) == {0x7C: [0, 0xFF]}
+    assert cgen.orbit_values(facts, free, image) == {0x7C: [0, 0xFF]}
     assert cgen.orbit_values(None, free, image) == {}
 
 
@@ -1212,13 +1206,13 @@ def test_a_pointer_pair_the_runs_store_takes_its_pointers_at_the_entry():
     read through (``bases``), the data access's; the cells' values where they bound it."""
     image = np.zeros(0x10000, dtype=np.uint8)
     image[0x20:0x22] = (0xB1, 0x02)
-    facts = cgen.facts.Facts(
+    facts = cfacts.Facts(
         accesses={(0x10, True): frozenset({0x02, 0x03, 0x04}), (0x20, False): frozenset()},
         bases={(0x20, False, 0): {(0x02, 0)}, (0x20, False, 2): {(0x1A46, 1), (0x2B00, 0)}},
         cells={0x04: {7}},
     )
     free = {0x02: [0x46], 0x03: [0x1A], 0x04: [0]}
-    got = cgen.orbit_values((facts,), free, image)
+    got = cgen.orbit_values(facts, free, image)
     assert got == {0x02: [0x00, 0x46], 0x03: [0x1A, 0x2B], 0x04: [7]}
 
 
@@ -1267,11 +1261,11 @@ INIT_FLAGS = RELOAD.replace(
 
 def test_an_arm_testing_bits_init_leaves_constant_is_dropped(prefix, tmp_path):
     """The flags :data:`RELOAD` tests are init's, its bit clear in every one in every start
-    state and no run storing one: the arm no run takes is proven infeasible, no deopt and no
-    test, and the flag's one read serves the output. Both states replay."""
-    labels, img, _, (c, _, info) = both(prefix, INIT_FLAGS)
+    state and no run storing one: the synthetic facts find the arm no run takes unreachable,
+    no deopt and no test, and the flag's one read serves the output. Both states replay."""
+    labels, img, _, (c, _, info) = both(prefix, INIT_FLAGS, synthetic=True)
     body, br = T.body_of(c, "play"), labels["br"]
-    assert info["infeasible"] == [[br, br + 2, f"Z is 1 before ${br:04X}"]]
+    assert [x[:2] for x in info["unreachable"]] == [[br, br + 2]]
     assert not unrun_traps(info) and "trap(" not in body and "0x20" not in body
     plays(tmp_path, img, labels, c, info, 2)
 
@@ -1302,7 +1296,7 @@ def test_an_arm_testing_bits_that_differ_by_song_stays_a_deopt(prefix, tmp_path)
     holds across the start states: the arm is a deopt. Both states replay."""
     labels, img, _, (c, _, info) = both(prefix, SONG_BITS)
     assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
-    assert not info["infeasible"]
+    assert not info["unreachable"]
     plays(tmp_path, img, labels, c, info, 2)
 
 
@@ -1834,7 +1828,7 @@ def test_the_two_cells_of_a_word_share_one_storage():
     image[0x1006:0x1008] = bytes([0xB1, 0xFB])
     p.image, p.starts = bytes(image), p.starts | {0x1006}
     assert cgen.scratch_bytes(p, funcs) == {0xFB, 0xFC}
-    p.proof = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
+    p.proof = p.paths = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
     assert not cgen.scratch_bytes(p, funcs)
 
 
@@ -1842,7 +1836,7 @@ def test_a_byte_the_runs_do_not_hold_scratch_is_state():
     """A pair every path stores before loading stays memory where the run facts do not hold
     it scratch: some run reads a value an earlier call left there."""
     p, funcs = scratch_program([])
-    p.proof = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
+    p.proof = p.paths = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
     assert cgen.scratch_bytes(p, funcs) == {0xFB}
 
 

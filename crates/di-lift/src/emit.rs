@@ -521,7 +521,7 @@ impl<'a> Em<'a, '_> {
         self.cur = save;
         b
     }
-    /// Whether branch arm `pc` of the current instruction is proven infeasible
+    /// Whether branch arm `pc` of the current instruction is unreachable
     /// ([`Graph::dead`]): in an instance function, in every copy holding the branch.
     fn dead(&self, pc: u16) -> bool {
         let (from, dead) = (self.ipc, &self.sh.g.dead);

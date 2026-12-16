@@ -22,7 +22,7 @@ import wholeprog_progs as W
 import synthdev
 from _common import locked, striped_ram
 from awhbitahl import provenance, trace
-from deity_informant import NATIVE, cgen, runfacts, wholeprog
+from deity_informant import NATIVE, cgen, wholeprog
 from deity_informant.cgen import harness, mlir, printer, regions, structure
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -4299,7 +4299,7 @@ def test_op_semantics(prefix, tmp_path, name):
 
 def test_cli_writes_c_and_header(prefix, tmp_path):
     # pylint: disable=import-outside-toplevel
-    from deity_informant.cgen.__main__ import main
+    from deity_informant.cgen.__main__ import main, write_states
 
     img, labels = W.assemble(W.JUMPTAB)
     pc = labels["entry"]
@@ -5525,28 +5525,6 @@ def test_init_relocating_by_the_value_leaves_pointer_cells(prefix, tmp_path):
     assert re.search(r"io_write\(0xC001, K_\w+\)", body)
 
 
-def test_code_states_shape_the_code_and_have_no_header(prefix, tmp_path):
-    """A code state is lifted from with the states: the opcode init leaves one state a constant
-    is, with a code state holding another, a dispatch over both with a trapping default; the
-    code state has no ``.h``, and the state replays from its own; without init, an error."""
-    img, labels, loaded = assemble(INITCELL)
-    one, _, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
-    assert "switch" not in body_of(one, "play") and labels["op"] in info["fixed"]
-    other = bytearray(img)
-    other[labels["op"]] = 0x0A
-    ents, states, name = starts(img, labels, ("init", "play"), 0, [0])
-    kw = {"loaded": loaded, "header": "t.h", "prefix": prefix}
-    c, _, info = cgen.translate(
-        img, ents, [W.IO], states=states, prologue=name, code_states=[other], **kw
-    )
-    assert sorted(info["headers"]) == [0] and labels["op"] not in info["fixed"]
-    assert all(f"case 0x{v:X}:" in body_of(c, "play") for v in (0x0A, 0xEA))
-    assert guarded(info, "opcode") == [labels["op"]]
-    play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 4)
-    with pytest.raises(ValueError):
-        cgen.translate(img, ents, [W.IO], code_states=[other], **kw)
-
-
 #: A loop exchanging ``A`` and ``X`` each pass, ``X`` taking ``A`` plus one: block arguments
 #: whose copies form a cycle.
 SWAPLOOP = """
@@ -6136,7 +6114,7 @@ def test_cli_replays_the_given_prologue(prefix, tmp_path):
     img, labels, loaded = assemble(INITREL)
     (tmp_path / "prog.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
     states = provenance.starts(img, labels["init"], [W.IO])
-    [path] = runfacts.write_states(states, tmp_path / "states")
+    [path] = write_states(states, tmp_path / "states")
     out = tmp_path / "prog.c"
     assert prefix is not None
     ents = ["--entry", f"{labels['play']}:play", "--state", str(path), "--prologue", "init"]

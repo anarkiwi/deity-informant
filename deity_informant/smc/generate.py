@@ -16,7 +16,7 @@ from .asm import assemble
 from .expect import feasible_sids
 from .machines import MACHINES
 from .oracle import run_cpu
-from .synth import witness
+from .gadgets import witness
 from .witnesses import witnesses as machine_witnesses
 
 __all__ = ["Program", "MachineProgram", "targeted", "fuzz", "banked", "generate", "coverage"]

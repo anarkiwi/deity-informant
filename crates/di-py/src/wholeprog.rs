@@ -851,13 +851,6 @@ impl Program {
         self.prog.class_arms.clone()
     }
 
-    /// With ``ran``, the code bytes of instructions cut off as never run that stay the
-    /// program's constant code, ascending.
-    #[getter]
-    fn unran(&self) -> Vec<u16> {
-        self.prog.unran.clone()
-    }
-
     /// Runs ``[(lo, hi)]`` (``hi`` exclusive) of the bytes stores with address sets may write.
     #[getter]
     fn written(&self) -> Vec<(u32, u32)> {
@@ -1616,15 +1609,15 @@ pub fn reference_calls(
 /// ``ran`` the instruction starts the run facts show ran: any other is lifted as a deopt
 /// (kind ``unrun``, naming the instruction a path to it leaves); None: every reached one;
 /// ``ran_edges`` ``[(from, to)]`` with ``ran`` the transfers the facts record, a branch arm
-/// none records a deopt of the same kind, unless ``infeasible`` ``[(from, to)]`` holds it:
-/// proven infeasible, its branch goes to the other arm; ``ran_accesses`` ``[(pc, store, addresses)]`` with
+/// none records a deopt of the same kind, unless ``unreachable`` ``[(from, to)]`` holds it:
+/// the code alone rules it out, so its branch goes to the other arm; ``ran_accesses`` ``[(pc, store, addresses)]`` with
 /// ``ran`` the addresses each access site reached, its proven bound; ``guarded`` the store
 /// instructions made only inside their table objects, none forwarded into a load.
 /// ``bank`` is a bank map: ``dir``/``data`` port
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", ran=None, ran_edges=vec![], infeasible=vec![], ran_accesses=vec![], guarded=vec![], uncut=false))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], guarded=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1653,10 +1646,9 @@ pub fn lift_program(
     overrun: &str,
     ran: Option<Vec<u16>>,
     ran_edges: Vec<(u16, u16)>,
-    infeasible: Vec<(u16, u16)>,
+    unreachable: Vec<(u16, u16)>,
     ran_accesses: Vec<(u16, bool, Vec<u16>)>,
     guarded: Vec<u16>,
-    uncut: bool,
 ) -> PyResult<Program> {
     let overrun_zero = match overrun {
         "trap" => false,
@@ -1692,10 +1684,9 @@ pub fn lift_program(
         overrun_zero,
         ran,
         ran_edges,
-        infeasible,
+        unreachable,
         ran_accesses,
         guarded,
-        uncut,
     };
     Ok(Program::new(py.detach(|| {
         di_lift::lift_banked(&img, &es, &volatile, &f, opts, bank.as_ref())

@@ -568,13 +568,10 @@ pub struct Graph {
     pub vars: FxHashMap<u16, Vec<Var>>,
     /// Instruction starts the run facts show never ran, each a [`CUT_OP`] stop in `vars`.
     pub cut: FixedBitSet,
-    /// The constant code bytes past the cut that the discovery without the run facts reaches:
-    /// the code that never ran, which stays code, none of the data.
-    pub unran: FixedBitSet,
     /// The transfers the run facts record between instructions that ran
     /// ([`crate::Opts::ran_edges`]); none: every branch arm is lifted.
     pub arms: Option<FxHashSet<(u16, u16)>>,
-    /// The branch arms no run takes that are proven infeasible ([`crate::Opts::infeasible`]).
+    /// The branch arms no run takes that are unreachable ([`crate::Opts::unreachable`]).
     pub dead: FxHashSet<(u16, u16)>,
     /// Per instruction start, the transfers into it within a procedure (a fall-through, a
     /// branch or a jump) of the program without the run facts that no run took: each a path
@@ -1675,7 +1672,6 @@ impl Fixpoint<'_> {
                     disp,
                     vars,
                     cut,
-                    unran: FixedBitSet::with_capacity(0x10000),
                     arms: None,
                     dead: FxHashSet::default(),
                     joins: FxHashMap::default(),

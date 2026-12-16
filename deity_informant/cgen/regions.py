@@ -14,10 +14,14 @@ import functools
 import numpy as np
 from cloudchaymber import masks
 from cloudchaymber.flow import graph as cfg
-from cloudchaymber.isa import OPCODES, lift, pointer_bytes
+from cloudchaymber.isa import OPCODES, lift, pointer_bytes, template
 
-from .facts import BRANCHES
-
+#: The flag each conditional branch tests, and the value that takes it, by mnemonic.
+BRANCHES = {
+    OPCODES[op][0]: (["r", t.ctrl[1], 1], t.ctrl[2])
+    for op in sorted(OPCODES)
+    if (t := template(op)).ctrl[0] == "br"
+}
 #: Widest address interval treated as bounded; wider accesses are of unknown address.
 BOUNDED = 0x200
 

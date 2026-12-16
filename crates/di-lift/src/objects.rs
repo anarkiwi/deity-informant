@@ -1614,7 +1614,6 @@ impl<H: Fn(Iv) -> bool> Machine<'_, H> {
         let mut code = g.cells.clone();
         code.grow(0x10000);
         code.union_with(&g.code);
-        code.union_with(&g.unran);
         for (&pc, vs) in &g.vars {
             let n = vs
                 .iter()

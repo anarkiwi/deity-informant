@@ -18,8 +18,10 @@ c, h, info = cgen.translate(image, [(0x1003, "tick")],
 ```
 
 ```bash
-python -m deity_informant.runfacts prog.bin --org 0x1000 --init 0x1000 --states 0,1,2 \
-    --volatile 0xC000-0xC020 --write-states out/states          # init's runs as state files
+python -c "from pathlib import Path; from awhbitahl import provenance; \
+from deity_informant.cgen.__main__ import write_states; \
+img = bytearray(0x10000); img[0x1000:0x1B5F] = Path('prog.bin').read_bytes(); \
+write_states(provenance.starts(img, 0x1000, [(0xC000, 0xC020)], [0, 1, 2]), Path('out/states'))"
 python -m deity_informant.cgen prog.bin --org 0x1000 --entry 0x1003:tick \
     --state out/states/0.json --state out/states/1.json --state out/states/2.json \
     --prologue init --volatile 0xC000-0xC020 -o prog.c --header prog.h
@@ -37,11 +39,11 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `loaded` | the `[lo, hi)` bytes the program was loaded to (default: its code span) |
 | `header` | the name the `.c` includes |
 | `states` | `awhbitahl.provenance.State`s (a label, the 64 KiB memory, the volatile accesses `(addr, value, write)` to replay first, the addresses written to leave it): the entries are lifted from every one, one `.h` each by its label (*Init*; none: from `image`) |
-| `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the start states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what the entries do from them ([certified](certified.md)) (*Init*) |
 | `prologue` | the name of the `void` function replaying a state's volatile accesses (none: no such function) |
 | `devices` | what the volatile addresses answer (*Devices*; default `None`: any byte) |
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
-| `proof` | the run facts of every start state (`cgen.facts.Facts`; default none), checked against the code ([certified](certified.md)) |
+| `proof` | the certified run facts of every start state (`awhbitahl.facts.Facts`; default none) ([certified](certified.md)) |
+| `synthetic` | play's synthetic facts (`awhbitahl.synth.Synthesized`; default none): joined to `proof` for the code's paths only, its unreachable sides folded ([certified](certified.md)) |
 | `overrun` | `"trap"` (the default) or `"zero"`: an access the memory map bounds outside its object traps, or reads 0 and stores nothing (*Memory*; CLI `--overrun`) |
 
 `info` holds the stage times (`lift`, `mlir`, `layout`, `structure`, `print`), the native lift's
@@ -164,7 +166,7 @@ starts with.
    (a `CMP` the `BCC` before the `SBC` decides).
    A carry left varying is a variable of its own (`cN`), set where its producer makes it,
    so the value reading it does not share the producer's operands.
-5. **Layout** (`state.py`, `regions.py`): the cells held as C variables (*State*), then the
+5. **Layout** (darc-cyty's `cells`, `regions.py`): the cells held as C variables (*State*), then the
    memory partition of the other bytes (*Memory*).
 6. **Structure** (`structure.py`): the dominator-tree translation below, each function whole.
 7. **Print** (`printer.py`, `cnodes.py`, `ssa.py`, `recompute.py`, `units.py`). The generic
@@ -206,17 +208,16 @@ every operation, so a small line parser replaces a native dependency.
 `translate` runs nothing: the caller gives the start states (`states`, `awhbitahl.provenance.State`),
 each what a run of init (or any prologue) left, with the volatile accesses to replay and the
 addresses that run stored to, and the `.c` holds no code of the prologue's but a function
-(`prologue`) replaying a state's accesses. The entries are lifted once from all of them and
-from `code_states` (64 KiB images that shape the code alone), so the `.c` is the same for
+(`prologue`) replaying a state's accesses. The entries are lifted once from all of them, so
+the `.c` is the same for
 every state and only the `.h` differs: `info["headers"]` holds each by its label, `h_text`
 the first's. A byte a run stored (where a state gives no addresses, one differing from the
-image) is a variable whose value is the state's, the `.h`'s initial data; a code state has no
-`.h`. awhbitahl's [provenance](https://github.com/anarkiwi/awhbitahl/blob/main/docs/provenance.md) produces states by running an init routine once per
+image) is a variable whose value is the state's, the `.h`'s initial data. awhbitahl's [provenance](https://github.com/anarkiwi/awhbitahl/blob/main/docs/provenance.md) produces states by running an init routine once per
 value of `A` (`awhbitahl.provenance.starts`), which the tests and tools use, and gathers them
 (`gather`); its `Run` tags each byte an entry writes with its provenance.
 
 The bytes the states hold **constant** are the exception (wholeprog `hold`): a byte a run
-stored holding one value in every state given (every start state and every code state) that
+stored holding one value in every start state given that
 no store of the other entries' lift may write (`Program.stored`, a store's address set, else
 its address interval) is a byte of the image their lift starts from (`Program.held`). The lift
 settles them in its discovery's fixpoint (`analysis::Hold`): it starts with every such byte
@@ -411,8 +412,10 @@ routines often are; the rest are renumbered in order.
 ## State
 
 The cells (the bytes of reached instructions the program stores: operands and opcodes it
-patches) and the other variable bytes of the code span are classified by the address sets of
-every access the layout places (`state.py`):
+patches) and the other variable bytes of the code span are the candidates; darc-cyty decides
+which are cells from the certified facts
+([cells](https://github.com/anarkiwi/darc-cyty/blob/main/docs/cells.md)), and the printer keeps
+those every lifted access reaches as one scalar or one field, by the rules below:
 
 - A byte every access of which has one constant address is a **scalar**, `S_<offset>` (hex,
   from `CODE_ORG`; `S_I<offset>` from the loaded image's origin outside the code span).
@@ -800,9 +803,8 @@ the song set. They are the lift's proof, the code only checks them. The instruct
 show ran and the transfers they record are the code: an instruction or a branch arm no run
 takes is a deopt (`wholeprog.lift`'s `ran` and `ran_edges`), its bytes constant code, and
 copies of one routine fold where the code's shapes of the cut discovery match. The joins
-come from the cut discovery; `translate(..., uncut=True)` discovers the program without the
-facts too and takes the joins, the never-run code and the class copies from it, a check of
-the cut discovery. The facts refute the memory map's accesses they place
+come from the cut discovery; with `synthetic`, the runs are the song set's joined with the
+synthetic ones, and the sides they find unreachable fold. The facts refute the memory map's accesses they place
 outside their bytes, and size the header (extents, lengths, packing, placement). An object
 check whose instructions never run, or whose proven addresses past the zero page all lie
 inside its object, is none, as is a check where a pair's pointer is defined whose every
@@ -1072,8 +1074,7 @@ self-modified length overwriting a routine init ran, with no copy tables; an ini
 reading the device, its writes replayed in order; a relocator's operands constants of the
 header; init relocating by `A`, reading data, making I/O writes the data decides or copying a
 block per value of `A`, the same `.c` for every state, each state played from its own `.h`;
-an opcode init leaves per state a dispatch over the states' opcodes; code states shaping the
-code with no `.h`; a probe patching an opcode settled at the machine's value), each state from
+an opcode init leaves per state a dispatch over the states' opcodes; a probe patching an opcode settled at the machine's value), each state from
 a fresh image, each state's header packing only the block bytes its run facts read
 (`tests/test_certified.py`, `tests/test_facts.py`, `tests/test_packing.py`), and an llvm-mos build.
 

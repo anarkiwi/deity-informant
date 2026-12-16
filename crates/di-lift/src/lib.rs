@@ -116,10 +116,10 @@ pub struct Opts {
     /// With [`Opts::ran`], the transfers the run facts record: a branch arm none records is
     /// a deopt ([`why::Kind::Unrun`]).
     pub ran_edges: Vec<(u16, u16)>,
-    /// With [`Opts::ran`], the branch arms `(branch, target)` none records that are proven
-    /// infeasible (cloudchaymber's `frontier.infeasible`): the branch goes to its other arm,
-    /// no deopt.
-    pub infeasible: Vec<(u16, u16)>,
+    /// With [`Opts::ran`], the branch arms `(branch, target)` none records that are
+    /// unreachable (awhbitahl's synthetic facts' sides the code alone rules out): the branch
+    /// goes to its other arm, no deopt.
+    pub unreachable: Vec<(u16, u16)>,
     /// With [`Opts::ran`], per access site `(pc, store)` the addresses it reached in the
     /// certified runs: each access of the instruction takes those inside its interval as its
     /// proven bound.
@@ -127,10 +127,6 @@ pub struct Opts {
     /// The store instructions made only inside their table objects (a translation's table
     /// extents): none is forwarded into a load ([`ir::mem::GUARD`]).
     pub guarded: Vec<u16>,
-    /// With [`Opts::ran`], also discover the program without the run facts and take the
-    /// functions, class copies, joins and never-run code from it: a check of what the cut
-    /// discovery and the facts give by themselves, at the cost of a second whole discovery.
-    pub uncut: bool,
 }
 
 impl Opts {
@@ -182,10 +178,9 @@ impl Default for Opts {
             overrun_zero: false,
             ran: None,
             ran_edges: Vec::new(),
-            infeasible: Vec::new(),
+            unreachable: Vec::new(),
             ran_accesses: Vec::new(),
             guarded: Vec::new(),
-            uncut: false,
         }
     }
 }
@@ -906,25 +901,8 @@ fn class_guard(
     }
 }
 
-/// The constant code bytes of instructions the run facts cut off (those of `uncut`, the
-/// program's discovery without them, that `g` holds no instruction of and stores to none):
-/// they stay code, as the bytes of the instructions that ran.
-fn unran(uncut: &analysis::Graph, g: &analysis::Graph) -> FixedBitSet {
-    let mut c = uncut.code.clone();
-    for x in [
-        &uncut.cells,
-        &uncut.rom_code,
-        &g.code,
-        &g.cells,
-        &g.rom_code,
-    ] {
-        c.difference_with(x);
-    }
-    c
-}
-
-/// Per instruction start, the transfers of `uncut` into it by a fall-through, a branch or a
-/// jump that are not among the run facts' `arms`, in no copy of a class of copies (`copies`)
+/// Per instruction start, the transfers of the discovery into it by a fall-through, a branch
+/// or a jump that are not among the run facts' `arms`, in no copy of a class of copies (`copies`)
 /// either: an arm any copy takes is the class's.
 fn joins<'v>(
     vars: impl Iterator<Item = (u16, &'v [analysis::Var])>,
@@ -1155,17 +1133,10 @@ struct Runs {
     executed: FixedBitSet,
     /// The instructions that ran.
     ran: FixedBitSet,
-    /// The program's discovery without the run facts, where [`Opts::uncut`] asks for it.
-    uncut: Option<analysis::Graph>,
     /// The copies taken to have run only for another's run, and their copy index.
     class_run: Vec<(u16, u16)>,
     /// The nodes of classes some of whose copies ran and some not.
     mixed: Vec<Vec<Option<u16>>>,
-    /// The entries of the functions `uncut` plans that ran: a branch arm no run takes leaves
-    /// the code where the machine code puts it, so the functions are the program's own.
-    entries: FxHashSet<u16>,
-    /// The call sites of each function `uncut` plans, by entry ([`Function::sites`]).
-    sites: FxHashMap<u16, u32>,
     /// Per instruction of a class of copies, every copy's instruction (`None`: a copy without
     /// it).
     copies: FxHashMap<u16, Vec<Option<u16>>>,
@@ -1174,56 +1145,17 @@ struct Runs {
 impl Runs {
     fn new(cx: &Cx) -> Option<Self> {
         let ran = addr_bits(cx.opts.ran.as_ref()?.iter().copied());
-        let mut runs = Runs {
+        Some(Runs {
             executed: ran.clone(),
             ran,
-            uncut: None,
             class_run: Vec::new(),
             mixed: Vec::new(),
-            entries: FxHashSet::default(),
-            sites: FxHashMap::default(),
             copies: FxHashMap::default(),
-        };
-        if !cx.opts.uncut {
-            return Some(runs);
-        }
-        let uncut = discover(
-            &cx.inp,
-            true,
-            None,
-            &FixedBitSet::with_capacity(0x10000),
-            None,
-        );
-        let plans = plan(
-            &uncut.img,
-            &uncut,
-            &cx.roots,
-            &cx.inp.facts,
-            cx.inp.bank,
-            cx.inp.volatile,
-            cx.fold(),
-            &FxHashSet::default(),
-        );
-        runs.entries = (plans.iter().skip(cx.roots.len()))
-            .filter(|p| p.inst.is_none() && runs.ran.contains(p.pc as usize))
-            .map(|p| p.pc)
-            .collect();
-        for f in (plans.iter().filter(|p| p.inst.is_none())).flat_map(|p| p.callees()) {
-            *runs.sites.entry(f.0).or_default() += 1;
-        }
-        if cx.fold() && cx.inp.bank.is_none() {
-            runs.classes(&uncut, &cx.roots);
-        }
-        runs.uncut = Some(uncut);
-        Some(runs)
+        })
     }
 
-    /// The entries of functions `g` calls from instructions that ran, where no uncut
-    /// discovery gives them ([`Runs::entries`]).
+    /// The entries of functions `g` calls from instructions that ran.
     fn entries_of(&self, g: &analysis::Graph) -> FxHashSet<u16> {
-        if self.uncut.is_some() {
-            return self.entries.clone();
-        }
         (g.vars.iter())
             .filter(|(pc, _)| self.ran.contains(**pc as usize))
             .flat_map(|(_, vs)| vs.iter())
@@ -1235,12 +1167,8 @@ impl Runs {
             .collect()
     }
 
-    /// The call sites of each function by entry: the uncut plans' ([`Runs::sites`]), else
-    /// the planned functions' calls in `plans`.
+    /// The call sites of each function by entry: the planned functions' calls in `plans`.
     fn sites_of(&self, plans: &[func::Plan]) -> FxHashMap<u16, u32> {
-        if self.uncut.is_some() {
-            return self.sites.clone();
-        }
         let mut sites: FxHashMap<u16, u32> = FxHashMap::default();
         for f in (plans.iter().filter(|p| p.inst.is_none())).flat_map(|p| p.callees()) {
             *sites.entry(f.0).or_default() += 1;
@@ -1289,18 +1217,9 @@ impl Runs {
     /// they record.
     fn apply(&self, g: &mut analysis::Graph, opts: &Opts) {
         let arms: FxHashSet<(u16, u16)> = opts.ran_edges.iter().copied().collect();
-        match &self.uncut {
-            Some(u) => {
-                let vars = u.vars.iter().map(|(&pc, vs)| (pc, &vs[..]));
-                g.joins = joins(vars, &arms, &self.copies);
-                g.unran = unran(u, g);
-            }
-            None => {
-                let vars = g.vars.iter().map(|(&pc, vs)| (pc, &vs[..]));
-                g.joins = joins(vars, &arms, &self.copies);
-            }
-        }
-        g.dead = (opts.infeasible.iter().copied())
+        let vars = g.vars.iter().map(|(&pc, vs)| (pc, &vs[..]));
+        g.joins = joins(vars, &arms, &self.copies);
+        g.dead = (opts.unreachable.iter().copied())
             .filter(|e| !arms.contains(e))
             .collect();
         g.arms = Some(arms);
@@ -1472,14 +1391,12 @@ impl Layout {
                 .any(|(pc, v)| self.page1(pc, v, page1).0)
     }
 
-    /// The constant code bytes: code the program does not write nor the bank map's ROM holds,
-    /// and the code the run facts cut off.
+    /// The constant code bytes: code the program does not write nor the bank map's ROM holds.
     fn constcode(&self) -> FixedBitSet {
         let g = &self.g;
         let mut c = g.code.clone();
         c.difference_with(&g.cells);
         c.difference_with(&g.rom_code);
-        c.union_with(&g.unran);
         c
     }
 
@@ -1495,11 +1412,10 @@ impl Layout {
         sorted_set(nodes.chain(copies))
     }
 
-    /// The bytes of the planned instructions `starts` and the code the run facts cut off. An
-    /// instruction that never ran keeps its bytes the program's code.
+    /// The bytes of the planned instructions `starts`.
     fn planned(&self, starts: &[u16]) -> FixedBitSet {
         let g = &self.g;
-        let mut planned = g.unran.clone();
+        let mut planned = FixedBitSet::with_capacity(0x10000);
         for &pc in starts {
             for v in &g.vars[&pc] {
                 let op = match g.cut.contains(pc as usize) {
@@ -1577,8 +1493,8 @@ fn layout(
         let executed = runs.as_deref().map(|r| &r.executed);
         let mut g = discover(&cx.inp, matched, reach, &zeroed, executed);
         if let Some(r) = runs.as_deref_mut() {
-            // Without the uncut discovery the class copies are the cut graph's, to a fixpoint.
-            let folds = r.uncut.is_none() && cx.fold() && cx.inp.bank.is_none();
+            // The class copies are the cut graph's, to a fixpoint.
+            let folds = cx.fold() && cx.inp.bank.is_none();
             if folds && r.classes(&g, &cx.roots) {
                 continue;
             }
@@ -1900,7 +1816,6 @@ fn export(cx: &Cx, l: &Layout, starts: Vec<u16>, planned: &FixedBitSet) -> Progr
         exit: g.exit.clone(),
         sets: closed_sets(g),
         jumps: sorted(g.stat.iter().map(|(&pc, t)| (pc, t.clone()))),
-        unran: g.unran.ones().map(|a| a as u16).collect(),
         starts,
         ..Program::default()
     }

@@ -35,6 +35,22 @@ def state(path):
     return State(doc["label"], bytes.fromhex(doc["memory"]), io, stored)
 
 
+def write_states(states, out):
+    """Each of ``states`` as ``out/<label>.json``, what :func:`state` reads; the paths."""
+    out.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for s in states:
+        doc = {
+            "label": s.label,
+            "memory": bytes(s.memory).hex(),
+            "io": [list(r) for r in s.io],
+            "stored": None if s.stored is None else list(s.stored),
+        }
+        paths.append(out / f"{s.label}.json")
+        paths[-1].write_text(json.dumps(doc), encoding="utf-8")
+    return paths
+
+
 def main(argv=None):
     """Command line: write the ``.c`` and ``.h`` and report the stages."""
     ap = argparse.ArgumentParser(prog="python -m deity_informant.cgen", description=__doc__)

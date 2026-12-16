@@ -16,9 +16,10 @@ from typing import Callable
 
 import numpy as np
 from awhbitahl import facts as certified
+from awhbitahl import synth
 from awhbitahl.provenance import gather
 from awhbitahl.trace import Facts
-from cloudchaymber import frontier, masks, ranges
+from cloudchaymber import masks, ranges
 from cloudchaymber.flow.graph import STOPS, Graph
 from cloudchaymber.flow.lattice import MustSet
 from cloudchaymber.flow.solve import solve
@@ -29,7 +30,7 @@ from wayward_eagle.c import format_c
 
 from .. import wholeprog
 
-from . import cnodes as cn, cost, emit, facts as run_facts, mlir, packing, printer
+from . import cnodes as cn, cost, emit, mlir, packing, printer
 from . import structure, traps as trapinfo, units
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
@@ -741,8 +742,11 @@ class Program:  # pylint: disable=too-many-instance-attributes
     #: Per instruction start of the memory map's accesses, ascending: ``{"pc", "ok", "addr"}``,
     #: the inclusive runs of their objects and the hull of their addresses (*Memory*).
     overruns: list = ()
-    #: The run facts the caller gave (:class:`.facts.Facts`), with its code states'.
-    proof: run_facts.Facts | None = None
+    #: The song set's certified run facts the caller gave (:class:`awhbitahl.facts.Facts`).
+    proof: certified.Facts | None = None
+    #: The facts the code's paths take: :attr:`proof` joined with the synthetic facts
+    #: (``awhbitahl.synth.join``), else :attr:`proof`.
+    paths: certified.Facts | None = None
     #: The table extents the run facts prove (:func:`darc_cyty.extents.layout`), with them.
     extents: table_extents.Layout | None = None
     #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`), a
@@ -750,13 +754,9 @@ class Program:  # pylint: disable=too-many-instance-attributes
     ranges: dict | None = None
     #: ``[(pc, copy)]`` run only as another copy of its class ran (``Program.class_run``).
     class_run: list = ()
-    #: Code bytes of never-run instructions kept constant code (``Program.unran``).
-    unran: list = ()
-    #: What the code states added to :attr:`proof` (:func:`_given`), when given.
-    observed: dict | None = None
-    #: ``{(branch, target): why}`` of the branch sides no run takes proven infeasible
-    #: (:func:`_infeasible`), lifted as no deopt.
-    infeasible: dict | None = None
+    #: ``{(branch, target): why}`` of the branch sides the synthetic facts find unreachable
+    #: (``awhbitahl.synth.Synthesized.sides``), lifted as no deopt.
+    unreachable: dict | None = None
     regs: dict | None = None
     bounded: dict | None = None
     init: tuple | None = None
@@ -875,9 +875,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     devices=None,
     overrun="trap",
     proof=None,
-    code_states=(),
     tables=None,
-    uncut=False,
+    synthetic=None,
 ):
     """The static lift of ``entries`` as a :class:`Program` and its ``stats``; ``facts``
     give computed-jump targets only, ``loaded`` the ``(lo, hi)`` the program was loaded to,
@@ -886,37 +885,34 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     (:class:`awhbitahl.provenance.State`; none: from ``image``) the entries are lifted from
     every one, every byte their runs stored a variable but those the lift holds constant
     (``hold`` of :func:`.wholeprog.lift`: of one value in every state, written by no store), and
-    from each of ``code_states`` (memory images, or ``(image, facts)``) besides (*Init*);
-    ``prologue`` names the function replaying a state's volatile accesses. ``overrun`` is
+    (*Init*); ``prologue`` names the function replaying a state's volatile accesses. ``overrun`` is
     ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of every start state
-    (:class:`.facts.Facts`), with each code state's, is checked and held (:func:`_given`), its
-    table extents those ``tables`` gives (:func:`translate`); ``uncut=True`` checks the cut
-    discovery against the one without the run facts (``uncut`` of :func:`.wholeprog.lift`)."""
+    (:class:`awhbitahl.facts.Facts`), is held, its table extents those ``tables`` gives
+    (:func:`translate`); ``synthetic`` (:class:`awhbitahl.synth.Synthesized`) joins its facts
+    to the proof's for the code's paths and folds the sides it finds unreachable."""
     if proof is not None and overrun != "trap":
         raise ValueError("run facts are of the machine's runs: overrun must be 'trap'")
     if proof is None and tables not in (None, table_extents.NONE):
         raise ValueError("declared tables are placed by run facts: they need proof")
     image, entries = bytes(image), list(entries)
-    code_states = _code_states(code_states)
     played, state, other = entries, None, None
     kw = {"entry_sp": emit.ENTRY_REGS[3], "loaded": loaded, "fold": True, "devices": devices}
     if states:
         state = gather(image, list(states), volatile)
-        other = state.with_states([s for s, _ in code_states])
+        other = state.with_states([])
         image = state.states[0].tobytes()
-    elif code_states:
-        raise ValueError("code states are start states' kin: they need start states")
     free = None if other is None else other.values()
     # The bytes init leaves, past what the entries' stores write: data the host holds.
     holds = [] if other is None else [(a, a + n) for a, n in masks.runs(other.mask)]
 
-    given = None if proof is None else _given(proof, image, state, code_states)
+    given = None if proof is None else _given(proof, image, state)
+    paths = given if given is None or synthetic is None else synth.join(given, synthetic)
     ran_accesses = (
-        () if given is None else sorted((*k, sorted(at)) for k, at in given[0].accesses.items())
+        () if paths is None else sorted((*k, sorted(at)) for k, at in paths.accesses.items())
     )
-    ran = None if given is None else sorted(given[0].executed)
-    ran_edges = () if given is None else sorted(given[0].edges)
-    dead = () if given is None else _infeasible(given[0], image, other, played, volatile)
+    ran = None if paths is None else sorted(paths.executed)
+    ran_edges = () if paths is None else sorted(paths.edges)
+    dead = _unreachable(synthetic) if given is not None else ()
 
     def entries_lift(guarded=()):
         """The lift of the entries but init, the bytes of one value no store writes held
@@ -936,9 +932,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             overrun=overrun,
             ran=ran,
             ran_edges=ran_edges,
-            infeasible=[k for k, _ in dead],
+            unreachable=[k for k, _ in dead],
             ran_accesses=ran_accesses,
-            uncut=uncut,
             guarded=guarded,
             **kw,
         )
@@ -960,7 +955,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             )
         )
         images = [image] if state is None else [x.tobytes() for x in state.states]
-        args = (given[0], images, [q for q, _ in played], volatile, _register_names(devices), code)
+        args = (given, images, [q for q, _ in played], volatile, _register_names(devices), code)
         layout = (
             table_extents.layout(*args) if tables is None else table_extents.declared(*args, tables)
         )
@@ -975,15 +970,15 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     vars(p).update(_raw(prog))
     p.ptr_sets = {pc: set(w) for pc, w in prog.ptr_sets.items()}
     p.objects, p.parts, p.slack = list(prog.objects), dict(prog.parts), dict(prog.slack)
-    p.class_run, p.unran = list(prog.class_run), list(prog.unran)
+    p.class_run = list(prog.class_run)
     p.machine = frozenset(prog.machine)
     p.overruns = [
         {"pc": pc, "ok": [list(r) for r in ok], "addr": list(a)} for pc, ok, a in prog.overruns
     ]
     p.pdefs = [_pdefs(prog)]
     if given is not None:
-        p.proof, p.observed = given
-        p.infeasible = dict(dead)
+        p.proof, p.paths = given, paths
+        p.unreachable = dict(dead)
         p.extents, p.ranges = layout, code
     p.stores = {"entries": trapinfo.stores(prog)}
     p.names = None if devices is None else devices.names
@@ -1006,66 +1001,23 @@ def _prologue(p):
     return None if p.init is None else p.init[0]
 
 
-def _code_states(code_states):
-    """``[(image, facts)]`` of ``code_states``: memory images, or ``(image, facts)`` pairs
-    (``facts`` None for an image alone)."""
-    out = []
-    for s in code_states:
-        image, facts = s if isinstance(s, tuple) else (s, None)
-        out.append((bytes(image)[:0x10000], facts))
-    return out
-
-
-def _infeasible(facts, image, state, played, volatile):
-    """``{(branch, target): why}`` of the branch sides no run of ``facts`` takes that no path
-    from the ``played`` entries can take (cloudchaymber's ``frontier.infeasible``): every byte
-    of the code and every byte init stores (``state``'s) that the runs never store holds its
-    value in some start state (``state``'s, else ``image``), any other byte, song data among
-    them, any value; an executed load reads the values of the addresses the runs give it
-    where each is such a byte; the runs' fetches are the code bytes they store."""
-    stored = np.flatnonzero(certified.footprint(facts, image)[1]).tolist()
-    images = [image] if state is None else [s.tobytes() for s in state.states]
-    fixed = [] if state is None else np.flatnonzero(state.mask).tolist()
-    got = frontier.infeasible(
-        images[0],
-        facts.executed,
-        facts.edges,
-        [q for q, _ in played],
-        stored=stored,
-        volatile=volatile,
-        fetches=facts.fetches,
-        states=images[1:],
-        fixed=fixed,
-        reads={pc: at for (pc, store), at in facts.accesses.items() if not store},
+def _unreachable(synthetic):
+    """``[((branch, target), why)]`` of the sides ``synthetic`` (``Synthesized``) finds the code
+    alone rules out, none without it."""
+    if synthetic is None:
+        return []
+    return sorted(
+        ((s.branch, s.target), s.why) for s in synthetic.sides if s.outcome == "unreachable"
     )
-    return sorted(got.items())
 
 
-def _given(proof, image, state, code_states):
-    """``(facts, observed)``: ``proof``, the facts of the runs from each start state (each
-    state init leaves, ``state``, else ``image``), checked against them and joined with each
-    code state's (``[(image, facts)]``); ``observed`` what the code states add."""
-    starts = [image] if state is None else [s.tobytes() for s in state.states]
+def _given(proof, image, state):
+    """``proof``, the facts of the runs from each start state (each state init leaves,
+    ``state``, else ``image``), as many as there are start states."""
+    starts = [image] if state is None else state.states
     if proof.states and len(proof.states) != len(starts):
         raise ValueError(f"facts of {len(proof.states)} states for {len(starts)} start states")
-    joined = {}
-    for own in proof.states:
-        joined = run_facts.union(joined, own)
-    if proof.states and joined != proof.accesses:
-        raise ValueError("facts: the states' accesses are not the accesses given")
-    seen = run_facts.Facts()
-    for i, (s, facts) in enumerate(code_states):
-        if facts is None:
-            raise ValueError(f"code state {i} has no facts")
-        run_facts.check(facts, [s])
-        seen |= facts
-    run_facts.check(proof, starts)
-    observed = {
-        "states": len(code_states),
-        "executed": len(seen.executed - proof.executed),
-        "edges": len(seen.edges - proof.edges),
-    }
-    return proof | seen, observed
+    return proof
 
 
 def _pdefs(prog):
@@ -1106,7 +1058,6 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     times["mlir"] = time.perf_counter() - t0
     t1 = time.perf_counter()
     insn = code_bytes(p.image, p.starts)
-    insn[list(p.unran)] = True
     code, ran = insn.copy(), insn.copy()
     cells = np.zeros_like(code)
     tables = None
@@ -1335,7 +1286,6 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         "traced_bounds": sorted(mod.traced_proved),
         "unmirrored": sorted(mod.unmirrored),
         "certified": None if p.proof is None else p.proof.summary(),
-        "code_states": p.observed,
         "runtime_traps": {OOB_TRAP: "unheld"} if helpers & OOB_HELPERS else {},
         "status": sorted(c.name for c in mod.entries if 1 in c.f.live_args),
         "emission": emission,
@@ -1375,15 +1325,15 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
 
 
 def orbit_values(given, free, image):
-    """``{addr: values}``: per byte of ``free`` the certified runs store (``given``'s facts,
-    :func:`_given`), every value it holds at any call over the runs: the facts' ``cells``;
+    """``{addr: values}``: per byte of ``free`` the certified runs store (the song set's facts
+    ``given``), every value it holds at any call over the runs: the facts' ``cells``;
     of a byte only fetched as an instruction byte, the values its fetches take (``fetches``);
     of a byte of a ``(zp),Y`` pointer pair, its byte of the pointers its loads read through
     (``bases``). A byte no run stores keeps its start value, as does one none of these
     bound."""
     if given is None or not free:
         return {}
-    facts = given[0]
+    facts = given
     stored, loaded = set(), set()
     for (_, store), at in facts.accesses.items():
         (stored if store else loaded).update(at)
@@ -1406,16 +1356,23 @@ def orbit_values(given, free, image):
     return {a: sorted(v) for a, v in sorted(out.items())}
 
 
+def _paths(p):
+    """The facts of ``p``'s code paths: the song set's joined with the synthetic ones, else
+    the song set's."""
+    got = getattr(p, "paths", None)
+    return p.proof if got is None else got
+
+
 def dead_pcs(p, funcs):
     """The PCs of the instructions lifted only as another copy of their class ran
     (``class_run``) where the run facts show none of the copies the code serves
-    (``copy_pcs``) ran: they never run, so each traps."""
+    (``copy_pcs``) ran, synthetic runs among them: they never run, so each traps."""
     if p.proof is None or not p.class_run:
         return frozenset()
     rows = {q: row for fn in funcs for row in fn.get("copy_pcs", ()) for q in row if q}
-    kept = {pc for pc, _ in p.class_run}
+    kept, paths = {pc for pc, _ in p.class_run}, _paths(p)
     return frozenset(
-        pc for pc in kept if not any(p.proof.ran(q) for q in rows.get(pc, [pc]) if q is not None)
+        pc for pc in kept if not any(paths.ran(q) for q in rows.get(pc, [pc]) if q is not None)
     )
 
 
@@ -1433,10 +1390,10 @@ def scratch_bytes(p, funcs):
     storage: where either stays memory both do. Every other byte is state and stays memory."""
     if p.proof is None:
         return frozenset()
-    tops = {pc for pc, _ in p.entries}
-    keep = set(p.proof.scratch) & stored_locally(funcs)
+    tops, paths = {pc for pc, _ in p.entries}, _paths(p)
+    keep = set(paths.scratch) & stored_locally(funcs)
     keep -= set(np.flatnonzero(code_bytes(p.image, p.starts)))
-    stored = {a for (_, store), at in p.proof.accesses.items() if store for a in at}
+    stored = {a for (_, store), at in paths.accesses.items() if store for a in at}
     for fn in funcs:
         rows = {q: row for row in fn.get("copy_pcs", ()) for q in row if q}
         for op in emit.ops(fn):
@@ -1446,7 +1403,7 @@ def scratch_bytes(p, funcs):
                 return frozenset()
             for q in rows.get(op[4], (op[4],)):
                 if q is not None:
-                    keep -= p.proof.addresses([q]) - _pointer(p.image, q, fn, stored)
+                    keep -= paths.addresses([q]) - _pointer(p.image, q, fn, stored)
     for fn in funcs:
         if fn["pc"] in tops:
             keep -= _entry_loads(fn)
@@ -1642,18 +1599,16 @@ def translate(  # pylint: disable=too-many-arguments
     split=False,
     overrun="trap",
     proof=None,
-    code_states=(),
     placed=False,
     tables=None,
-    uncut=False,
+    synthetic=None,
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
     ranges whose reads at ``sensitive_reads`` (and the reads ``devices`` says change the
     device) are kept and ``devices`` what they answer; ``facts`` supply computed-jump targets only;
     the entries are lifted from every one of ``states`` (:class:`awhbitahl.provenance.State`;
-    none: from ``image``) and of ``code_states`` (memory images, or ``(image, facts)``, shaping
-    the code alone), one ``.c`` for all, the ``.h`` each state's by its label (``info["headers"]``,
+    none: from ``image``), one ``.c`` for all, the ``.h`` each state's by its label (``info["headers"]``,
     ``h_text`` the first's), ``prologue`` the name of the function replaying its volatile
     accesses;
     ``lines`` marks the ``.c`` with ``#line`` directives (*Translation cost*); ``split`` gives
@@ -1661,13 +1616,13 @@ def translate(  # pylint: disable=too-many-arguments
     access the memory map bounds read 0 or store nothing outside its object instead of
     trapping (*Memory*); ``proof`` gives what every run of the translation does and prints no
     check those facts show never fails (*Certified facts*), the caller's facts certified from
-    every one of ``states`` (:func:`deity_informant.runfacts.proven`); ``placed`` puts each
+    every one of ``states`` (awhbitahl's ``runfacts.certify``); ``placed`` puts each
     data block at an address, its most read object at that object's origin
     (``info["placed"]``);
     ``tables`` gives the proof's table extents (*Table extents*): None those
     :func:`darc_cyty.extents.layout` detects, a :class:`darc_cyty.extents.Declaration` (or its
-    JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none; ``uncut=True`` checks
-    the cut discovery against the one without the run facts (:func:`lift`)."""
+    JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none; ``synthetic``
+    (awhbitahl's ``synth.Synthesized``) shapes the code's paths alone (:func:`lift`)."""
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None
@@ -1685,9 +1640,8 @@ def translate(  # pylint: disable=too-many-arguments
         devices,
         overrun,
         proof,
-        code_states,
         tables,
-        uncut,
+        synthetic,
     )
     p.sensitive, p.loaded = tuple(sensitive_reads), loaded
     lift_time = time.perf_counter() - t0
@@ -1700,5 +1654,5 @@ def translate(  # pylint: disable=too-many-arguments
     info["starts"] = sorted(p.starts)
     info["song_data"] = [] if proof is None else certified.runs(certified.song_data(proof, image))
     info["prologue"] = None if _prologue(p) is None else "replayed"
-    info["infeasible"] = [[b, t, why] for (b, t), why in sorted((p.infeasible or {}).items())]
+    info["unreachable"] = [[b, t, why] for (b, t), why in sorted((p.unreachable or {}).items())]
     return c, h, info

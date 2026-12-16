@@ -9,9 +9,9 @@ from pycparser import c_ast
 from pycparser.c_generator import CGenerator
 
 import test_cgen as T
-from test_certified import started
+from test_certified import proven, started
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant import cgen, runfacts
+from deity_informant import cgen
 from deity_informant.cgen import printer
 
 #: A player stepping a position over a song's notes up to the song's length, playing an effect
@@ -74,7 +74,7 @@ def lift(prefix, songs):
         imgs[song] = img
         states += [dataclasses.replace(st, label=(song, st.label)) for st in own]
     img = imgs[songs[0]]
-    facts, _ = runfacts.proven(img, [pc for pc, _ in ents], [T.W.IO], states=states)
+    facts = proven(img, [pc for pc, _ in ents], [T.W.IO], states=states)
     out = cgen.translate(
         img,
         ents,

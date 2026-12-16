@@ -7,6 +7,7 @@ or :class:`Overruns`, and :func:`translate_and_replay` runs a program through bo
 """
 
 import ctypes
+import functools
 import os
 import subprocess
 import tempfile
@@ -14,13 +15,14 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from awhbitahl import provenance
+from awhbitahl import facts as certified
+from awhbitahl import provenance, runfacts
 from cloudchaymber.isa import lift
 from cloudchaymber.masks import within
 from cloudchaymber.vm import PcodeVM, run_sub
 from tqdm import tqdm
 
-from .. import runfacts, wholeprog
+from .. import wholeprog
 from . import translate
 
 __all__ = [
@@ -394,7 +396,10 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
         states = provenance.starts(image, pcs[init], volatile, inits or None)
     facts = None
     if proof:
-        facts, _ = runfacts.proven(image, [pc for pc, _ in played], volatile, states=states or None)
+        memories = [s.memory for s in states] or [bytes(image)]
+        facts = functools.reduce(
+            certified.union, (runfacts.certify(memories, pc, volatile) for pc, _ in played)
+        )
     c, h, info = translate(
         image,
         played,

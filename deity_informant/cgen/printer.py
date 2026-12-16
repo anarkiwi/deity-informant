@@ -19,6 +19,8 @@ from dataclasses import dataclass, field, replace
 import networkx as nx
 import numpy as np
 from cloudchaymber import masks, strided
+from darc_cyty.cells import INDEXED, POINTER, UNKNOWN, Cells
+from darc_cyty.cells import cells as decide_cells
 from cloudchaymber.isa import MODE_LEN, OPCODES as OPS
 from pycparser import c_ast
 from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpers
@@ -28,7 +30,6 @@ from wayward_eagle.c.reduce import declarators, fallthrough
 from . import llvmopt, mlir
 from .mlir import Op, _types
 from . import cnodes as cn, marks, recompute, regions, ssa
-from .state import INDEXED, POINTER, UNKNOWN, State, classify
 from .structure import Conds, Graph, Structurer, new_ids
 
 WIDTH = {"i1": 1, "i8": 8, "i16": 16, "i32": 8, "i64": 16, "index": 16}
@@ -2207,22 +2208,33 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         return not self.pure(o) or any(self.uses.get(r) for r in o.res)
 
 
-def _read_only(st, found, seen):
-    """:class:`State` ``st`` less its cells no load of ``found`` (``(func, op, addresses,
-    _)``) nor pointer load reaching them (``seen``, a mask) reads, which it lists as
-    ``unread``: what they hold is never observed."""
-    read = {a if p is None else (p[0], p[2]) for a, p in st.at.items() if seen[a]}
-    for _, o, one, _ in found:
-        if o.name == "memref.load" and len(set(one)) == 1 and one[0] in st.at:
-            p = st.at[one[0]]
-            read.add(one[0] if p is None else (p[0], p[2]))
-        elif o.name == "memref.load" and (p := st.field_of(one)) is not None:
-            read.add(p[:2])
-    structs = [(b, [d for d in fs if (s, d) in read]) for s, (b, fs) in enumerate(st.structs)]
-    gone = [a for a, p in st.at.items() if (a if p is None else (p[0], p[2])) not in read]
-    return State(
-        [a for a in st.scalars if a in read], [x for x in structs if x[1]], st.why, sorted(gone)
-    )
+def _expressible(decided, found, why):
+    """darc-cyty's cells ``decided`` less those the lift cannot reach as variables: a byte some
+    other access touches (``why``), or one an access of ``found`` (``(func, op, addresses,
+    _)``) reaches at addresses of no one scalar or field; a field goes whole."""
+    bad = set(np.flatnonzero(why).tolist())
+    st = decided
+    while True:
+        for _, _, one, _ in found:
+            if len(set(one)) == 1 or st.field_of(one) is not None:
+                continue
+            if any(a in st.at for a in one):
+                bad.update(one)
+        drop = {(p[0], p[2]) for a, p in st.at.items() if p is not None and a in bad}
+        scalars = [a for a in st.scalars if a not in bad]
+        structs = [
+            (b, [d for d in fs if (s, d) not in drop]) for s, (b, fs) in enumerate(st.structs)
+        ]
+        out = Cells(
+            scalars,
+            [x for x in structs if x[1]],
+            st.why,
+            [a for a in st.unread if a not in bad],
+        )
+        out.mirrors, out.unmirrorable = st.mirrors, st.unmirrorable
+        if len(out.at) == len(st.at) and len(out.unread) == len(st.unread):
+            return out
+        st = out
 
 
 class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
@@ -3427,8 +3439,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def mirrors(self, o, how, made):
         """The redundant assigns of store ``o`` of a promoted cell (``var``, :meth:`target`;
-        ``made`` its statements) to the overrun entries of a table holding the bytes it may
-        write (:meth:`Module.mirror_of`), the nearest below them: the table's view keeps
+        ``made`` its statements) to the overrun entries of the table darc-cyty's mirror of it
+        names (:meth:`Module.mirror_of`): the table's view keeps
         the value play stores there, the cell's, so its reads stay plain. Made where the
         address lies in the span, by the store's certified addresses (:meth:`Module.run_addrs`)
         where it runs, else its interval: none where none does, unguarded where all do, else
@@ -3438,11 +3450,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return []
         lo, hi = self.f.addr_iv(o)
         pts = self.mod.run_addrs(self.f.name, o.pc, lo, hi)
-        span = self.mod.mirror_of(lo, hi, pts)
-        if span is None:
+        m = self.mod.mirror_of(self.mod.copies_of(self.f.name, o.pc))
+        if m is None:
             return []
-        s0, s1, _ = span
-        got = self.mod.mirror_view(span, min(max(pts) if pts else hi, s1))
+        s0, s1 = m.span
+        got = self.mod.mirror_view(m, min(max(pts) if pts else hi, s1))
         if got is None:
             self.mod.unmirrored.add(o.pc)
             return []
@@ -4599,7 +4611,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.extents, self.ext_len, self.ext_end, self.ext_sites = None, {}, {}, {}
         #: Per view a mirror assign writes, ``(func, load, region)`` of a read naming it, and
         #: the bytes each clamped read reaches (:meth:`mirror_spans`).
-        self.mirror_reads, self.spans = {}, None
+        self.mirror_reads, self.loads = {}, None
         #: The views mirror assigns write, and the stores of a promoted cell no mirror
         #: assign could follow (:meth:`CFunc.cell_offset`).
         self.mirrored, self.unmirrored = set(), set()
@@ -4624,7 +4636,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The operands of the ``abs,X`` and ``abs,Y`` instructions (:meth:`operands`).
         self.ix_indexed = set()
         self.inert, self.regs, self.regfile = set(), {}, []
-        self.bounded, self.cells, self.state = {}, None, State()
+        self.bounded, self.cells, self.state = {}, None, Cells()
+        #: The cell decisions of darc-cyty (:func:`darc_cyty.cells.cells`), or None.
+        self.decided = None
         #: Per opcode cell whose values the lift bounds, its values, ascending.
         self.opcodes = {}
         #: Per entry name, the C lines that start it (the host's check of its arguments).
@@ -4966,74 +4980,36 @@ class Module:  # pylint: disable=too-many-instance-attributes
         forms = self.extents.P.insn.get(pc) if pc is not None else None
         return bool(forms) and any(v["mode"] in INDEXED_MODES for v in forms)
 
-    def mirror_spans(self):
-        """``[(lo, hi, (func, load))]``: per indexed load clamped by the code
-        (:meth:`clamped`) of an indexed instruction (:meth:`indexed`), the bytes from its base
-        its index reaches (``hi`` inclusive): as far as its table object's overrun entries
-        reach over the certified runs (:meth:`site_extent`), within its interval in the lift.
-        A load of a fixed address per copy, its copies' index alone stepping it, reads its own
-        cells, never past them. A store of play to such a byte that the ``.c`` holds apart, a
-        promoted cell's, is mirrored in a load's view (:meth:`CFunc.mirrors`); a cell no span
-        holds nor load reads is unread. A load reading past the address space has no span: it
-        is unmirrored, never dropped."""
-        if self.spans is None:
-            self.spans = []
-            for f in self.funcs if self.proof is not None and self.extents is not None else ():
+    def mirror_load(self, pc):
+        """``(func, op)`` of the lifted load of the instruction at ``pc`` (any copy's), or None."""
+        if self.loads is None:
+            self.loads = {}
+            for f in self.funcs:
                 for o, _, _ in f.accesses():
-                    c = indexed_base(f, o)
-                    if o.name != "memref.load" or c is None or id(o) in f.dropped:
-                        continue
-                    if not self.clamped(f, o):
-                        continue
-                    if not any(self.indexed(q) for q in self.copies_of(f.name, o.pc)):
-                        continue
-                    ext = self.site_extent(f, o)
-                    top = self.run_reach(f, o)[1] if ext is None else ext[2] - 1
-                    if top <= 0xFFFF:
-                        self.spans.append((c, top, (f, o)))
-                    else:
-                        self.unmirrored.add(o.pc)
-            self.spans.sort(key=lambda s: (s[0], -s[1]))
-        return self.spans
+                    if o.name == "memref.load" and id(o) not in f.dropped:
+                        for q in self.copies_of(f.name, o.pc):
+                            if q is not None:
+                                self.loads.setdefault(q, (f, o))
+        return self.loads.get(pc)
 
-    def mirror_of(self, lo, hi, at=None):
-        """The :meth:`mirror_spans` span bytes ``lo`` to ``hi`` (inclusive) meet nearest above
-        its base, one holding them all where there is one; None where none. Only a span whose
-        load reads a view and whose certified runs read a byte of the store (``at``, its
-        certified addresses, else every byte from ``lo`` to ``hi``) meets it: a load of
-        promoted cells reads the cells, and a byte no run of the load reads is never read
-        stale."""
-        want = set(range(lo, hi + 1) if at is None else at)
-        met = [
-            s
-            for s in self.mirror_spans()
-            if s[0] <= hi
-            and lo <= s[1]
-            and id(s[2][1]) not in s[2][0].promoted
-            and not want.isdisjoint(self.span_reads(s))
-        ]
-        whole = [s for s in met if s[0] <= lo and hi <= s[1]]
-        return max(whole or met, key=lambda s: (s[0], -s[1]), default=None)
+    def mirror_of(self, pcs):
+        """darc-cyty's :class:`darc_cyty.cells.Mirror` of the store instructions ``pcs`` (one
+        lifted store's copies), the nearest above where they differ; None where none has one."""
+        if self.decided is None:
+            return None
+        got = [m for q in pcs if q is not None for m in self.decided.mirrors_of(q)]
+        return max(got, key=lambda m: (m.base, -m.span[1]), default=None)
 
-    def span_reads(self, span):
-        """The bytes the certified runs of every copy of the load of ``span``
-        (:meth:`mirror_spans`) read within it."""
-        lo, hi, (f, o) = span
-        return {
-            a
-            for q in self.copies_of(f.name, o.pc)
-            if q is not None
-            for a in self.own_accesses(q, False)
-            if lo <= a <= hi
-        }
-
-    def mirror_view(self, span, last):
-        """``(name, anchor)`` of the view of the load of ``span`` (:meth:`mirror_spans`) in
-        the region, else held span, holding it, its length holding ``last``, the last byte a
-        mirror assign writes; written. None where none holds it. The span's bytes from the
-        first the load's certified runs read are the ones that must be held."""
-        lo, hi, (f, o) = span
-        lo = min((a for a in self.span_reads(span) if a <= last), default=lo)
+    def mirror_view(self, m, last):
+        """``(name, anchor)`` of the view of darc-cyty mirror ``m``'s load in the region, else
+        held span, holding it, its length holding ``last``, the last byte a mirror assign
+        writes; written. None where none holds it, or the load is none of the lift's. The
+        span's bytes from the first the load's certified runs read must be held."""
+        got = self.mirror_load(m.load)
+        if got is None:
+            return None
+        f, o = got
+        lo, hi = m.first, m.span[1]
         k = self.mem.region(lo, hi)
         if k is None and (j := self.mem.held_span(lo, hi)) is not None:
             k = ("held", j)
@@ -5334,26 +5310,28 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return bool(hit.size) and lo <= hit.min() and hit.max() < hi
 
     def promote(self):
-        """Classify the code cells (:attr:`cells`) by the address sets of every access
-        (:func:`state.classify`) and mark each access of a promoted cell (``f.promoted``): a
+        """Take darc-cyty's cell decisions (:func:`darc_cyty.cells.cells`, over the promotion
+        candidates :meth:`objects`) less the cells some lifted access cannot reach as a
+        variable (:func:`_expressible`), and mark each access of a cell (``f.promoted``): a
         scalar's address, or a field's struct, field and element (a value of the copy index)."""
         why, found = np.zeros(0x10000, dtype=np.int8), []
         lift = np.zeros(0x10000, dtype=np.int8)
-        seen = np.zeros(0x10000, dtype=bool)
-        cells = self.objects()
+        if self.decided is None and self.extents is not None and self.extents.objects is not None:
+            self.decided = decide_cells(self.extents, self.objects())
+        held = (self.decided or Cells()).mask()
         for f in self.funcs:
             for o, (lo, hi), per in f.accesses():
                 if id(o) in f.dropped or o.name == "func.call" and self.mem.is_volatile(lo, hi):
                     continue
                 one = [x for x, y in per if x == y] if per else [lo] if lo == hi else []
                 if o.name != "func.call" and one and len(one) == len(per or one):
-                    if cells[one].all():
+                    if held[one].all():
                         found.append((f, o, one, None))
                         continue
                 step = None if per or o.name == "func.call" else f.stepped_access(o)
                 if step is None and not per and (sa := f.strided_access(o)) is not None:
                     step = (sa[0], ("div", *sa[1:]))
-                if step is not None and cells[step[0]].all():
+                if step is not None and held[step[0]].all():
                     found.append((f, o, step[0], step[1]))
                     continue
                 if step is not None:
@@ -5367,8 +5345,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
                         sel[sel == 0] = kind
                 if self.mapped(f, o, runs, kind):
                     f.aware.add(id(o))
-                    if o.name == "memref.load":
-                        masks.mask(runs, True, out=seen)
                     continue
                 for x, y in runs:
                     sel = why[x : y + 1]
@@ -5377,11 +5353,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for _, _, a, v in found:
             if isinstance(v, tuple) and lift[a].any():
                 why[a] = np.where(why[a] == 0, INDEXED, why[a])
-        stepped = [a for _, _, a, v in found if v is not None]
-        st = classify(cells, [a for _, _, a, _ in found], why, stepped)
-        for lo, hi, _ in self.mirror_spans():
-            seen[lo : hi + 1] = True
-        self.state = st = _read_only(st, found, seen)
+        self.state = st = _expressible(self.decided or Cells(), found, why)
         self.var_at = self.var_cases()
         made, gone = {}, set(st.unread)
         for f, o, one, v in found:
