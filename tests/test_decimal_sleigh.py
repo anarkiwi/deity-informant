@@ -1,24 +1,25 @@
 """The 6510 SLEIGH module's ADC, SBC, ARR, RRA and ISC against Bruce Clark's reference."""
 
 import re
+from functools import partial
 
 import numpy as np
 import pytest
 
-from jennings import testing as ref
+from cloudchaymber import alu
 from pcode_eval import Machine
 from deity_informant.sleigh import build
 
 # opcode, reference, zero-page operand
 CASES = {
-    "ADC": (0x69, ref.adc, False),
-    "ADC zp": (0x65, ref.adc, True),
-    "SBC": (0xE9, ref.sbc, False),
-    "SBC alias": (0xEB, ref.sbc, False),
-    "SBC zp": (0xE5, ref.sbc, True),
-    "ARR": (0x6B, ref.arr, False),
-    "RRA": (0x67, ref.rra, True),
-    "ISC": (0xE7, ref.isc, True),
+    "ADC": (0x69, partial(alu.adc, flags=True), False),
+    "ADC zp": (0x65, partial(alu.adc, flags=True), True),
+    "SBC": (0xE9, partial(alu.sbc, flags=True), False),
+    "SBC alias": (0xEB, partial(alu.sbc, flags=True), False),
+    "SBC zp": (0xE5, partial(alu.sbc, flags=True), True),
+    "ARR": (0x6B, alu.arr, False),
+    "RRA": (0x67, alu.rra, True),
+    "ISC": (0xE7, alu.isc, True),
 }
 
 

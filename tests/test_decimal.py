@@ -1,26 +1,27 @@
 """ADC, SBC, ARR, RRA and ISC in binary and decimal mode, exhaustively, on every engine.
 
-The reference is :mod:`jennings.testing` (Bruce Clark's tutorial): every accumulator, operand and
+The reference is :mod:`cloudchaymber.alu` (Bruce Clark's tutorial): every accumulator, operand and
 carry with the decimal flag set (invalid BCD included), and the binary forms with it clear.
 """
 
+from functools import partial
+
 import pytest
 
-from cloudchaymber.vm import PcodeVM
-from jennings import testing as ref
-
+from cloudchaymber import alu
 from cloudchaymber.isa import lift
+from cloudchaymber.vm import PcodeVM
 
 native = pytest.importorskip("deity_informant._native")
 
 ORG, ZP, STEP = 0x1000, 0, 3
 # opcode, reference, operand in the zero page (else inline)
 MODES = {
-    "ADC": (0x65, ref.adc, True),
-    "SBC": (0xE5, ref.sbc, True),
-    "ARR": (0x6B, ref.arr, False),
-    "RRA": (0x67, ref.rra, True),
-    "ISC": (0xE7, ref.isc, True),
+    "ADC": (0x65, partial(alu.adc, flags=True), True),
+    "SBC": (0xE5, partial(alu.sbc, flags=True), True),
+    "ARR": (0x6B, alu.arr, False),
+    "RRA": (0x67, alu.rra, True),
+    "ISC": (0xE7, alu.isc, True),
 }
 FLAGS = {"N": 14, "V": 13, "Z": 9, "C": 8}
 

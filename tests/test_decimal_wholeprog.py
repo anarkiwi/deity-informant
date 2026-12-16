@@ -3,17 +3,23 @@ declared set or possibly set at the entry, set in the code, and set by a caller 
 declare it (the entry guard hands over to the interpreter)."""
 
 import random
+from functools import partial
 
 import pytest
 
-from jennings import testing as ref
+from cloudchaymber import alu
 from test_wholeprog import differential, facts_for
 from wholeprog_progs import IO, assemble
 from deity_informant import NATIVE, wholeprog
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 
-MNEMONICS = {"ADC": ref.adc, "SBC": ref.sbc, "RRA": ref.rra, "ISC": ref.isc}
+MNEMONICS = {
+    "ADC": partial(alu.adc, flags=True),
+    "SBC": partial(alu.sbc, flags=True),
+    "RRA": alu.rra,
+    "ISC": alu.isc,
+}
 OPERAND, RESULT = 0x80, 0x81
 D, C = 11, 8
 
@@ -88,7 +94,7 @@ def test_lifted_arr_matches_the_reference(mode, eighth):
         for a in range(256):
             for c in (0, 1):
                 reg, _ = run(prog, img, a, 0, c, d)
-                want = ref.arr(a, m, c, decimal)
+                want = alu.arr(a, m, c, decimal)
                 assert reg[0] == want[0], (a, m, c)
                 assert (reg[14], reg[13], reg[9], reg[8]) == tuple(want[1:5]), (a, m, c)
 
@@ -121,8 +127,8 @@ def test_a_carry_chain_is_fused_only_where_the_decimal_flag_is_clear(decimal):
         mem = bytearray(img)
         mem[0x80:0x84] = bytes([lo, hi, lo2, hi2])
         prog.call(mem, 0)
-        low = ref.adc(lo, lo2, 0, decimal)
-        high = ref.adc(hi, hi2, low[4], decimal)
+        low = alu.adc(lo, lo2, 0, decimal, flags=True)
+        high = alu.adc(hi, hi2, low[4], decimal, flags=True)
         assert (mem[0x84], mem[0x85]) == (low[0], high[0])
 
 
@@ -215,7 +221,7 @@ def test_a_flags_pull_is_guarded_to_leave_the_decimal_flag_clear(source):
         run = bytearray(mem)
         prog.call(run, 0)
         d = pulled >> 3 & 1
-        total = ref.adc(mem[0x80], mem[0x81], 0, d)
+        total = alu.adc(mem[0x80], mem[0x81], 0, d, flags=True)
         assert run[0x82] == total[0]
-        assert run[0x83] == ref.sbc(mem[0x80], mem[0x81], total[4], d)[0]
+        assert run[0x83] == alu.sbc(mem[0x80], mem[0x81], total[4], d, flags=True)[0]
     assert sum(prog.deopts.values()) > 0
