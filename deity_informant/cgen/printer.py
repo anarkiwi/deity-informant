@@ -22,7 +22,7 @@ from cloudchaymber.isa import MODE_LEN, OPCODES as OPS
 from pycparser import c_ast
 from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpers
 from wayward_eagle.c import stmt as cs
-from wayward_eagle.c.reduce import declarators
+from wayward_eagle.c.reduce import declarators, fallthrough
 
 from . import llvmopt, mlir
 from .mlir import Op, _types
@@ -3637,7 +3637,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             elif kind == "site":
                 self.tail_site(it[1], it[2])
             elif kind == "fall":
-                out.append(cn.fallthrough())
+                out.append(fallthrough())
             elif kind in ("break", "continue"):
                 out.append(c_ast.Break() if kind == "break" else c_ast.Continue())
             elif kind == "goto":
