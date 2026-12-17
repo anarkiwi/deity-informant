@@ -105,4 +105,7 @@ code reaches is a deopt, and a computed transfer keeps the targets the runs took
 `synthetic`, the runs are the song set's joined with the synthetic ones.
 
 Copies the lift folds into one instance function share their facts: an access of a class takes
-the addresses of every copy that ran.
+the addresses of every copy that ran. A side one copy never takes (an unreachable arm of its branch, and
+the straight-line code from it in step with a copy that runs it) is that copy's constant code
+of the class, so copies whose unreachable sides differ fold as one function; the arm is dropped
+only where every copy holding the branch finds it unreachable.

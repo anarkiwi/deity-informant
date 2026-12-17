@@ -142,3 +142,73 @@ fn a_self_modified_operand_reads_the_addresses_the_runs_give_it() {
         Some(vec![(0x3000, 0x3001), (0x3005, 0x3006)])
     );
 }
+
+#[test]
+fn copies_fold_over_the_sides_they_never_take() {
+    // Three unrolled copies: `LDA #imm; BEQ +3; INC $2010+k; LDA $2000+k; STA $C000+7k`, then
+    // `JMP` to the next copy (the last `RTS`). The immediate fixes each copy's branch: the
+    // first two always fall through, the last always skips its `INC`.
+    let copy = |k: u8, imm: u8, tail: &[u8]| {
+        let mut c = vec![
+            0xa9,
+            imm,
+            0xf0,
+            0x03,
+            0xee,
+            0x10 + k,
+            0x20,
+            0xad,
+            k,
+            0x20,
+            0x8d,
+            7 * k,
+            0xc0,
+        ];
+        c.extend_from_slice(tail);
+        c
+    };
+    let (c0, c1, c2) = (
+        copy(0, 1, &[0x4c, 0x20, 0x10]),
+        copy(1, 1, &[0x4c, 0x30, 0x10]),
+        copy(2, 0, &[0x60]),
+    );
+    let img = image(&[(0x1010, &c0), (0x1020, &c1), (0x1030, &c2)]);
+    let mut ran = Vec::new();
+    let mut edges = Vec::new();
+    for (base, skips) in [(0x1010u16, false), (0x1020, false), (0x1030, true)] {
+        let path: &[u16] = if skips {
+            &[0, 2, 7, 10, 13]
+        } else {
+            &[0, 2, 4, 7, 10, 13]
+        };
+        ran.extend(path.iter().map(|o| base + o));
+        edges.extend(path.windows(2).map(|w| (base + w[0], base + w[1])));
+        if base != 0x1030 {
+            edges.push((base + 13, base + 0x10));
+        }
+    }
+    let unreachable = vec![(0x1012, 0x1017), (0x1022, 0x1027), (0x1032, 0x1034)];
+    let opts = Opts {
+        fold: true,
+        ran: Some(ran),
+        ran_edges: edges,
+        unreachable,
+        ..Opts::default()
+    };
+    let p = lift_with(
+        &img,
+        &entries(&[0x1010]),
+        &[(0xc000, 0xc100)],
+        &Facts::default(),
+        opts,
+    );
+    let inst = p.functions.iter().find(|f| f.copies.len() == 3);
+    assert_eq!(
+        inst.map(|f| f.copies.clone()),
+        Some(vec![0x1010, 0x1020, 0x1030])
+    );
+    // The last copy's `INC` is the class's, though that copy never runs it.
+    let incs = inst.and_then(|f| f.copy_pcs.iter().find(|r| r[0] == 0x1014));
+    assert_eq!(incs, Some(&vec![0x1014, 0x1024, 0x1034]));
+    assert!(unrun(&p).is_empty());
+}

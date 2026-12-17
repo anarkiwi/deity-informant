@@ -1140,6 +1140,12 @@ struct Runs {
     /// Per instruction of a class of copies, every copy's instruction (`None`: a copy without
     /// it).
     copies: FxHashMap<u16, Vec<Option<u16>>>,
+    /// The branch arms `(branch, target)` that are unreachable ([`Opts::unreachable`]).
+    dead: FxHashSet<(u16, u16)>,
+    /// The instructions of copies taken to have run on a side their copy never takes (an
+    /// unreachable arm, as far as its copy ran past it): the class keeps the side the other
+    /// copies run.
+    beyond: FixedBitSet,
 }
 
 impl Runs {
@@ -1151,6 +1157,8 @@ impl Runs {
             class_run: Vec::new(),
             mixed: Vec::new(),
             copies: FxHashMap::default(),
+            dead: cx.opts.unreachable.iter().copied().collect(),
+            beyond: FixedBitSet::with_capacity(0x10000),
         })
     }
 
@@ -1189,7 +1197,12 @@ impl Runs {
                 _ => Vec::new(),
             })
             .collect();
-        let found = inst::find(graph, roots, &calls);
+        let sides = inst::Sides {
+            dead: &self.dead,
+            beyond: &self.beyond,
+        };
+        let (found, wanted) = inst::find_sides(graph, roots, &calls, Some(&sides));
+        self.unreachable_sides(graph, &wanted);
         for c in found {
             for n in &c.nodes {
                 for p in n.pcs.iter().flatten() {
@@ -1211,6 +1224,32 @@ impl Runs {
         }
         self.class_run.sort_unstable();
         self.executed.count_ones(..) > before
+    }
+
+    /// Takes each never-run start of `wanted` (beside a start of a copy that ran, in step with
+    /// it: [`inst::find_sides`]) to have run, with the straight-line run from it in step with
+    /// the copy's that ran: a side its copy never takes, constant code the copy never runs,
+    /// so the copies fold with it.
+    fn unreachable_sides(&mut self, graph: &analysis::Graph, wanted: &[(u16, u16)]) {
+        for &(r, k) in wanted {
+            let (mut p, mut q) = (r, k);
+            loop {
+                self.executed.insert(q as usize);
+                self.beyond.insert(q as usize);
+                let next = graph.vars.get(&p).filter(|v| v.len() == 1);
+                let Some(Flow::Next(n)) = next.map(|v| &v[0].flow) else {
+                    break;
+                };
+                let m = q.wrapping_add(n.wrapping_sub(p));
+                if !self.executed.contains(*n as usize)
+                    || self.executed.contains(m as usize)
+                    || graph.img[m as usize] != graph.img[*n as usize]
+                {
+                    break;
+                }
+                (p, q) = (*n, m);
+            }
+        }
     }
 
     /// Gives `g` the run facts' arms, the code they cut off and the bounds of the addresses
