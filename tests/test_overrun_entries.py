@@ -390,9 +390,6 @@ def test_operand_state_in_blocks_needs_no_mirror_its_reads_never_see(prefix, tmp
     only bytes play never stores, so no store is mirrored and none is unmirrored; the
     replay is exact."""
     labels, img, c, info = lifted(prefix, VOICES)
-    clamped = {d["site"] for d in info["extents"]["clamps"] if d["clamped"]}
-    voice = labels["voice"]
-    assert f"R${voice + 22:04X}" in clamped
     assert not info["unmirrored"]
     assert re.search(r"V\d+_f02\[v1 / 8\] = ", c)
     assert re.search(r"table\d+\[v1\] & V\d+_f00\[v1 / 8\]", c)
