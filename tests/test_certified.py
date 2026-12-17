@@ -1677,6 +1677,22 @@ def test_an_unexpressible_patched_code_cell_fails_the_lift():
         printer._patched_kept(decided, kept, masks.mask(at=[*ops, other]))
 
 
+def test_a_cell_no_lifted_load_reads_is_unread():
+    """Two scalars darc-cyty decides, one read by a lifted load and one only fetched as an
+    operand byte the lift never loads: the first stays a cell, the second goes to ``unread``
+    with the cells darc-cyty left unread; a load through ``seen`` keeps a cell read."""
+    # pylint: disable=protected-access
+    read, fetched, other = 0x1129, 0x11B1, 0x1239
+    decided = Cells(scalars=[read, fetched], unread=[other])
+    found = [(None, types.SimpleNamespace(name="memref.load"), [read], None)]
+    found.append((None, types.SimpleNamespace(name="memref.store"), [fetched], None))
+    seen = np.zeros(0x10000, dtype=bool)
+    st = printer._read_in_c(decided, found, seen)
+    assert sorted(st.at) == [read] and sorted(st.unread) == [fetched, other]
+    seen[fetched] = True
+    assert sorted(printer._read_in_c(decided, found, seen).at) == [read, fetched]
+
+
 #: Play steps a voice offset over 0, 7 and 14 and counts and flips each voice's two bytes of a
 #: record seven bytes long, indexed by the offset.
 RECORDS = """

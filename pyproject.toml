@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Software Development :: Disassemblers",
     "Topic :: System :: Emulators",
 ]
-dependencies = ["jennings>=0.39.0", "cloudchaymber>=0.13.0", "awhbitahl>=0.7.1", "darc-cyty>=0.4.0", "dejennings>=0.1.1", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.5.18"]
+dependencies = ["jennings>=0.39.0", "cloudchaymber>=0.13.2", "awhbitahl>=0.7.1", "darc-cyty>=0.4.0", "dejennings>=0.1.1", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.5.18"]
 
 [project.optional-dependencies]
 ghidra = ["pypcode"]

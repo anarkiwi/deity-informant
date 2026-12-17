@@ -2237,6 +2237,39 @@ def _expressible(decided, found, why):
         st = out
 
 
+def _read_in_c(st, found, seen):
+    """``st`` with its cells no lifted load reads moved to ``unread``: no load of ``found``
+    (``(func, op, addresses, _)``) reads them, no other lifted load reaches them (``seen``, a
+    mask) and no view read sees them through a mirror. What they hold is never observed in
+    the C, as where the lift forwards a self-modified operand's value or switches on the
+    index a patched jump's target was read by, though the machine fetches it."""
+
+    def key(a):
+        p = st.at[a]
+        return a if p is None else (p[0], p[2])
+
+    mirrored = {a for m in st.mirrors for a in range(m.lo, m.hi + 1)}
+    read = {key(a) for a in st.at if seen[a] or a in mirrored}
+    for _, o, one, _ in found:
+        if o.name != "memref.load":
+            continue
+        if (p := st.field_of(one)) is not None:
+            read.add(p[:2])
+        read.update(key(a) for a in set(one) & st.at.keys())
+    gone = [a for a in st.at if key(a) not in read]
+    if not gone:
+        return st
+    structs = [(b, [d for d in fs if (s, d) in read]) for s, (b, fs) in enumerate(st.structs)]
+    out = Cells(
+        [a for a in st.scalars if a in read],
+        [x for x in structs if x[1]],
+        st.why,
+        sorted({*st.unread, *gone}),
+    )
+    out.mirrors, out.unmirrorable = st.mirrors, st.unmirrorable
+    return out
+
+
 class UnexpressedCell(ValueError):
     """A self-modified instruction byte darc-cyty decides a cell that the lift cannot reach
     as a variable."""
@@ -2246,7 +2279,7 @@ def _patched_kept(decided, kept, patched):
     """Raise :class:`UnexpressedCell` for each cell of ``decided`` that ``kept`` (the cells
     :func:`_expressible` keeps) drops and ``patched`` (the self-modified instruction bytes)
     holds: the lift would leave it a byte of memory where darc-cyty decided a variable."""
-    lost = sorted(a for a in decided.at if a not in kept.at and patched[a])
+    lost = sorted(a for a in decided.at if a not in kept.at and a not in kept.unread and patched[a])
     if lost:
         raise UnexpressedCell(
             "self-modified code cells no lifted access reaches as a variable: "
@@ -5340,6 +5373,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         scalar's address, or a field's struct, field and element (a value of the copy index)."""
         why, found = np.zeros(0x10000, dtype=np.int8), []
         lift = np.zeros(0x10000, dtype=np.int8)
+        seen = np.zeros(0x10000, dtype=bool)
         if self.decided is None and self.extents is not None and self.extents.objects is not None:
             self.decided = decide_cells(self.extents, self.objects())
         held = self.objects() if self.decided is None else self.decided.mask()
@@ -5363,6 +5397,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     why[step[0]] = np.where(sel == 0, INDEXED, sel)
                     continue
                 runs, kind = self.touched(f, o, lo, hi, per)
+                if o.name == "memref.load":
+                    masks.mask(runs, True, out=seen)
                 if self.proof is not None:
                     for x, y in self.touched(f, o, lo, hi, per, False)[0]:
                         sel = lift[x : y + 1]
@@ -5380,7 +5416,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         decided = self.decided
         if decided is None:
             decided = Cells(*classify(held, [a for _, _, a, _ in found], why))
-        self.state = st = _expressible(decided, found, why)
+        self.state = st = _read_in_c(_expressible(decided, found, why), found, seen)
         if self.decided is not None:
             _patched_kept(self.decided, st, self.insn & self.cells)
         self.var_at = self.var_cases()

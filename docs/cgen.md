@@ -463,7 +463,10 @@ the facts decided is a variable in memory.
   after one range test), so its reader (`rdCj`, `rd`) reads the variable and `wr` writes it.
   Pointers the lift bounds to the state's data reach no code byte and need none of it.
 
-A promoted byte no load reads is dropped with its stores (`unread`), and a store into cells
+A promoted byte no load reads is dropped with its stores (`unread`): darc-cyty counts the
+machine's fetch of an operand byte as a read, so a cell whose every read is a fetch the lift
+replaces (a dispatch's jump operand, an immediate folded into a switch) and that no lifted load
+reads joins `unread` in the printer (`_read_in_c`); and a store into cells
 left bytes no load may read is dead too (`Module.unread_stores`: only the constant bytes of the
 code span count as read, a store there being a code check): a computed jump switching on its
 index reads its operand cells no more, so their stores go and no array holds them. The `.c` defines the
