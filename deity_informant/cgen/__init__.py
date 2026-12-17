@@ -891,7 +891,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     (*Init*); ``prologue`` names the function replaying a state's volatile accesses. ``overrun`` is
     ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of every start state
     (:class:`awhbitahl.facts.Facts`), is held, its table extents those ``tables`` gives
-    (:func:`translate`); ``synthetic`` (:class:`awhbitahl.synth.Synthesized`) joins its facts
+    (:func:`translate`); ``synthetic`` (:class:`awhbitahl.synth.Synthesized`, or a callable
+    of the table layout of the lift along the proof's runs alone giving one) joins its facts
     to the proof's for the code's paths and folds the sides it finds unreachable."""
     if proof is not None and overrun != "trap":
         raise ValueError("run facts are of the machine's runs: overrun must be 'trap'")
@@ -909,16 +910,10 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     holds = [] if other is None else [(a, a + n) for a, n in masks.runs(other.mask)]
 
     given = None if proof is None else _given(proof, image, state)
-    paths = given if given is None or synthetic is None else synth.join(given, synthetic)
-    ran_accesses = (
-        () if paths is None else sorted((*k, sorted(at)) for k, at in paths.accesses.items())
-    )
-    ran = None if paths is None else sorted(paths.executed)
-    ran_edges = () if paths is None else sorted(paths.edges)
-    dead = _unreachable(synthetic) if given is not None else ()
 
-    def entries_lift(guarded=()):
-        """The lift of the entries but init, the bytes of one value no store writes held
+    def entries_lift(paths, dead=(), guarded=()):
+        """The lift of the entries but init along ``paths``' runs (none: every reached
+        instruction), the sides ``dead`` dropped, the bytes of one value no store writes held
         (``hold``), the stores ``guarded`` made only inside their objects."""
         return wholeprog.lift(
             image,
@@ -933,18 +928,24 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             known=None if other is None else orbit_values(given, free, image),
             driven=None if other is None else {},
             overrun=overrun,
-            ran=ran,
-            ran_edges=ran_edges,
+            ran=None if paths is None else sorted(paths.executed),
+            ran_edges=() if paths is None else sorted(paths.edges),
             unreachable=[k for k, _ in dead],
-            ran_accesses=ran_accesses,
+            ran_accesses=(
+                ()
+                if paths is None
+                else sorted((*k, sorted(at)) for k, at in paths.accesses.items())
+            ),
             guarded=guarded,
             **kw,
         )
 
-    prog = entries_lift()
-    funcs, _ = _ranked([prog])
-    layout = code = None
-    if given is not None and tables != table_extents.NONE:
+    def layout_of(prog):
+        """The table layout of the song set's facts over the index ranges of ``prog``'s code,
+        None without proof or tables."""
+        if given is None or tables == table_extents.NONE:
+            return None, None
+        funcs, _ = _ranked([prog])
         code = ranges.index_ranges(
             ranges.of_lift(
                 image,
@@ -959,13 +960,21 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         )
         images = [image] if state is None else [x.tobytes() for x in state.states]
         args = (given, images, [q for q, _ in played], volatile, _register_names(devices), code)
-        layout = (
+        got = (
             table_extents.layout(*args) if tables is None else table_extents.declared(*args, tables)
         )
-        guarded = sorted({r.pc for r in layout.overruns() if r.store})
-        if guarded:
-            prog = entries_lift(guarded)
-            funcs, _ = _ranked([prog])
+        return got, code
+
+    prog = entries_lift(given)
+    layout, code = layout_of(prog)
+    if callable(synthetic) and given is not None:
+        synthetic = synthetic(layout)
+    paths = given if given is None or synthetic is None else synth.join(given, synthetic)
+    dead = _unreachable(synthetic) if given is not None else ()
+    guarded = () if layout is None else sorted({r.pc for r in layout.overruns() if r.store})
+    if paths is not given or guarded:
+        prog = entries_lift(paths, dead, guarded)
+    funcs, _ = _ranked([prog])
     fixed = frozenset(prog.held)
     starts = set(prog.starts)
     p = Program(funcs, played, image, starts, [tuple(v) for v in volatile])
@@ -1650,7 +1659,8 @@ def translate(  # pylint: disable=too-many-arguments
     ``tables`` gives the proof's table extents (*Table extents*): None those
     :func:`darc_cyty.extents.layout` detects, a :class:`darc_cyty.extents.Declaration` (or its
     JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none; ``synthetic``
-    (awhbitahl's ``synth.Synthesized``) shapes the code's paths alone (:func:`lift`)."""
+    (awhbitahl's ``synth.Synthesized``, or a callable of the song set's table layout giving
+    one) shapes the code's paths alone (:func:`lift`)."""
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None
