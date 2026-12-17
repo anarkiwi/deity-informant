@@ -14,7 +14,9 @@ import functools
 import numpy as np
 from cloudchaymber import masks
 from cloudchaymber.flow import graph as cfg
-from cloudchaymber.isa import OPCODES, lift, pointer_bytes, template
+from cloudchaymber.isa import OPCODES, lift, template
+
+from .. import _native
 
 #: The flag each conditional branch tests, and the value that takes it, by mnemonic.
 BRANCHES = {
@@ -118,18 +120,11 @@ def through(image, pc):
 
 
 def pointer_pairs(image, starts):
-    """``{lo: hi}`` of the byte pairs instructions use as addresses: the zero-page pointers of
-    ``(zp),Y``/``(zp,X)``, ``JMP (ind)`` vectors, the ``BRK`` vector, three-byte operands and
-    page-1 pairs."""
+    """``{lo: hi}`` of the byte pairs instructions use as addresses: the lift's
+    (``di_lift::analysis::pointer_pairs``: the zero-page pointers of ``(zp),Y``/``(zp,X)``,
+    ``JMP (ind)`` vectors, the ``BRK`` vector and three-byte operands) and page-1 pairs."""
     pairs = {p: p + 1 for p in range(0x100, 0x1FF)}
-    for pc in starts:
-        if image[pc] == 0x00:
-            pairs[0xFFFE] = 0xFFFF
-        if cfg.LEN[image[pc]] == 3:
-            pairs[(pc + 1) & 0xFFFF] = (pc + 2) & 0xFFFF
-        ptr = pointer_bytes(image, pc)
-        if ptr is not None:
-            pairs[ptr[0]] = ptr[1]
+    pairs.update(_native.pointer_pairs(bytes(image), sorted(int(pc) for pc in starts)))
     return pairs
 
 

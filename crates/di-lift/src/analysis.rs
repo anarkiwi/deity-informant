@@ -1084,7 +1084,7 @@ impl Hold {
 /// The byte pairs the instructions at `starts` of `img` read as one address, but those of
 /// page 1: three-byte operands, the zero-page pointers of `(zp,X)` (`X` 0) and `(zp),Y`, the
 /// pointer of `JMP (ind)` and the `BRK` vector.
-fn pointer_pairs(img: &[u8; 0x10000], starts: impl Iterator<Item = u16>) -> Vec<(u16, u16)> {
+pub fn pointer_pairs(img: &[u8; 0x10000], starts: impl Iterator<Item = u16>) -> Vec<(u16, u16)> {
     let mut out = Vec::new();
     for pc in starts {
         let op = img[pc as usize];

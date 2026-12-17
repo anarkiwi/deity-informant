@@ -827,12 +827,10 @@ the entry's values are every value the facts' `cells` give it (`known`, `orbit_v
 
 With run facts, the tables indexed accesses read and write have the extents
 [extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md) proves; the regions are those the code's accesses touch. Whether an
-access is clamped is the facts' (`printer.Module.clamped`): the index some copy of its
-instruction takes over the certified runs reaches past its table object's extent or the next
-base an absolute instruction names (`printer.Module.reaches_next`), consecutive bases and those within the index's stride being
-fields of one record, and of an index stepping over records (a stride over one) a field the
-code names in every record it reaches being that record's. An index the runs keep short of
-the next base and inside its table object's extent reads and writes its view plainly. The code's
+access is clamped is darc-cyty's (`printer.Module.clamped`): some copy of its instruction is
+an overrun of the layout (`Layout.overruns`), its certified runs taking bytes outside the ones
+it indexes. An index the runs keep inside its table object's extent reads and writes its view
+plainly. The code's
 [index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges) bound the layout's extents where they bound the
 index, the certified reach where it is shorter, and check the facts: a run outside one is a
 contradiction (`info["extents"]`). A clamped store is made only inside,

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import bisect
 import copy
-import functools
 import re
 import math
 import operator
@@ -19,7 +18,8 @@ from dataclasses import dataclass, field, replace
 import networkx as nx
 import numpy as np
 from cloudchaymber import masks, strided
-from cloudchaymber.isa import MODE_LEN, OPCODES as OPS
+from cloudchaymber.flow import memory, semantics
+from cloudchaymber.isa import OPCODES as OPS
 from darc_cyty.cells import INDEXED, POINTER, UNKNOWN, Cells, classify
 from darc_cyty.cells import cells as decide_cells
 from pycparser import c_ast
@@ -56,9 +56,6 @@ INT16 = (-0x8000, 0x7FFF)
 #: The lift's checks: calls computing a value with no effect.
 CHECKS = ("@codechk", "@objchk")
 
-#: The indexed absolute and zero-page addressing modes.
-INDEXED_MODES = frozenset({"absx", "absy", "zpx", "zpy"})
-
 
 @dataclass(frozen=True)
 class E:  # pylint: disable=too-many-instance-attributes
@@ -85,8 +82,12 @@ class E:  # pylint: disable=too-many-instance-attributes
         )
 
 
-#: The register each load mnemonic sets to the byte it reads (``LAX`` sets ``A`` too).
-LOADS = {"LDA": 0, "LDX": 1, "LDY": 2, "LAX": 1}
+def loaded_register(op):
+    """The register-file index (``A`` 0, ``X`` 1, ``Y`` 2) opcode ``op`` loads the byte it
+    reads from memory into (``LAX``: ``X``), from its cloudchaymber role; None for another."""
+    r = semantics.role(op)
+    name = "X" if r.value == "lax" else r.arg if r.value == "load" else None
+    return "AXY".index(name) if r.loads and name in ("A", "X", "Y") else None
 
 
 def meet(a, b):
@@ -4669,7 +4670,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The ``(pc, store)`` of every access :meth:`site_extent` was asked about.
         self.ext_seen = set()
         #: Per indexed access asked about (:meth:`clamped`) whether it is clamped.
-        self.clamps, self.contra, self.nexts = {}, None, {}
+        self.clamps, self.contra, self.overrun_sites = {}, None, None
         #: The held spans whose bounds-checked readers find promoted cells' variables.
         self.var_spans, self.var_at = set(), []
         self.offsets, self.insn = {}, np.zeros(0x10000, dtype=bool)
@@ -4683,9 +4684,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.view_ends = {}
         self.read_only = None
         #: Per indexed base whether a store takes it (:meth:`view_bases`); the views written.
-        self.ix_bases, self.ix_operands, self.arrays = None, None, set()
-        #: The operands of the ``abs,X`` and ``abs,Y`` instructions (:meth:`operands`).
-        self.ix_indexed = set()
+        self.ix_bases, self.arrays = None, set()
         self.inert, self.regs, self.regfile = set(), {}, []
         self.bounded, self.cells, self.state = {}, None, Cells()
         #: The cell decisions of darc-cyty (:func:`darc_cyty.cells.cells`), or None.
@@ -4796,57 +4795,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
                         self.ix_bases[c] = self.ix_bases.get(c, False) or is_write(o)
         return self.ix_bases
 
-    def operands(self):
-        """The operands of the absolute instructions (``abs``, ``abs,X``, ``abs,Y``) of the
-        functions' accesses whose operand bytes are constant code: the objects' bases the
-        code names."""
-        if self.ix_operands is None:
-            self.ix_operands, self.ix_indexed = set(), set()
-            for f in self.funcs:
-                for o, _, _ in f.accesses():
-                    for q in self.copies_of(f.name, o.pc):
-                        if q is not None and self.operand(q, ("abs",)) is not None:
-                            self.ix_operands.add(self.operand(q, ("abs",)))
-                        if q is not None and self.operand(q) is not None:
-                            self.ix_indexed.add(self.operand(q))
-        return self.ix_operands
-
-    def operand(self, pc, modes=()):
-        """``pc``'s operand where it is an ``abs,X`` or ``abs,Y`` instruction (or one of
-        ``modes``) whose operand bytes are constant code, else None."""
-        image = self.mem.image
-        if OPS[image[pc]][1] not in ("absx", "absy", *modes):
-            return None
-        if not self.mem.code[pc + 1 : pc + 3].all():
-            return None
-        return image[pc + 1] | image[pc + 2] << 8
-
-    def next_table(self, base, stride=1, values=()):
-        """The base of the table after the one at ``base`` (:meth:`operands`), else past the
-        address space: the first base at least ``stride`` (its index's) past ``base`` and past
-        the run of consecutive bases holding it, the bases between being its records' fields.
-        Of an index ``values`` a stride over 1 apart, a byte one reaches from a field that only
-        an ``abs`` instruction names is that field of a later record, no next table."""
-        key = (base, stride, tuple(values))
-        if key in self.nexts:
-            return self.nexts[key]
-        bases = self.operands()
-        start = end = base
-        while end + 1 in bases:
-            end += 1
-        while start - 1 in bases and base - start + 1 < stride:
-            start -= 1
-        steps = {v for v in values if v} if stride > 1 else set()
-
-        def own(b):
-            return b not in self.ix_indexed and any(b - f in steps for f in range(start, end + 1))
-
-        self.nexts[key] = min(
-            (b for b in bases if b >= max(base + stride, end + 1) and not own(b)),
-            default=0x10000,
-        )
-        return self.nexts[key]
-
     def contradicted(self):
         """The instructions whose index a run takes outside the code's range."""
         if self.contra is None:
@@ -4863,45 +4811,20 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         return sorted({a for q in pcs for a in self.own_accesses(q, True) if lo <= a <= hi})
 
-    def index_values(self, pc, store):
-        """``(base, values)``: the constant operand of the ``abs,X``/``abs,Y`` instruction at
-        ``pc`` and the index values its accesses of the kind take over the certified runs
-        (each address less the operand, ascending); None where it has no such operand or
-        never ran."""
-        base = self.operand(pc)
-        if base is None or self.proof is None or not self.proof.ran(pc):
-            return None
-        at = self.proof.accesses.get((pc, store), ())
-        return base, sorted({(a - base) & 0xFFFF for a in at})
-
-    def reaches_next(self, _name, pc, store=False):
-        """Whether the ``abs,X``/``abs,Y`` instruction at ``pc`` reaches past its table
-        object's extent or the next table's base (:meth:`next_table`) over the certified runs,
-        its index's values (:meth:`index_values`) a stride apart; None where it never ran or
-        has no constant operand."""
-        got = self.index_values(pc, store)
-        if got is None:
-            return None
-        base, values = got
-        if not values:
-            return False
-        ext = self.extents.extent(pc, store)
-        if ext is not None and base + values[-1] >= ext[1]:
-            return True
-        stride = functools.reduce(math.gcd, (b - a for a, b in zip(values, values[1:])), 0)
-        return base + values[-1] >= self.next_table(base, max(stride, 1), values)
-
     def clamped(self, f, o):
         """Whether indexed access ``o`` of function ``f`` (:func:`indexed_base`) is made in its
         table object's extent (:meth:`site_extent`): a read past it reads its view's overrun
-        entries, a store past it is none. The certified runs decide it: the index of some copy's
-        instruction that ran reaches the next table's base (:meth:`reaches_next`)."""
+        entries, a store past it is none. darc-cyty's layout decides it: some copy of its
+        instruction is an overrun (``Layout.overruns``), its certified runs taking bytes outside
+        the ones it indexes."""
         c = indexed_base(f, o)
         if c is None or self.extents is None or not self.extents.objects:
             return False
+        if self.overrun_sites is None:
+            self.overrun_sites = {(r.pc, r.store) for r in self.extents.overruns()}
         store = is_write(o)
         pcs = [q for q in self.copies_of(f.name, o.pc) if q is not None]
-        out = any(self.reaches_next(f.name, q, store) for q in pcs)
+        out = any((q, store) in self.overrun_sites for q in pcs)
         if o.pc is not None:
             self.clamps[(o.pc, store)] = out
         return out
@@ -5029,7 +4952,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """Whether the runs execute the instruction at ``pc`` in an indexed absolute or
         zero-page mode."""
         forms = self.extents.P.insn.get(pc) if pc is not None else None
-        return bool(forms) and any(v["mode"] in INDEXED_MODES for v in forms)
+        return bool(forms) and any(v["mode"] in memory.INDEXED for v in forms)
 
     def mirror_load(self, pc):
         """``(func, op)`` of the lifted load of the instruction at ``pc`` (any copy's), or None."""
@@ -5261,11 +5184,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         ``LAX``): that register's values at the next instruction start (:meth:`reg_iv`), else
         None."""
         pcs = self.copies_of(f.name, o.pc)
-        ops = {OPS.get(self.mem.image[q], ("", "imm")) for q in pcs}
+        ops = {self.mem.image[q] for q in pcs}
         if len(ops) != 1 or not all(self.fixed[q] for q in pcs):
             return None
-        mn, mode = ops.pop()
-        r, n = LOADS.get(mn) if mode != "imm" else None, MODE_LEN[mode]
+        op = ops.pop()
+        r, n = loaded_register(op), semantics.role(op).len
         if r not in self.regfile:
             return None
         return self.reg_iv(f.name, [(q + n) & 0xFFFF for q in pcs], self.regfile.index(r))

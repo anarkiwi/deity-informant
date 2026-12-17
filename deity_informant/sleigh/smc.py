@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import re
 
+from cloudchaymber import isa
+from cloudchaymber.flow import memory
+
 PRE = "local smcp:2 = inst_start + 1; "
 BYTE = "*:1 smcp"
 WORD = "*:2 smcp"
@@ -47,26 +50,45 @@ MODES = {
 
 TOKEN = {m: ("imm16" if m in ("abs", "absx", "absy") else "imm8") for m in MODES}
 
-# subtable -> {bbb: mode}; OP2ST/OP2LD list only what they add over OP2.
-SUBTABLES = {
-    "OP1": {0: "indx", 1: "zp", 2: "imm", 3: "abs", 4: "indy", 5: "zpx", 6: "absy", 7: "absx"},
-    "OP2": {0: "imm", 1: "zp", 3: "abs", 5: "zpx", 7: "absx"},
-    "OP2ST": {5: "zpy"},
-    "OP2LD": {5: "zpy", 7: "absy"},
-    "OP3": {0: "indx", 1: "zp", 3: "abs", 4: "indy", 5: "zpx", 6: "absy", 7: "absx"},
-}
 
-# opcode -> (mnemonic, condition under which the branch falls through)
-BRANCHES = {
-    0x10: ("BPL", "N"),
-    0x30: ("BMI", "N == 0"),
-    0x50: ("BVC", "V"),
-    0x70: ("BVS", "V == 0"),
-    0x90: ("BCC", "C"),
-    0xB0: ("BCS", "C == 0"),
-    0xD0: ("BNE", "Z"),
-    0xF0: ("BEQ", "Z == 0"),
-}
+def _row(aaa, cc):
+    """``{bbb: (mnemonic, mode)}`` of the opcodes ``aaa bbb cc`` (cloudchaymber's table)."""
+    return {b: isa.OPCODES[aaa << 5 | b << 2 | cc] for b in range(8)}
+
+
+def _subtables():
+    """``{subtable: {bbb: mode}}`` of the operand subtables: ``OP1`` the ``cc=01`` group's
+    (``ORA``), ``OP2`` the ``cc=10`` group's X-indexed and plain modes (``ASL``, ``LDX``),
+    ``OP2ST``/``OP2LD`` only what ``STX``/``LDX`` add over it, ``OP3`` the ``cc=11`` group's
+    (``SLO``)."""
+    asl, stx, ldx = _row(0, 2), _row(4, 2), _row(5, 2)
+    op2 = {
+        b: m
+        for mn, row in (("ASL", asl), ("LDX", ldx))
+        for b, (n, m) in row.items()
+        if n == mn and m in MODES and memory.INDEXED.get(m) != 2
+    }
+    return {
+        "OP1": {b: m for b, (_, m) in _row(0, 1).items()},
+        "OP2": dict(sorted(op2.items())),
+        "OP2ST": {b: m for b, (n, m) in stx.items() if n == "STX" and op2.get(b) != m},
+        "OP2LD": {b: m for b, (n, m) in ldx.items() if n == "LDX" and op2.get(b) != m},
+        "OP3": {b: m for b, (n, m) in _row(0, 3).items() if n == "SLO"},
+    }
+
+
+def _branches():
+    """``{opcode: (mnemonic, condition under which it falls through)}`` of the branches, from
+    cloudchaymber's templates (``ctrl`` ``("br", status bit, taken value)``)."""
+    pos = dict(isa.STATUS_BITS)
+    out = {}
+    for op in range(256):
+        ctrl = isa.template(op).ctrl
+        if ctrl[0] == "br":
+            flag = "CZIDB-VN"[pos[ctrl[1]]]
+            out[op] = (isa.OPCODES[op][0], f"{flag} == 0" if ctrl[2] else flag)
+    return out
+
 
 # smc_var=1 -- opcode cell whose other variant is the 1-byte terminator $60, RTS: its return
 # address pulled from page 1 by cloudchaymber's pull8, plus one.
@@ -89,7 +111,7 @@ PUSH_RETURN = (
 def _operand_lines():
     """Context-selected addressing-mode constructors for every operand subtable."""
     out = []
-    for sub, modes in SUBTABLES.items():
+    for sub, modes in _subtables().items():
         for bbb, mode in sorted(modes.items()):
             disp, extra, body = MODES[mode]
             bit = "smc_imm" if mode == "imm" else "smc_addr"
@@ -112,7 +134,7 @@ def _control_lines():
     out += [
         ":%s rel is smc_ctrl=1 & op=0x%02X; rel { %slocal t:2 = inst_next + sext(%s); "
         "if (%s) goto <fall>; goto [t]; <fall> }" % (mn, op, PRE, BYTE, cond)
-        for op, (mn, cond) in sorted(BRANCHES.items())
+        for op, (mn, cond) in sorted(_branches().items())
     ]
     return out
 

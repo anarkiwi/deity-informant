@@ -80,10 +80,9 @@ A different song of the set may change only extents, sizes, packing and placemen
 - **Objects are the code's.** An indexed access at a constant base plus a byte index is a
   view of the region or held span its code reach lies in, `array<n>` where some store takes
   that base, else `table<n>`, numbered by first use in the code. Its clamp is the facts': an
-  access is clamped (`printer.Module.clamped`) where the index some copy of its instruction
-  takes over the certified runs reaches past its table object's extent or the next base an
-  absolute instruction of the code names (consecutive bases, or bases within the index's
-  stride, are fields of one record); the code's
+  access is clamped (`printer.Module.clamped`) where darc-cyty's layout finds some copy of its
+  instruction an overrun (`Layout.overruns`: its certified runs take bytes outside the ones
+  it indexes); the code's
   [index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges) check the facts; a store's bound is the `.h`'s
   `<name>_END`, the extent where the facts give one, else the certified reach. A
   read is plain, its view as long as its proven reach (the `.h`'s `_LEN`), and a promoted
