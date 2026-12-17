@@ -1690,7 +1690,8 @@ def translate(  # pylint: disable=too-many-arguments
     info["facts_edges"] = list(jf.edges) if jf is not None else []
     info["stats"] = stats
     info["starts"] = sorted(p.starts)
-    info["song_data"] = [] if proof is None else certified.runs(certified.song_data(proof, image))
+    song = [] if proof is None else masks.runs(certified.song_data(proof, image))
+    info["song_data"] = [[lo, lo + n - 1] for lo, n in song]
     info["prologue"] = None if _prologue(p) is None else "replayed"
     info["unreachable"] = [[b, t, why] for (b, t), why in sorted((p.unreachable or {}).items())]
     return c, h, info
