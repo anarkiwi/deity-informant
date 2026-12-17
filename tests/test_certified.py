@@ -1649,11 +1649,6 @@ PAIRS = (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="darc-cyty's copies are straight blocks of equal opcodes: the last voice's block "
-    "runs on into the exit, so its own byte is no field of the others' copies",
-)
 def test_a_per_copy_pointer_pair_is_a_field_of_the_copies(prefix, tmp_path):
     """With the facts, each copy's zero-page pointer pair is two fields over the copies and
     its own byte a third, indexed by the copy index, not the zero page's region at an offset
