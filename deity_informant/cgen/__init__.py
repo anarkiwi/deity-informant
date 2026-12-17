@@ -19,7 +19,7 @@ from awhbitahl import facts as certified
 from awhbitahl import synth
 from awhbitahl.provenance import gather
 from awhbitahl.trace import Facts
-from cloudchaymber import masks, ranges
+from cloudchaymber import frontier, masks, ranges
 from cloudchaymber.flow.graph import STOPS, Graph
 from cloudchaymber.flow.lattice import MustSet
 from cloudchaymber.flow.solve import solve
@@ -726,6 +726,9 @@ class Program:  # pylint: disable=too-many-instance-attributes
     data: dict | None = None
     #: Per ``(zp),Y`` access, the words its pointer may hold (``Program.ptr_sets``).
     ptr_sets: dict | None = None
+    #: The instruction bytes of the code no run takes that no access takes
+    #: (:func:`unrun_code`), with the facts.
+    unrun: np.ndarray | None = None
     #: The pointer objects ``[(lo, hi)]`` the functions' ``objchk`` checks name, by index.
     objects: list = ()
     #: Per object of several runs (a data block), its runs ``[(lo, hi)]`` (``hi`` exclusive).
@@ -980,6 +983,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         p.proof, p.paths = given, paths
         p.unreachable = dict(dead)
         p.extents, p.ranges = layout, code
+        p.unrun = unrun_code(p)
+        p.data = _without(p.data, p.unrun)
     p.stores = {"entries": trapinfo.stores(prog)}
     p.names = None if devices is None else devices.names
     if state is not None:
@@ -1066,6 +1071,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         cells = code & ~constant
         code &= constant
         tables = constant & ~ran
+    if p.unrun is not None:
+        code |= p.unrun & ~cells
     loaded = p.loaded
     if loaded is None:
         loaded = masks.hull(code)
@@ -1361,6 +1368,27 @@ def _paths(p):
     the song set's."""
     got = getattr(p, "paths", None)
     return p.proof if got is None else got
+
+
+def unrun_code(p):
+    """The instruction bytes of the code no run of ``p``'s paths takes (cloudchaymber's
+    ``frontier``) that no access of them takes: code, constant, though never lifted."""
+    paths = _paths(p)
+    sides = frontier.frontier(p.image, paths.executed, paths.edges, paths.fetches)
+    got = code_bytes(p.image, {pc for s in sides for pc in s.unrun})
+    got[[a for at in paths.accesses.values() for a in at]] = False
+    return got
+
+
+def _without(data, mask):
+    """The data block runs ``{(pc, store): [(lo, hi)]}`` (``hi`` exclusive) of ``data`` less
+    the bytes of ``mask``."""
+    out = {}
+    for k, rs in (data or {}).items():
+        got = [(lo + s, lo + s + n) for lo, hi in rs for s, n in masks.runs(~mask[lo:hi])]
+        if got:
+            out[k] = got
+    return out
 
 
 def dead_pcs(p, funcs):

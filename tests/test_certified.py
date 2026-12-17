@@ -1929,3 +1929,34 @@ def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp
     assert re.search(r"(R\d+)\[\(uint16_t\)\(W_\w+ \+ v\d+ - \1_ORG\)\] = ", proven)
     assert "array" not in proven
     plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Play at $1000 loads $20 and returns where it is not zero: the store and return past the
+#: branch's other side never run.
+UNRUN = bytes.fromhex("a520f001608d00d460")
+
+
+@pytest.mark.parametrize("taken", [(), (0x1006,)])
+def test_unrun_code_is_code_no_access_takes(taken):
+    """The instructions no run takes past an executed branch are code bytes, but for a byte
+    some access takes; data block runs lose them."""
+    image = bytearray(0x10000)
+    image[0x1000 : 0x1000 + len(UNRUN)] = UNRUN
+    facts = cfacts.Facts(
+        {(0x1000, False): frozenset({0x20, *taken})},
+        frozenset({0x1000, 0x1002, 0x1004}),
+        frozenset({(0x1000, 0x1002), (0x1002, 0x1004)}),
+    )
+    p = types.SimpleNamespace(image=bytes(image), proof=facts, paths=None)
+    got = cgen.unrun_code(p)
+    assert np.flatnonzero(got).tolist() == sorted({0x1005, 0x1006, 0x1007, 0x1008} - set(taken))
+    data = {(0x1010, False): [(0x1000, 0x1010)], (0x1012, False): [(0x1006, 0x1007)]}
+    want = (
+        [(0x1000, 0x1005), (0x1009, 0x1010)]
+        if not taken
+        else [(0x1000, 0x1005), (0x1006, 0x1007), (0x1009, 0x1010)]
+    )
+    assert cgen._without(data, got) == {  # pylint: disable=protected-access
+        (0x1010, False): want,
+        **({(0x1012, False): [(0x1006, 0x1007)]} if taken else {}),
+    }
