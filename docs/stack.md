@@ -29,7 +29,7 @@ Dependencies point one way. Each library depends only on the libraries above it 
 |---|---|---|---|
 | cloudchaymber | What code means without running it | `isa`, `opcodes`, `alu` (the only opcode tables, modes, lengths, cycles, P-Code templates, NMOS ALU, instruction walker); `flow` (roles, dependences, bit rules, lattices, graphs, solver, memory oracles); `ranges`, `vsa`, `masks`, `strided`; `frontier` (unrun code, unreachable sides); `vm` (the reference interpreter of the semantics); `sleigh` | Producing facts from runs; holding any copy of run facts beyond its oracle inputs |
 | jennings | Executing code natively, deciding nothing | the native NMOS 6510 core, bus, banked `NativeMemory`, the device C ABI (`machine`), assembler, ACME, the py65 surface | ISA tables of its own; analysis; disassembly; machine-specific knowledge |
-| dejennings | Presenting code without running it | linear sweep, the recursive-descent driver (over cloudchaymber's successors, resolution and unreachable sides), byte classes, CPU-port banking and hardware names (from vagrant-moses' memory map), labels and symbol files, cross references, text, ACME source and its round trip through jennings' assembler, the py65-compatible instruction text, file loaders, the disassembling CLI | Deciding successors, computed targets or unreachable sides itself; importing awhbitahl or darc-cyty (run facts and extents enter as plain data); C |
+| dejennings | Presenting code without running it | linear sweep, the recursive-descent driver (over cloudchaymber's successors, resolution and unreachable sides), byte classes, CPU-port banking and hardware names (from vagrant-moses' memory map), labels and symbol files, cross references, text, ACME source and its round trip through jennings' assembler, the py65-compatible instruction text, loaders of PRG, VICE snapshot, dump and raw images, the disassembling CLI | Deciding successors, computed targets or unreachable sides itself; importing awhbitahl or darc-cyty (run facts and extents enter as plain data); C |
 | awhbitahl | What running proves | `trace` (observation), `provenance` (init's runs, start states, byte provenance), `memo`, `orbit`, `runfacts`, `certificate`, `components`, `segments`, `compose`, `facts` (the facts types, their union over the song set, footprint, song data), `synth`, run taint, `coverage` | Static analysis over code; memory objects; C |
 | darc-cyty | What the program's memory is | `extents` (tables, extents and their proofs, records, index families, overrun entries by kind), mirror decisions, external memory assertions and their contradictions; layout recovery (words, pointers, address tables) | Running code; static analysis over code beyond its use of cloudchaymber; storage choices in C; emitting C |
 | wayward-eagle | Making C readable without machine knowledge | `c` (load, rewrites, `reduce_function`, printer, `format_c`), `census`, the `wayward-census` budget adapter | Any 6502, machine or facts knowledge |
@@ -40,7 +40,9 @@ Beside the layers:
 | Library | Job | Position |
 |---|---|---|
 | vagrant-moses | The C64 machine: memory map, bus, ROMs, chips, cycle-exact machine, the C64 device model and volatile ranges the lift takes | Platform. Its core depends on jennings only, and dejennings depends on that core. Its `lift` and `cgen` extras are a deity-informant consumer. |
-| pysidtracker | SID containers, tracker formats and SID-specific tooling | Consumer of jennings, cloudchaymber, awhbitahl and vagrant-moses |
+| pypsid | SID files: PSID/RSID headers v1-v5, parse and write | Leaf library with no stack dependencies. Consumers read `.sid` through it. |
+| pysidtracker | Tracker formats and SID-specific tooling | Consumer of jennings, cloudchaymber, awhbitahl, vagrant-moses and pypsid |
+| jennings-handler | The C64 reverse-engineering app: loads any C64 file (PRG, VICE snapshot, `.sid`, disk and tape images, archives), runs it for facts and disassembles it | Consumer that composes dejennings, pypsid, vagrant-moses, awhbitahl and darc-cyty, and only composes library calls |
 | stairclymer | A 6502 superoptimiser over cloudchaymber's semantics | Consumer of cloudchaymber |
 | gravity-inversion | SID playroutines lifted: song sets, variants, the table oracle, external assertions, gates | Consumer of all of the above |
 | virtuous-cycles | Metric budgets that can only tighten | Generic tool with no stack knowledge. Consumers configure it. |
@@ -69,7 +71,7 @@ Inputs and outputs that cross each boundary:
 Ask in order and stop at the first yes:
 
 1. Is it about one machine's hardware (address windows, chips, ROMs, banking, device behaviour)?
-   Then vagrant-moses. SID containers and tracker formats go to pysidtracker.
+   Then vagrant-moses. SID files go to pypsid and tracker formats to pysidtracker; loading a container is composed in the consumer, on vagrant-moses' media.
 2. Does it say what an instruction is or does (tables, P-Code, ALU, bit rules), or interpret
    that semantics as a reference? Then cloudchaymber.
 3. Does it decide something about code without running it (control flow, decode walks, value
