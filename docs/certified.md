@@ -76,7 +76,11 @@ A different song of the set may change only extents, sizes, packing and placemen
   ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md)).
 - **What no path can take is dropped.** A side the synthetic facts find unreachable
   (`Synthesized.sides`, outcome `unreachable`) is no deopt: the branch goes to its other arm
-  (`info["unreachable"]`). A side they close is code; any other side stays a deopt.
+  (`info["unreachable"]`). A side they close is code; any other side stays a deopt. The
+  paths the lift takes, the song set's facts joined with the synthetic ones, are
+  `info["paths"]` (`executed`, `edges`). `synthetic` may be a callable of the song set's
+  table layout (the lift along the proof's runs alone), as awhbitahl's synth takes darc-cyty's
+  bounds from it.
 - **Objects are the code's.** An indexed access at a constant base plus a byte index is a
   view of the region or held span its code reach lies in, `array<n>` where some store takes
   that base, else `table<n>`, numbered by first use in the code. Its clamp is the facts': an

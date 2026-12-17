@@ -1694,4 +1694,13 @@ def translate(  # pylint: disable=too-many-arguments
     info["song_data"] = [[lo, lo + n - 1] for lo, n in song]
     info["prologue"] = None if _prologue(p) is None else "replayed"
     info["unreachable"] = [[b, t, why] for (b, t), why in sorted((p.unreachable or {}).items())]
+    paths = getattr(p, "paths", None)
+    info["paths"] = (
+        None
+        if paths is None
+        else {
+            "executed": sorted(int(pc) for pc in paths.executed),
+            "edges": sorted([int(a), int(b)] for a, b in paths.edges),
+        }
+    )
     return c, h, info

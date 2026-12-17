@@ -207,6 +207,17 @@ def test_unreachable_sides_fold_and_synthetic_facts_change_no_layout(prefix):
         assert plain[2].get(key) == joined[2].get(key)
     assert layout(plain[1]) == layout(joined[1]) and "trap(" not in T.body_of(joined[0], "play")
     assert "trap(" in T.body_of(plain[0], "play")
+    seen = []
+
+    def of_layout(lay):
+        seen.append(lay)
+        return syn
+
+    called = cgen.translate(img, ents, [T.W.IO], prefix=prefix, synthetic=of_layout, **kw)
+    assert called[:2] == joined[:2] and seen and seen[0] is not None
+    assert called[2]["paths"] == joined[2]["paths"]
+    edges = {tuple(e) for e in called[2]["paths"]["edges"]}
+    assert {tuple(e) for e in plain[2]["paths"]["edges"]} <= edges
 
 
 #: :data:`test_cgen.STRIDED_CALLED` with a load the lift bounds only by a whole byte of index,
