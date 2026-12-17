@@ -12,16 +12,15 @@ import argparse
 from pathlib import Path
 
 from cloudchaymber.isa import ILLEGAL_OPCODES, MODE_LEN, OPCODES as OPS, lift
-from jennings.devices.mpu6502 import MPU as _MPU
-from jennings.disassembler import Disassembler as _Disassembler
+from dejennings import insn_text
 
 from .sleigh import build
 
 
 def format_insn(mem, pc):
-    """Return ``(length, text)`` for the instruction at ``pc`` via jennings."""
+    """Return ``(length, text)`` for the instruction at ``pc`` (dejennings' text)."""
     op = mem[pc]
-    _length, text = _Disassembler(_MPU(memory=mem)).instruction_at(pc)
+    _length, text = insn_text(mem, pc)
     tag = "  ; illegal" if op in ILLEGAL_OPCODES else ""
     return MODE_LEN[OPS[op][1]], "$%04X: %02X  %s%s" % (pc, op, text, tag)
 

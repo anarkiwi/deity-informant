@@ -415,7 +415,10 @@ The cells (the bytes of reached instructions the program stores: operands and op
 patches) and the other variable bytes of the code span are the candidates; darc-cyty decides
 which are cells from the certified facts
 ([cells](https://github.com/anarkiwi/darc-cyty/blob/main/docs/cells.md)), and the printer keeps
-those every lifted access reaches as one scalar or one field, by the rules below:
+those every lifted access reaches as one scalar or one field, by the rules below. A cell it
+cannot keep stays a byte of memory, except a byte of a reached instruction (a patched operand
+or opcode): the lift fails (`printer.UnexpressedCell`, naming each) rather than leave code
+the facts decided is a variable in memory.
 
 - A byte every access of which has one constant address is a **scalar**, `S_<offset>` (hex,
   from `CODE_ORG`; `S_I<offset>` from the loaded image's origin outside the code span).
@@ -863,7 +866,9 @@ else the 16-bit unsigned distance from the span's base within its length,
 A store of such a cell whose offset into the view the lift cannot name is a lift error, listed
 in `info["unmirrored"]` (its instruction), the target none.
 `info["extents"]` reports the layout with each object's overrun entries by kind, each indexed
-access's clamp (`clamps`) and the counts of the clamped and unclamped.
+access's clamp (`clamps`), the counts of the clamped and unclamped, and each store printed
+with a darc-cyty mirror (`mirrors`: the mirror's JSON, its `store` instruction and the `view`
+written, null where none holds it).
 
 `translate(..., tables=...)` chooses the layout: `None` (the default) the one
 [extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md) detects; a declared layout (`darc_cyty.extents.Declaration` or its JSON form,

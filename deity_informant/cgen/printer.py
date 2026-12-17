@@ -19,9 +19,9 @@ from dataclasses import dataclass, field, replace
 import networkx as nx
 import numpy as np
 from cloudchaymber import masks, strided
+from cloudchaymber.isa import MODE_LEN, OPCODES as OPS
 from darc_cyty.cells import INDEXED, POINTER, UNKNOWN, Cells, classify
 from darc_cyty.cells import cells as decide_cells
-from cloudchaymber.isa import MODE_LEN, OPCODES as OPS
 from pycparser import c_ast
 from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpers
 from wayward_eagle.c import query as cq, stmt as cs
@@ -2237,6 +2237,23 @@ def _expressible(decided, found, why):
         st = out
 
 
+class UnexpressedCell(ValueError):
+    """A self-modified instruction byte darc-cyty decides a cell that the lift cannot reach
+    as a variable."""
+
+
+def _patched_kept(decided, kept, patched):
+    """Raise :class:`UnexpressedCell` for each cell of ``decided`` that ``kept`` (the cells
+    :func:`_expressible` keeps) drops and ``patched`` (the self-modified instruction bytes)
+    holds: the lift would leave it a byte of memory where darc-cyty decided a variable."""
+    lost = sorted(a for a in decided.at if a not in kept.at and patched[a])
+    if lost:
+        raise UnexpressedCell(
+            "self-modified code cells no lifted access reaches as a variable: "
+            + ", ".join(f"${a:04X}" for a in lost)
+        )
+
+
 class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     """One C function: a lifted function or entry."""
 
@@ -3455,14 +3472,12 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return []
         s0, s1 = m.span
         got = self.mod.mirror_view(m, min(max(pts) if pts else hi, s1))
-        if got is None:
-            self.mod.unmirrored.add(o.pc)
-            return []
-        name, anchor = got
-        sub = self.cell_offset(o, anchor)
+        sub = None if got is None else self.cell_offset(o, got[1])
+        self.mod.mirror_made[o.pc] = (m, None if sub is None else got[0])
         if sub is None:
             self.mod.unmirrored.add(o.pc)
             return []
+        name, anchor = got
         st = cn.assign(cn.index(name, sub.node), copy.deepcopy(made[-1].lvalue))
         test = self.span_test(sub, anchor, (s0, s1), pts or (lo, hi))
         return [st] if test is None else [c_ast.If(test.node, st, None)]
@@ -4615,6 +4630,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The views mirror assigns write, and the stores of a promoted cell no mirror
         #: assign could follow (:meth:`CFunc.cell_offset`).
         self.mirrored, self.unmirrored = set(), set()
+        #: Per store printed with a darc-cyty mirror, the mirror and the view written, or
+        #: None where none holds it.
+        self.mirror_made = {}
         #: The ``(pc, store)`` of every access :meth:`site_extent` was asked about.
         self.ext_seen = set()
         #: Per indexed access asked about (:meth:`clamped`) whether it is clamped.
@@ -4985,11 +5003,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if self.loads is None:
             self.loads = {}
             for f in self.funcs:
-                for o, _, _ in f.accesses():
-                    if o.name == "memref.load" and id(o) not in f.dropped:
-                        for q in self.copies_of(f.name, o.pc):
-                            if q is not None:
-                                self.loads.setdefault(q, (f, o))
+                live = (o for o, _, _ in f.accesses() if id(o) not in f.dropped)
+                for o in (o for o in live if o.name == "memref.load"):
+                    for q in self.copies_of(f.name, o.pc):
+                        if q is not None:
+                            self.loads.setdefault(q, (f, o))
         return self.loads.get(pc)
 
     def mirror_of(self, pcs):
@@ -5024,7 +5042,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def extents_info(self):
         """``info["extents"]``: the table objects with their proofs, the overrunning sites
         (``overruns``), the sites the layout overruns that the ``.c`` makes outside an extent
-        object (``unenforced``) or not at all (``unprinted``), and the counts of each."""
+        object (``unenforced``) or not at all (``unprinted``), the counts of each, and each
+        store's darc-cyty mirror with the view the ``.c`` writes (``mirrors``)."""
         out = self.extents.json()
         made = {k for k, v in self.ext_sites.items() if v is not None}
         lost = [r for r in self.extents.overruns() if (r.pc, r.store) not in made]
@@ -5033,6 +5052,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         out["clamps"] = [
             {"site": f"{'W' if st else 'R'}${pc:04X}", "clamped": v}
             for (pc, st), v in sorted(self.clamps.items())
+        ]
+        out["mirrors"] = [
+            m.json() | {"store": pc, "view": view}
+            for pc, (m, view) in sorted(self.mirror_made.items())
         ]
         out["counts"] = {
             **out["counts"],
@@ -5358,6 +5381,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if decided is None:
             decided = Cells(*classify(held, [a for _, _, a, _ in found], why))
         self.state = st = _expressible(decided, found, why)
+        if self.decided is not None:
+            _patched_kept(self.decided, st, self.insn & self.cells)
         self.var_at = self.var_cases()
         made, gone = {}, set(st.unread)
         for f, o, one, v in found:

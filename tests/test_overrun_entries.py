@@ -222,6 +222,8 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert m and re.search(rf"io_write\(0xC002, {m[2]}\[R\d+\[0\]\]\)", body)
     assert headers(info, rf"#define {m[2]}_ORG 0x{hi:04X}\b")
     assert headers(info, rf"#define {m[2]} \(\(uint8_t \*\)")
+    [made] = info["extents"]["mirrors"]
+    assert made["view"] == m[2] and made["bytes"] == [tick, tick]
     assert exact(tmp_path, img, labels, c, info)
 
 
@@ -244,6 +246,7 @@ def test_a_load_with_no_span_to_mirror_into_is_unmirrored(prefix, monkeypatch, m
     labels, _, c, info = lifted(prefix, VARIABLE)
     assert info["unmirrored"]
     assert all(labels["play"] <= pc < labels["end"] for pc in info["unmirrored"])
+    assert {m["view"] for m in info["extents"]["mirrors"]} == {None}
     assert not re.search(r"table\d+\[3\] =", T.body_of(c, "play"))
 
 

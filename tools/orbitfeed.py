@@ -104,7 +104,7 @@ def main(argv=None):
     gi = args.gi.resolve()
     sys.path[:0] = [str(gi / "tools")]
     import transliterate  # pylint: disable=import-outside-toplevel,import-error
-    from vagrant_moses.cgen import VOLATILE  # pylint: disable=import-outside-toplevel
+    from vagrant_moses.memmap import VOLATILE  # pylint: disable=import-outside-toplevel
 
     out = {}
     for tune in tqdm(args.tunes, desc="tunes", unit="tune"):

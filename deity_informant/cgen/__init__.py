@@ -1606,11 +1606,11 @@ def translate(  # pylint: disable=too-many-arguments
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
     ranges whose reads at ``sensitive_reads`` (and the reads ``devices`` says change the
-    device) are kept and ``devices`` what they answer; ``facts`` supply computed-jump targets only;
-    the entries are lifted from every one of ``states`` (:class:`awhbitahl.provenance.State`;
-    none: from ``image``), one ``.c`` for all, the ``.h`` each state's by its label (``info["headers"]``,
-    ``h_text`` the first's), ``prologue`` the name of the function replaying its volatile
-    accesses;
+    device) are kept and ``devices`` what they answer; ``facts`` supply computed-jump targets
+    only; the entries are lifted from every one of ``states``
+    (:class:`awhbitahl.provenance.State`; none: from ``image``), one ``.c`` for all, the ``.h``
+    each state's by its label (``info["headers"]``, ``h_text`` the first's), ``prologue`` the
+    name of the function replaying its volatile accesses;
     ``lines`` marks the ``.c`` with ``#line`` directives (*Translation cost*); ``split`` gives
     it as translation units ``{file: text}`` (:mod:`.units`); ``overrun="zero"`` makes an
     access the memory map bounds read 0 or store nothing outside its object instead of

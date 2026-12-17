@@ -12,6 +12,8 @@ import pytest
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from awhbitahl import facts as cfacts, provenance, runfacts, synth
+from cloudchaymber import masks
+from darc_cyty.cells import Cells
 from deity_informant import cgen, wholeprog
 from deity_informant.cgen import printer, traps
 
@@ -1663,6 +1665,21 @@ def test_a_per_copy_pointer_pair_is_a_field_of_the_copies(prefix, tmp_path):
     assert re.search(r"\(\(uint16_t\)V0_f01\[v1\] << 8\) \| V0_f00\[v1\]", proven)
     assert re.search(r"V1_f00\[v1\] \^ 1", proven)
     plays(tmp_path, img, labels, c, info, 9)
+
+
+def test_an_unexpressible_patched_code_cell_fails_the_lift():
+    """Three bytes darc-cyty decides scalars, one folded access reaching all three: no one
+    variable holds them, so the printer keeps them bytes of memory. As data bytes that stands;
+    as self-modified instruction bytes the lift refuses them, naming each."""
+    # pylint: disable=protected-access
+    ops, other = [0x1129, 0x11B1, 0x1239], 0x2000
+    decided = Cells(scalars=[*ops, other])
+    found = [(None, None, ops, None), (None, None, [other], None)]
+    kept = printer._expressible(decided, found, np.zeros(0x10000, dtype=np.int8))
+    assert sorted(kept.at) == [other]
+    printer._patched_kept(decided, kept, masks.mask(at=[other]))
+    with pytest.raises(printer.UnexpressedCell, match=r"\$1129, \$11B1, \$1239$"):
+        printer._patched_kept(decided, kept, masks.mask(at=[*ops, other]))
 
 
 #: Play steps a voice offset over 0, 7 and 14 and counts and flips each voice's two bytes of a
