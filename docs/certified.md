@@ -81,6 +81,12 @@ A different song of the set may change only extents, sizes, packing and placemen
   `info["paths"]` (`executed`, `edges`). `synthetic` may be a callable of the song set's
   table layout (the lift along the proof's runs alone), as awhbitahl's synth takes darc-cyty's
   bounds from it.
+- **A store only synthetic runs make is unrun.** The join proves no address of a store only
+  synthetic calls make (awhbitahl's `synth.unproven`). Where the joined facts prove the store's
+  instruction at no address and the song set runs no copy of it (`copy_pcs` of the joined lift),
+  it is lowered as unrun: a path to it is a deopt, and it makes no byte a variable or a mirror.
+  Its instruction stays among `info["paths"]`. A copy of an instruction the song set runs is
+  its class's, and the fold lowers it as that instruction.
 - **Objects are the code's.** An indexed access at a constant base plus a byte index is a
   view of the region or held span its code reach lies in, `array<n>` where some store takes
   that base, else `table<n>`, numbered by first use in the code. Its clamp is the facts': an

@@ -492,16 +492,17 @@ VOICES = (
 )
 
 
-def test_synthetic_facts_close_sides_and_leave_the_rest_deopts(prefix):
+def test_synthetic_facts_close_sides_and_a_class_proves_its_copies_stores(prefix):
     """The song set's facts give the copies the shapes their own runs take, so they do not
-    fold and each copy's untaken arm is a deopt. The synthetic facts close the first voice's
-    skip (its flag is song data); the other voices' counts store bytes no song stores, so
-    their sides stay open and stay deopts."""
+    fold and each copy's untaken arm is a deopt. The synthetic facts close every voice's skip
+    (its flag is song data); the other voices' counts store bytes no song stores (unproven),
+    but the copies fold as one class, whose count the first voice's runs prove: no deopt."""
     img, labels, loaded = T.assemble(VOICES)
     facts = proof(img, labels, ("entry",))
     syn = synth.synth([bytes(img)], labels["entry"], [T.W.IO], facts, quiet=True)
     outcome = {s.branch: s.outcome for s in syn.sides}
-    assert outcome == {labels["i0"] - 2: "closed", **{labels[f"i{k}"] - 2: "open" for k in (1, 2)}}
+    assert outcome == {labels[f"i{k}"] - 2: "closed" for k in range(3)}
+    assert set(synth.unproven(facts, syn)) == {labels[f"i{k}"] for k in (1, 2)}
     ents = [(labels["entry"], "entry")]
     out = [
         cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, **kw)
@@ -511,7 +512,40 @@ def test_synthetic_facts_close_sides_and_leave_the_rest_deopts(prefix):
     assert (cut["stats"]["instances"], cut["stats"]["instance_copies"]) == (0, 0)
     opened = [(labels[f"i{k}"], labels[f"i{k}"] - 2) for k in (1, 2)]
     assert unrun_traps(cut) == [(labels["n0"], labels["i0"] - 2)] + opened
-    assert unrun_traps(info) == opened
+    assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
+    assert not unrun_traps(info)
+
+
+#: Play stores a command into its own operand, but only for a command the song never holds.
+OPERAND = """
+play:   LDA cmd
+br:     BEQ op
+st:     STA op+1
+op:     LDA #$05
+        STA $C010
+        RTS
+cmd:    .byte 0
+end:
+"""
+
+
+def test_a_store_only_synthetic_runs_make_is_unrun(prefix):
+    """The synthetic facts close the command's side, its store into the operand unproven:
+    the joined facts keep the store's instruction among the code's paths, but it is lowered
+    as unrun, a deopt where the side leads, and the operand stays the song's constant."""
+    img, labels, loaded = T.assemble(OPERAND)
+    facts = proof(img, labels, ("play",))
+    syn = synth.synth([bytes(img)], labels["play"], [T.W.IO], facts, quiet=True)
+    assert {s.branch: s.outcome for s in syn.sides} == {labels["br"]: "closed"}
+    assert synth.unproven(facts, syn) == {labels["st"]: frozenset({labels["op"] + 1})}
+    ents = [(labels["play"], "play")]
+    plain, joined = (
+        cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, proof=facts, **kw)
+        for kw in ({}, {"synthetic": syn})
+    )
+    assert labels["st"] in joined[2]["paths"]["executed"]
+    assert unrun_traps(joined[2]) == unrun_traps(plain[2]) == [(labels["st"], labels["br"])]
+    assert joined[:2] == plain[:2]
 
 
 def exits(k):
