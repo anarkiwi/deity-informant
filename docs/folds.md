@@ -1,8 +1,9 @@
 # Folds
 
-Why copies of one routine did or did not fold into one instance function, and which fact made
-them differ. This is the deity-informant part of the triage tooling (gravity-inversion
-`docs/triage.md`, G6 *folds*).
+Why copies of one routine did or did not fold into one instance function, which fact made them
+differ, and which instructions and facts each construct of the C came from.
+This is the deity-informant part of the triage tooling (gravity-inversion `docs/triage.md`:
+G4, and G6 *folds*).
 
 ## Info on disk
 
@@ -72,6 +73,34 @@ offset from the copy's entry.
 - `none` otherwise.
 
 `why`, present when the set did not fold, puts the rule and the first such element on one line.
+
+## Constructs
+
+`info["provenance"]["constructs"]` (`cgen.constructs`) holds one record for each variable, check,
+deopt and goto of the C. `translate(info_path=X.info.json)` also writes these records, as
+`{"schema": 1, "constructs": [...]}`, to `X.prov.json`. Split translations get no records.
+
+```
+{"construct": "variable|check|deopt|goto", "c": "S_208", "function": "entry" | null,
+ "lines": [412, 415], "pcs": [4618], "addrs": [4619],
+ "rule": "cell|held|unrun|<trap kind>|unstructured edge",
+ "from": "facts|instruction|static",
+ "facts": [{"kind": "access", "pc": 4618, "store": true, "addr": 4619}],
+ "trap": 7, "edge": [4613, 4618]}
+```
+
+- `lines` are the lines of the single-text C that name the construct: a variable's name, a
+  trap's `trap(k)`, or the `goto` lines of a goto's function.
+- `function` is set only when those lines lie in one function.
+- A variable comes `from` the facts when some access fact takes its address. Its `facts` are
+  those accesses and its `pcs` are their instructions. A variable comes from `instruction` when
+  only an executed instruction's absolute operand names it, and from `static` otherwise. Its
+  `rule` is `cell` when darc-cyty decided the address a cell, else `held`.
+- A deopt's `rule` is `unrun`. Its `edge` is the branch arm no run takes, and its `facts` are
+  that edge, marked `taken: false`.
+- A check's `rule` is its trap kind (`info["trap_info"]`). It comes `from` the facts when a
+  guard saw values, and from `static` otherwise.
+- A goto comes `from` the facts when the facts take its edge, and from `instruction` otherwise.
 
 ## Tool
 

@@ -32,7 +32,7 @@ from wayward_eagle.c import format_c
 from .. import wholeprog
 
 from . import cnodes as cn, cost, emit, mlir, packing, printer
-from . import folds, infojson, structure, traps as trapinfo, units
+from . import constructs, folds, infojson, structure, traps as trapinfo, units
 from .infojson import info_json
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
@@ -1689,7 +1689,7 @@ def translate(  # pylint: disable=too-many-arguments
     JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none; ``synthetic``
     (awhbitahl's ``synth.Synthesized``, or a callable of the song set's table layout giving
     one) shapes the code's paths alone (:func:`lift`); ``info_path`` is where to write
-    :func:`info_json` of ``info``."""
+    :func:`info_json` of ``info``, and the construct records beside it (:mod:`.constructs`)."""
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None
@@ -1732,6 +1732,12 @@ def translate(  # pylint: disable=too-many-arguments
             "edges": sorted([int(a), int(b)] for a, b in paths.edges),
         }
     )
+    if isinstance(c, str):
+        info["provenance"]["constructs"] = constructs.records(
+            c, info, p.image, None if p.proof is None else _paths(p)
+        )
     if info_path is not None:
         infojson.write(info, info_path)
+        if isinstance(c, str):
+            constructs.write(info["provenance"]["constructs"], constructs.sidecar(info_path))
     return c, h, info

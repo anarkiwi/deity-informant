@@ -1,0 +1,169 @@
+"""Construct provenance (docs/folds.md, *Constructs*): each C variable, check, deopt and goto of
+a translation with the instructions it came from, the facts that shaped it, and its lines in
+the single-text C."""
+
+import json
+import pathlib
+import re
+
+from cloudchaymber.isa import MODE_LEN, OPCODES
+
+SCHEMA = 1
+
+_FUNC = re.compile(r"^(?:static\s+)?[\w\s\*]+?\b(\w+)\s*\([^;{]*\)\s*\{")
+
+
+def functions(c_text):
+    """``{name: (first, last)}``: the 1-based lines of each function defined in ``c_text``."""
+    out, name, start = {}, None, 0
+    for n, line in enumerate(c_text.splitlines(), 1):
+        if name is None:
+            m = _FUNC.match(line)
+            if m:
+                name, start = m.group(1), n
+                if line.rstrip().endswith("}") and line.count("{") == line.count("}"):
+                    out[name], name = (n, n), None
+        elif line.startswith("}"):
+            out[name], name = (start, n), None
+    return out
+
+
+def _owner(spans, n):
+    return next((f for f, (a, b) in spans.items() if a <= n <= b), None)
+
+
+def _lines(c_text, pattern):
+    rx = re.compile(pattern)
+    return [n for n, line in enumerate(c_text.splitlines(), 1) if rx.search(line)]
+
+
+def _fact_accesses(paths, addr):
+    if paths is None:
+        return []
+    return sorted(
+        {"kind": "access", "pc": int(pc), "store": bool(store), "addr": int(addr)}.items()
+        for (pc, store), at in paths.accesses.items()
+        if addr in at
+    )
+
+
+def _operand_pcs(image, executed, addr):
+    """The executed instructions whose absolute operand is ``addr``."""
+    got = []
+    for pc in sorted(executed):
+        op = OPCODES.get(image[pc])
+        if op is None or MODE_LEN.get(op[1], 1) != 3 or op[1] in ("rel", "imm"):
+            continue
+        if image[(pc + 1) & 0xFFFF] | image[(pc + 2) & 0xFFFF] << 8 == addr:
+            got.append(pc)
+    return got
+
+
+def _variables(info, image, paths, cells, spans, c_text):
+    out = []
+    for name, addr in sorted(info["state"]["vars"].items(), key=lambda e: e[1]):
+        base = re.escape(name.split("[")[0])
+        lines = _lines(c_text, rf"\b{base}\b")
+        facts = [dict(f) for f in _fact_accesses(paths, addr)]
+        if facts:
+            frm, pcs = "facts", sorted({f["pc"] for f in facts})
+        else:
+            pcs = _operand_pcs(image, () if paths is None else paths.executed, addr)
+            frm = "instruction" if pcs else "static"
+        owners = {_owner(spans, n) for n in lines} - {None}
+        out.append(
+            {
+                "construct": "variable",
+                "c": name,
+                "function": owners.pop() if len(owners) == 1 else None,
+                "lines": lines,
+                "pcs": pcs,
+                "addrs": [addr],
+                "rule": "cell" if addr in cells else "held",
+                "from": frm,
+                "facts": facts,
+            }
+        )
+    return out
+
+
+def _traps(info, paths, spans, c_text):
+    out = []
+    for k, t in sorted(info["trap_info"].items(), key=lambda e: int(e[0])):
+        k = int(k)
+        lines = _lines(c_text, rf"\btrap\((?:{k}|0x{k:X})\)")
+        owners = {_owner(spans, n) for n in lines} - {None}
+        pcs = sorted({g["at"] for g in t.get("guards", ()) if g.get("at") is not None} | {t["pc"]})
+        rec = {
+            "construct": "deopt" if t["kind"] == "unrun" else "check",
+            "c": f"trap({k})",
+            "function": owners.pop() if len(owners) == 1 else None,
+            "lines": lines,
+            "pcs": pcs,
+            "addrs": sorted({g["addr"] for g in t.get("guards", ()) if g.get("addr") is not None}),
+            "rule": t["kind"],
+            "trap": k,
+        }
+        if t["kind"] == "unrun" and t.get("from") is not None:
+            rec["edge"] = [t["from"], t["pc"]]
+            rec["from"] = "facts" if paths is not None else "static"
+            rec["facts"] = [{"kind": "edge", "pc": t["from"], "to": t["pc"], "taken": False}]
+        else:
+            rec["from"] = (
+                "facts" if any(g.get("seen") is not None for g in t.get("guards", ())) else "static"
+            )
+            rec["facts"] = []
+        out.append(rec)
+    return out
+
+
+def _gotos(info, paths, spans, c_text):
+    out = []
+    funcs = info["provenance"].get("functions", {})
+    edges = set() if paths is None else set(paths.edges)
+    for a, b in info["provenance"].get("gotos", ()):
+        fn = next((f for f, r in funcs.items() if a in r.get("pcs", ())), None)
+        span = spans.get(fn)
+        lines = [
+            n for n in _lines(c_text, r"\bgoto\b") if span is not None and span[0] <= n <= span[1]
+        ]
+        took = (a, b) in edges
+        out.append(
+            {
+                "construct": "goto",
+                "c": "goto",
+                "function": fn,
+                "lines": lines,
+                "pcs": [a, b],
+                "addrs": [],
+                "rule": "unstructured edge",
+                "from": "facts" if took else "instruction",
+                "facts": [{"kind": "edge", "pc": a, "to": b}] if took else [],
+            }
+        )
+    return out
+
+
+def sidecar(info_path):
+    """The construct sidecar's path beside ``info_path``: ``<name>.prov.json``."""
+    p = pathlib.Path(info_path)
+    return p.with_name(p.name.split(".")[0] + ".prov.json")
+
+
+def write(recs, path):
+    """Write the construct records ``recs`` to ``path``."""
+    pathlib.Path(path).write_text(
+        json.dumps({"schema": SCHEMA, "constructs": recs}), encoding="utf-8"
+    )
+
+
+def records(c_text, info, image, paths):
+    """The construct records of the translation ``c_text`` and its ``info``, the program
+    ``image`` and the facts its code paths take, ``paths`` (None: no facts)."""
+    spans = functions(c_text)
+    cells = set(info["provenance"].get("cells", ()))
+    return [
+        *_variables(info, image, paths, cells, spans, c_text),
+        *_traps(info, paths, spans, c_text),
+        *_gotos(info, paths, spans, c_text),
+    ]
