@@ -253,7 +253,10 @@ the program, and checks it against the reference.
    are one routine repeated, whatever their immediates. Where the translation gives its fields (`fields`, darc-cyty's cell
    decisions), each merged instruction's cells (its operand bytes that are cells and the cells
    its accesses reach) lie in one field in every copy, or in none: copies whose cells lie in
-   different fields are no class, as the translation holds a field one cell per copy. A per-copy constant saves nothing (each
+   different fields are no class, as the translation holds a field one cell per copy. A load
+   whose copies each read one executed byte no store writes (a copy's own immediate operand,
+   read back as data) reads code, not data: the merged instruction takes the bytes' values as a
+   per-copy constant, and no view over the code holds them. A per-copy constant saves nothing (each
    copy keeps its value), and a class with one has every exit of each copy run straight into
    the next copy's entry (an unrolled body, not a test choosing among alternatives). Per candidate entry the set of copies
    saving the most instructions (those held, less the merged function's and one call per

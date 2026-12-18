@@ -1011,6 +1011,25 @@ impl<'a> Em<'a, '_> {
         }
         acc
     }
+    /// In an instance function, the byte each copy's access `ai` of `opc` at the current node
+    /// reads where every copy reads one executed byte no store writes (code, not data): per
+    /// copy its value, as [`Self::fam`] takes them (`None`: a copy that does not run it).
+    fn code_read(&self, opc: u8, ai: usize) -> Option<Vec<Option<u32>>> {
+        let (_, _, ms) = self.mem.as_ref()?;
+        let (g, sh) = (self.sh.g, &self.sh);
+        let byte = |m: u16| -> Option<u32> {
+            let v = g.vars.at(m).iter().find(|v| v.op == opc)?;
+            let a = v.acc.get(ai)?.addr.value()?;
+            let i = a as usize;
+            let code = g.code.contains(i) && !g.cells.contains(i) && !g.rom_code.contains(i);
+            (code && !sh.read.contains(i) && !sh.volatile(Iv::exact(a))).then(|| sh.img[i] as u32)
+        };
+        let vals: Option<Vec<Option<u32>>> = ms
+            .iter()
+            .map(|p| p.map(|m| byte(m).ok_or(())).transpose().ok())
+            .collect();
+        vals.filter(|v| v.iter().any(Option::is_some))
+    }
     /// `pc + d` as the current copy's when `pc` is the start the current instance node is keyed
     /// by, else the constant.
     fn here(&mut self, pc: u32, d: u32) -> Vn {
@@ -1721,6 +1740,14 @@ impl<'a> Em<'a, '_> {
                     }
                 }
                 ai += 1;
+                if let Some(vals) = (!stack && op.opc == Opc::Load)
+                    .then(|| self.code_read(opc, ai - 1))
+                    .flatten()
+                {
+                    let v = self.fam(&vals, 1);
+                    self.emit(Opc::Copy, out, v, NONE, 0);
+                    continue;
+                }
                 let quiet = !stack && self.quiet(&ac);
                 aux = match (stack, op.opc) {
                     (true, Opc::Load) => {

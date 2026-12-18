@@ -950,6 +950,44 @@ fn copies_fold_only_within_one_field() {
     }
 }
 
+/// Copies each reading its own `LDA #imm` operand, which no store writes, fold, the bytes read
+/// as the copies' constant rather than loaded from the code.
+#[test]
+fn copies_read_their_own_code_as_constants() {
+    let copy = |k: u16, tail: &[u8]| -> Vec<u8> {
+        let [lo, hi] = (0x1011 + 0x10 * k).to_le_bytes();
+        let mut c = vec![
+            0xa9,
+            0x35 + 0x42 * k as u8,
+            0xad,
+            lo,
+            hi,
+            0x8d,
+            7 * k as u8,
+            0xc0,
+        ];
+        c.extend_from_slice(tail);
+        c
+    };
+    let img = image(&[
+        (0x1000, &[0x4c, 0x10, 0x10]),
+        (0x1010, &copy(0, &[0x4c, 0x20, 0x10])),
+        (0x1020, &copy(1, &[0x4c, 0x30, 0x10])),
+        (0x1030, &copy(2, &[0x60])),
+    ]);
+    let opts = Opts {
+        fold: true,
+        ..Opts::default()
+    };
+    let v = [(IO.0 as u32, IO.1 as u32)];
+    let p = lift_with(&img, &entries(&[0x1000]), &v, &Facts::default(), opts);
+    assert_eq!((p.stats.instances, p.stats.instance_copies), (1, 3));
+    let text = p.to_string();
+    let (_, inst) = text.split_once("fn 1 ").unwrap();
+    assert!(!inst.contains("LOAD"), "{p}");
+    assert_eq!(diff(&img, &p, &calls(4, |i| i as u8), IO), 0);
+}
+
 /// Ops of `p` reading register `r` (as printed).
 fn reads(p: &Program, r: &str) -> usize {
     p.to_string()
