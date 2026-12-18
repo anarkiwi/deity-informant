@@ -41,6 +41,15 @@ def test_one_init_argument_per_replay(tmp_path):
         harness.translate_and_replay(img, entries, [W.IO], calls, tmp_path / "t", init="init")
 
 
+def test_an_init_needs_its_start_states(tmp_path):
+    """The harness replays an init from the start states the caller gives: none is refused."""
+    img, labels = W.assemble(SRC, 0x1000)
+    entries = [(labels["init"], "init"), (labels["tick"], "tick")]
+    calls = harness.parse_calls("init:0,tick", {"init", "tick"})
+    with pytest.raises(ValueError, match="init init needs the start states it leaves"):
+        harness.translate_and_replay(img, entries, [W.IO], calls, tmp_path / "t", init="init")
+
+
 def test_facts_must_be_one_per_start_state():
     """Facts of a different count of states than the lift starts from are refused."""
     img, labels, loaded = T.assemble(SRC)

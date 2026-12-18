@@ -7,7 +7,6 @@ or :class:`Overruns`, and :func:`translate_and_replay` runs a program through bo
 """
 
 import ctypes
-import functools
 import os
 import subprocess
 import tempfile
@@ -15,8 +14,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from awhbitahl import facts as certified
-from awhbitahl import provenance, runfacts
 from cloudchaymber.isa import lift
 from cloudchaymber.masks import within
 from cloudchaymber.vm import PcodeVM, run_sub
@@ -372,7 +369,8 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     sensitive=(),
     loaded=None,
     overrun="trap",
-    proof=False,
+    states=(),
+    proof=None,
     devices=None,
     progress=True,
 ):
@@ -380,8 +378,10 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     ``out.h``, build them with the harness and replay ``calls`` ``[(name, a)]``: the
     :class:`Replayed`, AssertionError at the first call that differs. ``init`` names the
     prologue entry: it is run on the machine for the one value of ``A`` the calls give it and
-    replayed, not translated; with ``proof`` the other entries' run facts are certified from
-    its start states. ``devices`` is the device model, as :func:`translate` takes it. Under the
+    replayed, not translated, from ``states`` (awhbitahl's ``provenance.State`` it leaves, which
+    the caller computes); ``proof`` is the other entries' run facts from them (awhbitahl's
+    ``facts.Facts``, which the caller certifies), as :func:`translate` takes them; ``devices``
+    is the device model, as :func:`translate` takes it. Under the
     trap rule a translation with proven table extents' overrun sites (:func:`accepted`) is
     replayed against the original, each difference attributed to them (:func:`attribute`)."""
     out = Path(out)
@@ -389,17 +389,10 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     inits = sorted({a for name, a in calls if name == init})
     if len(inits) > 1:
         raise ValueError(f"one init argument per replay: init is called with {inits}")
+    if init and not states:
+        raise ValueError(f"init {init} needs the start states it leaves")
     t = time.perf_counter()
-    played, states = list(entries), ()
-    if init:
-        played = [(pc, n) for pc, n in entries if n != init]
-        states = provenance.starts(image, pcs[init], volatile, inits or None)
-    facts = None
-    if proof:
-        memories = [s.memory for s in states] or [bytes(image)]
-        facts = functools.reduce(
-            certified.union, (runfacts.certify(memories, pc, volatile) for pc, _ in played)
-        )
+    played = [(pc, n) for pc, n in entries if n != init] if init else list(entries)
     c, h, info = translate(
         image,
         played,
@@ -410,7 +403,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
         states=states,
         prologue=init,
         overrun=overrun,
-        proof=facts,
+        proof=proof,
         devices=devices,
     )
     seconds = time.perf_counter() - t
