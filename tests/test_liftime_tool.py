@@ -1,15 +1,12 @@
-"""tools/liftime.py and tools/orbitfeed.py: lift phase timing and orbit feed periods."""
+"""tools/liftime.py: lift phase timing."""
 
 import sys
 import types
 from pathlib import Path
 
-import numpy as np
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 # pylint: disable=wrong-import-position,import-error
 import liftime  # noqa: E402
-import orbitfeed  # noqa: E402
 
 
 def test_clock_times_wrapped_functions_and_their_importers(monkeypatch):
@@ -48,28 +45,6 @@ def test_psid_of_reads_a_named_path(tmp_path):
     p = tmp_path / "x.sid"
     p.write_bytes(b"PSID")
     assert liftime.psid_of(tmp_path, f"tune={p}") == ("tune", b"PSID")
-
-
-def test_feed_periods_and_the_orbit_each_cell_sets():
-    calls = np.arange(48)
-    counter = (calls % 16).astype(np.uint8)
-    song = (calls % 3).astype(np.uint8) * 7
-    rows = np.stack([counter, song], axis=1)
-    per = orbitfeed.cells(rows, [0x10, 0x20], 0, 48)
-    assert [c["period"] for c in per] == [16, 3]
-    assert per[0]["low"] == {1: 2, 2: 4, 3: 8} and per[1]["low"] == {}
-    orbitfeed.without(per, 48)
-    assert per[0]["without"] == 3 and per[0]["low_orbit"] == {1: 6, 2: 12, 3: 24}
-    assert per[1]["without"] == 16
-    lines = orbitfeed.summary(
-        "t", 0, {"kind": "Certificate", "calls": 48, "feed": 2, "seconds": 0.1, "cells": per}
-    ).splitlines()
-    assert lines[0].startswith("t song 0: Certificate calls=48 feed=2")
-    assert "$0010 period 16 (16 values); orbit without it 3" in lines[1]
-
-
-def test_period_of_an_aperiodic_column():
-    assert orbitfeed.period(np.array([1, 2, 3], np.uint8), [1, 2]) is None
 
 
 def test_same_writes_each_output_and_compares_all_of_them(tmp_path):

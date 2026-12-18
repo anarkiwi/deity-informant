@@ -313,6 +313,9 @@ class Body:  # pylint: disable=too-many-instance-attributes
         blk = self.fn["blocks"][i]
         for op, self.node in zip(blk["ops"], blk.get("nodes") or [i] * len(blk["ops"])):
             name, self.pc = op[0], op[4] if len(op) > 4 else 0
+            if self.pc in self.ctx.dead:
+                # An instruction the run facts show no copy of ran: it traps before any effect.
+                return self.trap(("unrun", self.pc, None), op)
             if name == "CBRANCH":
                 cond = self.truth(self.read(op[2][0]), op[2][0][2])
                 part += 1
@@ -331,6 +334,10 @@ class Body:  # pylint: disable=too-many-instance-attributes
                 self.write(op[1], self.op(f"func.call @{op[3]}({a}, {v}) : {EXTERNS[op[3]]}"))
             elif name == "CALLOTHER":
                 pc = op[2][0]
+                unrun = [self.fn["whys"][j] for j in exits(self.fn, op)]
+                if unrun and all(w["kind"] == "unrun" for w in unrun):
+                    # A path to an instruction that never ran: one trap per edge.
+                    return self.trap(("unrun", unrun[0]["at"], unrun[0].get("from")), op)
                 if pc[0] == "c":
                     return self.trap(("deopt", pc[1]), op)
                 # A deopt of an instance function: the copy's start, one trap for all copies.
@@ -441,7 +448,7 @@ class Context:  # pylint: disable=too-few-public-methods
     """What the functions of one program share: the register file, names and traps."""
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    def __init__(self, funcs, keep_dummy, symbols, scratch=frozenset()):
+    def __init__(self, funcs, keep_dummy, symbols, scratch=frozenset(), dead=frozenset()):
         sizes = {r: {2 if r == 16 else 1} for r in (0, *ENTRY_REGS)}
         sizes.update({SCRATCH + a: {1} for a in scratch})
         for fn in funcs:
@@ -454,11 +461,12 @@ class Context:  # pylint: disable=too-few-public-methods
         self.types = ", ".join(ty(s) for _, s in self.regfile)
         self.names = names(funcs)
         self.traps, self.keep_dummy, self.symbols, self.funcs = {}, keep_dummy, symbols, funcs
-        self.whys, self.scratch = {}, frozenset(scratch)
+        self.whys, self.scratch, self.dead = {}, frozenset(scratch), frozenset(dead)
         self.sites = Counter(op[3] for fn in funcs for op in ops(fn) if op[0] == "CALL")
 
 
-def emit(funcs, entries, keep_dummy, symbols, scratch=frozenset()):
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def emit(funcs, entries, keep_dummy, symbols, scratch=frozenset(), dead=frozenset()):
     """The MLIR module of lifted ``funcs`` (sorted by entry PC), ``{trap key: index}``,
     ``{trap key: [(function index, index into its "whys")]}``, what each trap stands for, and
     the register file ``[(slot, size)]`` the functions pass.
@@ -467,8 +475,9 @@ def emit(funcs, entries, keep_dummy, symbols, scratch=frozenset()):
     a varnode ``["k", j, 1]`` reads element ``j`` of ``@G``, the ``symbols`` constants the
     ``.h`` names, which no pass folds; a byte of ``scratch``, which every access takes at a
     constant address and every call stores before it loads, is a register (``SCRATCH`` plus
-    its address) the functions pass as they pass the others, so it lives in no memory."""
-    ctx = Context(funcs, keep_dummy, symbols, scratch)
+    its address) the functions pass as they pass the others, so it lives in no memory; an
+    instruction at a ``dead`` PC traps (``unrun``)."""
+    ctx = Context(funcs, keep_dummy, symbols, scratch, dead)
     out = ["module {", '  memref.global "private" @M : memref<65536xi8>']
     if symbols:
         out.append(f'  memref.global "private" @G : memref<{symbols}xi8>')

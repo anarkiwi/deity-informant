@@ -521,6 +521,26 @@ impl<'a> Em<'a, '_> {
         self.cur = save;
         b
     }
+    /// Whether branch arm `pc` of the current instruction is unreachable
+    /// ([`Graph::dead`]): in an instance function, in every copy holding the branch.
+    fn dead(&self, pc: u16) -> bool {
+        let (from, dead) = (self.ipc, &self.sh.g.dead);
+        if dead.is_empty() {
+            return false;
+        }
+        match self.plan.inst.as_ref().filter(|_| self.mem.is_some()) {
+            Some(x) => match (x.node.get(&from), x.node.get(&pc)) {
+                (Some(&i), Some(&j)) => {
+                    let (a, b) = (&x.c.nodes[i as usize].pcs, &x.c.nodes[j as usize].pcs);
+                    let mut own = a.iter().zip(b).filter(|e| e.0.is_some()).peekable();
+                    own.peek().is_some()
+                        && own.all(|e| matches!(e, (Some(p), Some(q)) if dead.contains(&(*p, *q))))
+                }
+                _ => false,
+            },
+            None => dead.contains(&(from, pc)),
+        }
+    }
     /// A temporary; numbering restarts per instruction start, as temporaries never outlive
     /// the blocks one instruction start emits.
     fn temp(&mut self, size: u8) -> Vn {
@@ -990,6 +1010,25 @@ impl<'a> Em<'a, '_> {
             acc = self.op(Opc::IntAdd, size, acc, t);
         }
         acc
+    }
+    /// In an instance function, the byte each copy's access `ai` of `opc` at the current node
+    /// reads where every copy reads one executed byte no store writes (code, not data): per
+    /// copy its value, as [`Self::fam`] takes them (`None`: a copy that does not run it).
+    fn code_read(&self, opc: u8, ai: usize) -> Option<Vec<Option<u32>>> {
+        let (_, _, ms) = self.mem.as_ref()?;
+        let (g, sh) = (self.sh.g, &self.sh);
+        let byte = |m: u16| -> Option<u32> {
+            let v = g.vars.at(m).iter().find(|v| v.op == opc)?;
+            let a = v.acc.get(ai)?.addr.value()?;
+            let i = a as usize;
+            let code = g.code.contains(i) && !g.cells.contains(i) && !g.rom_code.contains(i);
+            (code && !sh.read.contains(i) && !sh.volatile(Iv::exact(a))).then(|| sh.img[i] as u32)
+        };
+        let vals: Option<Vec<Option<u32>>> = ms
+            .iter()
+            .map(|p| p.map(|m| byte(m).ok_or(())).transpose().ok())
+            .collect();
+        vals.filter(|v| v.iter().any(Option::is_some))
     }
     /// `pc + d` as the current copy's when `pc` is the start the current instance node is keyed
     /// by, else the constant.
@@ -1701,6 +1740,14 @@ impl<'a> Em<'a, '_> {
                     }
                 }
                 ai += 1;
+                if let Some(vals) = (!stack && op.opc == Opc::Load)
+                    .then(|| self.code_read(opc, ai - 1))
+                    .flatten()
+                {
+                    let v = self.fam(&vals, 1);
+                    self.emit(Opc::Copy, out, v, NONE, 0);
+                    continue;
+                }
                 let quiet = !stack && self.quiet(&ac);
                 aux = match (stack, op.opc) {
                     (true, Opc::Load) => {
@@ -2101,9 +2148,21 @@ impl<'a> Em<'a, '_> {
                             self.pend.1.push(z);
                         }
                         self.flush();
-                        let (bt, bf) = (self.arm(*a), self.arm(*f));
-                        self.emit(Opc::CBranch, NONE, c, NONE, bt);
-                        self.emit(Opc::Branch, NONE, NONE, NONE, bf);
+                        match (self.dead(*a), self.dead(*f)) {
+                            (true, false) => {
+                                let bf = self.arm(*f);
+                                self.emit(Opc::Branch, NONE, NONE, NONE, bf);
+                            }
+                            (false, true) => {
+                                let bt = self.arm(*a);
+                                self.emit(Opc::Branch, NONE, NONE, NONE, bt);
+                            }
+                            _ => {
+                                let (bt, bf) = (self.arm(*a), self.arm(*f));
+                                self.emit(Opc::CBranch, NONE, c, NONE, bt);
+                                self.emit(Opc::Branch, NONE, NONE, NONE, bf);
+                            }
+                        }
                     }
                     Tg::Calc(ts) => {
                         self.flush();

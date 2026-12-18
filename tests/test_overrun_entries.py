@@ -222,18 +222,43 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert m and re.search(rf"io_write\(0xC002, {m[2]}\[R\d+\[0\]\]\)", body)
     assert headers(info, rf"#define {m[2]}_ORG 0x{hi:04X}\b")
     assert headers(info, rf"#define {m[2]} \(\(uint8_t \*\)")
+    [made] = info["extents"]["mirrors"]
+    assert made["view"] == m[2] and made["bytes"] == [tick, tick]
     assert exact(tmp_path, img, labels, c, info)
 
 
-def test_a_variable_only_the_code_s_index_reaches_is_mirrored(prefix, tmp_path):
-    """Parallel tables indexed by a byte an indexed store writes: the run facts bound the
-    index to the values stored there, short of the variable after the second, but the code
-    lets it reach the variable, so play's stores of it are mirrored: whether a store is
-    mirrored is the code's, one for every song."""
+def _no_view(_native):
+    """``Module.mirror_view`` finding no region or held span for the table's view."""
+    return lambda *_: None
+
+
+@pytest.mark.parametrize(
+    "method, patched",
+    [("mirror_view", _no_view)],
+    ids=["no-view"],
+)
+def test_a_load_with_no_span_to_mirror_into_is_unmirrored(prefix, monkeypatch, method, patched):
+    """Where no region or held span holds the table's view (a layout whose regions split
+    around the variable the reads reach), there is no span to mirror into: the store the table's reads see is recorded as unmirrored, never
+    dropped, so a lift whose overrun reads would read a stale entry fails its checks, and no
+    store is mirrored for it."""
+    monkeypatch.setattr(printer.Module, method, patched(getattr(printer.Module, method)))
+    labels, _, c, info = lifted(prefix, VARIABLE)
+    assert info["unmirrored"]
+    assert all(labels["play"] <= pc < labels["end"] for pc in info["unmirrored"])
+    assert {m["view"] for m in info["extents"]["mirrors"]} == {None}
+    assert not re.search(r"table\d+\[3\] =", T.body_of(c, "play"))
+
+
+def test_a_variable_no_proven_index_reaches_is_not_mirrored(prefix, tmp_path):
+    """Parallel tables indexed by a byte an indexed store writes: the code alone lets the
+    index reach the variable after the second, but the run facts bound it to the values
+    stored there, so the second has no overrun entries and play's stores of the variable are
+    not mirrored."""
     labels, img, c, info = lifted(prefix, SEQUENCED)
     assert entries(info, labels["hi"]) == []
     assert info["extents"]["counts"]["entries_variable"] == 0 and not info["unmirrored"]
-    assert re.search(r"(S_\w+) = v\d+ \+ 1;\n  (table\d+)\[3\] = \1;", T.body_of(c, "play"))
+    assert not re.search(r"table\d+\[3\] =", T.body_of(c, "play"))
     assert exact(tmp_path, img, labels, c, info)
 
 
@@ -289,9 +314,9 @@ def _guard_holds(test, v):
 def test_a_mirror_guard_is_one_test_of_the_bound_that_can_fail(
     base, step, n, anchor, span, tests
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    """A mirror into a table's overrun entries is guarded only where some address the code
-    gives its store lies outside the span, by one comparison holding exactly where the
-    address lies in it, the distance from the anchor wrapping as a 16-bit ``int`` does."""
+    """A mirror into a table's overrun entries is guarded only where some address the
+    certified runs give its store lies outside the span, by one comparison holding exactly
+    where the address lies in it, the distance from the anchor wrapping as a 16-bit ``int`` does."""
     sub = printer.binary("*", printer.var("v", 8), printer.lit(step, 8), 16)
     if base != anchor:
         sub = printer.plus(printer.lit((base - anchor) & 0xFFFF, 16), sub)
@@ -302,3 +327,71 @@ def test_a_mirror_guard_is_one_test_of_the_bound_that_can_fail(
         assert "&&" not in CGenerator().visit(test.node)
     for k, a in enumerate(addrs):
         assert _guard_holds(test, k) == (span[0] <= a <= span[1])
+
+
+#: Per-voice state kept in three blocks among the code a stride apart, read and written by
+#: indexed accesses whose index steps over the blocks: a data cell at each block's start, the
+#: immediate operand of the block's instruction, which play runs to send it, and a mask the
+#: code never writes. An absolute read names the third block's cell.
+VOICES = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   INC cnt
+        LDX #0
+        JSR voice
+        LDX #8
+        JSR voice
+        LDX #16
+        JSR voice
+        JSR op0
+        JSR op1
+        JSR op2
+        LDA st2
+        STA $C001
+        RTS
+voice:  LDA st0,X
+        CLC
+        ADC cnt
+        STA st0,X
+        AND #3
+        BNE skip
+        LDA op0+1,X
+        ADC #2
+        STA op0+1,X
+skip:   LDA mask0,X
+        AND st0,X
+        STA $C000
+        RTS
+st0:    .byte 0
+op0:    LDA #0
+        STA $C010
+        RTS
+mask0:  .byte $FE
+st1:    .byte 0
+op1:    LDA #0
+        STA $C011
+        RTS
+mask1:  .byte $FD
+st2:    .byte 0
+op2:    LDA #0
+        STA $C012
+        RTS
+mask2:  .byte $FB
+cnt:    .byte 0
+end:
+"""
+
+
+def test_operand_state_in_blocks_needs_no_mirror_its_reads_never_see(prefix, tmp_path):
+    """Per-voice state in a cell and an immediate operand of each of three blocks among the
+    code, read across the blocks by indexed loads past the third block's named cell: the
+    operands' loads read their promoted variables, not a view, and the masks' view reads
+    only bytes play never stores, so no store is mirrored and none is unmirrored; the
+    replay is exact."""
+    labels, img, c, info = lifted(prefix, VOICES)
+    assert not info["unmirrored"]
+    assert re.search(r"V\d+_f02\[v1 / 8\] = ", c)
+    assert re.search(r"table\d+\[v1\] & V\d+_f00\[v1 / 8\]", c)
+    assert not re.search(r"table\d+\[[^]]+\] =", c)
+    assert exact(tmp_path, img, labels, c, info)

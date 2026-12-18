@@ -1,14 +1,17 @@
-"""Song-data invariance: one program lifted from two images that differ only in the bytes its
-code reads as song data gives one ``.c``; only the ``.h`` differs (docs/certified.md, *Song
-data*)."""
+"""Song-data invariance: one program lifted once from a song set of images that differ only in
+the bytes its code reads as song data gives one ``.c``; only each song's ``.h`` differs
+(docs/certified.md, *Song data*)."""
+
+import dataclasses
 
 import pytest
 from pycparser import c_ast
 from pycparser.c_generator import CGenerator
 
 import test_cgen as T
-from test_certified import plays, translated
+from test_certified import proven, started
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from deity_informant import cgen
 from deity_informant.cgen import printer
 
 #: A player stepping a position over a song's notes up to the song's length, playing an effect
@@ -60,29 +63,66 @@ SONGS = {
 }
 
 
-def lift(prefix, song):
-    """``(labels, img, (c, h, info))`` of :data:`PLAYER` with ``song`` translated from both
-    start states with its run facts."""
-    return translated(prefix, PLAYER.format(**SONGS[song]), {})
+def lift(prefix, songs):
+    """``(labels, {song: img}, (c, h, info))`` of :data:`PLAYER` lifted once from the song
+    set ``songs``: each song's start states from both values of init's ``A``, labelled
+    ``(song, A)``, with the run facts certified from all of them."""
+    imgs, states = {}, []
+    for song in songs:
+        img, labels, loaded = T.assemble(PLAYER.format(**SONGS[song]))
+        ents, own, name = started(img, labels, ("init", "play"), [0, 1])
+        imgs[song] = img
+        states += [dataclasses.replace(st, label=(song, st.label)) for st in own]
+    img = imgs[songs[0]]
+    facts = proven(img, [pc for pc, _ in ents], [T.W.IO], states=states)
+    out = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        (),
+        header="t.h",
+        loaded=loaded,
+        states=states,
+        prologue=name,
+        prefix=prefix,
+        proof=facts,
+    )
+    return labels, imgs, out
+
+
+def plays(tmp_path, labels, imgs, c, info, n):
+    """``c`` from each start state's header on its song's image: init, then ``n`` calls."""
+    for song, a in info["headers"]:
+        calls = [("init", a)] + [("play", 0)] * n
+        h = info["headers"][(song, a)]
+        T.play(tmp_path / f"{song}{a}", c, h, imgs[song], labels, calls)
 
 
 @pytest.mark.parametrize("other", ["long", "mode"])
 def test_two_songs_of_one_player_give_one_c(prefix, tmp_path, other):
     """Songs that take another arm, overrun the buffer, point the pattern elsewhere or
-    differ in their notes give the same ``.c``; their headers differ, and each plays as
-    the original does."""
-    out = [lift(prefix, s) for s in ("short", other)]
-    (_, _, (c0, h0, _)), (_, _, (c1, h1, _)) = out
-    assert c0 == c1 and h0 != h1
-    for k, (labels, img, (c, _, info)) in enumerate(out):
-        plays(tmp_path / str(k), img, labels, c, info, 8)
+    differ in their notes are one song set, lifted once from the union of their runs: one
+    ``.c`` whichever song starts the set, a header each that differs, each playing as the
+    original does."""
+    labels, imgs, (c, _, info) = lift(prefix, ("short", other))
+    _, _, (c1, _, _) = lift(prefix, (other, "short"))
+    assert c == c1
+    assert info["headers"][("short", 0)] != info["headers"][(other, 0)]
+    plays(tmp_path, labels, imgs, c, info, 8)
+
+
+def unrun(info):
+    """The ``unrun`` traps of ``info``."""
+    return [t for t in info["trap_info"].values() if t["kind"] == "unrun"]
 
 
 def test_an_arm_no_run_of_one_song_takes_is_kept(prefix):
-    """The effect only a set mode plays is in the ``.c`` of the song that never sets it."""
-    _, _, (c, _, info) = lift(prefix, "short")
-    assert "0xC001" in T.body_of(c, "play")
-    assert not [t for t in info["trap_info"].values() if t["kind"] == "unrun"]
+    """The effect only a set mode plays is in the ``.c`` of a song set holding a song that
+    sets it; a set of the song that never sets it alone makes it a deopt."""
+    _, _, (c, _, info) = lift(prefix, ("short", "mode"))
+    assert "0xC001" in T.body_of(c, "play") and not unrun(info)
+    _, _, (c, _, info) = lift(prefix, ("short",))
+    assert "0xC001" not in T.body_of(c, "play") and len(unrun(info)) == 1
 
 
 def test_a_guarded_store_in_a_condition_is_a_conditional_expression():

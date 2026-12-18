@@ -1,7 +1,8 @@
 """Run facts (``docs/certified.md``): the entry certified and verified by the producer
-(``tools/runfacts.py``) from each state init leaves and each code state, anything unproven
-refused, and the C generator lifting with the facts it is given."""
+(awhbitahl's ``runfacts.certify``) from each state init leaves, anything unproven refused, and
+the C generator lifting with the facts it is given and the synthetic facts of its frontier."""
 
+import functools
 import re
 import types
 
@@ -10,8 +11,11 @@ import pytest
 
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant import cgen, runfacts, wholeprog
-from deity_informant.cgen import facts as cfacts, printer, traps
+from awhbitahl import facts as cfacts, provenance, runfacts, synth
+from cloudchaymber import masks
+from darc_cyty.cells import Cells
+from deity_informant import cgen, wholeprog
+from deity_informant.cgen import printer, traps
 
 pytestmark = T.pytestmark
 
@@ -63,19 +67,29 @@ def started(img, labels, entries, accs=None):
     return T.starts(img, labels, entries, init, accs)
 
 
-def proof(img, labels, entries, code_states=(), **init):
-    """``(facts, code_states)`` the producer certifies for the entries but init."""
+def proven(image, played, volatile, init=None, states=None):
+    """The certified facts of the entry pcs ``played`` from each of ``states`` (else what
+    ``init`` leaves, else ``image``), unioned over the entries."""
+    if states is None and init is not None:
+        states = provenance.starts(image, init, volatile)
+    memories = [s.memory for s in states or ()] or [bytes(image)]
+    return functools.reduce(
+        cfacts.union, (runfacts.certify(memories, pc, volatile) for pc in played)
+    )
+
+
+def proof(img, labels, entries, **init):
+    """The facts the producer certifies for the entries but init."""
     ents, states, _ = started(img, labels, entries, init.get("accs"))
-    played = [pc for pc, _ in ents]
-    return runfacts.proven(img, played, [T.W.IO], code_states=code_states, states=states)
+    return proven(img, [pc for pc, _ in ents], [T.W.IO], states=states)
 
 
-def lifted(src, entries=("init", "play"), code_states=(), **kw):
+def lifted(src, entries=("init", "play"), **kw):
     """``(Program, labels)`` of ``src`` lifted with its run facts certified."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, entries, [0])
-    facts, seen = proof(img, labels, entries, code_states, accs=[0])
-    kw.update(states=states, prologue=name, proof=facts, code_states=seen)
+    facts = proof(img, labels, entries, accs=[0])
+    kw.update(states=states, prologue=name, proof=facts)
     p, _ = cgen.lift(img, ents, [T.W.IO], loaded=loaded, **kw)
     return p, labels
 
@@ -130,7 +144,7 @@ def test_translate_reports_its_facts(prefix):
     """``info["certified"]`` names how each entry is proven and what is assumed."""
     img, labels, loaded = T.assemble(WRAP)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
     kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
     _, _, info = cgen.translate(img, ents, [T.W.IO], (), proof=facts, **kw)
     assert info["certified"]["entries"] == {f"{labels['play']:04x}": "certificate"}
@@ -156,55 +170,54 @@ end:
 """
 
 
-def code_state(src, **at):
-    """``src``'s image with the bytes at the labels ``at`` set."""
-    img, labels, _ = T.assemble(src)
-    out = np.frombuffer(bytes(img), np.uint8).copy()
-    for name, v in at.items():
-        out[labels[name]] = v
-    return out
-
-
-def test_code_states_add_what_play_is_seen_to_do():
-    """A code state is run, not certified: the entry counting from it, which never repeats, adds
-    the instructions and accesses it is seen to make, no certificate, and ``info`` counts
-    them."""
-    p, labels = lifted(GATED)
-    assert not p.proof.ran(labels["count"])
-    on = code_state(GATED, on=1)
-    q, _ = lifted(GATED, code_states=[(on, 8)])
-    assert q.proof.ran(labels["count"]) and len(q.proof.certificates) == len(p.proof.certificates)
-    assert q.proof.accesses[(labels["count"], True)] == frozenset({labels["lo"]})
-    assert q.proof.proven == {labels["play"]: "certificate"}
-    added = q.proof.executed - p.proof.executed
-    assert (
-        q.observed
-        == {
-            "states": 1,
-            "executed": len(added),
-            "edges": len(q.proof.edges - p.proof.edges),
-        }
-        and labels["count"] in added
-    )
-    img, labels, loaded = T.assemble(GATED)
-    ents, states, name = started(img, labels, ("init", "play"))
-    facts, seen = proof(img, labels, ("init", "play"), [on])
+def synthesized(src, entries=("init", "play")):
+    """``(image, entries, kw, synthetic)`` of ``src``: its translate arguments with the song
+    set's certified facts, and the synthetic facts of play's frontier."""
+    img, labels, loaded = T.assemble(src)
+    ents, states, name = started(img, labels, entries, [0])
+    facts = proof(img, labels, entries, accs=[0])
+    syn = synth.synth(states, labels["play"], [T.W.IO], facts, quiet=True)
     kw = {"loaded": loaded, "states": states, "prologue": name, "proof": facts}
-    _, _, info = cgen.translate(img, ents, [T.W.IO], code_states=seen, **kw)
-    assert info["code_states"]["states"] == 1 and info["code_states"]["executed"] >= 1
+    return img, ents, kw, syn
 
 
-@pytest.mark.parametrize("op", ["jmp", "lda"], ids=["spins", "volatile"])
-def test_a_code_state_that_fails_is_named(op):
-    """A code state whose entry does not return (it spins), or loads a volatile address, is
-    refused, the error naming it."""
-    _, labels, _ = T.assemble(GATED)
-    bad = code_state(GATED, on=1)
-    at = labels["count"]
-    word = at if op == "jmp" else 0xC000
-    bad[at : at + 3] = [0x4C if op == "jmp" else 0xAD, word & 0xFF, word >> 8]
-    with pytest.raises(runfacts.Unproven, match="code state 0: .*(return|volatile)"):
-        lifted(GATED, code_states=[bad])
+def layout(h):
+    """The lines of header ``h`` that lay out data: all but the trap sites and the constants
+    of the code's tests, which follow the code."""
+    return [
+        line for line in h.splitlines() if not line.startswith(("#define CGEN_TRAPS", "#define K_"))
+    ]
+
+
+def test_unreachable_sides_fold_and_synthetic_facts_change_no_layout(prefix):
+    """A side the synthetic facts find unreachable (play's count, gated by a byte only init
+    stores) folds: no deopt, its arm lifted as the other; the extents, mirrors, song data and
+    the header's layout are the song set's, byte for byte, with or without the synthetic
+    facts."""
+    img, ents, kw, syn = synthesized(GATED)
+    sides = {(s.branch, s.target): s.outcome for s in syn.sides}
+    assert "unreachable" in sides.values()
+    plain = cgen.translate(img, ents, [T.W.IO], prefix=prefix, **kw)
+    joined = cgen.translate(img, ents, [T.W.IO], prefix=prefix, synthetic=syn, **kw)
+    assert not plain[2]["unreachable"]
+    assert {(b, t) for b, t, _ in joined[2]["unreachable"]} == {
+        k for k, v in sides.items() if v == "unreachable"
+    }
+    for key in ("song_data", "extents", "unmirrored", "certified"):
+        assert plain[2].get(key) == joined[2].get(key)
+    assert layout(plain[1]) == layout(joined[1]) and "trap(" not in T.body_of(joined[0], "play")
+    assert "trap(" in T.body_of(plain[0], "play")
+    seen = []
+
+    def of_layout(lay):
+        seen.append(lay)
+        return syn
+
+    called = cgen.translate(img, ents, [T.W.IO], prefix=prefix, synthetic=of_layout, **kw)
+    assert called[:2] == joined[:2] and seen and seen[0] is not None
+    assert called[2]["paths"] == joined[2]["paths"]
+    edges = {tuple(e) for e in called[2]["paths"]["edges"]}
+    assert {tuple(e) for e in plain[2]["paths"]["edges"]} <= edges
 
 
 #: :data:`test_cgen.STRIDED_CALLED` with a load the lift bounds only by a whole byte of index,
@@ -217,7 +230,7 @@ STRIDED_NEAR = T.STRIDED_CALLED.replace(
 def strided_c(prefix, src, certified_):
     """The ``.c`` of ``src``'s entry, its facts certified or not."""
     img, labels, loaded = T.assemble(src)
-    facts = proof(img, labels, ("entry",))[0] if certified_ else None
+    facts = proof(img, labels, ("entry",)) if certified_ else None
     c, _, _ = cgen.translate(
         img,
         [(labels["entry"], "entry")],
@@ -230,13 +243,14 @@ def strided_c(prefix, src, certified_):
     return c
 
 
-def test_the_code_divides_records_whatever_the_facts(prefix):
+def test_the_facts_divide_records(prefix):
     """Records the lift promotes as fields reached by a division stay fields with the facts;
-    records the lift keeps as memory (a load it bounds by a whole byte reaches them) stay
-    memory though the facts show that load below them: the code decides the records."""
+    records the lift without facts keeps as memory (a load it bounds by a whole byte reaches
+    them) are fields with the facts, which show that load below them: the certified runs
+    decide the records, the code's bound only checks them."""
     assert "/ 7]" in strided_c(prefix, T.STRIDED_CALLED, True)
     assert "/ 7]" not in strided_c(prefix, STRIDED_NEAR, False)
-    assert "/ 7]" not in strided_c(prefix, STRIDED_NEAR, True)
+    assert "/ 7]" in strided_c(prefix, STRIDED_NEAR, True)
 
 
 #: Bytes no state reads, between the states' patterns.
@@ -281,7 +295,7 @@ def test_states_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     search; the ``.c`` is one text, and every state replays from its own header."""
     img, labels, loaded = T.assemble(STATES_SRC)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0, 1])
+    facts = proof(img, labels, ("init", "play"), accs=[0, 1])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -361,15 +375,18 @@ def both(prefix, src, **opts):
 def translated(prefix, src, *variants):
     """``(labels, img, *out)``: ``src``'s ``(c, h, info)`` translated from both start states
     once per ``variants``, each ``translate``'s options (a function of the labels), with the
-    run facts but where its ``proof`` is False."""
+    run facts but where its ``proof`` is False, and play's synthetic facts where its
+    ``synthetic`` is True."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0, 1])
+    facts = proof(img, labels, ("init", "play"), accs=[0, 1])
     kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
     out = []
     for v in variants:
         v = v(labels) if callable(v) else v
         v = {**v, "proof": None if v.get("proof") is False else facts}
+        if v.get("synthetic") is True:
+            v["synthetic"] = synth.synth(states, labels["play"], [T.W.IO], facts, quiet=True)
         out.append(cgen.translate(img, ents, [T.W.IO], (), header="t.h", **kw, **v))
     return labels, img, *out
 
@@ -440,17 +457,20 @@ def unrun_traps(info):
 
 
 @pytest.mark.parametrize(
-    "source, kept",
-    [(UNRUN, lambda body: "= 0x60;" in body), (ARM, lambda body: "trap(" not in body)],
+    "source, kept, cut",
+    [
+        (UNRUN, lambda body: "= 0x60;" in body, "cut"),
+        (ARM, lambda body: "trap(" not in body, "join"),
+    ],
     ids=["store-no-run-makes", "branch-arm-no-run-takes"],
 )
-def test_code_no_run_reaches_is_lifted(prefix, tmp_path, source, kept):
-    """With the facts, the store no run makes and the branch arm no run takes keep their
-    code, as without them: a run of other song data may reach them. No path traps for
-    want of a run. Both states replay."""
+def test_code_no_run_reaches_is_a_deopt(prefix, tmp_path, source, kept, cut):
+    """Without the facts the store no run makes and the branch arm no run takes are lifted;
+    with them each is a deopt where the untaken arm of the branch leads, the union of the
+    song set's runs being the code. Both states replay."""
     labels, img, (c0, _, plain), (c, _, info) = both(prefix, source)
     assert kept(T.body_of(c0, "play")) and not unrun_traps(plain)
-    assert kept(T.body_of(c, "play")) and not unrun_traps(info)
+    assert not kept(T.body_of(c, "play")) and unrun_traps(info) == [(labels[cut], labels["br"])]
     plays(tmp_path, img, labels, c, info, 4)
 
 
@@ -472,22 +492,26 @@ VOICES = (
 )
 
 
-def test_copies_share_what_any_of_them_ran(prefix):
-    """Copies folded into one function share their facts: the count only the first voice
-    runs is the class's, so the copies still fold and no path traps, each copy's count a field
-    over the copies."""
+def test_synthetic_facts_close_sides_and_leave_the_rest_deopts(prefix):
+    """The song set's facts give the copies the shapes their own runs take, so they do not
+    fold and each copy's untaken arm is a deopt. The synthetic facts close the first voice's
+    skip (its flag is song data); the other voices' counts store bytes no song stores, so
+    their sides stay open and stay deopts."""
     img, labels, loaded = T.assemble(VOICES)
-    facts = proof(img, labels, ("entry",))[0]
+    facts = proof(img, labels, ("entry",))
+    syn = synth.synth([bytes(img)], labels["entry"], [T.W.IO], facts, quiet=True)
+    outcome = {s.branch: s.outcome for s in syn.sides}
+    assert outcome == {labels["i0"] - 2: "closed", **{labels[f"i{k}"] - 2: "open" for k in (1, 2)}}
     ents = [(labels["entry"], "entry")]
     out = [
-        cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, proof=p)
-        for p in (None, facts)
+        cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, **kw)
+        for kw in ({"proof": facts}, {"proof": facts, "synthetic": syn})
     ]
-    (c0, _, plain), (c, _, info) = out
-    assert T.body_of(c, "entry") == T.body_of(c0, "entry") and "R0[v1] + 1;" in c0
-    assert "V0_f00[v1] = V0_f00[v1] + 1;" in c
-    assert not unrun_traps(info)
-    assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
+    (_, _, cut), (_, _, info) = out
+    assert (cut["stats"]["instances"], cut["stats"]["instance_copies"]) == (0, 0)
+    opened = [(labels[f"i{k}"], labels[f"i{k}"] - 2) for k in (1, 2)]
+    assert unrun_traps(cut) == [(labels["n0"], labels["i0"] - 2)] + opened
+    assert unrun_traps(info) == opened
 
 
 def exits(k):
@@ -513,10 +537,11 @@ EXITS = (
 def test_an_exit_some_copy_takes_is_the_classs(prefix, tmp_path):
     """Copies folded into one function leave by an exit to each copy's own code: where the
     first copy's target never ran but the others' did, the exit is still the class's and
-    every copy's continuation is lifted, none a trap."""
+    the copies fold; the continuation no run takes is a deopt, the others' are lifted."""
     labels, img, _, (c, _, info) = both(prefix, EXITS)
     assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
-    assert not unrun_traps(info)
+    assert [pc for pc, _ in unrun_traps(info)] == [labels["x0"]]
+    assert "0xC010" not in c and "0xC011" in c and "0xC012" in c
     plays(tmp_path, img, labels, c, info, 3)
 
 
@@ -546,7 +571,7 @@ def test_a_tables_length_is_what_its_reads_take(prefix):
     """With the facts, a table that is a view into a longer region is as long as its sites'
     reads in the state's run take, not to the region's end."""
     img, labels, loaded = T.assemble(VIEW)
-    facts = proof(img, labels, ("play",))[0]
+    facts = proof(img, labels, ("play",))
     ents = [(labels["play"], "play")]
     _, h, _ = cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, proof=facts)
     defs = dict(re.findall(r"#define (\w+) (\S+)", h))
@@ -590,7 +615,7 @@ def test_a_read_kept_to_one_run_of_the_block_packs_per_state(prefix, tmp_path):
     header packs to the bytes the state reads, its read site's own object."""
     img, labels, loaded = T.assemble(ONERUN)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -621,7 +646,7 @@ def test_a_block_of_one_run_packs_whatever_it_saves(prefix, tmp_path):
     song data, and the code reads it the same way whatever it saves."""
     img, labels, loaded = T.assemble(NEARLY)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -682,7 +707,7 @@ def test_a_block_of_one_segment_per_state_is_indexed_directly(prefix, tmp_path):
     indexed by the address less that span's origin, with no part search."""
     img, labels, loaded = T.assemble(SPANS)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0, 1])
+    facts = proof(img, labels, ("init", "play"), accs=[0, 1])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -727,7 +752,7 @@ def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
     called."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0])
-    facts, _ = proof(img, labels, ("init", "play"), accs=[0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
     c, _, info = cgen.translate(
         img,
         ents,
@@ -766,13 +791,13 @@ def test_a_per_copy_table_is_indexed_by_each_called_copys_own_index():
     assert tab.tolist() == [0x10, 0x10, 0x1EF] and tab.size > int(ks.max())
 
 
-def test_a_read_through_a_pointer_from_the_data_keeps_its_check(prefix, tmp_path):
+def test_a_read_through_a_pointer_from_the_data_is_proven_by_the_facts(prefix, tmp_path):
     """A read through a pointer from the data is checked by the memory map without the
-    facts and with them: where the pointer points is song data, which the proven addresses
-    of these runs do not bound for another. Both states replay."""
+    facts; with them every pointer its loads read over the song set's runs lies inside its
+    object, so the facts prove it: no check, nothing unbounded. Both states replay."""
     labels, img, (_, _, plain), (c, _, info) = both(prefix, T.machine_src("zpy"))
     assert T.machine_guard(plain, labels["rd"]) is not None
-    assert T.machine_guard(info, labels["rd"]) is not None
+    assert T.machine_guard(info, labels["rd"]) is None and not info["unbounded"]
     plays(tmp_path, img, labels, c, info, 20)
 
 
@@ -784,13 +809,14 @@ for _k in range(3):
     )
 
 
-def test_a_copy_that_never_ran_keeps_the_read_its_class_mate_makes(prefix, tmp_path):
-    """The pointer read only the first voice runs is the class's: the copies still fold, and
-    no copy traps for want of a run of its own, with the facts or without. Both states
-    replay."""
+def test_a_copy_that_never_ran_its_read_is_a_deopt_there(prefix, tmp_path):
+    """The pointer read only the first voice runs is a deopt in the copies that never ran
+    it: without the facts the copies fold, with them each copy keeps the shape of its own
+    runs and they do not. Both states replay."""
     labels, img, (_, _, plain), (c, _, info) = both(prefix, POINTER_VOICES)
-    assert not unrun_traps(plain) and info["stats"]["instances"] == 1
-    assert not unrun_traps(info)
+    assert not unrun_traps(plain) and plain["stats"]["instances"] == 1
+    assert info["stats"]["instances"] == 0
+    assert [pc for pc, _ in unrun_traps(info)] == [labels["n0"], labels["i1"], labels["i2"]]
     plays(tmp_path, img, labels, c, info, 3)
 
 
@@ -1035,12 +1061,15 @@ TABLED = "".join([TABLED_CODE, "        .byte 1,2,3,4,5,6,7,8,9,10\n" * 27, "end
 
 def test_a_narrow_read_inside_a_wide_object_takes_no_byte_index(prefix, tmp_path):
     """Inside an object a read reaching farther than a byte spans, a read whose proven
-    addresses lie within a byte is no byte-indexed table of it: it reads by a 16-bit
-    offset, as the wide one does. Both states replay."""
+    addresses lie within a byte is an object of its own, the facts' bytes it reads, and no
+    byte-indexed table: it reads by a 16-bit offset, as the wide one does. Both states
+    replay."""
     labels, img, c, info = objects_of(TABLED, prefix)
     t1 = labels["t1"]
-    assert [o for b in info["block_objects"].values() for o in b["objects"]] == [(t1, t1 + 270)]
-    assert re.search(r"\bO0_0\[\(uint16_t\)", c) and "(uint8_t)((" not in c
+    got = sorted(o for b in info["block_objects"].values() for o in b["objects"])
+    assert got[0] == (t1, t1 + 270) and len(got) == 2 and t1 < got[1][0] < got[1][1] < t1 + 270
+    assert re.search(r"\bO0_0\[\(uint16_t\)", c) and re.search(r"\bO0_1\[\(uint16_t\)", c)
+    assert "(uint8_t)((" not in c
     plays(tmp_path, img, labels, c, info, 300)
 
 
@@ -1084,25 +1113,34 @@ JUMPERS = "init:   AND #$01\n" + T.carried_copies(3).replace("entry:  ", "      
 )
 
 
-def test_copies_jumping_through_their_own_tables_keep_every_handler(prefix, tmp_path):
-    """Copies of a jump through per-copy tables keep every handler the code reaches, those
-    no run took too, as without the facts: they still fold into one instance that switches
-    on the index. Both states replay."""
+def jump_traps(info):
+    """The instructions of ``info``'s traps of a computed jump to a target no run took."""
+    return [t["pc"] for t in info["trap_info"].values() if t["kind"] == "ind"]
+
+
+def test_copies_jumping_through_their_own_tables_keep_the_handlers_the_runs_take(prefix, tmp_path):
+    """Copies of a jump through per-copy tables keep every handler the code reaches without
+    the facts; with them the handlers the runs took, any other target a deopt at the jump.
+    They fold into one instance that switches on the index either way. Both states
+    replay."""
     labels, img, (c0, _, plain), (c, _, info) = both(prefix, JUMPERS)
-    assert all(f"0xC00{j}" in c and f"0xC00{j}" in c0 for j in range(4))
+    assert all(f"0xC00{j}" in c0 for j in range(4)) and not jump_traps(plain)
+    assert all(f"0xC00{j}" in c for j in range(2)) and "0xC002" not in c and "0xC003" not in c
+    assert jump_traps(info) == [labels["v0"]]
     folded = [(i["stats"]["instances"], i["stats"]["instance_copies"]) for i in (plain, info)]
     assert folded == [(1, 3)] * 2 and not info["unbounded"]
-    assert re.findall(r"case (\w+):", c) == re.findall(r"case (\w+):", c0)
+    assert re.findall(r"case (\w+):", c) == re.findall(r"case (\w+):", c0)[:2]
     plays(tmp_path, img, labels, c, info, 4)
 
 
-def test_a_computed_jump_keeps_every_target_of_its_table(prefix, tmp_path):
-    """A jump through a table the runs took to two of its four handlers keeps all four, as
-    without the facts: a run of other data may take the others. Both states replay."""
+def test_a_computed_jump_keeps_the_targets_the_runs_take(prefix, tmp_path):
+    """A jump through a table keeps all four handlers without the facts; with them the two
+    the runs took, any other target a deopt at the jump. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, JUMPS)
     stores = [f"0x{0x10 + k:X}" for k in range(4)]
-    assert all(s in c0 for s in stores) and all(s in c for s in stores)
-    assert not info["unbounded"]
+    assert all(s in c0 for s in stores)
+    assert all(s in c for s in stores[:2]) and not any(s in c for s in stores[2:])
+    assert jump_traps(info) == [labels["play"]] and not info["unbounded"]
     plays(tmp_path, img, labels, c, info, 4)
 
 
@@ -1119,12 +1157,83 @@ def test_an_indirect_reads_own_addresses_are_its_last_slots():
         mem=types.SimpleNamespace(image=image),
         last_slot=None,
     )
+    mod.last_slots = lambda: printer.Module.last_slots(mod)
     own = printer.Module.own_accesses
     assert own(mod, 0x10, False) == {0x1A13}
     assert own(mod, 0x20, False) == {0x1A00}
     assert own(mod, 0x10, True) == frozenset()
     acc[(0x30, False)] = frozenset({0xFC, 0x2000})
     assert own(mod, 0x30, False) == {0xFC, 0x2000}
+
+
+def test_a_check_where_a_pointer_is_defined_is_proven_by_the_pointers_its_loads_read():
+    """A pointer object check at the store defining its pair holds where every ``(zp),Y``
+    load through the pair read through a pointer inside the object; one outside, or a load
+    with no pointer facts, keeps it."""
+    image = np.zeros(0x10000, dtype=np.uint8)
+    image[0x10:0x12] = (0x85, 0x03)
+    image[0x20:0x22] = (0xB1, 0x02)
+    image[0x30:0x32] = (0xB1, 0xFB)
+    acc = {(0x10, True): frozenset({0x03}), (0x20, False): frozenset({0x02, 0x03, 0x2005})}
+    slots = {(0x20, False, 0): {0x02}, (0x20, False, 1): {0x03}, (0x20, False, 2): {0x2005}}
+    bases = {(0x20, False, 2): {(0x2000, 5)}, (0x30, False, 2): {(0x9000, 0)}}
+    proof = types.SimpleNamespace(
+        accesses=acc,
+        slots=slots,
+        bases=bases,
+        executed=frozenset({0x10, 0x20, 0x30}),
+        addresses=lambda pcs: {a for q in pcs for k, v in acc.items() if k[0] == q for a in v},
+        ran=lambda pc: pc in {0x10, 0x20, 0x30},
+    )
+    mod = types.SimpleNamespace(
+        proof=proof,
+        mem=types.SimpleNamespace(image=image),
+        last_slot=None,
+        copy_pcs={},
+        obj_pairs={(0x10, 0): 0x02},
+        ptr_objects=[(0x2000, 0x20FF, [])],
+        ptr_parts={},
+        traced_proved=set(),
+    )
+    for name in ("last_slots", "pair_pointers", "inside"):
+        setattr(mod, name, getattr(printer.Module, name).__get__(mod))
+    check = types.SimpleNamespace(pc=0x10)
+    f = types.SimpleNamespace(name="play")
+    assert printer.Module.traced_inside(mod, f, check, 0)
+    bases[(0x20, False, 2)] = {(0x2000, 5), (0x3000, 0)}
+    assert not printer.Module.traced_inside(mod, f, check, 0)
+    del bases[(0x20, False, 2)]
+    assert not printer.Module.traced_inside(mod, f, check, 0)
+    mod.obj_pairs = {}
+    assert not printer.Module.traced_inside(mod, f, check, 0)
+
+
+def test_a_byte_the_runs_store_takes_its_orbit_values_at_the_entry():
+    """Of the bytes init leaves, one the runs store takes every value the facts' cells give
+    it at the entry; one they never store, or whose values they do not bound, none."""
+    facts = cfacts.Facts(
+        accesses={(0x10, True): frozenset({0x7C, 0x7D}), (0x20, False): frozenset({0x7E})},
+        cells={0x7C: {0, 0xFF}},
+    )
+    free = {0x7C: [0xFF, 0xFF], 0x7D: [1, 1], 0x7E: [2, 2]}
+    image = np.zeros(0x10000, dtype=np.uint8)
+    assert cgen.orbit_values(facts, free, image) == {0x7C: [0, 0xFF]}
+    assert cgen.orbit_values(None, free, image) == {}
+
+
+def test_a_pointer_pair_the_runs_store_takes_its_pointers_at_the_entry():
+    """Each byte of a ``(zp),Y`` pair the runs store takes its byte of the pointers its loads
+    read through (``bases``), the data access's; the cells' values where they bound it."""
+    image = np.zeros(0x10000, dtype=np.uint8)
+    image[0x20:0x22] = (0xB1, 0x02)
+    facts = cfacts.Facts(
+        accesses={(0x10, True): frozenset({0x02, 0x03, 0x04}), (0x20, False): frozenset()},
+        bases={(0x20, False, 0): {(0x02, 0)}, (0x20, False, 2): {(0x1A46, 1), (0x2B00, 0)}},
+        cells={0x04: {7}},
+    )
+    free = {0x02: [0x46], 0x03: [0x1A], 0x04: [0]}
+    got = cgen.orbit_values(facts, free, image)
+    assert got == {0x02: [0x00, 0x46], 0x03: [0x1A, 0x2B], 0x04: [7]}
 
 
 #: Each voice's flag bit 5 counts its byte up, then the flag is read again and written: no
@@ -1146,15 +1255,68 @@ end:
 """
 
 
-def test_an_untaken_arm_keeps_its_store_and_the_reload_after_it(prefix, tmp_path):
-    """The count's arm no run takes keeps its store, and the flag is read again where the
-    arm rejoins, as without the facts."""
-    labels, img, _, (c, _, info) = both(prefix, RELOAD)
-    body = T.body_of(c, "play")
-    assert not unrun_traps(info)
+def test_an_untaken_arm_is_a_deopt_and_the_flag_read_once(prefix, tmp_path):
+    """Without the facts the count's arm keeps its store and the flag is read again where
+    the arm rejoins; with them the arm no run takes is a deopt, the flag song data no proof
+    holds constant, so nothing stores the flag and its one read serves the output."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, RELOAD)
+    plain, body = T.body_of(c0, "play"), T.body_of(c, "play")
+    read = re.search(r"(\w+) = (\w+\[\w+\]);\n\s*if \(\(\1 & 0x20\) != 0\)", plain)
+    assert read, plain
+    assert f"{read[2]} = {read[1]} + 1;" in plain and plain.count(read[2]) == 3
     read = re.search(r"(\w+) = (\w+\[\w+\]);\n\s*if \(\(\1 & 0x20\) != 0\)", body)
     assert read, body
-    assert f"{read[2]} = {read[1]} + 1;" in body and body.count(read[2]) == 3
+    assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
+    assert body.count(read[2]) == 1 and f", {read[1]});" in body
+    plays(tmp_path, img, labels, c, info, 2)
+
+
+#: :data:`RELOAD` with the flags init's: each start state holds them, play never stores them.
+INIT_FLAGS = RELOAD.replace(
+    "init:   RTS",
+    "init:   LDX #$02\nfill:   LDA seed,X\n        STA flag,X\n        DEX\n        BPL fill\n"
+    "        RTS\nseed:   .byte 1,2,3",
+)
+
+
+def test_an_arm_testing_bits_init_leaves_constant_is_dropped(prefix, tmp_path):
+    """The flags :data:`RELOAD` tests are init's, its bit clear in every one in every start
+    state and no run storing one: the synthetic facts find the arm no run takes unreachable,
+    no deopt and no test, and the flag's one read serves the output. Both states replay."""
+    labels, img, _, (c, _, info) = both(prefix, INIT_FLAGS, synthetic=True)
+    body, br = T.body_of(c, "play"), labels["br"]
+    assert [x[:2] for x in info["unreachable"]] == [[br, br + 2]]
+    assert not unrun_traps(info) and "trap(" not in body and "0x20" not in body
+    plays(tmp_path, img, labels, c, info, 2)
+
+
+#: Init leaves two bytes per song whose low bits differ, one in each: the bit play tests,
+#: their exclusive or, is set in every song, though each byte's differs between the songs.
+SONG_BITS = """
+init:   AND #$01
+        STA lo
+        EOR #$01
+        STA hi
+        RTS
+play:   LDA lo
+        EOR hi
+        AND #$01
+br:     BNE out
+        STA $C001
+out:    STA $C000
+        RTS
+lo:     .byte 0
+hi:     .byte 0
+end:
+"""
+
+
+def test_an_arm_testing_bits_that_differ_by_song_stays_a_deopt(prefix, tmp_path):
+    """No run takes the arm, but the bytes it tests hold other bits in each song, so no proof
+    holds across the start states: the arm is a deopt. Both states replay."""
+    labels, img, _, (c, _, info) = both(prefix, SONG_BITS)
+    assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
+    assert not info["unreachable"]
     plays(tmp_path, img, labels, c, info, 2)
 
 
@@ -1195,11 +1357,12 @@ def entries(info):
 
 def test_an_untaken_arm_keeps_the_functions_the_code_makes(prefix, tmp_path):
     """The tail the entry reaches only by its untaken arm is still a function of its own, as
-    without the facts: the C has the same functions, and the entry's arm is kept."""
-    labels, img, (c0, _, plain), (c, _, info) = both(prefix, SHARED)
+    without the facts: the C has the same functions, and the entry's arm no run takes is a
+    deopt."""
+    labels, img, (_, _, plain), (c, _, info) = both(prefix, SHARED)
     assert entries(info) == entries(plain)
     assert labels["tail"] in entries(info)
-    assert not unrun_traps(info)
+    assert unrun_traps(info) == [(labels["tail"], labels["br"])]
     assert "goto" not in c
     plays(tmp_path, img, labels, c, info, 6)
 
@@ -1237,15 +1400,15 @@ end:
 
 
 def test_a_tail_every_path_reaches_prints_once(prefix, tmp_path):
-    """The calls every arm runs into, the one no run takes too, print once after the arms
-    rather than at the end of each."""
+    """The calls every arm runs into print once after the arms rather than at the end of
+    each; the store no run makes is a deopt inside its arm."""
     labels, img, _, (c, _, info) = both(prefix, TAILS)
-    assert not unrun_traps(info)
+    assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
     funcs = info["provenance"]["functions"]
     (f1,) = [n for n, f in funcs.items() if f["entry"] == labels["f1"]]
     body = T.body_of(c, "play")
-    assert body.count(f"{f1}();") == 2 and "trap(" not in body
-    assert body.rindex(f"{f1}();") > body.rindex("0xC003")
+    assert body.count(f"{f1}();") == 2 and body.count("trap(") == 1
+    assert body.rindex(f"{f1}();") > body.rindex("trap(")
     plays(tmp_path, img, labels, c, info, 4)
 
 
@@ -1271,23 +1434,117 @@ tmp:    .byte 0
 cnt:    .byte 0
 end:
 """
+#: :data:`SCRATCH` with each function storing the byte before its own loads of it: play
+#: sends the counter through it, the subroutine the counter stepped.
+LOCAL = """
+init:   RTS
+play:   LDA cnt
+        CLC
+        ADC #$01
+        AND #$03
+        STA cnt
+        STA tmp
+        LDA tmp
+        STA $C010
+        JSR sub
+        RTS
+sub:    LDA cnt
+        STA tmp
+        INC tmp
+        LDA tmp
+        STA $C011
+        RTS
+tmp:    .byte 0
+cnt:    .byte 0
+end:
+"""
 
 
-def test_a_scratch_byte_lives_in_no_memory(prefix, tmp_path):
-    """The byte every call stores before loading it is the functions' own value, passed as a
-    register: no access reads or writes it, the device takes the counter's value and its
-    step, and both states replay."""
-    labels, img, (c0, h0, _), (c, h, info) = both(prefix, SCRATCH)
-    tmp, cnt = labels["tmp"], labels["cnt"]
+def _held(text, header, a):
+    """Whether C ``text`` with ``header`` accesses byte ``a`` in region ``R0``."""
+    org = int(re.search(r"#define R0_ORG 0x([0-9A-F]+)", header).group(1), 16)
+    return f"R0[{a - org}]" in text or f"R0[0x{a - org:X}]" in text
 
-    def at(text, header, a):
-        org = int(re.search(r"#define R0_ORG 0x([0-9A-F]+)", header).group(1), 16)
-        return f"R0[{a - org}]" in text or f"R0[0x{a - org:X}]" in text
 
-    assert at(c0, h0, tmp) and at(c0, h0, cnt)
-    assert not at(c, h, tmp) and at(c, h, cnt)
-    assert "io_write(0xC011, v1)" in T.body_of(c, "play")
+@pytest.mark.parametrize("src, memory", [(SCRATCH, True), (LOCAL, False)], ids=["crosses", "local"])
+def test_a_scratch_byte_is_memory_only_where_its_value_crosses_a_call(
+    prefix, tmp_path, src, memory
+):
+    """The byte every call stores before loading it: where play hands its value to a
+    subroutine and the subroutine hands it back, it lives across those calls and stays
+    memory, never an argument or a result; where each function stores it before its own
+    loads, it is each function's local and no access reads or writes it. The counter stays
+    memory either way, and both states replay."""
+    labels, img, _, (c, h, info) = both(prefix, src)
+    assert _held(c, h, labels["tmp"]) == memory and _held(c, h, labels["cnt"])
     plays(tmp_path, img, labels, c, info, 9)
+
+
+#: :data:`LOCAL` with its bytes at addresses ``tmp`` and ``cnt`` and the pointer pair ``ptr``
+#: whose high byte play's caller sets around a call, its low byte the callee.
+PLACED = """
+init:   RTS
+play:   LDA {cnt}
+        CLC
+        ADC #$01
+        AND #$03
+        STA {cnt}
+        STA {tmp}
+        LDA {tmp}
+        STA $C010
+        JSR sub
+        LDA #hi(tab)
+        STA $FC
+        JSR rd
+        RTS
+sub:    LDA {cnt}
+        STA {tmp}
+        INC {tmp}
+        LDA {tmp}
+        STA $C011
+        RTS
+rd:     LDA #lo(tab)
+        STA $FB
+        LDY {cnt}
+        LDA ($FB),Y
+        STA $C012
+        RTS
+tab:    .byte 5,6,7,8
+end:
+"""
+
+
+def _shape(text):
+    """C ``text`` with its memory's names (regions, scalars, data) and constants left out."""
+    text = re.sub(r"\b(?:[RC]\d+|S_\w+)\b", "M", text)
+    return re.sub(r"\b0x[0-9A-F]+\b|\b\d+\b", "K", text)
+
+
+def test_storage_does_not_depend_on_the_address_class(prefix, tmp_path, monkeypatch):
+    """The same program with its bytes (outside the image) in zero page or past it keeps the
+    same bytes memory and prints the same C: the counter whose value lives across calls is
+    memory, the byte each function stores first no access, wherever they lie; the pointer
+    pair, whose bytes the runs hold scratch, stays memory as a whole, since its high byte's
+    value crosses the call into the function reading through it; and both states replay."""
+    seen = []
+    native = cgen.scratch_bytes
+
+    def scratch_bytes(p, funcs):
+        got = native(p, funcs)
+        if p.proof is not None:
+            seen.append((set(p.proof.scratch), set(got)))
+        return got
+
+    monkeypatch.setattr(cgen, "scratch_bytes", scratch_bytes)
+    shapes = []
+    for tmp, cnt in (("$F0", "$F1"), ("$2F00", "$2F01")):
+        labels, img, _, (c, h, info) = both(prefix, PLACED.format(tmp=tmp, cnt=cnt))
+        facts, local = seen[-1]
+        assert {0xFB, 0xFC} <= facts and not {0xFB, 0xFC} & local
+        assert "_ORG 0x00FB" in h
+        shapes.append(_shape(c))
+        plays(tmp_path, img, labels, c, info, 9)
+    assert shapes[0] == shapes[1]
 
 
 #: Play steps a counter and stores a mode it then tests from a table whose entries the counter
@@ -1317,13 +1574,14 @@ end:
 
 
 def test_a_byte_holding_one_value_stays_a_byte(prefix, tmp_path):
-    """The mode holds 0 on every run, but it is song data another song may set: its test,
-    the arm it guards and the table read storing it stay, as without the facts, and the
-    counter stays; both states replay."""
+    """The mode holds 0 on every run, but play stores it: its test and the table read
+    storing it stay, and the counter stays; the arm it guards, which no run of the song set
+    takes, is a deopt. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, CONSTANT)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert "0x55" in plain and "table0[" in plain and "R0[0]" in plain
-    assert "0x55" in proven and "table0[" in proven and "R0[0]" in proven
+    assert "0x55" not in proven and "table0[" in proven and "R0[0] != 0" in proven
+    assert unrun_traps(info) == [(labels["other"], labels["play"] + 3)]
     assert "R0[1] = v1 + 1;" in proven
     plays(tmp_path, img, labels, c, info, 9)
 
@@ -1413,6 +1671,37 @@ def test_a_per_copy_pointer_pair_is_a_field_of_the_copies(prefix, tmp_path):
     assert re.search(r"\(\(uint16_t\)V0_f01\[v1\] << 8\) \| V0_f00\[v1\]", proven)
     assert re.search(r"V1_f00\[v1\] \^ 1", proven)
     plays(tmp_path, img, labels, c, info, 9)
+
+
+def test_an_unexpressible_patched_code_cell_fails_the_lift():
+    """Three bytes darc-cyty decides scalars, one folded access reaching all three: no one
+    variable holds them, so the printer keeps them bytes of memory. As data bytes that stands;
+    as self-modified instruction bytes the lift refuses them, naming each."""
+    # pylint: disable=protected-access
+    ops, other = [0x1129, 0x11B1, 0x1239], 0x2000
+    decided = Cells(scalars=[*ops, other])
+    found = [(None, None, ops, None), (None, None, [other], None)]
+    kept = printer._expressible(decided, found, np.zeros(0x10000, dtype=np.int8))
+    assert sorted(kept.at) == [other]
+    printer._patched_kept(decided, kept, masks.mask(at=[other]))
+    with pytest.raises(printer.UnexpressedCell, match=r"\$1129, \$11B1, \$1239$"):
+        printer._patched_kept(decided, kept, masks.mask(at=[*ops, other]))
+
+
+def test_a_cell_no_lifted_load_reads_is_unread():
+    """Two scalars darc-cyty decides, one read by a lifted load and one only fetched as an
+    operand byte the lift never loads: the first stays a cell, the second goes to ``unread``
+    with the cells darc-cyty left unread; a load through ``seen`` keeps a cell read."""
+    # pylint: disable=protected-access
+    read, fetched, other = 0x1129, 0x11B1, 0x1239
+    decided = Cells(scalars=[read, fetched], unread=[other])
+    found = [(None, types.SimpleNamespace(name="memref.load"), [read], None)]
+    found.append((None, types.SimpleNamespace(name="memref.store"), [fetched], None))
+    seen = np.zeros(0x10000, dtype=bool)
+    st = printer._read_in_c(decided, found, seen)
+    assert sorted(st.at) == [read] and sorted(st.unread) == [fetched, other]
+    seen[fetched] = True
+    assert sorted(printer._read_in_c(decided, found, seen).at) == [read, fetched]
 
 
 #: Play steps a voice offset over 0, 7 and 14 and counts and flips each voice's two bytes of a
@@ -1560,9 +1849,11 @@ def scratch_program(entry_ops):
 
 
 def test_a_byte_some_path_loads_before_storing_is_not_scratch():
-    """Scratch is what the code stores before every load on every path: a load on an arm
-    before the stores, or in a callee called first, keeps the pair in memory whatever the
-    runs took; a callee storing it on every path to its return makes it scratch."""
+    """Scratch is what the runs hold scratch and each function stores before every load on
+    every path: a load on an arm before the stores, or in a callee called first, keeps the
+    pair in memory whatever the runs took, and so does a callee storing it on every path to
+    its return, its value then coming back from the call; a callee that stores it before
+    its own loads leaves it scratch, a local of each function."""
     load = ["LOAD", ["u", 1, 2], [["c", 0xFB, 2]], None, 0x0FF0]
     p, funcs = scratch_program([["CBRANCH", None, [["r", 9, 1]], 2, 0x0FF0]])
     funcs[0]["blocks"].append({"pc": 0x0FF0, "ops": [load, ["BRANCH", None, [], 1, 0x0FF0]]})
@@ -1576,6 +1867,28 @@ def test_a_byte_some_path_loads_before_storing_is_not_scratch():
     stores = funcs[0]["blocks"][1]["ops"][:2]
     callee["blocks"][0]["ops"][0:1] = stores
     assert cgen.scratch_bytes(p, funcs + [callee]) == {0xFB, 0xFC}
+    del funcs[0]["blocks"][1]["ops"][:2]
+    assert not cgen.scratch_bytes(p, funcs + [callee])
+
+
+def test_the_two_cells_of_a_word_share_one_storage():
+    """A pointer pair one of whose bytes stays memory keeps the other there too: the runs
+    hold both scratch, but the pair is one word to the instruction reading through it."""
+    p, funcs = scratch_program([])
+    image = bytearray(p.image)
+    image[0x1006:0x1008] = bytes([0xB1, 0xFB])
+    p.image, p.starts = bytes(image), p.starts | {0x1006}
+    assert cgen.scratch_bytes(p, funcs) == {0xFB, 0xFC}
+    p.proof = p.paths = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
+    assert not cgen.scratch_bytes(p, funcs)
+
+
+def test_a_byte_the_runs_do_not_hold_scratch_is_state():
+    """A pair every path stores before loading stays memory where the run facts do not hold
+    it scratch: some run reads a value an earlier call left there."""
+    p, funcs = scratch_program([])
+    p.proof = p.paths = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
+    assert cgen.scratch_bytes(p, funcs) == {0xFB}
 
 
 def test_a_byte_an_entry_check_reads_is_not_scratch():
@@ -1627,3 +1940,34 @@ def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp
     assert re.search(r"(R\d+)\[\(uint16_t\)\(W_\w+ \+ v\d+ - \1_ORG\)\] = ", proven)
     assert "array" not in proven
     plays(tmp_path, img, labels, c, info, 9)
+
+
+#: Play at $1000 loads $20 and returns where it is not zero: the store and return past the
+#: branch's other side never run.
+UNRUN = bytes.fromhex("a520f001608d00d460")
+
+
+@pytest.mark.parametrize("taken", [(), (0x1006,)])
+def test_unrun_code_is_code_no_access_takes(taken):
+    """The instructions no run takes past an executed branch are code bytes, but for a byte
+    some access takes; data block runs lose them."""
+    image = bytearray(0x10000)
+    image[0x1000 : 0x1000 + len(UNRUN)] = UNRUN
+    facts = cfacts.Facts(
+        {(0x1000, False): frozenset({0x20, *taken})},
+        frozenset({0x1000, 0x1002, 0x1004}),
+        frozenset({(0x1000, 0x1002), (0x1002, 0x1004)}),
+    )
+    p = types.SimpleNamespace(image=bytes(image), proof=facts, paths=None)
+    got = cgen.unrun_code(p)
+    assert np.flatnonzero(got).tolist() == sorted({0x1005, 0x1006, 0x1007, 0x1008} - set(taken))
+    data = {(0x1010, False): [(0x1000, 0x1010)], (0x1012, False): [(0x1006, 0x1007)]}
+    want = (
+        [(0x1000, 0x1005), (0x1009, 0x1010)]
+        if not taken
+        else [(0x1000, 0x1005), (0x1006, 0x1007), (0x1009, 0x1010)]
+    )
+    assert cgen._without(data, got) == {  # pylint: disable=protected-access
+        (0x1010, False): want,
+        **({(0x1012, False): [(0x1006, 0x1007)]} if taken else {}),
+    }

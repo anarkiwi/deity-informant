@@ -8,7 +8,7 @@ another origin, give a byte-identical `.c`. Every path the static lift reaches i
 
 ```python
 from deity_informant import cgen
-from deity_informant.cgen.starts import State
+from awhbitahl.provenance import State
 
 states = [State(k, memory, io, stored) for k, (memory, io, stored) in enumerate(runs)]
 c, h, info = cgen.translate(image, [(0x1003, "tick")],
@@ -18,8 +18,10 @@ c, h, info = cgen.translate(image, [(0x1003, "tick")],
 ```
 
 ```bash
-python -m deity_informant.runfacts prog.bin --org 0x1000 --init 0x1000 --states 0,1,2 \
-    --volatile 0xC000-0xC020 --write-states out/states          # init's runs as state files
+python -c "from pathlib import Path; from awhbitahl import provenance; \
+from deity_informant.cgen.__main__ import write_states; \
+img = bytearray(0x10000); img[0x1000:0x1B5F] = Path('prog.bin').read_bytes(); \
+write_states(provenance.starts(img, 0x1000, [(0xC000, 0xC020)], [0, 1, 2]), Path('out/states'))"
 python -m deity_informant.cgen prog.bin --org 0x1000 --entry 0x1003:tick \
     --state out/states/0.json --state out/states/1.json --state out/states/2.json \
     --prologue init --volatile 0xC000-0xC020 -o prog.c --header prog.h
@@ -36,12 +38,12 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `facts` | `awhbitahl.trace.Facts`, used only for targets of computed jumps the code does not resolve (below) |
 | `loaded` | the `[lo, hi)` bytes the program was loaded to (default: its code span) |
 | `header` | the name the `.c` includes |
-| `states` | `cgen.starts.State`s (a label, the 64 KiB memory, the volatile accesses `(addr, value, write)` to replay first, the addresses written to leave it): the entries are lifted from every one, one `.h` each by its label (*Init*; none: from `image`) |
-| `code_states` | 64 KiB images, or `(image, facts)`, the other entries are lifted from besides the start states: they shape the `.c`, have no `.h` and, with `proof`, add the facts of what the entries do from them ([certified](certified.md)) (*Init*) |
+| `states` | `awhbitahl.provenance.State`s (a label, the 64 KiB memory, the volatile accesses `(addr, value, write)` to replay first, the addresses written to leave it): the entries are lifted from every one, one `.h` each by its label (*Init*; none: from `image`) |
 | `prologue` | the name of the `void` function replaying a state's volatile accesses (none: no such function) |
 | `devices` | what the volatile addresses answer (*Devices*; default `None`: any byte) |
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
-| `proof` | the run facts of every start state (`cgen.facts.Facts`; default none), checked against the code ([certified](certified.md)) |
+| `proof` | the certified run facts of every start state (`awhbitahl.facts.Facts`; default none) ([certified](certified.md)) |
+| `synthetic` | play's synthetic facts (`awhbitahl.synth.Synthesized`; default none): joined to `proof` for the code's paths only, its unreachable sides folded ([certified](certified.md)) |
 | `overrun` | `"trap"` (the default) or `"zero"`: an access the memory map bounds outside its object traps, or reads 0 and stores nothing (*Memory*; CLI `--overrun`) |
 
 `info` holds the stage times (`lift`, `mlir`, `layout`, `structure`, `print`), the native lift's
@@ -164,7 +166,7 @@ starts with.
    (a `CMP` the `BCC` before the `SBC` decides).
    A carry left varying is a variable of its own (`cN`), set where its producer makes it,
    so the value reading it does not share the producer's operands.
-5. **Layout** (`state.py`, `regions.py`): the cells held as C variables (*State*), then the
+5. **Layout** (darc-cyty's `cells`, `regions.py`): the cells held as C variables (*State*), then the
    memory partition of the other bytes (*Memory*).
 6. **Structure** (`structure.py`): the dominator-tree translation below, each function whole.
 7. **Print** (`printer.py`, `cnodes.py`, `ssa.py`, `recompute.py`, `units.py`). The generic
@@ -203,21 +205,19 @@ every operation, so a small line parser replaces a native dependency.
 
 ## Init
 
-`translate` runs nothing: the caller gives the start states (`states`, `cgen.starts.State`),
+`translate` runs nothing: the caller gives the start states (`states`, `awhbitahl.provenance.State`),
 each what a run of init (or any prologue) left, with the volatile accesses to replay and the
 addresses that run stored to, and the `.c` holds no code of the prologue's but a function
-(`prologue`) replaying a state's accesses. The entries are lifted once from all of them and
-from `code_states` (64 KiB images that shape the code alone), so the `.c` is the same for
+(`prologue`) replaying a state's accesses. The entries are lifted once from all of them, so
+the `.c` is the same for
 every state and only the `.h` differs: `info["headers"]` holds each by its label, `h_text`
 the first's. A byte a run stored (where a state gives no addresses, one differing from the
-image) is a variable whose value is the state's, the `.h`'s initial data; a code state has no
-`.h`. `deity_informant.initruns` produces states by running an init routine once per value of
-`A` (`runfacts.starts`), which the tests and tools use. Its `Run` runs an entry tagging each
-byte it writes with its provenance: a constant of the code, a load from a key, a byte of a
-word chain, or `X`, anything else.
+image) is a variable whose value is the state's, the `.h`'s initial data. awhbitahl's [provenance](https://github.com/anarkiwi/awhbitahl/blob/main/docs/provenance.md) produces states by running an init routine once per
+value of `A` (`awhbitahl.provenance.starts`), which the tests and tools use, and gathers them
+(`gather`); its `Run` tags each byte an entry writes with its provenance.
 
 The bytes the states hold **constant** are the exception (wholeprog `hold`): a byte a run
-stored holding one value in every state given (every start state and every code state) that
+stored holding one value in every start state given that
 no store of the other entries' lift may write (`Program.stored`, a store's address set, else
 its address interval) is a byte of the image their lift starts from (`Program.held`). The lift
 settles them in its discovery's fixpoint (`analysis::Hold`): it starts with every such byte
@@ -230,6 +230,10 @@ values the code switches over. `info["fixed"]` lists the constant bytes. A byte 
 that the entries write too, holding one value in every state, is the value the driver head
 starts from (`driven`, [wholeprog](wholeprog.md#driver-loop)) and every value init leaves it
 (`known`), so a cursor init zeroes and the entries wrap is bounded at every call.
+
+The song data is `info["song_data"]`, inclusive runs `[(lo, hi)]`: the bytes the certified runs of the song set load,
+minus those they may store, minus the bytes of the instructions they run
+(awhbitahl's `facts.song_data`).
 
 The constants' values are data: the other entries' functions read each as `K_<offset>`, the
 `.h`'s `#define`, named by the offset its variable would have (`S_<offset>`, *State*), and the
@@ -251,8 +255,9 @@ The runs of bytes the runs stored are data the host holds (`holds`, `Program.wri
 entries' reads of them past the image are regions. The entries start from given states
 (wholeprog `started`): a pointer from a state's data stays in its data block (*Machine
 model*). The prologue of the `.c` replays, in order, the state's volatile writes and its reads of the
-`sensitive_reads` addresses, whose reads have effects (`CGEN_IO_N`, `CGEN_IO_AT`,
-`CGEN_IO_VAL`, `CGEN_IO_W` 1 for a write, 0 for a read), and nothing else: a poll with no
+`sensitive_reads` addresses, whose reads have effects (the `.h`'s `CGEN_IO_INIT` statements;
+`CGEN_IO_N`, `CGEN_IO_AT`, `CGEN_IO_VAL`, `CGEN_IO_W` 1 for a write, 0 for a read), and
+nothing else: a poll with no
 effect is not replayed, the state's memory is the `.h`'s data, and the host calls the
 prologue once, first.
 
@@ -407,8 +412,13 @@ routines often are; the rest are renumbered in order.
 ## State
 
 The cells (the bytes of reached instructions the program stores: operands and opcodes it
-patches) and the other variable bytes of the code span are classified by the address sets of
-every access the layout places (`state.py`):
+patches) and the other variable bytes of the code span are the candidates; darc-cyty decides
+which are cells from the certified facts
+([cells](https://github.com/anarkiwi/darc-cyty/blob/main/docs/cells.md)), and the printer keeps
+those every lifted access reaches as one scalar or one field, by the rules below. A cell it
+cannot keep stays a byte of memory, except a byte of a reached instruction (a patched operand
+or opcode): the lift fails (`printer.UnexpressedCell`, naming each) rather than leave code
+the facts decided is a variable in memory.
 
 - A byte every access of which has one constant address is a **scalar**, `S_<offset>` (hex,
   from `CODE_ORG`; `S_I<offset>` from the loaded image's origin outside the code span).
@@ -453,7 +463,10 @@ every access the layout places (`state.py`):
   after one range test), so its reader (`rdCj`, `rd`) reads the variable and `wr` writes it.
   Pointers the lift bounds to the state's data reach no code byte and need none of it.
 
-A promoted byte no load reads is dropped with its stores (`unread`), and a store into cells
+A promoted byte no load reads is dropped with its stores (`unread`): darc-cyty counts the
+machine's fetch of an operand byte as a read, so a cell whose every read is a fetch the lift
+replaces (a dispatch's jump operand, an immediate folded into a switch) and that no lifted load
+reads joins `unread` in the printer (`_read_in_c`); and a store into cells
 left bytes no load may read is dead too (`Module.unread_stores`: only the constant bytes of the
 code span count as read, a store there being a code check): a computed jump switching on its
 index reads its operand cells no more, so their stores go and no array holds them. The `.c` defines the
@@ -658,7 +671,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   (power-on RAM), named by its address (`MEM_K31F0`), as a different machine model changes
   the `.h` alone.
 - `oob_rd`, a read outside every array its site may address, calls `trap(0xFFFF)`
-  (`OOB_TRAP`). With `CGEN_OOB_EXACT` defined it is `cgen_rd`, the byte the 6502 reads there:
+  (`OOB_TRAP`). Where the `.h`'s `CGEN_OOB_EXACT` (0 unless the build defines it) holds it is `cgen_rd`, the byte the 6502 reads there:
   a region's or span's live byte, an I/O register, and where no array holds the byte either a
   trap (`OOB_TRAP`: a byte of `loaded` or one init stores, data of the program the lift holds
   none of for the read, the `.h`'s `CGEN_PROG_ORG`/`_LEN` runs) or the machine's entry byte
@@ -674,13 +687,14 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   set, else its interval (each copy's in an instance) met with the run the lift bounds it to
   (`printer.Module.stored`). Exactly those of them no array holds are held, from the
   machine's entry bytes (`CGEN_RAM_ORG`/`_LEN`/`_AT` runs into `CGEN_RAM_INIT`, `CGEN_RAM_N`
-  bytes; `cgen_ram`), which the write sets and `cgen_rd` reads before the background table.
+  bytes, at least one; `cgen_ram`), which the write sets and `cgen_rd` reads before the background table.
   Any other byte, a constant byte of a held span or of the program (`CGEN_PROG_*`: the read
   traps, so its write does) included, keeps its value or traps (`OOB_TRAP`, invalid input).
   A store of unknown address may write every byte, so then every byte outside the arrays and
   the program is held: that store is residue to bound in the lift, not a cache's to absorb.
-  Defining `CGEN_OOB` replaces `oob_rd` and `oob_wr`
-  with the host's (`wr` then ends in its `oob_wr`). `trap` is declared `noreturn`
+  `oob_rd` and `oob_wr` are weak: a host linking its own replaces them. The `.c` holds no
+  preprocessor conditional: what a song or a target decides is the `.h`'s (`CGEN_IO_INIT`,
+  `CGEN_OOB_EXACT`, `CGEN_IX` by the target's pointer width). `trap` is declared `noreturn`
   and `leaf`: a host compiles it apart from the `.c`, and it calls back into nothing there.
   A store the lift found may hit constant code or a table it read is followed by `codechk`,
   which traps when a constant byte of a span would change.
@@ -790,24 +804,38 @@ origin less where it then lies (the constant its reads still add). A block that 
 ### Certified facts
 
 `translate(..., proof=facts)` takes each instruction's data accesses over every run from the
-caller ([certified](certified.md)), checked against the code. They size the header (extents,
-lengths, packing, placement); they never cut code, fold a byte, or name, widen or refute an
-object. An object check whose instructions never run, or whose proven addresses past the
-zero page all lie inside its object, is none: the access prints unchecked and leaves
-`info["unbounded"]`; `info["traced_bounds"]` lists those instructions. Every arm the code
-reaches is lifted. The same facts give each access the cells it touches.
+caller ([certified](certified.md)): the union of the certified runs of every start state of
+the song set. They are the lift's proof, the code only checks them. The instructions they
+show ran and the transfers they record are the code: an instruction or a branch arm no run
+takes is a deopt (`wholeprog.lift`'s `ran` and `ran_edges`), its bytes constant code, and
+copies of one routine fold where the code's shapes of the cut discovery match. The joins
+come from the cut discovery; with `synthetic`, the runs are the song set's joined with the
+synthetic ones, and the sides they find unreachable fold. The facts refute the memory map's accesses they place
+outside their bytes, and size the header (extents, lengths, packing, placement). An object
+check whose instructions never run, or whose proven addresses past the zero page all lie
+inside its object, is none, as is a check where a pair's pointer is defined whose every
+`(zp),Y` load through the pair reads through a pointer inside it (`Facts.bases`): the access prints unchecked and leaves `info["unbounded"]`;
+`info["traced_bounds"]` lists those instructions. The same facts give each access the cells
+it touches.
+
+A byte the certified runs store is never held constant, whatever one value every start
+state leaves it (`ran_accesses`' stores, `analysis::Hold`): play's entry sees any state of
+the orbit, not only the start state. Of a byte init leaves at one value that the runs store,
+the entry's values are every value the facts' `cells` give it (`known`, `orbit_values`).
 
 ### Table extents
 
 With run facts, the tables indexed accesses read and write have the extents
-[extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md) proves; the regions are those the code's accesses touch. Whether an access is clamped is the code's (`printer.Module.clamped`): its
-index, by the code's [index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges), may reach the next base an
-absolute instruction names, consecutive bases and those within the index's stride being fields
-of one record, and of an index stepping over records (a stride over one) a field the code names
-in every record it reaches being that record's. An index the code bounds short of the next
-base reads and writes its view plainly. A clamped store is made only inside,
-`if (i < array0_END) array0[i] = v;`, the bound the header's (the proven extent, else the code
-reach up to the first instruction byte; a bound of a site at another base than the view's has
+[extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md) proves; the regions are those the code's accesses touch. Whether an
+access is clamped is darc-cyty's (`printer.Module.clamped`): some copy of its instruction is
+an overrun of the layout (`Layout.overruns`), its certified runs taking bytes outside the ones
+it indexes. An index the runs keep inside its table object's extent reads and writes its view
+plainly. The code's
+[index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges) bound the layout's extents where they bound the
+index, the certified reach where it is shorter, and check the facts: a run outside one is a
+contradiction (`info["extents"]`). A clamped store is made only inside,
+`if (i < array0_END) array0[i] = v;`, the bound the header's (the proven extent, else the
+certified reach, `printer.Module.run_reach`; a bound of a site at another base than the view's has
 the offset as suffix, `_END_10`, `_END_M32` below it); such a store with addresses past its
 extent is an `info["overruns"]` site with its object as `ok`.
 
@@ -820,25 +848,28 @@ self-modified operand, [State](#state)), is *mirrored*: wherever play stores the
 redundant assign writes its new value to the view at its address,
 `V2_f00[v6] = v10 - 1; table5[0xD2 + v6] = V2_f00[v6];`, so a read past the extent reads what
 the original reads. The mirrors are the cells play stores among the bytes each clamped read
-of an indexed instruction may reach from its base by its index's code range
-([index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges), the copies' lift interval where a copy has none),
-not only as far as the runs reach (`printer.Module.mirror_spans`); an instruction is indexed by
-its opcode where the code holds it constant, whatever runs. Each mirror is written through the
-view of the nearest such read below it (`printer.Module.mirror_of`), whose length then holds
-it: a song whose runs reach a cell through another read, or not at all, mirrors it in the same
-view. A store of a promoted cell stays wherever such a read may read it, though no song's runs
-do: the dead stores dropped are those of cells no read reaches by the code.
+may reach from its base (`printer.Module.mirror_spans`): within its interval in the lift, and
+no further than its object's overrun entries reach, as the run facts of every start state of
+the song set prove them, so the `.c` is one for every state; each is written through the view
+of the nearest such read below it, whose length then holds it. A byte no proven index reaches
+is never mirrored. Only a read of a view takes a store's mirror, and only where its certified
+runs read a byte the store writes (`printer.Module.mirror_of`, `span_reads`): a read of
+promoted cells (per-voice state in the operands of blocks among the code, read across the
+blocks) reads their variables, and a view whose reads step over the stored bytes never reads
+them, so neither needs one.
 A mirror is made where the store's address may lie in the read's span: by the addresses the
-code gives its instruction (its copies' operands plus their index ranges,
-`printer.Module.code_addrs`), else its interval. A store none of whose addresses does has no
-mirror, one all of whose do an unguarded one; otherwise the guard is one comparison
-(`printer.CFunc.span_test`): the bound that can fail where the other cannot and no address lies
-below the view's anchor, else the 16-bit unsigned distance from the span's base within its
-length, `if ((uint16_t)(0xFFF4 + v1 * 0x31) <= 0x62)`, as llvm-mos's 16-bit `int` wraps.
+certified runs give its instruction (every copy's, `printer.Module.run_addrs`), else its
+interval where no copy runs. A store none of whose addresses does has no mirror, one all of
+whose do an unguarded one; otherwise the guard is one comparison (`printer.CFunc.span_test`):
+the bound that can fail where the other cannot and no address lies below the view's anchor,
+else the 16-bit unsigned distance from the span's base within its length,
+`if ((uint16_t)(0xFFF4 + v1 * 0x31) <= 0x62)`, as llvm-mos's 16-bit `int` wraps.
 A store of such a cell whose offset into the view the lift cannot name is a lift error, listed
 in `info["unmirrored"]` (its instruction), the target none.
 `info["extents"]` reports the layout with each object's overrun entries by kind, each indexed
-access's clamp (`clamps`) and the counts of the clamped and unclamped.
+access's clamp (`clamps`), the counts of the clamped and unclamped, and each store printed
+with a darc-cyty mirror (`mirrors`: the mirror's JSON, its `store` instruction and the `view`
+written, null where none holds it).
 
 `translate(..., tables=...)` chooses the layout: `None` (the default) the one
 [extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md) detects; a declared layout (`darc_cyty.extents.Declaration` or its JSON form,
@@ -1049,8 +1080,7 @@ self-modified length overwriting a routine init ran, with no copy tables; an ini
 reading the device, its writes replayed in order; a relocator's operands constants of the
 header; init relocating by `A`, reading data, making I/O writes the data decides or copying a
 block per value of `A`, the same `.c` for every state, each state played from its own `.h`;
-an opcode init leaves per state a dispatch over the states' opcodes; code states shaping the
-code with no `.h`; a probe patching an opcode settled at the machine's value), each state from
+an opcode init leaves per state a dispatch over the states' opcodes; a probe patching an opcode settled at the machine's value), each state from
 a fresh image, each state's header packing only the block bytes its run facts read
 (`tests/test_certified.py`, `tests/test_facts.py`, `tests/test_packing.py`), and an llvm-mos build.
 

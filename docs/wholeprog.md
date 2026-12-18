@@ -250,7 +250,13 @@ the program, and checks it against the reference.
    statements alike only in a prefix of their blocks (loads of fields at a stride, each
    followed by its own immediate) are not copies of one routine. The copies must hold state of their own (an address they
    differ in, a cell, a jump through tables shifted per copy): copies alike in every address
-   are one routine repeated, whatever their immediates. A per-copy constant saves nothing (each
+   are one routine repeated, whatever their immediates. Where the translation gives its fields (`fields`, darc-cyty's cell
+   decisions), each merged instruction's cells (its operand bytes that are cells and the cells
+   its accesses reach) lie in one field in every copy, or in none: copies whose cells lie in
+   different fields are no class, as the translation holds a field one cell per copy. A load
+   whose copies each read one executed byte no store writes (a copy's own immediate operand,
+   read back as data) reads code, not data: the merged instruction takes the bytes' values as a
+   per-copy constant, and no view over the code holds them. A per-copy constant saves nothing (each
    copy keeps its value), and a class with one has every exit of each copy run straight into
    the next copy's entry (an unrolled body, not a test choosing among alternatives). Per candidate entry the set of copies
    saving the most instructions (those held, less the merged function's and one call per
@@ -368,7 +374,7 @@ each is a variable:
   relocated with that run's bounds-checked reader, and a store through it writes that run
   (*Bounded stores*).
 
-`alias` (`[(lo, g, delta)]`, from the provenance of init's run, `deity_informant.initruns.Run`) makes
+`alias` (`[(lo, g, delta)]`, from the provenance of init's run, `awhbitahl.provenance.Run`) makes
 an operand pair `lo` read as pair `g` plus `delta`, where all four bytes are free cells no lifted
 store may write: the operands init set from one word at constant offsets are one variable.
 

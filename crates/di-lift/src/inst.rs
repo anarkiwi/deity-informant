@@ -7,7 +7,9 @@
 
 use crate::analysis::{operand_bytes, stack_delta, Flow, Graph, Iv, Tg};
 use di_pcode::Template;
+use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 
 /// The fewest copies a class has: two points fit any line `base + stride * k`, so only a third
@@ -90,9 +92,21 @@ struct Shape {
 /// the object and the flag it adds.
 type ObjSig = (Option<u32>, Option<u16>, u16, Option<u8>);
 
+/// The sides of branches a copy never takes, for [`find_sides`].
+pub struct Sides<'a> {
+    /// The branch arms `(branch, target)` that are unreachable.
+    pub dead: &'a FxHashSet<(u16, u16)>,
+    /// Starts taken to have run on such a side: a transfer out of one stays on it.
+    pub beyond: &'a FixedBitSet,
+}
+
 struct Cx<'a> {
     g: &'a Graph,
     calls: &'a FxHashSet<u16>,
+    sides: Option<&'a Sides<'a>>,
+    /// Per walk exit a copy enters only on a side it never takes where the copies that ran
+    /// hold one opcode: a start of a copy that ran and the never-run start in step with it.
+    wanted: RefCell<Vec<(u16, u16)>>,
     preds: FxHashMap<u16, Vec<u16>>,
     /// Starts entered other than by a flow edge: entries and called functions.
     ext: FxHashSet<u16>,
@@ -280,7 +294,13 @@ impl Cx<'_> {
 
     /// The successor tuple `t` (every copy present): a merged instruction, an instruction some
     /// copies lack followed by one, or an exit.
-    fn resolve(&self, t: Vec<u16>, w: &mut Walk, banned: &FxHashSet<u16>) -> Succ {
+    fn resolve(
+        &self,
+        from: &[Option<u16>],
+        t: Vec<u16>,
+        w: &mut Walk,
+        banned: &FxHashSet<u16>,
+    ) -> Succ {
         let full: Vec<Option<u16>> = t.iter().map(|&p| Some(p)).collect();
         if let Some(&i) = w.index.get(&full) {
             return Succ::Node(i);
@@ -332,7 +352,37 @@ impl Cx<'_> {
                 return Succ::Node(i);
             }
         }
+        self.side(from, &t);
         w.exit(t)
+    }
+
+    /// Records in [`Cx::wanted`] the starts of exit `t` (from merged instruction `from`) that
+    /// never ran, where each is entered from its copy's `from` only on a side the copy never
+    /// takes ([`Sides`]) and the starts that ran hold one opcode, the never-run ones' too.
+    fn side(&self, from: &[Option<u16>], t: &[u16]) {
+        let Some(sd) = self.sides else { return };
+        let (cut, ran): (Vec<usize>, Vec<usize>) =
+            (0..t.len()).partition(|&k| self.g.cut.contains(t[k] as usize));
+        let Some(&r) = ran.first() else { return };
+        let Some(o) = self.var(t[r]).map(|v| v.op) else {
+            return;
+        };
+        let on_side = |k: usize| {
+            from.get(k)
+                .copied()
+                .flatten()
+                .is_some_and(|b| sd.dead.contains(&(b, t[k])) || sd.beyond.contains(b as usize))
+        };
+        if cut.is_empty()
+            || ran.iter().any(|&k| self.var(t[k]).map(|v| v.op) != Some(o))
+            || cut
+                .iter()
+                .any(|&k| self.g.img[t[k] as usize] != o || !on_side(k))
+        {
+            return;
+        }
+        let mut wanted = self.wanted.borrow_mut();
+        wanted.extend(cut.into_iter().map(|k| (t[r], t[k])));
     }
 
     /// The lockstep walk from the copies' entries `ms`, starts in `banned` left out.
@@ -351,13 +401,14 @@ impl Cx<'_> {
         let i = w.add(ms.iter().map(|&p| Some(p)).collect());
         w.slots.insert(i, s);
         while let Some(i) = w.work.pop_front() {
+            let from = w.nodes[i as usize].pcs.clone();
             let succ = match w.cont.get(&i) {
-                Some(next) => vec![self.resolve(next.clone(), &mut w, banned)],
+                Some(next) => vec![self.resolve(&from, next.clone(), &mut w, banned)],
                 None => {
                     let slots = w.slots.remove(&i).unwrap();
                     slots
                         .into_iter()
-                        .map(|s| self.resolve(s, &mut w, banned))
+                        .map(|s| self.resolve(&from, s, &mut w, banned))
                         .collect()
                 }
             };
@@ -527,6 +578,36 @@ impl Cx<'_> {
         })
     }
 
+    /// Whether the cells of the copies of `c` lie in one decided field ([`Graph::fields`]) per
+    /// merged instruction: each operand byte that is a cell, and each cell an access reaches
+    /// at one address, is of one field in every copy or of none, as the translation's fields
+    /// hold one cell per copy.
+    fn one_field(&self, c: &Class) -> bool {
+        let g = self.g;
+        if g.fields.is_empty() {
+            return true;
+        }
+        let field = |a: u16| {
+            g.cells
+                .contains(a as usize)
+                .then(|| g.fields.get(&a).copied())
+        };
+        let of = |p: u16| -> Vec<Option<Option<u32>>> {
+            let v = self.var(p).unwrap();
+            let len = Template::of(v.op).len as u16;
+            let at = v.acc.iter().map(|a| a.addr.value().map(|x| x as u16));
+            (1..len)
+                .map(|i| field(p.wrapping_add(i)))
+                .chain(at.map(|a| a.and_then(field)))
+                .collect()
+        };
+        c.nodes.iter().all(|n| {
+            let mut ps = n.pcs.iter().flatten().map(|&p| of(p));
+            let first = ps.next();
+            ps.all(|f| Some(&f) == first.as_ref())
+        })
+    }
+
     /// Whether every exit of each copy of `c` but the last runs straight (falling through or by
     /// `JMP`) into the next copy's entry, as an unrolled body runs into the next, not a test
     /// choosing among alternatives.
@@ -613,8 +694,11 @@ impl Cx<'_> {
                 banned.extend(consts.into_iter().flatten());
                 continue;
             }
-            return (self.indexed(&c) && self.unrolled(&c) && self.heights(&c).is_some())
-                .then_some(c);
+            return (self.indexed(&c)
+                && self.unrolled(&c)
+                && self.one_field(&c)
+                && self.heights(&c).is_some())
+            .then_some(c);
         }
     }
 }
@@ -645,6 +729,17 @@ fn next_full(t: &[u16]) -> Vec<Option<u16>> {
 /// saving; no start is in two classes. Copies are ordered by address, so their indices follow
 /// the layout.
 pub fn find(g: &Graph, roots: &[u16], calls: &FxHashSet<u16>) -> Vec<Class> {
+    find_sides(g, roots, calls, None).0
+}
+
+/// [`find`], and with `sides` the starts its walks found entered only on a side their copy
+/// never takes, each beside a start of a copy that ran in step with it ([`Cx::side`]).
+pub fn find_sides(
+    g: &Graph,
+    roots: &[u16],
+    calls: &FxHashSet<u16>,
+    sides: Option<&Sides>,
+) -> (Vec<Class>, Vec<(u16, u16)>) {
     let _span = crate::prof::span("inst.find");
     let mut preds: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
     let mut lead: BTreeSet<u16> = roots.iter().copied().collect();
@@ -665,6 +760,8 @@ pub fn find(g: &Graph, roots: &[u16], calls: &FxHashSet<u16>) -> Vec<Class> {
     let mut cx = Cx {
         g,
         calls,
+        sides,
+        wanted: RefCell::new(Vec::new()),
         preds,
         ext,
         lead: lead.iter().copied().collect(),
@@ -762,7 +859,8 @@ pub fn find(g: &Graph, roots: &[u16], calls: &FxHashSet<u16>) -> Vec<Class> {
         taken.extend(c.pcs());
         out.push(c);
     }
-    out
+    let wanted = cx.wanted.into_inner();
+    (out, wanted)
 }
 
 /// Per merged instruction of `c` its stack height (a class [`find`] returns has them).
@@ -770,6 +868,8 @@ pub fn heights(g: &Graph, c: &Class) -> Vec<i32> {
     let cx = Cx {
         g,
         calls: &FxHashSet::default(),
+        sides: None,
+        wanted: RefCell::new(Vec::new()),
         preds: FxHashMap::default(),
         ext: FxHashSet::default(),
         lead: FxHashSet::default(),

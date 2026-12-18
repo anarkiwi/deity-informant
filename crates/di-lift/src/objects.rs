@@ -1614,7 +1614,6 @@ impl<H: Fn(Iv) -> bool> Machine<'_, H> {
         let mut code = g.cells.clone();
         code.grow(0x10000);
         code.union_with(&g.code);
-        code.union_with(&g.unran);
         for (&pc, vs) in &g.vars {
             let n = vs
                 .iter()
@@ -1667,16 +1666,27 @@ impl<H: Fn(Iv) -> bool> Machine<'_, H> {
                 continue;
             }
             // An access proven already is a plain access into the state's data block where its
-            // pointer is the state's and its proven hull lies in the held bytes.
+            // pointer is the state's, or, its operand self-modified, its address set lies in
+            // the block, and its proven hull lies in the held bytes.
             if done.contains(&key) {
                 let hull = (proven.iter().find(|p| p.0 == key).map(|p| p.1 .0))
                     .or_else(|| g.proven.get(&key).map(|e| e.0));
+                let in_block = |x: u16| {
+                    data_block
+                        .iter()
+                        .any(|&(lo, hi)| lo <= x as u32 && (x as u32) < hi)
+                };
+                let len = di_pcode::Template::of(op).len as u16;
+                let celled = (1..len).any(|i| g.cells.contains(pc.wrapping_add(i) as usize));
+                let set_in = (g.addr_sets.get(&(pc, a.store)).filter(|_| celled))
+                    .is_some_and(|s| !s.is_empty() && s.iter().all(|&x| in_block(x)));
                 let rs: Vec<(u32, u32)> = match hull {
-                    Some(h) if !data_block.is_empty() && src.data_access(pc, v, ai) => (data_block
-                        .iter())
-                    .map(|&(x, y)| (x.max(h.lo), y.min(h.hi + 1)))
-                    .filter(|&(x, y)| x < y)
-                    .collect(),
+                    Some(h) if !data_block.is_empty() && (set_in || src.data_access(pc, v, ai)) => {
+                        (data_block.iter())
+                            .map(|&(x, y)| (x.max(h.lo), y.min(h.hi + 1)))
+                            .filter(|&(x, y)| x < y)
+                            .collect()
+                    }
                     _ => Vec::new(),
                 };
                 let span = |r: &[(u32, u32)]| r.iter().map(|r| r.1 - r.0).sum::<u32>();

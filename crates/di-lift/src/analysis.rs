@@ -568,12 +568,11 @@ pub struct Graph {
     pub vars: FxHashMap<u16, Vec<Var>>,
     /// Instruction starts the run facts show never ran, each a [`CUT_OP`] stop in `vars`.
     pub cut: FixedBitSet,
-    /// The constant code bytes past the cut that the discovery without the run facts reaches:
-    /// the code that never ran, which stays code, none of the data.
-    pub unran: FixedBitSet,
     /// The transfers the run facts record between instructions that ran
     /// ([`crate::Opts::ran_edges`]); none: every branch arm is lifted.
     pub arms: Option<FxHashSet<(u16, u16)>>,
+    /// The branch arms no run takes that are unreachable ([`crate::Opts::unreachable`]).
+    pub dead: FxHashSet<(u16, u16)>,
     /// Per instruction start, the transfers into it within a procedure (a fall-through, a
     /// branch or a jump) of the program without the run facts that no run took: each a path
     /// the code joins there by that the cut leaves out.
@@ -684,6 +683,8 @@ pub struct Graph {
     /// Per `(zp),Y` access whose pointer pair holds a set of words on every path, the words
     /// ([`crate::vsa::St::pw`]).
     pub ptr_sets: FxHashMap<u16, BTreeSet<u16>>,
+    /// The field of each byte of a decided field ([`crate::Opts::fields`]).
+    pub fields: FxHashMap<u16, u32>,
 }
 
 /// Stack-pointer effect of a `Next` instruction: pushes and pulls by count, `None` for an
@@ -1011,14 +1012,18 @@ pub struct Hold {
 }
 
 impl Hold {
-    /// Every byte of `free` holding one value in every run held.
-    pub fn new(free: &[(u16, Vec<u8>)]) -> Self {
+    /// Every byte of `free` holding one value in every run held, but those the certified
+    /// runs store (`stored`): a byte play writes holds another value at a later call.
+    pub fn new(free: &[(u16, Vec<u8>)], stored: &[u16]) -> Self {
         let mut held = FixedBitSet::with_capacity(0x10000);
         held.extend(
             (free.iter())
                 .filter(|(_, v)| v.windows(2).all(|w| w[0] == w[1]))
                 .map(|e| e.0 as usize),
         );
+        for &a in stored {
+            held.set(a as usize, false);
+        }
         Hold {
             free: free.to_vec(),
             held,
@@ -1081,7 +1086,7 @@ impl Hold {
 /// The byte pairs the instructions at `starts` of `img` read as one address, but those of
 /// page 1: three-byte operands, the zero-page pointers of `(zp,X)` (`X` 0) and `(zp),Y`, the
 /// pointer of `JMP (ind)` and the `BRK` vector.
-fn pointer_pairs(img: &[u8; 0x10000], starts: impl Iterator<Item = u16>) -> Vec<(u16, u16)> {
+pub fn pointer_pairs(img: &[u8; 0x10000], starts: impl Iterator<Item = u16>) -> Vec<(u16, u16)> {
     let mut out = Vec::new();
     for pc in starts {
         let op = img[pc as usize];
@@ -1189,6 +1194,11 @@ pub struct Input<'a> {
     pub free: FxHashMap<u16, Vec<u8>>,
     /// The values of the variables in `free` the host's init's lift bounds.
     pub known: FxHashMap<u16, Vec<u8>>,
+    /// Per access site `(pc, store)` the addresses the certified runs give it
+    /// ([`crate::Opts::ran_accesses`]).
+    pub ran_at: FxHashMap<(u16, bool), Vec<u16>>,
+    /// The field of each byte of a decided field ([`crate::Opts::fields`]).
+    pub fields: FxHashMap<u16, u32>,
     /// Each entry runs once ([`discover`]).
     pub once: bool,
     pub entry_sp: Option<u8>,
@@ -1234,6 +1244,10 @@ impl<'a> Input<'a> {
             devices: &opts.devices,
             free,
             known,
+            ran_at: (opts.ran_accesses.iter())
+                .map(|(pc, store, at)| ((*pc, *store), at.clone()))
+                .collect(),
+            fields: opts.fields.iter().copied().collect(),
             once: opts.once,
             entry_sp: opts.entry_sp,
             values,
@@ -1633,6 +1647,22 @@ impl Fixpoint<'_> {
                         }
                     }
                 }
+                // An access through self-modified operand bytes reaches the addresses the
+                // certified runs give it, never a product of its operand bytes' values.
+                for (&pc, vs) in vars.iter() {
+                    let Some(v) = vs.first() else {
+                        continue;
+                    };
+                    let len = Template::of(v.op).len as u16;
+                    if !(1..len).any(|i| cells.contains(pc.wrapping_add(i) as usize)) {
+                        continue;
+                    }
+                    for store in [false, true] {
+                        if let Some(at) = inp.ran_at.get(&(pc, store)) {
+                            ran_sets.entry((pc, store)).or_default().extend(at);
+                        }
+                    }
+                }
                 let mut extents: FxHashMap<u16, Vec<crate::why::Extent>> = FxHashMap::default();
                 let g = Graph {
                     reach: FxHashMap::default(),
@@ -1647,10 +1677,11 @@ impl Fixpoint<'_> {
                     disp,
                     vars,
                     cut,
-                    unran: FixedBitSet::with_capacity(0x10000),
                     arms: None,
+                    dead: FxHashSet::default(),
                     joins: FxHashMap::default(),
                     guarded: FxHashSet::default(),
+                    fields: inp.fields.clone(),
                     cells,
                     free: free_bits.clone(),
                     code,
@@ -2017,6 +2048,18 @@ mod tests {
         let mut acc = Vec::new();
         absint(Template::of(op).ops(), b, &mut env, &mut acc);
         *acc.iter().rev().find(|a| !a.dummy).unwrap()
+    }
+
+    #[test]
+    fn a_byte_the_runs_store_is_never_held() {
+        let free = vec![
+            (0x7c, vec![0xff, 0xff]),
+            (0x7d, vec![1, 1]),
+            (0x7e, vec![1, 2]),
+        ];
+        let h = Hold::new(&free, &[0x7c]);
+        assert!(!h.held.contains(0x7c) && h.held.contains(0x7d) && !h.held.contains(0x7e));
+        assert_eq!(h.known(), vec![(0x7c, vec![0xff])]);
     }
 
     #[test]

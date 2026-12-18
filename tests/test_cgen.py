@@ -21,8 +21,8 @@ from wayward_eagle.c import text
 import wholeprog_progs as W
 import synthdev
 from _common import locked, striped_ram
-from awhbitahl import trace
-from deity_informant import NATIVE, cgen, initruns, runfacts, wholeprog
+from awhbitahl import provenance, trace
+from deity_informant import NATIVE, cgen, wholeprog
 from deity_informant.cgen import harness, mlir, printer, regions, structure
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -2099,6 +2099,10 @@ def assemble(src, org=0x1000, patch=None):
     return img, labels, (org, labels["end"])
 
 
+#: A preprocessor conditional.
+CONDITIONAL = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef|elif|else|endif)\b", re.M)
+
+
 def translate(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     prefix,
     img,
@@ -2112,7 +2116,8 @@ def translate(  # pylint: disable=too-many-arguments,too-many-positional-argumen
     acc=None,
 ):
     """``(c, h, info)`` of the program (``acc``: that value's ``.h``), ``entries[init]`` run
-    for the start states (:func:`starts`); every ``goto`` names a label of its function."""
+    for the start states (:func:`starts`); every ``goto`` names a label of its function, and
+    the ``.c`` holds no preprocessor conditional."""
     ents, states, prologue = starts(img, labels, entries, init, accs)
     out = cgen.translate(
         img,
@@ -2127,6 +2132,7 @@ def translate(  # pylint: disable=too-many-arguments,too-many-positional-argumen
         prologue=prologue,
     )
     assert not cmetrics.unlabeled(out[0])
+    assert not CONDITIONAL.search(out[0])
     return out if acc is None else (out[0], out[2]["headers"][acc], out[2])
 
 
@@ -2139,7 +2145,7 @@ def starts(img, labels, entries, init=None, accs=None, **run):
         return ents, (), None
     pc, name = ents.pop(init)
     volatile = list(run.get("volatile", [W.IO]))
-    return ents, runfacts.starts(img, pc, volatile, accs, run.get("machine")), name
+    return ents, provenance.starts(img, pc, volatile, accs, run.get("machine")), name
 
 
 def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -2254,19 +2260,6 @@ def played(  # pylint: disable=too-many-arguments,too-many-positional-arguments
 def padded(src):
     """``src`` as is and with the bytes after its ``pad`` label moved three on."""
     return [src.replace("pad:\n", f"pad:\n{p}") for p in ("", "        .byte 0,0,0\n")]
-
-
-def plain(c):
-    """``c`` without the lines whose compiling ``CGEN_OOB`` or ``CGEN_OOB_EXACT`` decides."""
-    out, skip = [], []
-    for line in c.splitlines():
-        if line.startswith("#if"):
-            skip.append(bool(re.search(r"\bCGEN_OOB(?:_EXACT)?\b", line)))
-        if not any(skip):
-            out.append(line)
-        if line.startswith("#endif"):
-            skip.pop()
-    return "\n".join(out)
 
 
 def body_of(c, name):
@@ -2633,7 +2626,7 @@ def test_pointer_loaded_from_data_and_its_stack(prefix, tmp_path, src, bounded):
     c, h, info = translate(prefix, img, labels, loaded, entries=("init", "play"), init=0)
     assert not re.search(r"\brd\(", c) and ("rdC0(" in c) != bounded
     assert machine_guard(info, labels["call"] + 8) is not None
-    assert not re.search(r"\b(?:oob_wr|wr)\(", plain(c))
+    assert not re.search(r"\b(?:oob_wr|wr)\(", c)
     if bounded:
         assert machine_guard(info, labels["play"] + 2) is not None
         [(lo, hi)] = info["code_held"]
@@ -5138,7 +5131,13 @@ def test_copies_operand_cells_indexed_directly(prefix, tmp_path):
     c, _, info = check(prefix, tmp_path, VOICES, entry_calls(range(4), 6))
     assert not re.search(r"\b(?:rd|wr)\(|0x18", c)
     assert len(re.findall(r"\bV0_f00\[v1\]", c)) == 3
-    assert info["state"]["cells"] == {"scalars": 0, "fields": 3, "unread": 0, "bytes": {}}
+    assert info["state"]["cells"] == {
+        "scalars": 0,
+        "fields": 3,
+        "unread": 0,
+        "mirrors": 0,
+        "bytes": {},
+    }
     at = info["state"]["vars"]
     assert sorted(at) == [f"V0_f00[{e}]" for e in range(3)]
     assert sorted(at.values()) == list(at.values()) and set(at.values()) <= set(
@@ -5204,7 +5203,13 @@ def test_patched_operand_is_a_scalar(prefix, tmp_path):
     c, h, info = check(prefix, tmp_path, PATCHED, entry_calls([0, 0x80, 0x81, 1], 3))
     assert "uint8_t S_8 = S_8_INIT;" in c and "S_8 = S_8 + 1;" in c and "R0" not in c
     assert "#define S_8_INIT 0x10" in h
-    assert info["state"]["cells"] == {"scalars": 1, "fields": 0, "unread": 0, "bytes": {}}
+    assert info["state"]["cells"] == {
+        "scalars": 1,
+        "fields": 0,
+        "unread": 0,
+        "mirrors": 0,
+        "bytes": {},
+    }
     assert info["state"]["vars"] == {"S_8": 0x1008}
     img, labels = W.assemble(PATCHED, 0x2345)
     assert translate(prefix, img, labels, (0x2345, labels["end"]))[0] == c
@@ -5363,7 +5368,7 @@ def test_entry_is_lifted_from_each_start_state(prefix, tmp_path, probe):
     assert ops <= set(info["fixed"]) and labels["choice"] not in info["fixed"]
     assert "codechk(" not in c
     init = body_of(c, "init")
-    assert "io_write(IO_AT[i], IO_VAL[i]);" in init and "CP_" not in init
+    assert init == "void init(void) { CGEN_IO_INIT }"
     assert info["prologue"] == "replayed"
     body = body_of(c, "play")
     assert re.search(OPERAND_K, body) and not re.search(OPERAND_PTR, body)
@@ -5532,28 +5537,6 @@ def test_init_relocating_by_the_value_leaves_pointer_cells(prefix, tmp_path):
     assert re.search(r"io_write\(0xC001, K_\w+\)", body)
 
 
-def test_code_states_shape_the_code_and_have_no_header(prefix, tmp_path):
-    """A code state is lifted from with the states: the opcode init leaves one state a constant
-    is, with a code state holding another, a dispatch over both with a trapping default; the
-    code state has no ``.h``, and the state replays from its own; without init, an error."""
-    img, labels, loaded = assemble(INITCELL)
-    one, _, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
-    assert "switch" not in body_of(one, "play") and labels["op"] in info["fixed"]
-    other = bytearray(img)
-    other[labels["op"]] = 0x0A
-    ents, states, name = starts(img, labels, ("init", "play"), 0, [0])
-    kw = {"loaded": loaded, "header": "t.h", "prefix": prefix}
-    c, _, info = cgen.translate(
-        img, ents, [W.IO], states=states, prologue=name, code_states=[other], **kw
-    )
-    assert sorted(info["headers"]) == [0] and labels["op"] not in info["fixed"]
-    assert all(f"case 0x{v:X}:" in body_of(c, "play") for v in (0x0A, 0xEA))
-    assert guarded(info, "opcode") == [labels["op"]]
-    play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 4)
-    with pytest.raises(ValueError):
-        cgen.translate(img, ents, [W.IO], code_states=[other], **kw)
-
-
 #: A loop exchanging ``A`` and ``X`` each pass, ``X`` taking ``A`` plus one: block arguments
 #: whose copies form a cycle.
 SWAPLOOP = """
@@ -5691,8 +5674,8 @@ def test_init_io_writes_are_replayed_in_order(prefix, tmp_path):
         assert info["prologue"] == "replayed" and "#define CGEN_IO_N 5\n" in h
         assert "#define CGEN_IO_AT 0xC013, 0xC012, 0xC011, 0xC010, 0xC020\n" in h
         assert "#define CGEN_IO_VAL 0x00, 0x00, 0x00, 0x00, 0x11\n" in h
-        init = body_of(c, "init")
-        assert init.count("io_write(") == 1 and "io_write(IO_AT[i], IO_VAL[i])" in init
+        assert "CGEN_IO_INIT" in body_of(c, "init") and "#if" not in c
+        assert h.count("io_write(0xC01") == 4 and "io_write(0xC020, 0x11);" in h
         assert len(re.findall(r"io_write\(0xC00[01], K_", c)) == 2
 
 
@@ -5817,7 +5800,7 @@ def test_timer_flag_wait_and_acknowledges_are_kept(prefix, tmp_path):
         prologue=name,
         devices=synthdev.MODEL,
     )
-    assert info["prologue"] == "replayed" and "(void)io_read(IO_AT[i]);" in body_of(c, "init")
+    assert info["prologue"] == "replayed" and "(void)io_read(0xCA0D);" in h
     at = re.search(r"#define CGEN_IO_AT (.*)\n", h).group(1).split(", ")
     w = re.search(r"#define CGEN_IO_W (.*)\n", h).group(1).split(", ")
     assert ("0xCA0D", "0") in zip(at, w)
@@ -6120,7 +6103,7 @@ def test_program_lifted_from_init_state_matches_the_reference():
     """The entry lifted from the state init leaves, every byte it stored a variable (``free``),
     makes the reference's accesses and leaves its memory (but the dead stack below SP)."""
     img, labels, loaded = assemble(INITREL)
-    state = initruns.run(img, labels["init"], [3], [W.IO])
+    state = provenance.run(img, labels["init"], [3], [W.IO])
     mem = bytearray(state.states[0].tobytes())
     prog = wholeprog.lift(
         mem, [labels["play"]], [W.IO], entry_sp=0xFD, loaded=loaded, free=state.values()
@@ -6138,12 +6121,12 @@ def test_program_lifted_from_init_state_matches_the_reference():
 
 def test_cli_replays_the_given_prologue(prefix, tmp_path):
     # pylint: disable=import-outside-toplevel
-    from deity_informant.cgen.__main__ import main
+    from deity_informant.cgen.__main__ import main, write_states
 
     img, labels, loaded = assemble(INITREL)
     (tmp_path / "prog.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
-    states = runfacts.starts(img, labels["init"], [W.IO])
-    [path] = runfacts.write_states(states, tmp_path / "states")
+    states = provenance.starts(img, labels["init"], [W.IO])
+    [path] = write_states(states, tmp_path / "states")
     out = tmp_path / "prog.c"
     assert prefix is not None
     ents = ["--entry", f"{labels['play']}:play", "--state", str(path), "--prologue", "init"]
@@ -6343,6 +6326,38 @@ def test_copies_provenance():
     pcs = {1: [1, 11, 21], 2: [2, 12, 0]}
     assert printer._copies([1, [1, 2]], pcs) == [1, [1, 2], 11, [11, 12], 21]
     assert printer._copies([5], {}) == [5]
+
+
+def _body(src):
+    """The statements of ``void f(void) { src }``."""
+    from pycparser import c_parser  # pylint: disable=import-outside-toplevel
+
+    ast = c_parser.CParser().parse(f"void g(void); void f(void) {{ {src} }}")
+    return ast.ext[-1].body.block_items
+
+
+def _c(items):
+    """``items`` as C on one line."""
+    from pycparser import c_ast  # pylint: disable=import-outside-toplevel
+    from pycparser.c_generator import CGenerator  # pylint: disable=import-outside-toplevel
+
+    return " ".join(CGenerator().visit(c_ast.Compound(items)).split())[2:-2]
+
+
+def test_results_pass_through_unchanged():
+    """A call's results copied out of the register variables and back unchanged (only other
+    copies between) are left where they are: both copies go when nothing else reads the
+    copy, the copy out stays when something does, and a register written between, a call
+    between or a copy back of another value keeps the copy back."""
+    got = printer._forward_results(_body("g(); a = rv1; b = rv2; rv1 = a; rv2 = b; return;"))
+    assert _c(got) == "g(); return;"
+    got = printer._forward_results(_body("g(); a = rv1; rv1 = a; rv2 = a;"))
+    assert _c(got) == "g(); a = rv1; rv2 = a;"
+    kept = ["g(); a = rv1; rv1 = 3; rv1 = a;", "a = rv1; g(); rv1 = a;", "a = rv2; rv1 = a;"]
+    for src in kept:
+        assert _c(printer._forward_results(_body(src))) == _c(_body(src))
+    nested = printer._forward_results(_body("if (x) { g(); a = rv1; rv1 = a; }"))
+    assert _c(nested).startswith("if (x) { g(); }") and "rv1" not in _c(nested)
 
 
 def test_operand_patched_from_constants_is_a_known_store(prefix, tmp_path):
@@ -7060,7 +7075,7 @@ def test_null_voice_pointer_into_unpacked_records_is_bounded(prefix, tmp_path):
     lo, hi = p.reach[labels["read"]][:2]
     assert labels["vlo"] <= lo < labels["end"] and 0x3007 <= hi < 0x3100
     c, info, _ = each_state(prefix, tmp_path, UNPACK, (0, 1))
-    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in plain(c)
+    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in c
 
 
 #: The entry forming its pointer from a table of offsets plus the origin init leaves (a
@@ -7106,7 +7121,7 @@ def test_offsets_plus_init_origin_point_into_its_run(prefix, tmp_path):
     assert p.proven[labels["read"]][:2] == (labels["recs"], labels["end"] - 1)
     assert p.fixed.tolist() == [0xFD, 0xFE]
     c, info, _ = each_state(prefix, tmp_path, ORIGIN, (0,))
-    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in plain(c)
+    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in c
 
 
 #: :data:`INITREL` then adding ``A``'s low bit to the operands' low bytes.
@@ -7130,8 +7145,8 @@ def test_bounded_store_leaves_cells_to_promotion(prefix, tmp_path):
         c, info, labels = each_state(prefix, tmp_path / str(probe), src, (0, 1, 5))
         cells = info["state"]["cells"]
         assert {labels["o0"] + 1, labels["o1"] + 1}.isdisjoint(info["fixed"])
-        assert "unknown" not in cells["bytes"] and "cgen_var" not in plain(c)
-        assert cells["scalars"] >= 2 and not DISPATCH.search(plain(c))
+        assert "unknown" not in cells["bytes"] and "cgen_var" not in c
+        assert cells["scalars"] >= 2 and not DISPATCH.search(c)
 
 
 #: A pointer whose high byte is the argument reads, and writes, the immediate the entry patches.
@@ -7160,7 +7175,13 @@ def test_unbounded_pointer_finds_the_promoted_cell(prefix, tmp_path):
     _, labels, _ = assemble(VARPTR)
     hi = labels["lv"] + 1 >> 8
     c, _, info = check(prefix, tmp_path, VARPTR, entry_calls([hi], 4))
-    assert info["state"]["cells"] == {"scalars": 1, "fields": 0, "unread": 0, "bytes": {}}
+    assert info["state"]["cells"] == {
+        "scalars": 1,
+        "fields": 0,
+        "unread": 0,
+        "mirrors": 0,
+        "bytes": {},
+    }
     reader = c[c.index("uint8_t rdC0(") :]
     assert "cgen_var_at(a)" in reader[: reader.index("}")] and re.search(r"\bwr\(", c)
 
@@ -7541,8 +7562,8 @@ def test_store_past_its_array_into_the_program_traps(prefix, tmp_path):
 
 @pytest.mark.parametrize("src", ["PUSH", "UNHELD_RMW", "ZPPTR", "STRAY", "CALLRET"])
 def test_dispatch_compiles_for_every_host(prefix, tmp_path, src):
-    """The dispatch compiles with no warning with the host's ``oob_*`` (``CGEN_OOB``), with
-    ``CGEN_OOB_EXACT`` and with neither."""
+    """The dispatch compiles with no warning with ``CGEN_OOB_EXACT`` and without, and links
+    beside a host's own ``oob_*``, which replace the ``.c``'s."""
     text = globals()[src]
     img, labels, loaded = assemble(text)
     kw = {"entries": ("init", "play"), "init": 0} if "init:" in text else {}
@@ -7550,9 +7571,18 @@ def test_dispatch_compiles_for_every_host(prefix, tmp_path, src):
     (tmp_path / "t.c").write_text(c)
     (tmp_path / "t.h").write_text(h)
     base = [f for f in harness.CFLAGS if f not in ("-DCGEN_OOB_EXACT", "-shared")]
-    for k, extra in enumerate(([], ["-DCGEN_OOB_EXACT"], ["-DCGEN_OOB"])):
+    for k, extra in enumerate(([], ["-DCGEN_OOB_EXACT"])):
         out = str(tmp_path / f"t{k}.o")
         subprocess.run(["gcc", *base, *extra, "-c", "-o", out, str(tmp_path / "t.c")], check=True)
+    host = [
+        "#include <stdint.h>",
+        *(["uint8_t oob_rd(uint16_t a) { return (uint8_t)a; }"] if "oob_rd(" in c else []),
+        *(["void oob_wr(uint16_t a, uint8_t v) { (void)a; (void)v; }"] if "oob_wr(" in c else []),
+    ]
+    (tmp_path / "host.c").write_text("\n".join(host) + "\n")
+    lib = str(tmp_path / "t.so")
+    cmd = ["gcc", *base, "-shared", "-o", lib, str(tmp_path / "t.c"), str(tmp_path / "host.c")]
+    subprocess.run(cmd, check=True)
 
 
 def test_background_table_is_exact_and_small():
@@ -8282,3 +8312,73 @@ def test_constant_byte_pairs_read_as_one_word_are_one_name(prefix):
     assert words and not re.search(r"K_\w+ \| \(\(uint16_t\)K_\w+ << 8\)", body)
     got = {int(re.search(rf"#define W_{w} 0x([0-9A-F]+)", h).group(1), 16) for w in words}
     assert got == held
+
+
+def _word_body(src):
+    """The statements of ``src`` in a function with memory ``R0``, ``T`` and ``uint16_t``."""
+    from pycparser import c_parser  # pylint: disable=import-outside-toplevel
+
+    head = "typedef unsigned short uint16_t; unsigned char R0[2], T[9]; void g(void);"
+    ast = c_parser.CParser().parse(f"{head} void f(void) {{ {src} }}")
+    return ast.ext[-1].body.block_items
+
+
+LOCAL = {"a", "b", "c", "d", "h", "l", "v", "x", "y"}
+WORD = "R0[0] | ((uint16_t)R0[1] << 8)"
+
+
+def test_a_word_read_twice_is_held_once():
+    """A word of two memory cells printed in two arms is read once, before the statement
+    holding both, in the innermost list holding them; the cells' stores come first."""
+    src = f"if (a) {{ R0[0] = b; if (c) {{ T[1] = T[{WORD}]; }} if (d) {{ T[2] = T[{WORD}]; }} }}"
+    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
+    assert held == ["w0"]
+    want = (
+        f"w0 = 0; if (a) {{ R0[0] = b; w0 = {WORD};"
+        " if (c) { T[1] = T[w0]; } if (d) { T[2] = T[w0]; } }"
+    )
+    assert _c(got).replace(" else { }", "") == _c(_word_body(want)[1:])
+
+
+def test_a_word_whose_cells_change_or_a_call_follows_is_read_where_printed():
+    """A store into a cell, a store at an index not constant, a call or a goto after the
+    first print keeps each print a read of memory."""
+    for between in ("R0[1] = 3;", "R0[x] = 3;", "g();"):
+        src = f"T[1] = T[{WORD}]; {between} T[2] = T[{WORD}];"
+        got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
+        assert not held and _c(got) == _c(_word_body(src))
+    src = f"l: T[1] = T[{WORD}]; T[2] = T[{WORD}]; goto l;"
+    assert not printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)[1]
+    src = f"T[1] = T[{WORD}]; T[3] = T[R0[0] | 1]; T[2] = T[{WORD}];"
+    assert printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)[1] == ["w0"]
+
+
+def test_a_word_a_variable_holds_reads_it():
+    """A variable assigned the word's value, through the variables stored in its cells, is
+    read for it, and a copy of it is that variable."""
+    src = (
+        "R0[1] = h; T[0] = 1; R0[0] = l; v = ((uint16_t)R0[1] << 8) | l;"
+        f" T[1] = T[v]; if (c) {{ T[2] = T[{WORD}]; }} x = {WORD}; T[3] = T[x];"
+    )
+    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
+    assert not held
+    text = _c(got)
+    assert "R0[0] |" not in text and "x" not in text.replace("0x", "")
+    assert "T[2] = T[v];" in text and "T[3] = T[v];" in text
+    src = f"R0[0] = l; v = {WORD}; l = 2; T[1] = T[{WORD}]; T[2] = T[{WORD}];"
+    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
+    assert held == ["w0"]
+    src = f"while (c) {{ x = y; y = 1; T[x] = 0; }} T[1] = T[{WORD}];"
+    assert _c(printer._fold_copies(_word_body(src), LOCAL)) == _c(_word_body(src))
+
+
+def test_a_copy_into_memory_stays():
+    """A copy into a variable that is not a local (state) is never folded away, nor a word
+    held in it."""
+    src = "S = y; T[S] = 0;"
+    assert _c(printer._fold_copies(_word_body(src), LOCAL)) == _c(_word_body(src))
+    src = f"S = {WORD}; T[1] = T[{WORD}]; T[2] = T[{WORD}];"
+    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
+    assert held == ["w0"] and _c(got).startswith(
+        f"w0 = {WORD.replace('(uint16_t)R0[1]', '((uint16_t) R0[1])')}"
+    )

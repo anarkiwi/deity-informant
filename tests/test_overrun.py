@@ -7,9 +7,10 @@ import re
 import pytest
 
 import cgenplay
+import test_certified as C
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant import cgen, runfacts, wholeprog
+from deity_informant import cgen, wholeprog
 from deity_informant.cgen import harness
 
 pytestmark = T.pytestmark
@@ -318,7 +319,7 @@ def proven(prefix, src):
     """``(c, h, img, labels, loaded, gone)`` of ``src`` (padded) translated with certified
     facts: ``gone`` whether the facts prove its read at ``rd`` needs no object check."""
     img, labels, loaded = padded(src, b"\xea" * 0x200)
-    proof, _ = runfacts.proven(img, [labels["entry"]], [T.W.IO])
+    proof = C.proven(img, [labels["entry"]], [T.W.IO])
     c, h, info = rule(prefix, img, labels, loaded, "trap", proof=proof)
     rd = labels["rd"]
     gone = rd not in {u[0] for u in info["unbounded"]}
@@ -338,13 +339,13 @@ def test_proven_addresses_inside_their_objects_need_no_check(prefix, tmp_path):
     assert replay(tmp_path, c, h, img, labels, calls) == len(calls)
 
 
-def test_proven_addresses_outside_a_narrow_object_keep_its_check(prefix, tmp_path):
-    """A read whose certified addresses leave the object its operand names keeps the
-    object's check, as without the facts: what a run reads past it is song data, which
-    neither widens nor refutes an object of the code's. The C replays up to the first read
-    past the object, which traps."""
-    c, h, img, labels, _, _ = proven(prefix, WRAPREAD)
-    assert "CGEN_OBJ" in T.body_of(c, "entry")
+def test_proven_addresses_outside_a_narrow_object_are_clamped_by_them(prefix, tmp_path):
+    """A read whose certified addresses leave the object its operand names is clamped by
+    them, not checked: inside its region it reads plainly, past it through ``oob_rd``, and it
+    is no unbounded access. The C replays every call, the harness reading ``oob_rd``'s bytes
+    exactly."""
+    c, h, img, labels, _, gone = proven(prefix, WRAPREAD)
+    body = T.body_of(c, "entry")
+    assert gone and "CGEN_OBJ" not in body and "oob_rd(" in body
     calls = [("entry", 0)] * 12
-    with pytest.raises(AssertionError, match="trap"):
-        replay(tmp_path, c, h, img, labels, calls)
+    assert replay(tmp_path, c, h, img, labels, calls) == len(calls)

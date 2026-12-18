@@ -11,8 +11,9 @@ import json
 import sys
 from pathlib import Path
 
+from awhbitahl.provenance import State
+
 from . import translate
-from .starts import State
 
 
 def _int(text):
@@ -32,6 +33,22 @@ def state(path):
     stored = doc.get("stored")
     stored = None if stored is None else tuple(stored)
     return State(doc["label"], bytes.fromhex(doc["memory"]), io, stored)
+
+
+def write_states(states, out):
+    """Each of ``states`` as ``out/<label>.json``, what :func:`state` reads; the paths."""
+    out.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for s in states:
+        doc = {
+            "label": s.label,
+            "memory": bytes(s.memory).hex(),
+            "io": [list(r) for r in s.io],
+            "stored": None if s.stored is None else list(s.stored),
+        }
+        paths.append(out / f"{s.label}.json")
+        paths[-1].write_text(json.dumps(doc), encoding="utf-8")
+    return paths
 
 
 def main(argv=None):

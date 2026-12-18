@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.81.0"
+version = "0.82.0"
 description = "NMOS 6510 toolkit on cloudchaymber's P-Code: whole-program lifting to native code and C, and a 6510 Ghidra/pypcode SLEIGH module with self-modifying-code constructors."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Software Development :: Disassemblers",
     "Topic :: System :: Emulators",
 ]
-dependencies = ["jennings>=0.39.0", "cloudchaymber>=0.12.0", "awhbitahl>=0.6.3", "darc-cyty>=0.1.0", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.5.18"]
+dependencies = ["jennings>=0.40.0", "cloudchaymber>=0.14.0", "awhbitahl>=0.7.4", "darc-cyty>=0.5.0", "dejennings>=0.1.1", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.7.2"]
 
 [project.optional-dependencies]
 ghidra = ["pypcode"]

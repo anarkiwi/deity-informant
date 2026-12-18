@@ -32,7 +32,7 @@ MODES = ("detected", "oracle", "none")
 #: ``(label, module, attribute)`` timed, inclusive; ``Class.method`` names a method.
 PHASES = (
     ("states", "transliterate", "song_states"),
-    ("certify", "deity_informant.runfacts", "certify"),
+    ("certify", "awhbitahl.runfacts", "certify"),
     ("certify.certificate", "awhbitahl.certificate", "certify"),
     ("certify.propose", "awhbitahl.segments", "propose"),
     ("certify.freed", "awhbitahl.segments", "_freed"),
