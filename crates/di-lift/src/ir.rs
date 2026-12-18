@@ -491,6 +491,8 @@ pub struct Program {
     /// With [`crate::Opts::ran`], the instructions lifted as run only because the same
     /// instruction of another copy of their class ran: `(pc, copy index)`, ascending.
     pub class_run: Vec<(u16, u16)>,
+    /// With [`crate::Opts::fold`], every set of copies the fold considered and its rule.
+    pub classes: Vec<crate::inst::Candidate>,
     /// With [`crate::Opts::ran`], every function's [`Function::class_arms`], ascending.
     pub class_arms: Vec<(u16, u16, u16)>,
     pub stats: Stats,

@@ -1317,14 +1317,15 @@ fn port_arm(v: &Var, ctl: &Ctl, bank: Option<&BankMap>) -> bool {
 /// `JSR` targets whose plans are balanced, by a decreasing fixpoint. A `CALL` keeps its
 /// configuration unless its callee may write the port (a least fixpoint over the plans). The
 /// instruction starts of `given` are functions too, called or tail-called where entered at
-/// their entry height.
+/// their entry height. With `fold`, also every set of copies [`crate::inst::find_report`]
+/// considered.
 pub fn plan_all(
     g: &Graph,
     entries: &[(u16, Vec<u8>)],
     seen: &Seen,
     fold: bool,
     given: &FxHashSet<u16>,
-) -> Vec<Plan> {
+) -> (Vec<Plan>, Vec<crate::inst::Candidate>) {
     let _span = crate::prof::span("plan");
     // A computed `JSR`'s targets are arms of its dispatch function, which is called; a target
     // also called directly stays a function of its own.
@@ -1361,6 +1362,7 @@ pub fn plan_all(
     let mut tried: FxHashSet<u16> = FxHashSet::default();
     let none = Insts::default();
     let mut ins: Option<Insts> = None;
+    let mut cands = Vec::new();
     let (mut plans, idx) = loop {
         loop {
             // A callee that pulls its return address is a function only when it is a
@@ -1383,7 +1385,9 @@ pub fn plan_all(
         let ins: &Insts = ins.get_or_insert_with(|| match fold && seen.bank.is_none() {
             true => {
                 let roots: Vec<u16> = entries.iter().map(|e| e.0).collect();
-                Insts::new(crate::inst::find(g, &roots, &calls))
+                let (found, report) = crate::inst::find_report(g, &roots, &calls);
+                cands = report;
+                Insts::new(found)
             }
             false => Insts::default(),
         });
@@ -1455,5 +1459,5 @@ pub fn plan_all(
             }
         }
     }
-    plans
+    (plans, cands)
 }

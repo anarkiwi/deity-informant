@@ -14,6 +14,14 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// A set of copies the fold considered: entries, rule and per merged instruction the starts.
+type ClassRow = (
+    Vec<u16>,
+    String,
+    Vec<Vec<Option<u16>>>,
+    Option<([u16; 2], String)>,
+);
+
 /// A full-address-space bytearray as the bus: volatile ranges optionally logged as
 /// `(addr, value, cycle, is_write)`; the `n`th volatile read gives `reads[n]` when replaying
 /// (0 past its end; volatile writes then reach only the log), else `(cycle ^ n ^ addr) & 0xff`
@@ -842,6 +850,20 @@ impl Program {
     #[getter]
     fn class_run(&self) -> Vec<(u16, u16)> {
         self.prog.class_run.clone()
+    }
+
+    /// With ``fold``, every set of copies the fold considered: ``[(entries, rule, nodes,
+    /// pair)]``, ``rule`` ``class`` where it is a class, else the first check it failed,
+    /// ``nodes`` per merged instruction each copy's start (``None``: one the copy lacks),
+    /// ``pair`` with ``pairs`` a pair of them and the check it failed.
+    #[getter]
+    fn classes(&self) -> Vec<ClassRow> {
+        (self.prog.classes.iter())
+            .map(|c| {
+                let pair = c.pair.map(|(p, r)| (p, r.to_string()));
+                (c.entries.clone(), c.rule.to_string(), c.nodes.clone(), pair)
+            })
+            .collect()
     }
 
     /// With ``ran``, each instance branch arm taken only as another copy's run took it:

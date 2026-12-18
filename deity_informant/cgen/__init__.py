@@ -32,11 +32,12 @@ from wayward_eagle.c import format_c
 from .. import wholeprog
 
 from . import cnodes as cn, cost, emit, mlir, packing, printer
-from . import structure, traps as trapinfo, units
+from . import folds, infojson, structure, traps as trapinfo, units
+from .infojson import info_json
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
 
-__all__ = ["Program", "jump_facts", "lift", "render", "translate"]
+__all__ = ["Program", "info_json", "jump_facts", "lift", "render", "translate"]
 
 PROLOGUE = """#include <stdint.h>
 #include "{header}"
@@ -758,6 +759,10 @@ class Program:  # pylint: disable=too-many-instance-attributes
     ranges: dict | None = None
     #: ``[(pc, copy)]`` run only as another copy of its class ran (``Program.class_run``).
     class_run: list = ()
+    #: ``[(entries, rule, nodes)]``: every set of copies the fold considered (``Program.classes``).
+    classes: list = ()
+    #: The synthetic facts the paths join (``awhbitahl.synth.Synthesized``), if any.
+    synthetic: object = None
     #: ``{(branch, target): why}`` of the branch sides the synthetic facts find unreachable
     #: (``awhbitahl.synth.Synthesized.sides``), lifted as no deopt.
     unreachable: dict | None = None
@@ -987,6 +992,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.ptr_sets = {pc: set(w) for pc, w in prog.ptr_sets.items()}
     p.objects, p.parts, p.slack = list(prog.objects), dict(prog.parts), dict(prog.slack)
     p.class_run = list(prog.class_run)
+    p.classes = list(prog.classes)
+    p.synthetic = synthetic if given is not None else None
     p.machine = frozenset(prog.machine)
     p.overruns = [
         {"pc": pc, "ok": [list(r) for r in ok], "addr": list(a)} for pc, ok, a in prog.overruns
@@ -1326,6 +1333,13 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             **mod.prov,
             "functions": _files(mod.prov.get("functions", {}), c, entries, unit_of, split),
             "cells": [int(a) for a in np.flatnonzero(cells)],
+            "classes": folds.records(
+                p.classes,
+                p.proof,
+                None if p.proof is None else _paths(p),
+                p.synthetic,
+                mod.prov.get("functions", {}),
+            ),
         },
         "fixed": [] if p.fixed is None else p.fixed.tolist(),
         "headers": headers,
@@ -1652,6 +1666,7 @@ def translate(  # pylint: disable=too-many-arguments
     placed=False,
     tables=None,
     synthetic=None,
+    info_path=None,
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
@@ -1673,7 +1688,8 @@ def translate(  # pylint: disable=too-many-arguments
     :func:`darc_cyty.extents.layout` detects, a :class:`darc_cyty.extents.Declaration` (or its
     JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none; ``synthetic``
     (awhbitahl's ``synth.Synthesized``, or a callable of the song set's table layout giving
-    one) shapes the code's paths alone (:func:`lift`)."""
+    one) shapes the code's paths alone (:func:`lift`); ``info_path`` is where to write
+    :func:`info_json` of ``info``."""
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None
@@ -1716,4 +1732,6 @@ def translate(  # pylint: disable=too-many-arguments
             "edges": sorted([int(a), int(b)] for a, b in paths.edges),
         }
     )
+    if info_path is not None:
+        infojson.write(info, info_path)
     return c, h, info
