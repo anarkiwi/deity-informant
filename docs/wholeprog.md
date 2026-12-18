@@ -251,7 +251,7 @@ the program, and checks it against the reference.
    followed by its own immediate) are not copies of one routine. The copies must hold state of their own (an address they
    differ in, a cell, a jump through tables shifted per copy): copies alike in every address
    are one routine repeated, whatever their immediates. Where the translation gives its fields (`fields`, darc-cyty's cell
-   decisions), each merged instruction's cells (its operand bytes that are cells and the cells
+   decisions: each field of a record family, and each scalar cell a field of its own), each merged instruction's cells (its operand bytes that are cells and the cells
    its accesses reach) lie in one field in every copy, or in none: copies whose cells lie in
    different fields are no class, as the translation holds a field one cell per copy. A load
    whose copies each read one executed byte no store writes (a copy's own immediate operand,

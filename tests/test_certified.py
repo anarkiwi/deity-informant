@@ -553,6 +553,50 @@ def test_a_store_only_synthetic_runs_make_is_unrun(prefix):
     assert joined[:2] == plain[:2]
 
 
+def counter(k):
+    """Copy ``k`` of :data:`COUNTERS`: on its flag, a count stored into its own operand."""
+    return (
+        f"v{k}:     LDA f{k}\nb{k}:     BEQ o{k}\ni{k}:     INC o{k}+1\n"
+        f"o{k}:     LDA #$00\n        STA $C00{k}\n"
+    )
+
+
+#: Three copies of a self-modifying count, each covered differently: the first copy's flag is
+#: set, so the song set runs its count; the second's is song data, which a synthetic state
+#: varies; the third's is init's, clear in every state it leaves, so its count is unreachable.
+#: (A side synth leaves open needs a refusal no copy of identical code meets: none here.)
+COUNTERS = (
+    "init:   STA f2\n        RTS\nplay:\n"
+    + "".join(counter(k) for k in range(3))
+    + "        RTS\nf0:     .byte 1\nf1:     .byte 0\nf2:     .byte 0\nend:\n"
+)
+
+
+def test_copies_differently_covered_keep_their_cells(prefix, tmp_path):
+    """The song set decides the first copy's operand a scalar cell; the synthetic facts close
+    the second copy's count (its store unproven) and the third's is unreachable. A scalar is
+    a field of its own, so the copies do not fold across it: the second copy's count is an
+    unrun deopt, the third's side folds to its other arm, and the C replays."""
+    img, labels, loaded = T.assemble(COUNTERS)
+    ents, states, name = started(img, labels, ("init", "play"), [0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
+    syn = synth.synth(states, labels["play"], [T.W.IO], facts, quiet=True)
+    sides = {(s.branch, s.target): s.outcome for s in syn.sides}
+    assert sides == {
+        (labels["b0"], labels["o0"]): "closed",
+        (labels["b1"], labels["i1"]): "closed",
+        (labels["b2"], labels["i2"]): "unreachable",
+    }
+    assert synth.unproven(facts, syn) == {labels["i1"]: frozenset({labels["o1"] + 1})}
+    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix, "proof": facts}
+    c, _, info = cgen.translate(img, ents, [T.W.IO], (), header="t.h", synthetic=syn, **kw)
+    assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (0, 0)
+    assert unrun_traps(info) == [(labels["i1"], labels["b1"])]
+    assert [(b, t) for b, t, _ in info["unreachable"]] == [(labels["b2"], labels["i2"])]
+    calls = [("init", 0)] + [("play", 0)] * 3
+    T.play(tmp_path, c, info["headers"], img, labels, calls)
+
+
 def exits(k):
     """Copy ``k`` of :data:`EXITS` and its exit: the flag's set arm leaves by a store of its
     own, then runs into the next copy."""
