@@ -39,7 +39,8 @@ Beside the layers:
 
 | Library | Job | Position |
 |---|---|---|
-| vagrant-moses | The C64 machine: memory map, bus, ROMs, chips, cycle-exact machine, the C64 device model and volatile ranges the lift takes | Platform. Its core depends on jennings only, and dejennings depends on that core. Its `lift` and `cgen` extras are a deity-informant consumer. |
+| vagrant-moses | The C64 machine: memory map, bus, ROMs, chips, cycle-exact machine, volatile ranges | Platform. Its core depends on jennings only, and dejennings depends on that core. |
+| levytayshun | The C64 host of the lifter and the C64 layer of 6502 → C: the C64 device model, machine description, oracle, call and frame checks, SMC scenarios | Consumer of vagrant-moses' core, deity-informant and awhbitahl. Its dev extra pins deity-informant exactly, because its trap tests' expectations change between releases. |
 | pypsid | SID files: PSID/RSID headers v1-v5, parse and write | Leaf library with no stack dependencies. Consumers read `.sid` through it. |
 | pysidtracker | Tracker formats and SID-specific tooling | Consumer of jennings, cloudchaymber, awhbitahl, vagrant-moses and pypsid |
 | jennings-handler | The C64 reverse-engineering app: loads any C64 file (PRG, VICE snapshot, `.sid`, disk and tape images, archives), runs it for facts and disassembles it | Consumer that composes dejennings, pypsid, vagrant-moses, awhbitahl and darc-cyty, and only composes library calls |
@@ -63,7 +64,8 @@ Inputs and outputs that cross each boundary:
 | consumer | darc-cyty | external assertions (`Declaration`: table layouts and any other declared memory fact) |
 | darc-cyty | deity-informant | `Layout`: objects, extents with proofs, overrun entries by kind, pointers and address tables, contradictions; `Cells`: scalar cells, record-family fields, mirrors `(store pc, bytes, object, always)` |
 | wayward-eagle | deity-informant, consumers | C ASTs and text; census counts |
-| vagrant-moses | consumers | memory map, the C64 device model (a deity-informant `devices.Model`), volatile ranges, entries, the machine for replay |
+| vagrant-moses | consumers | memory map, volatile ranges, entries, the machine for replay |
+| levytayshun | consumers | the C64 device model (a deity-informant `devices.Model`), machine description, oracle, call and frame checks |
 | deity-informant | consumers | `.c`, one `.h` per state of the song set, `info` (deopts, unreachable sides, extents, mirrors, checks) |
 
 ## Placing a capability
@@ -232,7 +234,7 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
   zero-page tags of `analysis.rs`, the printer's checked helpers and `wholeprog`'s `ran=None`
   mode go, and page-1 storage is decided from the facts (heights, page-1 accesses, scratch).
   Precondition: every lift path takes certified facts, banked included: the SMC corpus,
-  vagrant-moses' `lift` and the consumers' whole-program tools. Until then they keep the
+  levytayshun and the consumers' whole-program tools. Until then they keep the
   static pointer bounds for the lifts from observed facts.
 - The SMC corpus's banked oracle (`smc/banked.py`) keeps observing until awhbitahl's banked
   certification replaces its observation; the oracle's labels and lift check stay in the
@@ -257,7 +259,8 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 | Index ranges, value sets, static SMC and computed-jump targets, frontier, unreachable sides | `cloudchaymber` (`ranges`, `vsa`, `frontier`) |
 | Native execution, assembler | `jennings` |
 | Disassembly: linear sweep, recursive descent, byte classes, banking, labels, cross references, text, ACME source and its round trip, the disassembling CLI | `dejennings` |
-| C64 memory map, chips, machine, device model, volatile ranges | `vagrant-moses` (`memmap`, `bus`, `machine`, `lift.devices`, `cgen`) |
+| C64 memory map, chips, machine, volatile ranges | `vagrant-moses` (`memmap`, `bus`, `machine`) |
+| C64 device model, machine description, oracle, call and frame checks, SMC scenarios, the C64 layer of 6502 → C | `levytayshun` |
 | Observation (observed facts, effective-address evidence) | `awhbitahl.trace` |
 | Init's runs, start states, byte provenance | `awhbitahl.provenance` |
 | Orbits, certificates, segments, composition | `awhbitahl` (`memo`, `orbit`, `certificate`, `segments`, `compose`) |
