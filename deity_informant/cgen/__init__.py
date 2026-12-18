@@ -25,6 +25,7 @@ from cloudchaymber.flow.lattice import MustSet
 from cloudchaymber.flow.solve import solve
 from cloudchaymber.isa import MODE_LEN, OPCODES
 from darc_cyty import extents as table_extents
+from darc_cyty.cells import cells as decide_cells
 from pycparser import c_ast
 from wayward_eagle.c import format_c
 
@@ -911,10 +912,11 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
 
     given = None if proof is None else _given(proof, image, state)
 
-    def entries_lift(paths, dead=(), guarded=()):
+    def entries_lift(paths, dead=(), guarded=(), fields=()):
         """The lift of the entries but init along ``paths``' runs (none: every reached
         instruction), the sides ``dead`` dropped, the bytes of one value no store writes held
-        (``hold``), the stores ``guarded`` made only inside their objects."""
+        (``hold``), the stores ``guarded`` made only inside their objects, copies folded only
+        where their cells lie in one of the ``fields``."""
         return wholeprog.lift(
             image,
             [q for q, _ in played],
@@ -937,6 +939,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                 else sorted((*k, sorted(at)) for k, at in paths.accesses.items())
             ),
             guarded=guarded,
+            fields=fields,
             **kw,
         )
 
@@ -972,8 +975,9 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     paths = given if given is None or synthetic is None else synth.join(given, synthetic)
     dead = _unreachable(synthetic) if given is not None else ()
     guarded = () if layout is None else sorted({r.pc for r in layout.overruns() if r.store})
-    if paths is not given or guarded:
-        prog = entries_lift(paths, dead, guarded)
+    fields = () if layout is None else _fields(layout)
+    if paths is not given or guarded or fields:
+        prog = entries_lift(paths, dead, guarded, fields)
     funcs, _ = _ranked([prog])
     fixed = frozenset(prog.held)
     starts = set(prog.starts)
@@ -1013,6 +1017,15 @@ def _register_names(devices):
 def _prologue(p):
     """The name of ``p``'s function replaying a start state's volatile accesses, or None."""
     return None if p.init is None else p.init[0]
+
+
+def _fields(layout):
+    """``[(address, field)]``: each byte of each field darc-cyty finds in the facts of
+    ``layout`` (:func:`darc_cyty.cells.cells` over every byte, as it bounds synthetic runs),
+    the fields numbered: the copies a lift folds keep their cells in one field."""
+    got = decide_cells(layout, np.ones(0x10000, dtype=bool))
+    fams = ([(int(b) + d) & 0xFFFF for b in bases] for bases, fs in got.structs for d in fs)
+    return sorted((a, i) for i, fam in enumerate(fams) for a in fam)
 
 
 def _unreachable(synthetic):

@@ -578,6 +578,36 @@ impl Cx<'_> {
         })
     }
 
+    /// Whether the cells of the copies of `c` lie in one decided field ([`Graph::fields`]) per
+    /// merged instruction: each operand byte that is a cell, and each cell an access reaches
+    /// at one address, is of one field in every copy or of none, as the translation's fields
+    /// hold one cell per copy.
+    fn one_field(&self, c: &Class) -> bool {
+        let g = self.g;
+        if g.fields.is_empty() {
+            return true;
+        }
+        let field = |a: u16| {
+            g.cells
+                .contains(a as usize)
+                .then(|| g.fields.get(&a).copied())
+        };
+        let of = |p: u16| -> Vec<Option<Option<u32>>> {
+            let v = self.var(p).unwrap();
+            let len = Template::of(v.op).len as u16;
+            let at = v.acc.iter().map(|a| a.addr.value().map(|x| x as u16));
+            (1..len)
+                .map(|i| field(p.wrapping_add(i)))
+                .chain(at.map(|a| a.and_then(field)))
+                .collect()
+        };
+        c.nodes.iter().all(|n| {
+            let mut ps = n.pcs.iter().flatten().map(|&p| of(p));
+            let first = ps.next();
+            ps.all(|f| Some(&f) == first.as_ref())
+        })
+    }
+
     /// Whether every exit of each copy of `c` but the last runs straight (falling through or by
     /// `JMP`) into the next copy's entry, as an unrolled body runs into the next, not a test
     /// choosing among alternatives.
@@ -664,8 +694,11 @@ impl Cx<'_> {
                 banned.extend(consts.into_iter().flatten());
                 continue;
             }
-            return (self.indexed(&c) && self.unrolled(&c) && self.heights(&c).is_some())
-                .then_some(c);
+            return (self.indexed(&c)
+                && self.unrolled(&c)
+                && self.one_field(&c)
+                && self.heights(&c).is_some())
+            .then_some(c);
         }
     }
 }

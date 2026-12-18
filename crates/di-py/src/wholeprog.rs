@@ -1612,12 +1612,14 @@ pub fn reference_calls(
 /// none records a deopt of the same kind, unless ``unreachable`` ``[(from, to)]`` holds it:
 /// the code alone rules it out, so its branch goes to the other arm; ``ran_accesses`` ``[(pc, store, addresses)]`` with
 /// ``ran`` the addresses each access site reached, its proven bound; ``guarded`` the store
-/// instructions made only inside their table objects, none forwarded into a load.
+/// instructions made only inside their table objects, none forwarded into a load;
+/// ``fields`` ``[(addr, field)]`` the field of each byte of the fields the translation
+/// decides: copies whose cells lie in different fields are no instance class.
 /// ``bank`` is a bank map: ``dir``/``data`` port
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], guarded=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], guarded=vec![], fields=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1649,6 +1651,7 @@ pub fn lift_program(
     unreachable: Vec<(u16, u16)>,
     ran_accesses: Vec<(u16, bool, Vec<u16>)>,
     guarded: Vec<u16>,
+    fields: Vec<(u16, u32)>,
 ) -> PyResult<Program> {
     let overrun_zero = match overrun {
         "trap" => false,
@@ -1687,6 +1690,7 @@ pub fn lift_program(
         unreachable,
         ran_accesses,
         guarded,
+        fields,
     };
     Ok(Program::new(py.detach(|| {
         di_lift::lift_banked(&img, &es, &volatile, &f, opts, bank.as_ref())

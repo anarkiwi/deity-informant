@@ -86,6 +86,7 @@ def lift(
     unreachable=(),
     ran_accesses=(),
     guarded=(),
+    fields=(),
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """Lift ``entries`` of the program in ``image`` (the memory each entry starts from);
     ``cycles=True`` counts cycles and stamps volatile accesses with them; ``bank`` is a bank
@@ -128,7 +129,9 @@ def lift(
     goes to the other arm; and ``ran_accesses``
     ``[(pc, store, addresses)]`` the addresses each access site reached, its proven bound;
     ``guarded`` the store instructions the translation makes only inside their table objects
-    (darc-cyty's ``docs/extents.md``): no load reads a value forwarded from one, only memory."""
+    (darc-cyty's ``docs/extents.md``): no load reads a value forwarded from one, only memory;
+    ``fields`` ``[(addr, field)]`` the field of each byte of the fields the translation decides
+    (darc-cyty's): copies whose cells lie in different fields are not folded (*Instances*)."""
     n = _native_or_raise()
     prog = n.lift_program(
         bytes(image),
@@ -163,6 +166,7 @@ def lift(
         unreachable=sorted((int(a), int(b)) for a, b in unreachable),
         ran_accesses=sorted((int(p), bool(s), sorted(map(int, at))) for p, s, at in ran_accesses),
         guarded=sorted({int(pc) for pc in guarded}),
+        fields=sorted((int(a), int(f)) for a, f in fields),
     )
     prog.backend = backend or BACKEND
     return prog

@@ -683,6 +683,8 @@ pub struct Graph {
     /// Per `(zp),Y` access whose pointer pair holds a set of words on every path, the words
     /// ([`crate::vsa::St::pw`]).
     pub ptr_sets: FxHashMap<u16, BTreeSet<u16>>,
+    /// The field of each byte of a decided field ([`crate::Opts::fields`]).
+    pub fields: FxHashMap<u16, u32>,
 }
 
 /// Stack-pointer effect of a `Next` instruction: pushes and pulls by count, `None` for an
@@ -1195,6 +1197,8 @@ pub struct Input<'a> {
     /// Per access site `(pc, store)` the addresses the certified runs give it
     /// ([`crate::Opts::ran_accesses`]).
     pub ran_at: FxHashMap<(u16, bool), Vec<u16>>,
+    /// The field of each byte of a decided field ([`crate::Opts::fields`]).
+    pub fields: FxHashMap<u16, u32>,
     /// Each entry runs once ([`discover`]).
     pub once: bool,
     pub entry_sp: Option<u8>,
@@ -1243,6 +1247,7 @@ impl<'a> Input<'a> {
             ran_at: (opts.ran_accesses.iter())
                 .map(|(pc, store, at)| ((*pc, *store), at.clone()))
                 .collect(),
+            fields: opts.fields.iter().copied().collect(),
             once: opts.once,
             entry_sp: opts.entry_sp,
             values,
@@ -1676,6 +1681,7 @@ impl Fixpoint<'_> {
                     dead: FxHashSet::default(),
                     joins: FxHashMap::default(),
                     guarded: FxHashSet::default(),
+                    fields: inp.fields.clone(),
                     cells,
                     free: free_bits.clone(),
                     code,

@@ -250,7 +250,10 @@ the program, and checks it against the reference.
    statements alike only in a prefix of their blocks (loads of fields at a stride, each
    followed by its own immediate) are not copies of one routine. The copies must hold state of their own (an address they
    differ in, a cell, a jump through tables shifted per copy): copies alike in every address
-   are one routine repeated, whatever their immediates. A per-copy constant saves nothing (each
+   are one routine repeated, whatever their immediates. Where the translation gives its fields (`fields`, darc-cyty's cell
+   decisions), each merged instruction's cells (its operand bytes that are cells and the cells
+   its accesses reach) lie in one field in every copy, or in none: copies whose cells lie in
+   different fields are no class, as the translation holds a field one cell per copy. A per-copy constant saves nothing (each
    copy keeps its value), and a class with one has every exit of each copy run straight into
    the next copy's entry (an unrolled body, not a test choosing among alternatives). Per candidate entry the set of copies
    saving the most instructions (those held, less the merged function's and one call per

@@ -127,6 +127,10 @@ pub struct Opts {
     /// The store instructions made only inside their table objects (a translation's table
     /// extents): none is forwarded into a load ([`ir::mem::GUARD`]).
     pub guarded: Vec<u16>,
+    /// The fields of the cells the translation decides (darc-cyty's): per byte of a field,
+    /// the field's number. Copies of one routine whose cells lie in different fields are no
+    /// instance class ([`inst`]).
+    pub fields: Vec<(u16, u32)>,
 }
 
 impl Opts {
@@ -181,6 +185,7 @@ impl Default for Opts {
             unreachable: Vec::new(),
             ran_accesses: Vec::new(),
             guarded: Vec::new(),
+            fields: Vec::new(),
         }
     }
 }
