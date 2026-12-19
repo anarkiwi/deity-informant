@@ -31,7 +31,12 @@ def test_clock_times_wrapped_functions_and_their_importers(monkeypatch):
 def test_table_lists_phases_and_parts():
     results = {
         "t/detected": {"wall": 2.0, "certify": {"s": 1.5, "n": 1}, "times": {"lift": 0.5}},
-        "u/none": {"wall": 1.0, "lift.wholeprog": {"s": 0.25, "n": 2}, "native0": {"vsa": 0.2}},
+        "u/none": {
+            "wall": 1.0,
+            "lift.wholeprog": {"s": 0.25, "n": 2},
+            "native0": {"vsa": 0.2},
+            "cost0": {"calls": 4096},
+        },
     }
     text = liftime.table(results).splitlines()
     assert text[0] == "| phase | t/detected | u/none |"
@@ -39,6 +44,23 @@ def test_table_lists_phases_and_parts():
     assert "| certify | 1.50 |  |" in text
     assert "| lift.wholeprog |  | 0.25 (2) |" in text
     assert "| times.lift | 0.50 |  |" in text and "| native0.vsa |  | 0.20 |" in text
+    assert "| cost0.calls |  | 4096 |" in text
+
+
+def test_cost_sums_each_states_counts():
+    """A certification's counts are its states' cost records summed; none without records."""
+    rec = {"calls": 3, "situations": 2, "compositions": 1, "restored": 0, "repeated": {"calls": 1}}
+    facts = types.SimpleNamespace(certificates=[{"cost": rec}, {"cost": rec}, {}])
+    assert liftime.cost_of(facts) == {
+        "calls": 6,
+        "situations": 4,
+        "compositions": 2,
+        "restored": 0,
+        "repeated": 2,
+        "states": 2,
+    }
+    assert not liftime.cost_of(types.SimpleNamespace(certificates=[{}]))
+    assert not liftime.cost_of(object())
 
 
 def test_psid_of_reads_a_named_path(tmp_path):

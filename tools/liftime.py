@@ -2,7 +2,8 @@
 
 ``python tools/liftime.py GI_TREE [TUNE...] [--modes detected,oracle,none] [--json PATH]
 [--cprofile DIR] [--pyspy DIR]`` in gravity-inversion's image, this checkout first on PYTHONPATH:
-each phase's (``PHASES``) inclusive seconds and calls, a pstats or py-spy file per lift.
+each phase's (``PHASES``) inclusive seconds and calls, each certification's work in counts
+(awhbitahl's cost records, ``COST``), a pstats or py-spy file per lift.
 """
 
 import argparse
@@ -33,17 +34,7 @@ MODES = ("detected", "oracle", "none")
 PHASES = (
     ("states", "transliterate", "song_states"),
     ("certify", "awhbitahl.runfacts", "certify"),
-    ("certify.certificate", "awhbitahl.certificate", "certify"),
-    ("certify.propose", "awhbitahl.segments", "propose"),
-    ("certify.freed", "awhbitahl.segments", "_freed"),
-    ("certify.verify", "awhbitahl.certificate", "verify"),
-    ("certify.valued", "awhbitahl.runfacts", "valued"),
-    ("valued.data_values", "awhbitahl.facts", "data_values"),
-    ("valued.passes", "awhbitahl.facts", "Passes.__init__"),
-    ("valued.slot_values", "awhbitahl.facts", "slot_values"),
-    ("valued.cell_values", "awhbitahl.facts", "cell_values"),
-    ("valued.scratch", "awhbitahl.facts", "scratch"),
-    ("value_calls", "awhbitahl.native", "MPU.value_calls"),
+    ("synth", "awhbitahl.synth", "synth"),
     ("state.save", "jennings.devices.mpu6502", "MPU.save_state"),
     ("state.load", "jennings.devices.mpu6502", "MPU.load_state"),
     ("translate", "deity_informant.cgen", "translate"),
@@ -61,6 +52,20 @@ PHASES = (
 NATIVE = "lift.wholeprog"
 #: The phase whose every result's run facts and certificates are kept.
 CERTIFY = "certify"
+#: The counts summed over each certification's per-state cost records (awhbitahl docs/cost.md).
+COST = ("calls", "situations", "compositions", "restored")
+
+
+def cost_of(facts):
+    """``{count: total}`` over ``facts``' per-state cost records (:data:`COST`, and
+    ``"repeated"``'s calls); empty where no record keeps one."""
+    recs = [r["cost"] for r in getattr(facts, "certificates", ()) if "cost" in r]
+    if not recs:
+        return {}
+    out = {k: sum(r.get(k, 0) for r in recs) for k in COST}
+    out["repeated"] = sum(r.get("repeated", {}).get("calls", 0) for r in recs)
+    out["states"] = len(recs)
+    return out
 
 
 def plain(v):
@@ -79,6 +84,7 @@ class Clock:
 
     def __init__(self):
         self.spent, self.calls, self.native, self.lifts, self.facts = {}, {}, [], [], []
+        self.cost = []
 
     def wrap(self, label, module, attr):
         """Time ``module.attr`` under ``label``, a missing one left out; each module holding
@@ -105,6 +111,7 @@ class Clock:
                 self.calls[label] = self.calls.get(label, 0) + 1
                 if label == CERTIFY and got is not None:
                     self.facts.append(plain(vars(got)))
+                    self.cost.append(cost_of(got))
                 if label == NATIVE:
                     self.native.append(native_phases())
                     self.lifts.append(None if got is None else liftref.snapshot(got))
@@ -119,6 +126,7 @@ class Clock:
     def reset(self):
         """Forget what was timed."""
         self.spent, self.calls, self.native, self.lifts, self.facts = {}, {}, [], [], []
+        self.cost = []
         native_phases()
 
     def changed(self):
@@ -182,6 +190,8 @@ def one(name, psid, mode, clock, cprofile=None):
     out["times"] = {k: round(v, 3) for k, v in info.get("times", {}).items()}
     for i, phases in enumerate(clock.native):
         out[f"native{i}"] = phases
+    for i, counts in enumerate(clock.cost):
+        out[f"cost{i}"] = counts
     out["relift"] = clock.changed()
     return out, c, h, json.dumps(info.get("extents")), json.dumps(clock.facts)
 
@@ -207,7 +217,7 @@ def table(results):
     """A markdown table of ``results`` (``{run: {phase: ...}}``): seconds (calls) per phase."""
     runs = list(results)
     labels = ["wall"] + [p for p, _, _ in PHASES if any(p in r for r in results.values())]
-    parts = sorted({k for r in results.values() for k in r if k.startswith("native")})
+    parts = sorted({k for r in results.values() for k in r if k.startswith(("native", "cost"))})
     for part in ("times", *parts):
         names = {k for r in results.values() for k in r.get(part, {})}
         labels += [f"{part}.{k}" for k in sorted(names)]
@@ -221,6 +231,8 @@ def table(results):
                 cells.append("")
             elif isinstance(v, dict):
                 cells.append(f"{v['s']:.2f} ({v['n']})" if v["n"] > 1 else f"{v['s']:.2f}")
+            elif isinstance(v, int):
+                cells.append(str(v))
             else:
                 cells.append(f"{v:.2f}")
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
