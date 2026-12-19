@@ -127,11 +127,16 @@ def test_unprovable_play_is_refused(src):
         lifted(src, entries=("play",))
 
 
-def test_play_with_no_cover_point_is_refused():
-    """An entry whose state does not repeat within the limit is unproven."""
+def test_a_counter_is_proven_on_the_bits_its_branches_need():
+    """Only ``lo``'s Z flag reaches a branch: on the needed bits the state repeats, so the
+    counter is exact by taint with ``lo`` given every value and ``hi`` open, no bit needed."""
     img, labels, _ = T.assemble(COUNTER)
-    with pytest.raises(runfacts.Unproven, match="no cover point"):
-        runfacts.certify([bytes(img)], labels["play"], [T.W.IO], limit=100)
+    fx = runfacts.certify([bytes(img)], labels["play"], [T.W.IO])
+    assert fx.proven == {labels["play"]: "certificate"}
+    (c,) = fx.certificates
+    assert (c["exact"]["claim"], c["exact"]["by"]) == ("exact", "taint")
+    assert labels["lo"] in c["open"]["every value"]
+    assert labels["hi"] in c["open"]["no bit needed"]
 
 
 def test_certified_facts_need_the_trap_rule():
