@@ -3,16 +3,44 @@
 ``python tools/cgenplay.py FILE --org ORG --entry PC:NAME ... --volatile LO-HI
 [--calls NAME:A*N,...] [--overrun zero|last] [--proof] [-o DIR]``: the command line of
 :func:`deity_informant.cgen.harness.translate_and_replay`, with the ``.c``'s metrics
-(``tools/cmetrics.py``) and the translation's timings.
+(``tools/cmetrics.py``) and the translation's timings. The init's start states
+(awhbitahl's ``provenance.starts``) and, with ``--proof``, the other entries' certified run facts
+(awhbitahl's ``runfacts.certify``, their union) are made here and given to the harness.
 """
 
 import argparse
+import functools
 import sys
 from pathlib import Path
 
 import cmetrics
+from awhbitahl import facts, provenance, runfacts
 from deity_informant.cgen import harness
 from deity_informant.cgen.__main__ import addr_range
+
+
+def start(  # pylint: disable=too-many-arguments
+    image, entries, volatile, calls, init, proof, *, length=None
+):
+    """``(states, facts)``: the start states ``init`` leaves for the one value of ``A`` the
+    ``calls`` give it (none without ``init``) and, with ``proof``, the union of the other
+    entries' run facts certified from them (else from ``image``), for ``length`` calls of each
+    (awhbitahl's ``certify(calls=)``; None: every call); None without ``proof``."""
+    pcs = {name: pc for pc, name in entries}
+    states = ()
+    if init:
+        inits = sorted({a for name, a in calls if name == init})
+        if len(inits) > 1:
+            raise ValueError(f"one init argument per replay: init is called with {inits}")
+        states = provenance.starts(image, pcs[init], volatile, inits or None)
+    if not proof:
+        return states, None
+    memories = [s.memory for s in states] or [bytes(image)]
+    played = [pc for pc, name in entries if name != init]
+    kw = {} if length is None else {"calls": length}
+    return states, functools.reduce(
+        facts.union, (runfacts.certify(memories, pc, volatile, **kw) for pc in played)
+    )
 
 
 def main(argv=None):
@@ -30,6 +58,9 @@ def main(argv=None):
     ap.add_argument("--sensitive", action="append", default=[], type=lambda s: int(s, 0))
     ap.add_argument("--calls", default="", help="NAME:A*N,...")
     ap.add_argument("--init", help="NAME of the entry called once, first")
+    ap.add_argument(
+        "--length", type=int, help="with --proof, facts of this many calls only (length mode)"
+    )
     ap.add_argument("-o", "--out", default=".", help="directory for the .c, .h and library")
     ap.add_argument("--overrun", choices=("trap", "zero"), default="trap", help="cgen overrun")
     ap.add_argument(
@@ -43,17 +74,22 @@ def main(argv=None):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     try:
+        calls = harness.parse_calls(args.calls, {name for _, name in entries})
+        states, proof = start(
+            image, entries, args.volatile, calls, args.init, args.proof, length=args.length
+        )
         r = harness.translate_and_replay(
             image,
             entries,
             args.volatile,
-            harness.parse_calls(args.calls, {name for _, name in entries}),
+            calls,
             out / Path(args.file).stem,
             init=args.init,
             sensitive=args.sensitive,
             loaded=args.loaded or (args.org, args.org + len(body)),
             overrun=args.overrun,
-            proof=args.proof,
+            states=states,
+            proof=proof,
         )
     except ValueError as e:
         raise SystemExit(str(e)) from e

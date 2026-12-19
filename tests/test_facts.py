@@ -1,6 +1,7 @@
 """The certified facts the C generator is given (awhbitahl's ``facts.Facts``): one per start
 state, their song data, and the replay harness certifying them."""
 
+import cgenplay
 import numpy as np
 import pytest
 from awhbitahl import runfacts
@@ -38,6 +39,15 @@ def test_one_init_argument_per_replay(tmp_path):
     calls = harness.parse_calls("init:0,tick,init:1", {"init", "tick"})
     assert calls == [("init", 0), ("tick", 0), ("init", 1)]
     with pytest.raises(ValueError, match=r"one init argument per replay: .*\[0, 1\]"):
+        harness.translate_and_replay(img, entries, [W.IO], calls, tmp_path / "t", init="init")
+
+
+def test_an_init_needs_its_start_states(tmp_path):
+    """The harness replays an init from the start states the caller gives: none is refused."""
+    img, labels = W.assemble(SRC, 0x1000)
+    entries = [(labels["init"], "init"), (labels["tick"], "tick")]
+    calls = harness.parse_calls("init:0,tick", {"init", "tick"})
+    with pytest.raises(ValueError, match="init init needs the start states it leaves"):
         harness.translate_and_replay(img, entries, [W.IO], calls, tmp_path / "t", init="init")
 
 
@@ -110,3 +120,15 @@ def test_song_data_is_what_the_runs_load_but_store_or_execute(valued):
     loads = set().union(*(at for (_, st), at in facts.accesses.items() if not st))
     stores = set().union(*(at for (_, st), at in facts.accesses.items() if st))
     assert got <= loads and not got & stores and labels["jmp"] + 1 not in got
+
+
+def test_a_play_length_reaches_the_certification(monkeypatch):
+    """``cgenplay.start``'s ``length`` is awhbitahl's ``certify(calls=)``; none passes nothing."""
+    seen = []
+    monkeypatch.setattr(
+        cgenplay.runfacts, "certify", lambda *a, **kw: seen.append(kw) or cgenplay.facts.Facts()
+    )
+    image, entries = bytes(0x10000), [(0x1000, "play")]
+    for length in (None, 50):
+        cgenplay.start(image, entries, [], [], None, True, length=length)
+    assert seen == [{}, {"calls": 50}]

@@ -14,6 +14,8 @@ each certified from init's runs (`awhbitahl.provenance.starts`). Its `states` ho
 state's own accesses, in order, from which its header's layout comes
 ([cgen](cgen.md#data-objects)). The lift refuses facts of another number of states than it
 starts from. Whether the facts cover every run is not checked: that is awhbitahl's proof.
+Facts of the tune's length only (awhbitahl's length mode, `certify(..., calls=N)`) are
+the same `Facts`; the lift takes them as given.
 `proof` needs `overrun="trap"`: the facts are the machine's runs, which the zero rule's reads
 leave. `info["certified"]` reports the facts' summary and the producer's records
 (`Facts.summary`).

@@ -1088,8 +1088,9 @@ a fresh image, each state's header packing only the block bytes its run facts re
 with the harness, `replay` makes `[(name, a)]` calls of the library and of the reference
 (`Overruns`: the reference under the zero overrun rule) and stops at the first that
 differs, and `translate_and_replay` translates, writes, builds and replays (its init called
-once, first, for the one value of `A` its calls give). `tools/cgenplay.py` is its command line
-(`--init`; `--loaded LO-HI` names the program's bytes in a raw 64 KiB state, as a memory dump
+once, first, for the one value of `A` its calls give, from the start states the caller gives,
+with the run facts the caller certifies: the harness produces no facts). `tools/cgenplay.py` is its command line
+(`--init`; `--proof --length N` certifies the facts of `N` calls of each entry only, awhbitahl's length mode, `certify(calls=N)`; `--loaded LO-HI` names the program's bytes in a raw 64 KiB state, as a memory dump
 after an init routine) and prints `tools/cmetrics.py`'s table, the sizes, the computed jumps resolved from the code, the
 traps and the stage times. It also checks the lift's tail calls (a routine fallen into for its
 third voice is one function with three call sites) and instances (unrolled copies at a stride
