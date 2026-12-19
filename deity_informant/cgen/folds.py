@@ -239,6 +239,7 @@ def diff(a, b):
                     "from": _state(ra),
                     "to": _state(rb),
                     "rule": {"a": ra and ra["rule"], "b": rb and rb["rule"]},
+                    "why": {"a": ra and ra.get("why"), "b": rb and rb.get("why")},
                     "copies": (rb or ra)["copies"],
                 }
             )

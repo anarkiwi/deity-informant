@@ -78,7 +78,7 @@ offset from the copy's entry.
 
 `info["provenance"]["constructs"]` (`cgen.constructs`) holds one record for each variable, check,
 deopt and goto of the C. `translate(info_path=X.info.json)` also writes these records, as
-`{"schema": 1, "constructs": [...]}`, to `X.prov.json`. Split translations get no records.
+`{"schema": 1, "constructs": [...]}`, to `X.prov.json` (beside `X.info.json` or `X.json`). Split translations get no records.
 
 ```
 {"construct": "variable|check|deopt|goto", "c": "S_208", "function": "entry" | null,
@@ -86,7 +86,7 @@ deopt and goto of the C. `translate(info_path=X.info.json)` also writes these re
  "rule": "cell|held|unrun|<trap kind>|unstructured edge",
  "from": "facts|instruction|static",
  "facts": [{"kind": "access", "pc": 4618, "store": true, "addr": 4619}],
- "trap": 7, "edge": [4613, 4618]}
+ "ranges": [[4608, 4639]], "trap": 7, "edge": [4613, 4618]}
 ```
 
 - `lines` are the lines of the single-text C that name the construct: a variable's name, a
@@ -98,6 +98,7 @@ deopt and goto of the C. `translate(info_path=X.info.json)` also writes these re
   `rule` is `cell` when darc-cyty decided the address a cell, else `held`.
 - A deopt's `rule` is `unrun`. Its `edge` is the branch arm no run takes, and its `facts` are
   that edge, marked `taken: false`.
+- A check's `ranges` are the `[lo, hi]` objects its guards check (`objchk`).
 - A check's `rule` is its trap kind (`info["trap_info"]`). It comes `from` the facts when a
   guard saw values, and from `static` otherwise.
 - A goto comes `from` the facts when the facts take its edge, and from `instruction` otherwise.
@@ -110,6 +111,6 @@ tools/folds.py A.json B.json [--json]       # the sets whose fold state differs;
 ```
 
 The two-lift form gives each changed set as
-`{"class", "from", "to", "rule": {"a", "b"}, "copies"}`. `from` and `to` are each one of
+`{"class", "from", "to", "rule": {"a", "b"}, "why": {"a", "b"}, "copies"}`. `from` and `to` are each one of
 `folded`, `apart` or `absent`, and `copies` comes from B, or from A where B lacks the set.
 Unreadable input, or more than two files, exits 2.
