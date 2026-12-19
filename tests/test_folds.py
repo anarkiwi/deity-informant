@@ -10,7 +10,7 @@ import pytest
 import folds as tool
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from test_certified import VOICES, proof
+from test_certified import COUNTERS, VOICES, proof, started
 from awhbitahl import synth
 from deity_informant import cgen
 from deity_informant.cgen import folds, infojson
@@ -72,6 +72,31 @@ def test_synthetic_facts_fold_voices_and_the_diff_names_each_voices_run(prefix, 
         assert f["element"]["outcome"] == "closed"
     assert tool.main([str(b), str(b)]) == 0
     assert capsys.readouterr().out == ""
+
+
+def test_copies_covered_three_ways_name_each_copys_side(prefix, tmp_path, capsys):
+    """:data:`COUNTERS`' copies stay apart: the record names the pair the search failed on,
+    and per copy the side it differs by: closed by a synthetic run, or proven unreachable."""
+    img, labels, loaded = T.assemble(COUNTERS)
+    ents, states, name = started(img, labels, ("init", "play"), [0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
+    syn = synth.synth(states, labels["play"], [T.W.IO], facts, quiet=True)
+    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix, "proof": facts}
+    path = tmp_path / "info.json"
+    cgen.translate(img, ents, [T.W.IO], (), header="t.h", synthetic=syn, info_path=path, **kw)
+    (rec,) = [r for r in tool.load(path) if r["class"] == [labels[f"v{k}"] for k in range(3)]]
+    assert not rec["folded"] and rec["rule"] == "pairs"
+    assert rec["pair"]["rule"] in folds.RULES
+    sides = {
+        f["element"]["side"][0]: (f["element"]["outcome"], f["origin"])
+        for c in rec["copies"]
+        for f in c["facts"]
+        if f["kind"] == "side"
+    }
+    assert sides[labels["b1"]] == ("closed", "synthetic")
+    assert sides[labels["b2"]] == ("unreachable", "synthetic")
+    assert tool.main([str(path)]) == 0
+    assert rec["why"] in capsys.readouterr().out
 
 
 def test_diff_names_sets_of_copies_gone_or_new():

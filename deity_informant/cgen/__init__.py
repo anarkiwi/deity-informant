@@ -1033,9 +1033,12 @@ def _prologue(p):
 def _fields(layout):
     """``[(address, field)]``: each byte of each field darc-cyty finds in the facts of
     ``layout`` (:func:`darc_cyty.cells.cells` over every byte, as it bounds synthetic runs),
-    the fields numbered: the copies a lift folds keep their cells in one field."""
+    and each scalar cell it decides, a field of its own, the fields numbered: the copies a
+    lift folds keep their cells in one field, so copies whose cell is a scalar in one and
+    no cell in another do not fold."""
     got = decide_cells(layout, np.ones(0x10000, dtype=bool))
-    fams = ([(int(b) + d) & 0xFFFF for b in bases] for bases, fs in got.structs for d in fs)
+    fams = [[(int(b) + d) & 0xFFFF for b in bases] for bases, fs in got.structs for d in fs]
+    fams += [[int(a)] for a in got.scalars]
     return sorted((a, i) for i, fam in enumerate(fams) for a in fam)
 
 
