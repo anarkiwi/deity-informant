@@ -127,11 +127,16 @@ def test_unprovable_play_is_refused(src):
         lifted(src, entries=("play",))
 
 
-def test_play_with_no_cover_point_is_refused():
-    """An entry whose state does not repeat within the limit is unproven."""
+def test_a_counter_is_proven_on_the_bits_its_branches_need():
+    """Only ``lo``'s Z flag reaches a branch: on the needed bits the state repeats, so the
+    counter is exact by taint with ``lo`` given every value and ``hi`` open, no bit needed."""
     img, labels, _ = T.assemble(COUNTER)
-    with pytest.raises(runfacts.Unproven, match="no cover point"):
-        runfacts.certify([bytes(img)], labels["play"], [T.W.IO], limit=100)
+    fx = runfacts.certify([bytes(img)], labels["play"], [T.W.IO])
+    assert fx.proven == {labels["play"]: "certificate"}
+    (c,) = fx.certificates
+    assert (c["exact"]["claim"], c["exact"]["by"]) == ("exact", "taint")
+    assert labels["lo"] in c["open"]["every value"]
+    assert labels["hi"] in c["open"]["no bit needed"]
 
 
 def test_certified_facts_need_the_trap_rule():
@@ -492,16 +497,17 @@ VOICES = (
 )
 
 
-def test_synthetic_facts_close_sides_and_leave_the_rest_deopts(prefix):
+def test_synthetic_facts_close_sides_and_a_class_proves_its_copies_stores(prefix):
     """The song set's facts give the copies the shapes their own runs take, so they do not
-    fold and each copy's untaken arm is a deopt. The synthetic facts close the first voice's
-    skip (its flag is song data); the other voices' counts store bytes no song stores, so
-    their sides stay open and stay deopts."""
+    fold and each copy's untaken arm is a deopt. The synthetic facts close every voice's skip
+    (its flag is song data); the other voices' counts store bytes no song stores (unproven),
+    but the copies fold as one class, whose count the first voice's runs prove: no deopt."""
     img, labels, loaded = T.assemble(VOICES)
     facts = proof(img, labels, ("entry",))
     syn = synth.synth([bytes(img)], labels["entry"], [T.W.IO], facts, quiet=True)
     outcome = {s.branch: s.outcome for s in syn.sides}
-    assert outcome == {labels["i0"] - 2: "closed", **{labels[f"i{k}"] - 2: "open" for k in (1, 2)}}
+    assert outcome == {labels[f"i{k}"] - 2: "closed" for k in range(3)}
+    assert set(synth.unproven(facts, syn)) == {labels[f"i{k}"] for k in (1, 2)}
     ents = [(labels["entry"], "entry")]
     out = [
         cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, **kw)
@@ -511,7 +517,40 @@ def test_synthetic_facts_close_sides_and_leave_the_rest_deopts(prefix):
     assert (cut["stats"]["instances"], cut["stats"]["instance_copies"]) == (0, 0)
     opened = [(labels[f"i{k}"], labels[f"i{k}"] - 2) for k in (1, 2)]
     assert unrun_traps(cut) == [(labels["n0"], labels["i0"] - 2)] + opened
-    assert unrun_traps(info) == opened
+    assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
+    assert not unrun_traps(info)
+
+
+#: Play stores a command into its own operand, but only for a command the song never holds.
+OPERAND = """
+play:   LDA cmd
+br:     BEQ op
+st:     STA op+1
+op:     LDA #$05
+        STA $C010
+        RTS
+cmd:    .byte 0
+end:
+"""
+
+
+def test_a_store_only_synthetic_runs_make_is_unrun(prefix):
+    """The synthetic facts close the command's side, its store into the operand unproven:
+    the joined facts keep the store's instruction among the code's paths, but it is lowered
+    as unrun, a deopt where the side leads, and the operand stays the song's constant."""
+    img, labels, loaded = T.assemble(OPERAND)
+    facts = proof(img, labels, ("play",))
+    syn = synth.synth([bytes(img)], labels["play"], [T.W.IO], facts, quiet=True)
+    assert {s.branch: s.outcome for s in syn.sides} == {labels["br"]: "closed"}
+    assert synth.unproven(facts, syn) == {labels["st"]: frozenset({labels["op"] + 1})}
+    ents = [(labels["play"], "play")]
+    plain, joined = (
+        cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, proof=facts, **kw)
+        for kw in ({}, {"synthetic": syn})
+    )
+    assert labels["st"] in joined[2]["paths"]["executed"]
+    assert unrun_traps(joined[2]) == unrun_traps(plain[2]) == [(labels["st"], labels["br"])]
+    assert joined[:2] == plain[:2]
 
 
 def exits(k):

@@ -935,7 +935,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             known=None if other is None else orbit_values(given, free, image),
             driven=None if other is None else {},
             overrun=overrun,
-            ran=None if paths is None else sorted(paths.executed),
+            ran=None if paths is None else sorted(paths.executed - unproven),
             ran_edges=() if paths is None else sorted(paths.edges),
             unreachable=[k for k, _ in dead],
             ran_accesses=(
@@ -973,6 +973,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         )
         return got, code
 
+    unproven = frozenset()
     prog = entries_lift(given)
     layout, code = layout_of(prog)
     if callable(synthetic) and given is not None:
@@ -982,6 +983,9 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     guarded = () if layout is None else sorted({r.pc for r in layout.overruns() if r.store})
     fields = () if layout is None else _fields(layout)
     if paths is not given or guarded or fields:
+        prog = entries_lift(paths, dead, guarded, fields)
+    unproven = _unproven(given, synthetic, paths, prog.functions)
+    if unproven:
         prog = entries_lift(paths, dead, guarded, fields)
     funcs, _ = _ranked([prog])
     fixed = frozenset(prog.held)
@@ -1033,6 +1037,25 @@ def _fields(layout):
     got = decide_cells(layout, np.ones(0x10000, dtype=bool))
     fams = ([(int(b) + d) & 0xFFFF for b in bases] for bases, fs in got.structs for d in fs)
     return sorted((a, i) for i, fam in enumerate(fams) for a in fam)
+
+
+def _unproven(given, synthetic, paths, funcs):
+    """The store instructions only synthetic runs make (``synthetic``'s facts, none of the
+    song set's facts ``given`` run) whose stores ``paths``, the joined facts, prove at no
+    address (awhbitahl's ``synth.unproven``) and of which no copy (``copy_pcs`` of the lifted
+    ``funcs``) runs in the song set: each is lowered as unrun, so a path to it deopts and it
+    stores no byte. A copy of an instruction the song set runs is its class's, which the
+    fold lowers as that instruction."""
+    if synthetic is None or paths is given:
+        return frozenset()
+    rows = {q: row for fn in funcs for row in fn.get("copy_pcs", ()) for q in row if q}
+    return frozenset(
+        pc
+        for pc, store in synthetic.facts.accesses
+        if store
+        and not paths.accesses.get((pc, True))
+        and not any(given.ran(q) for q in rows.get(pc, [pc]) if q is not None)
+    )
 
 
 def _unreachable(synthetic):
