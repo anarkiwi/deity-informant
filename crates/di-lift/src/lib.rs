@@ -567,7 +567,7 @@ pub fn plan(
     volatile: &[(u32, u32)],
     fold: bool,
     given: &FxHashSet<u16>,
-) -> Vec<func::Plan> {
+) -> (Vec<func::Plan>, Vec<inst::Candidate>) {
     let starts: FxHashSet<u16> = facts.starts.iter().copied().collect();
     let banned: FxHashSet<u16> = g
         .vars
@@ -1142,6 +1142,9 @@ struct Runs {
     class_run: Vec<(u16, u16)>,
     /// The nodes of classes some of whose copies ran and some not.
     mixed: Vec<Vec<Option<u16>>>,
+    /// Every set of copies the passes over the run facts considered, the latest reason
+    /// first ([`inst::find_report`]).
+    classes: Vec<inst::Candidate>,
     /// Per instruction of a class of copies, every copy's instruction (`None`: a copy without
     /// it).
     copies: FxHashMap<u16, Vec<Option<u16>>>,
@@ -1161,6 +1164,7 @@ impl Runs {
             ran,
             class_run: Vec::new(),
             mixed: Vec::new(),
+            classes: Vec::new(),
             copies: FxHashMap::default(),
             dead: cx.opts.unreachable.iter().copied().collect(),
             beyond: FixedBitSet::with_capacity(0x10000),
@@ -1206,7 +1210,8 @@ impl Runs {
             dead: &self.dead,
             beyond: &self.beyond,
         };
-        let (found, wanted) = inst::find_sides(graph, roots, &calls, Some(&sides));
+        let (found, wanted, classes) = inst::find_sides_report(graph, roots, &calls, Some(&sides));
+        self.classes = inst::merge(&classes, &self.classes);
         self.unreachable_sides(graph, &wanted);
         for c in found {
             for n in &c.nodes {
@@ -1284,6 +1289,8 @@ impl Runs {
 struct Layout {
     g: analysis::Graph,
     plans: Vec<func::Plan>,
+    /// Every set of copies the fold considered ([`inst::find_report`]).
+    classes: Vec<inst::Candidate>,
     /// Function index of each callee per entry configuration.
     fidx: FxHashMap<(u16, u8), u32>,
     /// Per function, the functions it calls.
@@ -1305,7 +1312,7 @@ struct Layout {
 impl Layout {
     fn new(cx: &Cx, g: analysis::Graph, given: &FxHashSet<u16>) -> Self {
         let (img, entries) = (&g.img, cx.inp.entries.len());
-        let mut plans = plan(
+        let (mut plans, classes) = plan(
             img,
             &g,
             &cx.roots,
@@ -1367,6 +1374,7 @@ impl Layout {
         Layout {
             g,
             plans,
+            classes,
             fidx,
             callees,
             reach,
@@ -1790,6 +1798,10 @@ fn lift_holding(
         stats,
         chains,
         class_arms,
+        classes: inst::merge(
+            &l.classes,
+            runs.as_ref().map_or(&[][..], |r| &r.classes[..]),
+        ),
         class_run: runs.map(|r| r.class_run).unwrap_or_default(),
         code: code.ones().map(|a| (a as u16, img[a])).collect(),
         ..export(&cx, &l, starts, &planned)

@@ -16,6 +16,33 @@ use std::collections::{BTreeSet, VecDeque};
 /// copy shows the operands are a family indexed by the copy.
 const MIN_COPIES: usize = 3;
 
+/// A set of copies [`find_report`] walked as a class: its copies' entries, the check that
+/// decided it (`class` where it is a class, else the first check it fails: `walk`, `faults`,
+/// `branches`, `indexed`, `unrolled`, `one-field`, `heights`, `saving`, `overlap`; `pairs`
+/// where all together they are a class but the search, growing from pairs, never reached it) and, where
+/// the walk got that far, per merged instruction each copy's start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub entries: Vec<u16>,
+    pub rule: &'static str,
+    pub nodes: Vec<Vec<Option<u16>>>,
+    /// With `pairs`, a pair of the copies and the check it failed.
+    pub pair: Option<([u16; 2], &'static str)>,
+}
+
+impl Candidate {
+    fn of(entries: &[u16], rule: &'static str, c: Option<&Class>) -> Self {
+        Candidate {
+            entries: entries.to_vec(),
+            rule,
+            nodes: c.map_or_else(Vec::new, |c| {
+                c.nodes.iter().map(|n| n.pcs.clone()).collect()
+            }),
+            pair: None,
+        }
+    }
+}
+
 /// A successor of a merged instruction: another one, or the region's exit `j`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Succ {
@@ -114,6 +141,10 @@ struct Cx<'a> {
     lead: FxHashSet<u16>,
     /// Each start's [`Shape`] as the index of its distinct value (none: compared per query).
     shapes: FxHashMap<u16, u32>,
+    /// The sets of at least [`MIN_COPIES`] copies a walk took no class from, and why.
+    rejected: RefCell<Vec<Candidate>>,
+    /// The check each pair of copies failed.
+    pairs: RefCell<FxHashMap<[u16; 2], &'static str>>,
 }
 
 impl Cx<'_> {
@@ -675,10 +706,30 @@ impl Cx<'_> {
     /// that break its regions until none does. Its first sound walk, the copies' extent alike up
     /// to immediates, must be whole blocks or an unrolled body.
     fn class(&self, ms: &[u16]) -> Option<Class> {
+        match self.class_why(ms) {
+            Ok(c) => Some(c),
+            Err((rule, c)) => {
+                if let [a, b] = ms {
+                    self.pairs.borrow_mut().insert([*a, *b], rule);
+                }
+                if ms.len() >= MIN_COPIES {
+                    let mut r = self.rejected.borrow_mut();
+                    r.push(Candidate::of(ms, rule, c.as_ref()));
+                }
+                None
+            }
+        }
+    }
+
+    /// The class of copies entered at `ms`, else the first check it fails and the walk's class
+    /// where there was one ([`Candidate::rule`]).
+    fn class_why(&self, ms: &[u16]) -> Result<Class, (&'static str, Option<Class>)> {
         let mut banned = FxHashSet::default();
         let mut blocks = None;
         loop {
-            let mut c = self.walk(ms, &banned)?;
+            let Some(mut c) = self.walk(ms, &banned) else {
+                return Err((if banned.is_empty() { "walk" } else { "faults" }, None));
+            };
             let (bad, consts) = self.faults(&c);
             c.consts = consts.len();
             if !bad.is_empty() {
@@ -687,18 +738,25 @@ impl Cx<'_> {
             }
             let straight = self.leaves_unconditionally(&c);
             if !*blocks.get_or_insert_with(|| straight || self.whole(&c)) {
-                return None;
+                return Err(("branches", Some(c)));
             }
             if !consts.is_empty() && !straight {
                 // Per-copy constants only in an unrolled body: elsewhere they leave the class.
                 banned.extend(consts.into_iter().flatten());
                 continue;
             }
-            return (self.indexed(&c)
-                && self.unrolled(&c)
-                && self.one_field(&c)
-                && self.heights(&c).is_some())
-            .then_some(c);
+            let rule = if !self.indexed(&c) {
+                "indexed"
+            } else if !self.unrolled(&c) {
+                "unrolled"
+            } else if !self.one_field(&c) {
+                "one-field"
+            } else if self.heights(&c).is_none() {
+                "heights"
+            } else {
+                return Ok(c);
+            };
+            return Err((rule, Some(c)));
         }
     }
 }
@@ -732,6 +790,57 @@ pub fn find(g: &Graph, roots: &[u16], calls: &FxHashSet<u16>) -> Vec<Class> {
     find_sides(g, roots, calls, None).0
 }
 
+/// [`find`], and every set of at least [`MIN_COPIES`] copies its walks considered: the
+/// classes it returns (`class`), those it took but another class overlapped (`overlap`) or
+/// that saved nothing (`saving`), and those a check refused ([`Candidate`]), one per set of
+/// entries, the first reason found.
+pub fn find_report(
+    g: &Graph,
+    roots: &[u16],
+    calls: &FxHashSet<u16>,
+) -> (Vec<Class>, Vec<Candidate>) {
+    let (out, _, cands) = find_all(g, roots, calls, None);
+    (out, merge(&cands, &[]))
+}
+
+/// [`find_sides`] and [`find_report`]'s candidates.
+pub fn find_sides_report(
+    g: &Graph,
+    roots: &[u16],
+    calls: &FxHashSet<u16>,
+    sides: Option<&Sides>,
+) -> (Vec<Class>, Vec<(u16, u16)>, Vec<Candidate>) {
+    let (out, wanted, cands) = find_all(g, roots, calls, sides);
+    (out, wanted, merge(&cands, &[]))
+}
+
+/// How much a rule says of a set of copies: a check refusing it over the search's shape
+/// (`pairs`, `faults`, `walk`), a class over both.
+fn rank(rule: &str) -> u8 {
+    match rule {
+        "walk" => 0,
+        "faults" => 1,
+        "pairs" => 2,
+        "class" => 4,
+        _ => 3,
+    }
+}
+
+/// The candidates of `first` and `then`, one per set of entries: the one whose rule says
+/// most ([`rank`]), the earliest of those, ordered by entries.
+pub fn merge(first: &[Candidate], then: &[Candidate]) -> Vec<Candidate> {
+    let mut by: FxHashMap<Vec<u16>, &Candidate> = FxHashMap::default();
+    for c in first.iter().chain(then) {
+        let e = by.entry(c.entries.clone()).or_insert(c);
+        if rank(c.rule) > rank(e.rule) {
+            *e = c;
+        }
+    }
+    let mut out: Vec<Candidate> = by.into_values().cloned().collect();
+    out.sort_by(|a, b| a.entries.cmp(&b.entries));
+    out
+}
+
 /// [`find`], and with `sides` the starts its walks found entered only on a side their copy
 /// never takes, each beside a start of a copy that ran in step with it ([`Cx::side`]).
 pub fn find_sides(
@@ -740,6 +849,16 @@ pub fn find_sides(
     calls: &FxHashSet<u16>,
     sides: Option<&Sides>,
 ) -> (Vec<Class>, Vec<(u16, u16)>) {
+    let (out, wanted, _) = find_all(g, roots, calls, sides);
+    (out, wanted)
+}
+
+fn find_all(
+    g: &Graph,
+    roots: &[u16],
+    calls: &FxHashSet<u16>,
+    sides: Option<&Sides>,
+) -> (Vec<Class>, Vec<(u16, u16)>, Vec<Candidate>) {
     let _span = crate::prof::span("inst.find");
     let mut preds: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
     let mut lead: BTreeSet<u16> = roots.iter().copied().collect();
@@ -766,6 +885,8 @@ pub fn find_sides(
         ext,
         lead: lead.iter().copied().collect(),
         shapes: FxHashMap::default(),
+        rejected: RefCell::new(Vec::new()),
+        pairs: RefCell::new(FxHashMap::default()),
     };
     let mut ids: FxHashMap<Shape, u32> = FxHashMap::default();
     for &p in &pcs {
@@ -804,6 +925,7 @@ pub fn find_sides(
             })
             .collect();
         partners.sort_unstable_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+        let all: Vec<u16> = partners.iter().map(|p| p.1).collect();
         let (mut best, mut set): (Option<Class>, Vec<u16>) = (None, vec![a]);
         for (n, b) in partners {
             let bound = (n * set.len()) as isize - set.len() as isize - 1;
@@ -816,11 +938,34 @@ pub fn find_sides(
             // Two copies fit any line: only a third witnesses an indexed family.
             if let Some(c) = cx.class(&ms) {
                 let gain = c.saving();
+                if gain <= 0 && ms.len() == 2 {
+                    cx.pairs.borrow_mut().insert([ms[0], ms[1]], "saving");
+                }
+                if gain <= 0 && ms.len() >= MIN_COPIES {
+                    let mut r = cx.rejected.borrow_mut();
+                    r.push(Candidate::of(&ms, "saving", Some(&c)));
+                }
                 if gain > 0 && (set.len() < 2 || gain > best.as_ref().map_or(0, Class::saving)) {
                     if ms.len() >= MIN_COPIES {
                         best = Some(c);
                     }
                     set = ms;
+                }
+            }
+        }
+        // With no class, the copies of `a` all together say why none formed.
+        if best.is_none() && all.len() + 1 >= MIN_COPIES {
+            let mut ms = all;
+            ms.push(a);
+            ms.sort_unstable();
+            if cx.rejected.borrow().iter().all(|c| c.entries != ms) {
+                if let Some(c) = cx.class(&ms) {
+                    let mut got = Candidate::of(&ms, "pairs", Some(&c));
+                    let pairs = cx.pairs.borrow();
+                    got.pair = (ms.iter().enumerate())
+                        .flat_map(|(i, &x)| ms[i + 1..].iter().map(move |&y| [x, y]))
+                        .find_map(|p| pairs.get(&p).map(|&r| (p, r)));
+                    cx.rejected.borrow_mut().push(got);
                 }
             }
         }
@@ -852,15 +997,20 @@ pub fn find_sides(
     });
     let mut taken: FxHashSet<u16> = FxHashSet::default();
     let mut out = Vec::new();
+    let mut cands = Vec::new();
     for c in found {
+        let entries: Vec<u16> = (0..c.copies()).map(|k| c.entry(k)).collect();
         if c.pcs().any(|p| taken.contains(&p)) {
+            cands.push(Candidate::of(&entries, "overlap", Some(&c)));
             continue;
         }
+        cands.push(Candidate::of(&entries, "class", Some(&c)));
         taken.extend(c.pcs());
         out.push(c);
     }
+    cands.extend(cx.rejected.into_inner());
     let wanted = cx.wanted.into_inner();
-    (out, wanted)
+    (out, wanted, cands)
 }
 
 /// Per merged instruction of `c` its stack height (a class [`find`] returns has them).
@@ -874,6 +1024,8 @@ pub fn heights(g: &Graph, c: &Class) -> Vec<i32> {
         ext: FxHashSet::default(),
         lead: FxHashSet::default(),
         shapes: FxHashMap::default(),
+        rejected: RefCell::new(Vec::new()),
+        pairs: RefCell::new(FxHashMap::default()),
     };
     cx.heights(c).expect("a found class has heights")
 }

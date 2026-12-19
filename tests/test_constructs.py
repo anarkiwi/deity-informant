@@ -1,0 +1,97 @@
+"""Construct provenance (docs/folds.md, *Constructs*) on routines of a few instructions."""
+
+import json
+
+import test_cgen as T
+from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_certified import proof
+from deity_informant import cgen
+from deity_informant.cgen import constructs
+
+#: Play counts its own immediate operand up, and stores to a device only on a flag no run sets.
+COUNT = """
+entry:
+op:     LDA #$05
+        STA $C010
+        CLC
+        ADC #$01
+st:     STA op+1
+        LDA flag
+br:     BEQ skip
+arm:    STA $C011
+skip:   RTS
+flag:   .byte 0
+end:
+"""
+
+
+def lifted(prefix, tmp_path, src=COUNT):
+    """``(labels, c, info, sidecar)`` of ``src`` translated with its run facts."""
+    img, labels, loaded = T.assemble(src)
+    facts = proof(img, labels, ("entry",))
+    path = tmp_path / "count.info.json"
+    c, _, info = cgen.translate(
+        img,
+        [(labels["entry"], "entry")],
+        [T.W.IO],
+        (),
+        loaded=loaded,
+        prefix=prefix,
+        proof=facts,
+        info_path=path,
+    )
+    side = json.loads(constructs.sidecar(path).read_text())
+    return labels, c, info, side
+
+
+def test_the_operand_variable_resolves_to_its_store(prefix, tmp_path):
+    """The immediate operand play stores into is a variable from the facts: its store's
+    access, and the lines that name it."""
+    labels, c, info, side = lifted(prefix, tmp_path)
+    assert side["schema"] == constructs.SCHEMA
+    assert side["constructs"] == info["provenance"]["constructs"]
+    (var,) = [r for r in side["constructs"] if r["addrs"] == [labels["op"] + 1]]
+    assert var["construct"] == "variable" and var["from"] == "facts"
+    assert {"kind": "access", "pc": labels["st"], "store": True, "addr": labels["op"] + 1} in var[
+        "facts"
+    ]
+    assert var["function"] == "entry"
+    text = c.splitlines()
+    assert var["lines"] and all(var["c"] in text[n - 1] for n in var["lines"])
+
+
+def test_a_deopt_resolves_to_the_edge_no_run_takes(prefix, tmp_path):
+    """The store no run makes is a deopt from its branch: the record names the untaken edge."""
+    labels, c, _, side = lifted(prefix, tmp_path)
+    (deopt,) = [r for r in side["constructs"] if r["construct"] == "deopt"]
+    assert deopt["rule"] == "unrun" and deopt["edge"] == [labels["br"], labels["arm"]]
+    assert deopt["from"] == "facts"
+    assert deopt["facts"] == [
+        {"kind": "edge", "pc": labels["br"], "to": labels["arm"], "taken": False}
+    ]
+    (n,) = deopt["lines"]
+    assert f"trap({deopt['trap']})" in c.splitlines()[n - 1]
+
+
+def test_functions_span_their_lines():
+    """Each function's lines run from its definition to its closing brace."""
+    c = "int x;\nvoid f(void) {\n  x = 1;\n}\nstatic void g(uint8_t v) { (void)v; }\n"
+    assert constructs.functions(c) == {"f": (2, 4), "g": (5, 5)}
+
+
+def test_every_variable_and_goto_has_a_record(prefix):
+    """With no facts the irreducible loop's gotos come from the instructions alone, each on a
+    line of its function, and every variable has a record."""
+    img, labels, loaded = T.assemble(T.IRRED)
+    c, _, info = cgen.translate(
+        img, [(labels["entry"], "entry")], [T.W.IO], (), loaded=loaded, prefix=prefix
+    )
+    recs = info["provenance"]["constructs"]
+    gotos = [r for r in recs if r["construct"] == "goto"]
+    assert len(gotos) == len(info["provenance"]["gotos"]) == 2
+    text = c.splitlines()
+    for g in gotos:
+        assert g["from"] == "instruction" and g["function"] == "entry"
+        assert g["lines"] and all("goto" in text[n - 1] for n in g["lines"])
+    named = {r["c"] for r in recs if r["construct"] == "variable"}
+    assert named == set(info["state"]["vars"])
