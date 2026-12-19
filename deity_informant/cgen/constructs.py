@@ -10,7 +10,10 @@ from cloudchaymber.isa import MODE_LEN, OPCODES
 
 SCHEMA = 1
 
-_FUNC = re.compile(r"^(?:static\s+)?[\w\s\*]+?\b(\w+)\s*\([^;{]*\)\s*\{")
+_FUNC = re.compile(
+    r"^(?!(?:if|else|for|while|switch|do|return)\b)[A-Za-z_][\w\s\*]*?\b(\w+)\s*\([^;{]*\)\s*\{"
+)
+_KEYWORDS = {"if", "for", "while", "switch", "return", "sizeof"}
 
 
 def functions(c_text):
@@ -19,7 +22,7 @@ def functions(c_text):
     for n, line in enumerate(c_text.splitlines(), 1):
         if name is None:
             m = _FUNC.match(line)
-            if m:
+            if m and m.group(1) not in _KEYWORDS:
                 name, start = m.group(1), n
                 if line.rstrip().endswith("}") and line.count("{") == line.count("}"):
                     out[name], name = (n, n), None
@@ -87,6 +90,13 @@ def _variables(info, image, paths, cells, spans, c_text):
     return out
 
 
+def _ranges(t):
+    """The ``[lo, hi]`` address ranges the guards of trap record ``t`` check (an object's)."""
+    return {
+        tuple(g["addr"]) for g in t.get("guards", ()) if isinstance(g.get("addr"), (list, tuple))
+    }
+
+
 def _traps(info, paths, spans, c_text):
     out = []
     for k, t in sorted(info["trap_info"].items(), key=lambda e: int(e[0])):
@@ -100,7 +110,10 @@ def _traps(info, paths, spans, c_text):
             "function": owners.pop() if len(owners) == 1 else None,
             "lines": lines,
             "pcs": pcs,
-            "addrs": sorted({g["addr"] for g in t.get("guards", ()) if g.get("addr") is not None}),
+            "addrs": sorted(
+                {g["addr"] for g in t.get("guards", ()) if isinstance(g.get("addr"), int)}
+            ),
+            "ranges": [list(r) for r in sorted(_ranges(t))],
             "rule": t["kind"],
             "trap": k,
         }
@@ -145,9 +158,15 @@ def _gotos(info, paths, spans, c_text):
 
 
 def sidecar(info_path):
-    """The construct sidecar's path beside ``info_path``: ``<name>.prov.json``."""
+    """The construct sidecar's path beside ``info_path``: ``X.prov.json`` beside
+    ``X.info.json`` (or ``X.json``)."""
     p = pathlib.Path(info_path)
-    return p.with_name(p.name.split(".")[0] + ".prov.json")
+    name = p.name
+    for suffix in (".info.json", ".json"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return p.with_name(name + ".prov.json")
 
 
 def write(recs, path):

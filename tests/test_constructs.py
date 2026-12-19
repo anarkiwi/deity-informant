@@ -74,9 +74,28 @@ def test_a_deopt_resolves_to_the_edge_no_run_takes(prefix, tmp_path):
 
 
 def test_functions_span_their_lines():
-    """Each function's lines run from its definition to its closing brace."""
-    c = "int x;\nvoid f(void) {\n  x = 1;\n}\nstatic void g(uint8_t v) { (void)v; }\n"
+    """Each function's lines run from its definition to its closing brace; a statement is no
+    function."""
+    c = (
+        "int x;\nvoid f(void) {\n  x = 1;\n}\nstatic void g(uint8_t v) { (void)v; }\n"
+        "if (x) {\n}\nwhile (x) {\n}\n"
+    )
     assert constructs.functions(c) == {"f": (2, 4), "g": (5, 5)}
+
+
+def test_the_sidecar_sits_beside_the_info():
+    """``X.info.json`` and ``X.json`` both have ``X.prov.json`` beside them."""
+    for name in ("a.b.info.json", "a.b.json"):
+        assert constructs.sidecar(f"d/{name}").as_posix() == "d/a.b.prov.json"
+
+
+def test_an_object_check_names_its_range():
+    """A guard checking an object gives its range, not an address."""
+    t = {"kind": "objchk", "pc": 5, "guards": [{"at": 5, "addr": [16, 31], "seen": None}]}
+    (rec,) = constructs._traps(  # pylint: disable=protected-access
+        {"trap_info": {"3": t}}, None, {}, "trap(3);\n"
+    )
+    assert (rec["addrs"], rec["ranges"], rec["lines"]) == ([], [[16, 31]], [1])
 
 
 def test_every_variable_and_goto_has_a_record(prefix):

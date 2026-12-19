@@ -83,6 +83,7 @@ def test_diff_names_sets_of_copies_gone_or_new():
             "from": "folded",
             "to": "absent",
             "rule": {"a": "folded", "b": None},
+            "why": {"a": None, "b": None},
             "copies": [],
         }
     ]
