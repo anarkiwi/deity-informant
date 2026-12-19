@@ -19,10 +19,13 @@ from deity_informant.cgen import harness
 from deity_informant.cgen.__main__ import addr_range
 
 
-def start(image, entries, volatile, calls, init, proof):  # pylint: disable=too-many-arguments
+def start(  # pylint: disable=too-many-arguments
+    image, entries, volatile, calls, init, proof, *, length=None
+):
     """``(states, facts)``: the start states ``init`` leaves for the one value of ``A`` the
     ``calls`` give it (none without ``init``) and, with ``proof``, the union of the other
-    entries' run facts certified from them (else from ``image``); None without ``proof``."""
+    entries' run facts certified from them (else from ``image``), for ``length`` calls of each
+    (awhbitahl's ``certify(calls=)``; None: every call); None without ``proof``."""
     pcs = {name: pc for pc, name in entries}
     states = ()
     if init:
@@ -34,8 +37,9 @@ def start(image, entries, volatile, calls, init, proof):  # pylint: disable=too-
         return states, None
     memories = [s.memory for s in states] or [bytes(image)]
     played = [pc for pc, name in entries if name != init]
+    kw = {} if length is None else {"calls": length}
     return states, functools.reduce(
-        facts.union, (runfacts.certify(memories, pc, volatile) for pc in played)
+        facts.union, (runfacts.certify(memories, pc, volatile, **kw) for pc in played)
     )
 
 
@@ -54,6 +58,9 @@ def main(argv=None):
     ap.add_argument("--sensitive", action="append", default=[], type=lambda s: int(s, 0))
     ap.add_argument("--calls", default="", help="NAME:A*N,...")
     ap.add_argument("--init", help="NAME of the entry called once, first")
+    ap.add_argument(
+        "--length", type=int, help="with --proof, facts of this many calls only (length mode)"
+    )
     ap.add_argument("-o", "--out", default=".", help="directory for the .c, .h and library")
     ap.add_argument("--overrun", choices=("trap", "zero"), default="trap", help="cgen overrun")
     ap.add_argument(
@@ -68,7 +75,9 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     try:
         calls = harness.parse_calls(args.calls, {name for _, name in entries})
-        states, proof = start(image, entries, args.volatile, calls, args.init, args.proof)
+        states, proof = start(
+            image, entries, args.volatile, calls, args.init, args.proof, length=args.length
+        )
         r = harness.translate_and_replay(
             image,
             entries,
