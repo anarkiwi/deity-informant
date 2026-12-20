@@ -157,6 +157,11 @@ starts with.
    An 8-bit add whose carry only feeds the add of the byte above it (`lo = a + b`,
    `hi = d + e + (lo < a)`, an `ADC` chain) becomes one 16-bit add of `(d:a) + (e:b)`, whose
    bytes replace `hi` and the uses of `lo` after it.
+   The C printer also recognizes a signed byte added to a split word. Decrementing
+   the high byte for a negative delta sign-extends it. Incrementing that byte when
+   the new low byte falls below the unsigned delta adds the carry. With separate
+   nonvolatile byte arrays at the same stable index, the printer adds the signed
+   delta to one `uint16_t` and stores its two bytes.
    A truth value (an `i1`, its zero extension, or a block argument every edge gives one) an
    operation reads as data, a carry or borrow the code leaves for an `ADC` or `SBC` without
    `CLC` or `SEC`, is the constant it is when its values over every combination of the values
@@ -441,7 +446,12 @@ the facts decided is a variable in memory.
   index: a counted loop's block argument (above), or a byte whose values the lift bounds to
   `n >= 2` addresses `k >= 2` apart (`Program.addr_sets`, loads and stores from a constant
   base plus an index register), the per-object state a program lays out at a fixed stride and
-  addresses `abs,X`. Its families are a struct's fields as above (bases within one stride are
+  addresses `abs,X`. Where an access lacks a recorded address set, the offsets
+  of a private byte parameter can come from the call sites if every caller passes
+  a constant for it. A byte-indexed load at a field's base may use the same
+  stride where its certified and synthetic reads all select that field and
+  the index stays in bounds. It retains the runtime index even where the
+  proof shows only one element. Its families are a struct's fields as above (bases within one stride are
   fields of one record, `V0_f00`, `V0_f01`); such an access's element is `(w - base) / k`
   of the byte `w`. Any access that may reach a record byte otherwise (an interval, a pointer,
   an unknown address) keeps all of them bytes of a region.
@@ -1131,3 +1141,29 @@ block whose cost model accepts them, while each voice copy is a multi-block regi
 blocks interleave with the other copies' in the layout), and without its cost model
 (`-ir-outlining-no-cost`) the IR grows. The copies are recovered in the lift instead
 ([wholeprog](wholeprog.md#pipeline), *Instances*).
+
+### Indices shared by callers and table views
+
+A private byte parameter may carry the offset of an element in a hardware
+register group. The printer groups parameters connected by unchanged argument
+forwarding across the generated functions. A group can use element numbers
+when a register access and a division agree on one stride, every external
+input to the group is a byte constant divisible by that stride, and the
+parameters are immutable. Other uses get a byte offset reconstructed from
+the index. The exported function interfaces stay unchanged.
+
+Two read-only indexed views with adjacent bases can share the lower base
+when the code uses the same index value for both in one function and their
+span and relocation agree. Each instruction keeps its original extent.
+The higher view reads the following element.
+
+The lift's provenance records normalized parameters and their input offsets
+in `indices`, paired byte arrays in `signed_words`, and the bases and names
+of combined views in `shared_views`. For field candidates that stay in memory
+or go unread, `field_reasons` maps the byte address to the exclusion reason.
+
+Use `compact=True` with `translate` or `render` for byte-oriented targets.
+It preserves the byte-offset calling convention, byte arithmetic and
+independent view bases, and restricts field promotion to the original
+stepped or multi-address evidence. This choice is independent of splitting
+the generated source into translation units.

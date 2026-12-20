@@ -1,0 +1,170 @@
+"""Recover element indices passed as byte offsets between private C functions."""
+
+from collections import defaultdict
+from os.path import commonprefix
+
+from networkx.utils import UnionFind
+from pycparser import c_ast
+from wayward_eagle.c import query as cq
+from wayward_eagle.c.ints import literal
+
+from . import cnodes as cn
+
+
+def _literal(node):
+    if isinstance(node, c_ast.Constant) and (got := literal(node, 16)) is not None:
+        return got[0]
+    return None
+
+
+def _parameters(funcs):
+    """Immutable byte parameters of generated, directly called functions."""
+    params = {}
+    for name, f in funcs.items():
+        if "static" not in f.decl.storage:
+            continue
+        skip = cq.writes(f.body) | cq.addressed(f.body)
+        skip.update(d.name for d in cq.walk(f.body) if isinstance(d, c_ast.Decl))
+        for i, p in enumerate(f.decl.type.args.params):
+            if p.name and p.name not in skip and cq.spelled(p.type, "uint8_t"):
+                params[name, i] = p
+    return params
+
+
+def _sources(funcs, params, keys):
+    """Group parameters connected by unchanged forwarding, gathering all entry values."""
+    groups = UnionFind(params)
+    actuals = []
+    for name, f in funcs.items():
+        for call in cq.calls(f.body):
+            for i, arg in enumerate(cq.arguments(call)):
+                dest = (cq.callee(call), i)
+                if dest not in params:
+                    continue
+                src = keys.get((name, arg.name)) if isinstance(arg, c_ast.ID) else None
+                if src is not None:
+                    groups.union(src, dest)
+                actuals.append((dest, call, i, src))
+    return groups, actuals
+
+
+def _operations(body, registers):
+    """Uses converting an offset to an index, or indexing a named hardware group."""
+    for op in cq.walk(body):
+        if not isinstance(op, c_ast.BinaryOp):
+            continue
+        a, b = op.left, op.right
+        if op.op == "/" and isinstance(a, c_ast.ID):
+            yield a.name, _literal(b), op, None
+        if op.op == "+" and isinstance(b, c_ast.ID) and isinstance(a, c_ast.FuncCall):
+            reg = registers.get(cq.callee(a))
+            if reg and reg.stride and a.args and _literal(a.args.exprs[0]) == 0:
+                yield b.name, reg.stride, op, reg.name
+
+
+def normalize(nodes, registers):
+    """Change a closed group of offsets to indices if every input is a multiple
+    of the register stride. Retain an offset local for uses in byte coordinates.
+    """
+    if not any(r.stride for r in registers.values()):
+        return []
+    funcs = {f.decl.name: f for f in nodes if isinstance(f, c_ast.FuncDef)}
+    params = _parameters(funcs)
+    keys = {(n, p.name): (n, i) for (n, i), p in params.items()}
+    groups, actuals = _sources(funcs, params, keys)
+    values, strides, divisors = defaultdict(set), defaultdict(set), defaultdict(set)
+    for dest, call, i, src in actuals:
+        if src is None:
+            values[groups[dest]].add(_literal(call.args.exprs[i]))
+    uses = defaultdict(list)
+    for name, f in funcs.items():
+        for var, k, op, reg in _operations(f.body, registers):
+            key = keys.get((name, var))
+            if key is not None:
+                (strides if reg else divisors)[groups[key]].add(k)
+                uses[key].append((op, k, reg))
+    hardware = defaultdict(set)
+    for key, ops in uses.items():
+        hardware[groups[key]].update(reg for _, _, reg in ops if reg)
+    chosen = {}
+    for root, ks in strides.items():
+        if len(ks) != 1:
+            continue
+        k = next(iter(ks))
+        vs = values[root]
+        if (
+            k > 1
+            and k in divisors[root]
+            and vs
+            and all(x is not None and 0 <= x <= 255 and x % k == 0 for x in vs)
+        ):
+            chosen[root] = k
+    if not chosen:
+        return []
+    names = {}
+    for (name, i), p in params.items():
+        if groups[name, i] in chosen:
+            names[name, i] = "index_" + p.name
+    for dest, call, i, src in actuals:
+        if dest in names:
+            call.args.exprs[i] = (
+                cn.ident(names[src])
+                if src
+                else cn.const(_literal(call.args.exprs[i]) // chosen[groups[dest]])
+            )
+    records = []
+    for key, index in names.items():
+        name, i = key
+        p, f = params[key], funcs[name]
+        root = groups[key]
+        stride = chosen[root]
+        subs = {
+            op: cn.call(reg, cn.ident(index)) if reg else cn.ident(index)
+            for op, k, reg in uses[key]
+            if k == stride
+        }
+        f.body = cq.replaced(f.body, subs.get)
+        old = p.name
+        p.name = p.type.declname = index
+        raw = old in cq.reads(f.body)
+        if raw:
+            scale = cn.binop("*", cn.const(stride), cn.ident(index))
+            f.body.block_items.insert(0, cn.decl(old, "uint8_t", scale))
+        records.append(
+            {
+                "function": name,
+                "parameter": i,
+                "offset": old,
+                "index": index,
+                "stride": stride,
+                "inputs": sorted(values[root]),
+                "registers": sorted(hardware[root]),
+                "uses": len(subs),
+                "raw": raw,
+            }
+        )
+    return records
+
+
+def field_names(nodes, records, fields):
+    """Name fields indexed by one register family after its shared hardware prefix."""
+    if not records:
+        return {}
+    groups = {}
+    for r in records:
+        prefix = commonprefix(r["registers"]).rpartition("_")[0].lower()
+        groups[r["function"], r["index"]] = prefix
+    families = defaultdict(set)
+    for f in nodes:
+        if not isinstance(f, c_ast.FuncDef):
+            continue
+        for _, base, arg in cq.subscripts(f.body):
+            if isinstance(base, c_ast.ID) and base.name in fields and isinstance(arg, c_ast.ID):
+                family = groups.get((f.decl.name, arg.name))
+                if family:
+                    families[base.name].add(family)
+    return {
+        name: f"{next(iter(tags))}_state{name[1:]}"
+        for name, tags in families.items()
+        if len(tags) == 1
+    }
