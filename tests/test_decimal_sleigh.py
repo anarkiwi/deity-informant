@@ -2,6 +2,7 @@
 
 import re
 from functools import partial
+from itertools import product
 
 import numpy as np
 import pytest
@@ -23,30 +24,32 @@ CASES = {
 }
 
 
-def instruction(ctx6510, op, m, zero_page):
-    return ctx6510.translate(bytes([op, 0x10 if zero_page else m]), 0x1000, 0, 0, 0).ops
+def instruction(ctx6510, op, operand):
+    return ctx6510.translate(bytes([op, operand]), 0x1000, 0, 0, 0).ops
 
 
-@pytest.mark.parametrize("d", (0, 1))
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("quarter", range(4))
-def test_sleigh_matches_the_reference(ctx6510, case, quarter, d):
+def test_sleigh_matches_the_reference(ctx6510, case, quarter):
+    """Run every accumulator and flag combination together for each operand."""
     op, fn, zero_page = CASES[case]
     reg = {k: ctx6510.registers[k].offset for k in "ANVZCD"}
-    a, c = (g.ravel() for g in np.meshgrid(range(quarter * 64, quarter * 64 + 64), (0, 1)))
-    for m in range(256):
-        ops = instruction(ctx6510, op, m, zero_page)
-        vm = Machine(len(a))
+    inputs = list(product(range(256), (0, 1), (0, 1)))
+    a, c, d = np.asarray(inputs, dtype=np.uint64).T
+    fixed = instruction(ctx6510, op, 0x10) if zero_page else None
+    for m in range(quarter * 64, quarter * 64 + 64):
+        ops = fixed if zero_page else instruction(ctx6510, op, m)
+        vm = Machine(len(inputs))
         regs = vm.spaces["register"]
-        regs[reg["A"]], regs[reg["C"]], regs[reg["D"]] = a, c, np.full(len(a), d)
-        vm.spaces["RAM"][0x10] = np.full(len(a), m)
+        regs[reg["A"]], regs[reg["C"]], regs[reg["D"]] = a, c, d
+        vm.spaces["RAM"][0x10] = np.full(len(inputs), m)
         assert (vm.run(ops) == len(ops)).all()
-        want = np.array([fn(int(x), m, int(y), d) for x, y in zip(a, c)])
+        want = np.array([fn(x, m, carry, decimal) for x, carry, decimal in inputs])
         got = np.stack([regs[reg[k]] for k in "ANVZC"], axis=1)
         if case in ("RRA", "ISC"):
             got = np.column_stack([got, vm.spaces["RAM"][0x10]])
         bad = np.flatnonzero((got != want[:, : got.shape[1]]).any(axis=1))
-        assert not bad.size, (case, int(a[bad[0]]), m, int(c[bad[0]]), d)
+        assert not bad.size, (case, m, inputs[bad[0]])
 
 
 def test_install_brings_every_included_source_along(tmp_path):

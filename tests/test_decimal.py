@@ -48,16 +48,16 @@ def observed(name, regs, mem, m):
     )
 
 
-def python_run(name, a, c, d, ms, mem, cache):
-    for m in ms:
+def python_run(a, c, d, mem, cache):
+    for m in range(256):
         vm = PcodeVM(bytearray(mem))
         vm.reg[0], vm.reg[8], vm.reg[11] = a, c, d
         vm.step(ORG + STEP * m, cache, lift)
         yield m, vm.reg, vm.mem
 
 
-def native_run(a, c, d, ms, mem):
-    for m in ms:
+def native_run(a, c, d, mem):
+    for m in range(256):
         buf = bytearray(mem)
         cpu = native.Cpu([a, 0, 0, 0xFF, 0, 0, 0, 0, c, 0, 0, d, 0, 0, 0, 0], ORG + STEP * m, 0)
         cpu.step(buf)
@@ -65,8 +65,7 @@ def native_run(a, c, d, ms, mem):
 
 
 def check(name, runner, a, c, d):
-    ms = range(256)
-    for m, regs, mem in runner(name, a, c, d, ms):
+    for m, regs, mem in runner(a, c, d):
         want, wmem = expected(name, a, m, c, d)
         got, gmem = observed(name, regs, mem, m)
         assert (got, gmem) == (want, wmem), (name, hex(a), hex(m), c, d)
@@ -80,12 +79,12 @@ def check(name, runner, a, c, d):
 def test_engine_matches_the_reference(name, half, d, engine):
     """The Python VM and the native interpreter each match the reference on every input."""
     op, _, zero_page = MODES[name]
-    mem, cache = image(op, zero_page), {}
-
-    def runner(_name, a, c, dd, ms):
-        if engine == "native":
-            return native_run(a, c, dd, ms, mem)
-        return python_run(name, a, c, dd, ms, mem, cache)
+    mem = image(op, zero_page)
+    runner = (
+        partial(native_run, mem=mem)
+        if engine == "native"
+        else partial(python_run, mem=mem, cache={})
+    )
 
     for a in range(half * 32, half * 32 + 32):
         for c in (0, 1):

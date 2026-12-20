@@ -22,34 +22,47 @@ def signed(x, size):
     return (x ^ top).astype(np.int64) - np.int64(top)
 
 
+_BINARY = {
+    "INT_ADD": np.add,
+    "INT_SUB": np.subtract,
+    "INT_MULT": np.multiply,
+    "INT_AND": np.bitwise_and,
+    "INT_OR": np.bitwise_or,
+    "INT_XOR": np.bitwise_xor,
+    "BOOL_AND": np.bitwise_and,
+    "BOOL_OR": np.bitwise_or,
+    "BOOL_XOR": np.bitwise_xor,
+    "INT_EQUAL": np.equal,
+    "INT_NOTEQUAL": np.not_equal,
+    "INT_LESS": np.less,
+    "INT_LESSEQUAL": np.less_equal,
+}
+
+
 def _bin(name, x, y, insize):
-    sx, sy = signed(x, insize), signed(y, insize)
-    top = 1 << (8 * insize)
-    shift = np.minimum(y, np.uint64(63))
-    ops = {
-        "INT_ADD": lambda: x + y,
-        "INT_SUB": lambda: x - y,
-        "INT_AND": lambda: x & y,
-        "INT_OR": lambda: x | y,
-        "INT_XOR": lambda: x ^ y,
-        "INT_LEFT": lambda: np.where(y < 64, x << shift, 0),
-        "INT_RIGHT": lambda: np.where(y < 64, x >> shift, 0),
-        "INT_SRIGHT": lambda: sx >> shift.astype(np.int64),
-        "INT_EQUAL": lambda: x == y,
-        "INT_NOTEQUAL": lambda: x != y,
-        "INT_LESS": lambda: x < y,
-        "INT_LESSEQUAL": lambda: x <= y,
-        "INT_SLESS": lambda: sx < sy,
-        "INT_SLESSEQUAL": lambda: sx <= sy,
-        "INT_CARRY": lambda: x + y >= top,
-        "INT_SCARRY": lambda: ~((-top // 2 <= sx + sy) & (sx + sy < top // 2)),
-        "INT_SBORROW": lambda: ~((-top // 2 <= sx - sy) & (sx - sy < top // 2)),
-        "BOOL_AND": lambda: x & y,
-        "BOOL_OR": lambda: x | y,
-        "BOOL_XOR": lambda: x ^ y,
-        "INT_MULT": lambda: x * y,
-    }
-    return np.asarray(ops[name](), np.uint64)
+    if name in _BINARY:
+        result = _BINARY[name](x, y)
+    elif name in ("INT_LEFT", "INT_RIGHT", "INT_SRIGHT"):
+        shift = np.minimum(y, np.uint64(63))
+        if name == "INT_SRIGHT":
+            result = signed(x, insize) >> shift.astype(np.int64)
+        else:
+            result = np.where(y < 64, x << shift if name == "INT_LEFT" else x >> shift, 0)
+    elif name == "INT_CARRY":
+        result = x + y >= 1 << (8 * insize)
+    else:
+        sx, sy = signed(x, insize), signed(y, insize)
+        if name == "INT_SLESS":
+            result = sx < sy
+        elif name == "INT_SLESSEQUAL":
+            result = sx <= sy
+        elif name in ("INT_SCARRY", "INT_SBORROW"):
+            limit = 1 << (8 * insize - 1)
+            value = sx + sy if name == "INT_SCARRY" else sx - sy
+            result = (value < -limit) | (value >= limit)
+        else:
+            raise KeyError(name)
+    return np.asarray(result, np.uint64)
 
 
 class Image(dict):
@@ -70,6 +83,7 @@ class Machine:
 
     def __init__(self, lanes):
         self.lanes = lanes
+        self.next_pc = None
         self.spaces = defaultdict(lambda: defaultdict(lambda: np.zeros(lanes, np.uint64)))
 
     def read(self, vn):
@@ -87,10 +101,6 @@ class Machine:
     def write(self, vn, value, act):
         mem = self.spaces[vn.space.name]
         value = np.asarray(value, np.uint64)
-        if vn.space.name == "RAM":
-            self.stored = np.where(
-                act, value, getattr(self, "stored", np.zeros(self.lanes, np.uint64))
-            )
         for i in range(vn.size):
             byte = value >> np.uint64(8 * i) & np.uint64(0xFF)
             mem[vn.offset + i] = np.where(act, byte, mem[vn.offset + i])
@@ -110,8 +120,7 @@ class Machine:
         return out
 
     def store(self, sp, addr, value, size, act):
-        """Store ``value`` (``size`` bytes) at ``addr`` of space ``sp`` in the lanes ``act``;
-        ``stored`` keeps each lane's last stored value."""
+        """Store value in the active lanes of the addressed space."""
         mem = self._space(sp)
         for i in range(size):
             at = (addr + np.uint64(i)) & np.uint64(0xFFFF)
@@ -119,7 +128,6 @@ class Machine:
             for a in np.unique(at[act]):
                 hit = act & (at == a)
                 mem[int(a)] = np.where(hit, byte, mem[int(a)])
-        self.stored = np.where(act, value, getattr(self, "stored", np.zeros(self.lanes, np.uint64)))
 
     def leave(self, at, act, target, end):
         """Stop the lanes ``act`` at ``target``."""
