@@ -15,7 +15,7 @@ from awhbitahl import facts as cfacts, provenance, runfacts, synth
 from cloudchaymber import masks
 from darc_cyty.cells import Cells
 from deity_informant import cgen, wholeprog
-from deity_informant.cgen import printer, traps
+from deity_informant.cgen import printer
 
 pytestmark = T.pytestmark
 
@@ -2083,12 +2083,15 @@ def test_adjacent_reads_share_a_table(prefix, tmp_path):
         ".byte 1,2,3,4", ".byte 1,2,3,4,5"
     )
     labels, img, (c, _, info) = translated(prefix, src, {})
+    _, _, (small, _, meta) = translated(prefix, src, {"compact": True})
     plays(tmp_path, img, labels, c, info, 8)
     base = labels["tab"]
     assert info["provenance"]["shared_views"] == [
         {"base": base + 1, "anchor": base, "name": "table0"}
     ]
     assert "table1" not in c
+    plays(tmp_path, img, labels, small, meta, 8)
+    assert "table1" in small and not meta["provenance"]["shared_views"]
 
 
 def test_strided_load_without_pc_uses_all_call_offsets(prefix, tmp_path, monkeypatch):

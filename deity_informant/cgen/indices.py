@@ -1,6 +1,7 @@
 """Recover element indices passed as byte offsets between private C functions."""
 
 from collections import defaultdict
+from os.path import commonprefix
 
 from networkx.utils import UnionFind
 from pycparser import c_ast
@@ -82,6 +83,9 @@ def normalize(nodes, registers):
             if key is not None:
                 (strides if reg else divisors)[groups[key]].add(k)
                 uses[key].append((op, k, reg))
+    hardware = defaultdict(set)
+    for key, ops in uses.items():
+        hardware[groups[key]].update(reg for _, _, reg in ops if reg)
     chosen = {}
     for root, ks in strides.items():
         if len(ks) != 1:
@@ -134,8 +138,33 @@ def normalize(nodes, registers):
                 "index": index,
                 "stride": stride,
                 "inputs": sorted(values[root]),
+                "registers": sorted(hardware[root]),
                 "uses": len(subs),
                 "raw": raw,
             }
         )
     return records
+
+
+def field_names(nodes, records, fields):
+    """Name fields indexed by one register family after its shared hardware prefix."""
+    if not records:
+        return {}
+    groups = {}
+    for r in records:
+        prefix = commonprefix(r["registers"]).rpartition("_")[0].lower()
+        groups[r["function"], r["index"]] = prefix
+    families = defaultdict(set)
+    for f in nodes:
+        if not isinstance(f, c_ast.FuncDef):
+            continue
+        for _, base, arg in cq.subscripts(f.body):
+            if isinstance(base, c_ast.ID) and base.name in fields and isinstance(arg, c_ast.ID):
+                family = groups.get((f.decl.name, arg.name))
+                if family:
+                    families[base.name].add(family)
+    return {
+        name: f"{next(iter(tags))}_state{name[1:]}"
+        for name, tags in families.items()
+        if len(tags) == 1
+    }

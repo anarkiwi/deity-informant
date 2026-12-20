@@ -1161,3 +1161,9 @@ The lift's provenance records normalized parameters and their input offsets
 in `indices`, paired byte arrays in `signed_words`, and the bases and names
 of combined views in `shared_views`. For field candidates that stay in memory
 or go unread, `field_reasons` maps the byte address to the exclusion reason.
+
+Use `compact=True` with `translate` or `render` for byte-oriented targets.
+It preserves the byte-offset calling convention, byte arithmetic and
+independent view bases, and restricts field promotion to the original
+stepped or multi-address evidence. This choice is independent of splitting
+the generated source into translation units.

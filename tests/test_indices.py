@@ -15,7 +15,7 @@ def _player(inputs, extra=()):
             cn.call(
                 "write",
                 cn.binop("+", cn.call("REG", cn.const(0)), cn.ident("x")),
-                cn.index("values", cn.binop("/", cn.ident("x"), cn.const(5))),
+                cn.index("V0_f01", cn.binop("/", cn.ident("x"), cn.const(5))),
             ),
             cn.call("use", cn.ident("x")),
         ],
@@ -53,3 +53,12 @@ def test_refuse_unproven_or_mutable_offsets():
             _player([cn.const(5)], [c_ast.UnaryOp(op, cn.ident("x"))]), REGS
         )
     assert not indices.normalize(_player([cn.const(5)]), {})
+
+
+def test_field_names_follow_shared_hardware_prefix():
+    nodes = _player(map(cn.const, (0, 5, 10)))
+    records = indices.normalize(nodes, REGS)
+    assert not indices.field_names(nodes, records, {"V0_f01"})
+    for rec in records:
+        rec["registers"] = ["CHIP_V_HIGH", "CHIP_V_LOW"]
+    assert indices.field_names(nodes, records, {"V0_f01"}) == {"V0_f01": "chip_v_state0_f01"}

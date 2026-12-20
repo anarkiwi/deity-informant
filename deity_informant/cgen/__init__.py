@@ -1093,8 +1093,10 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     split=False,
     *,
     placed=False,
+    compact=False,
 ):
     """``(c, h_text, info)`` of :class:`Program` ``p``: MLIR, structured and printed;
+    ``compact`` retains byte offsets, separate table bases and byte arithmetic for 8-bit targets.
     ``lines``: with ``#line`` markers (*Translation cost*); ``split``: ``c`` the translation
     units ``{file: text}`` (:mod:`.units`), else one text; ``placed``: each data block at its
     address (:func:`placement`)."""
@@ -1145,6 +1147,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mem = Memory(held(data), code, p.volatile, loaded, p.sensitive, pairs, tables, p.written)
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
+    mod.compact = compact
     mod.proof, mod.placing = p.proof, placed
     if p.proof is not None:
         mod.path_accesses = _paths(p).accesses
@@ -1695,6 +1698,7 @@ def translate(  # pylint: disable=too-many-arguments
     tables=None,
     synthetic=None,
     info_path=None,
+    compact=False,
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
@@ -1704,6 +1708,7 @@ def translate(  # pylint: disable=too-many-arguments
     (:class:`awhbitahl.provenance.State`; none: from ``image``), one ``.c`` for all, the ``.h``
     each state's by its label (``info["headers"]``, ``h_text`` the first's), ``prologue`` the
     name of the function replaying its volatile accesses;
+    ``compact`` retains byte offsets, separate table bases and byte arithmetic for 8-bit targets.
     ``lines`` marks the ``.c`` with ``#line`` directives (*Translation cost*); ``split`` gives
     it as translation units ``{file: text}`` (:mod:`.units`); ``overrun="zero"`` makes an
     access the memory map bounds read 0 or store nothing outside its object instead of
@@ -1741,7 +1746,9 @@ def translate(  # pylint: disable=too-many-arguments
     p.sensitive, p.loaded = tuple(sensitive_reads), loaded
     lift_time = time.perf_counter() - t0
     phases = wholeprog.phase_times()
-    c, h, info = structure.deep(render, p, header, prefix, lines, split, placed=placed)
+    c, h, info = structure.deep(
+        render, p, header, prefix, lines, split, placed=placed, compact=compact
+    )
     info["times"] = {"lift": lift_time, **info["times"]}
     info["phase_times"] = phases
     info["facts_edges"] = list(jf.edges) if jf is not None else []

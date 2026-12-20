@@ -1502,6 +1502,8 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         ):
             return None
         runs = self.mod.fx(self.name).addr_sets.get((o.pc, o.name == "memref.store"))
+        if not runs and self.mod.compact:
+            return None
         if (cw := self.byte_index(o)) is None:
             return None
         c, w = cw
@@ -3984,13 +3986,14 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             _drop_unread(_forward_results(body)), self.new_var, set(self.types)
         )
         self.types.update(dict.fromkeys(words, "uint16_t"))
-        body = _signed_words(
-            body,
-            self.new_var,
-            self.types,
-            self.mod.arrays | self.mod.outer.keys(),
-            self.mod.signed_words,
-        )
+        if not self.mod.compact:
+            body = _signed_words(
+                body,
+                self.new_var,
+                self.types,
+                self.mod.arrays | self.mod.outer.keys(),
+                self.mod.signed_words,
+            )
         gone = before - cs.names_in(list(cs.walk(body)))
         structured = _goto_edges(body)
         locals_ = [
@@ -4704,6 +4707,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.sites, self.made, self.lifted, self.prov = {}, Counter(), {}, {}
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
+        self.compact = False
         self.proof = None
         self.path_accesses = {}
         #: Per instruction and kind, the index of its last slot in the proven facts.
@@ -4779,6 +4783,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.ix_bases, self.arrays = None, set()
         self.neighbors, self.shared_views = set(), {}
         self.field_reasons, self.signed_words = {}, []
+        self.field_names = {}
         self.inert, self.regs, self.regfile = set(), {}, []
         self.bounded, self.cells, self.state = {}, None, Cells()
         #: The cell decisions of darc-cyty (:func:`darc_cyty.cells.cells`), or None.
@@ -4888,7 +4893,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     c = indexed_base(f, o)
                     if c is not None:
                         self.ix_bases[c] = self.ix_bases.get(c, False) or is_write(o)
-                        if not is_write(o):
+                        if not self.compact and not is_write(o):
                             loads.add((c, f.split(f.address(o))[1]))
                 self.neighbors.update(c for c, w in loads if (c - 1, w) in loads)
         return self.ix_bases
@@ -4977,15 +4982,17 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if anchor is None or self.mem.moves(org, True) != self.mem.moves(anchor):
             return None
         bases = self.view_bases()
-        if (
+        original = anchor
+        while (
             anchor in self.neighbors
             and org < anchor
             and not bases[anchor]
             and self.mem.moves(anchor - 1) == self.mem.moves(anchor)
             and not any(st and view_anchor(b, org, n) == anchor - 1 for b, st in bases.items())
         ):
-            self.shared_views[anchor] = anchor - 1
             anchor -= 1
+        if anchor != original:
+            self.shared_views[original] = anchor
         if anchor not in self.dobjs:
             written = any(
                 st and view_anchor(b, org, n) == anchor for b, st in self.view_bases().items()
@@ -5445,7 +5452,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 step = None if per or o.name == "func.call" else f.stepped_access(o)
                 if step is None and not per and (sa := f.strided_access(o)) is not None:
                     step = (sa[0], ("div", *sa[1:]))
-                if step is None and not per:
+                if not self.compact and step is None and not per:
                     step = self.field_load(f, o, lo, hi)
                 if step is not None and held[step[0]].all():
                     found.append((f, o, step[0], step[1]))
@@ -5571,12 +5578,17 @@ class Module:  # pylint: disable=too-many-instance-attributes
             raise ValueError("a promoted cell left the code span")
         return [(a - lo, self.var_ref(a)) for a in self.var_at]
 
+    def field_name(self, s, d):
+        """Name of field at offset d in record family s."""
+        name = f"V{s}_f{d:02X}"
+        return self.field_names.get(name, name)
+
     def var_ref(self, a):
         """The C lvalue of promoted cell ``a``, or None."""
         if a not in self.state.at:
             return None
         p = self.state.at[a]
-        return self.var_name(a) if p is None else f"V{p[0]}_f{p[2]:02X}[{p[1]}]"
+        return self.var_name(a) if p is None else f"{self.field_name(p[0], p[2])}[{p[1]}]"
 
     def enum_of(self, a):
         """``{value: name}`` (:func:`enum_names`) of opcode cell ``a`` when promoted to a
@@ -5610,9 +5622,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for s, (bases, fields) in enumerate(self.state.structs):
             out += [
                 cn.decl(
-                    f"V{s}_f{d:02X}",
+                    self.field_name(s, d),
                     "uint8_t",
-                    cn.inits(f"V{s}_f{d:02X}_INIT"),
+                    cn.inits(f"{self.field_name(s,d)}_INIT"),
                     dim=cn.const(len(bases)),
                 )
                 for d in fields
@@ -5625,7 +5637,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         out = [f"#define {self.var_name(a)}_INIT 0x{img[a]:02X}" for a in self.state.scalars]
         for s, (bases, fields) in enumerate(self.state.structs):
             out += [
-                f"#define V{s}_f{d:02X}_INIT {cn.hexes(img[(int(b) + d) & 0xFFFF] for b in bases)}"
+                f"#define {self.field_name(s,d)}_INIT "
+                f"{cn.hexes(img[(int(b) + d) & 0xFFFF] for b in bases)}"
                 for d in fields
             ]
         return out
@@ -6375,7 +6388,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.made["gotos"] = sum(isinstance(n, c_ast.Goto) for x in nodes for n in cn.walk(x))
         self.pieces = {x for c in post for x in c.prov.get("pieces", ())}
         self.provenance(post, names)
-        self.prov["indices"] = indices.normalize(nodes, self.hw_names)
+        self.prov["indices"] = [] if self.compact else indices.normalize(nodes, self.hw_names)
+        fields = {self.field_name(s, d) for s, (_, ds) in enumerate(self.state.structs) for d in ds}
+        self.field_names = indices.field_names(nodes, self.prov["indices"], fields)
+        if self.field_names:
+            cn.rename(nodes, self.field_names)
+            for pair in self.signed_words:
+                for part, name in pair.items():
+                    pair[part] = self.field_names.get(name, name)
         self.prov["field_reasons"] = self.field_reasons
         self.prov["signed_words"] = self.signed_words
         self.prov["shared_views"] = [
