@@ -2,16 +2,18 @@ ARG PYTHON_VERSION=3.12
 
 FROM rust:1.100-slim-trixie AS rust
 
-FROM python:${PYTHON_VERSION}-slim-trixie AS pydeps
+FROM python:${PYTHON_VERSION}-slim-trixie AS compiler
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM compiler AS pydeps
 WORKDIR /src
 COPY pyproject.toml .
 RUN python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; \
 print('\n'.join(p['dependencies'] + p['optional-dependencies']['dev']))" > /requirements.txt \
     && pip install --no-cache-dir -r /requirements.txt
 
-FROM python:${PYTHON_VERSION}-slim-trixie AS toolchain
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
-    && rm -rf /var/lib/apt/lists/*
+FROM compiler AS toolchain
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 COPY --from=rust /usr/local/cargo /usr/local/cargo
