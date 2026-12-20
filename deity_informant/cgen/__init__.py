@@ -1146,6 +1146,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
     mod.proof, mod.placing = p.proof, placed
+    if p.proof is not None:
+        mod.path_accesses = _paths(p).accesses
     mod.obj_pairs = {
         (w["at"], w["obj"]): w["pair"]
         for fn in funcs

@@ -2054,3 +2054,58 @@ def test_unrun_code_is_code_no_access_takes(taken):
         (0x1010, False): want,
         **({(0x1012, False): [(0x1006, 0x1007)]} if taken else {}),
     }
+
+
+def test_certified_field_load_preserves_dynamic_index(prefix, tmp_path):
+    """The certified call reads element zero; other aligned calls select other elements."""
+    src = T.STRIDED_CALLED.replace(
+        "entry:  LDX #0",
+        "entry:  AND #15\n        TAY\n        LDA $3000,Y\n        STA $C010\n        LDX #0",
+    )
+    img, labels, loaded = T.assemble(src)
+    c, h, info = cgen.translate(
+        img,
+        [(labels["entry"], "entry")],
+        [T.W.IO],
+        loaded=loaded,
+        prefix=prefix,
+        header="t.h",
+        proof=proof(img, labels, ("entry",)),
+    )
+    T.play(tmp_path, c, h, img, labels, T.entry_calls([0, 7, 14], 2))
+    assert 0x3000 in info["state"]["vars"].values()
+    assert "/ 7]" in T.body_of(c, "entry")
+
+
+def test_adjacent_reads_share_a_table(prefix, tmp_path):
+    """Two reads at successive bases with a shared index retain both endpoints."""
+    src = WRAP.replace("STA $C010", "STA $C010\n        LDA tab+1,X\n        STA $C011").replace(
+        ".byte 1,2,3,4", ".byte 1,2,3,4,5"
+    )
+    labels, img, (c, _, info) = translated(prefix, src, {})
+    plays(tmp_path, img, labels, c, info, 8)
+    base = labels["tab"]
+    assert info["provenance"]["shared_views"] == [
+        {"base": base + 1, "anchor": base, "name": "table0"}
+    ]
+    assert "table1" not in c
+
+
+def test_strided_load_without_pc_uses_all_call_offsets(prefix, tmp_path, monkeypatch):
+    """A load stripped of its PC still indexes the field by the callee's byte argument."""
+    promote = printer.Module.promote
+    _, labels, _ = T.assemble(T.STRIDED_CALLED)
+    missing = []
+
+    def without_pc(mod):
+        for f in mod.funcs:
+            for op, _, _ in f.accesses():
+                if op.name == "memref.load" and op.pc == labels["rec"]:
+                    missing.append(op)
+                    op.pc = None
+        promote(mod)
+
+    monkeypatch.setattr(printer.Module, "promote", without_pc)
+    _, _, info = T.check(prefix, tmp_path, T.STRIDED_CALLED, T.entry_calls([0], 6))
+    assert missing
+    assert info["state"]["vars"]["V0_f00[2]"] == 0x300E

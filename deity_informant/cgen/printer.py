@@ -20,7 +20,7 @@ import numpy as np
 from cloudchaymber import masks, strided
 from cloudchaymber.flow import memory, semantics
 from cloudchaymber.isa import OPCODES as OPS
-from darc_cyty.cells import INDEXED, POINTER, UNKNOWN, Cells, classify
+from darc_cyty.cells import WHY, INDEXED, POINTER, UNKNOWN, Cells, classify
 from darc_cyty.cells import cells as decide_cells
 from pycparser import c_ast
 from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpers
@@ -29,7 +29,7 @@ from wayward_eagle.c.reduce import declarators, fallthrough
 
 from . import llvmopt, mlir
 from .mlir import Op, _types
-from . import cnodes as cn, marks, recompute, regions, ssa
+from . import cnodes as cn, indices, marks, recompute, regions, ssa
 from .structure import Conds, Graph, Structurer, new_ids
 
 WIDTH = {"i1": 1, "i8": 8, "i16": 16, "i32": 8, "i64": 16, "index": 16}
@@ -1482,6 +1482,16 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         top = (1 << self.width(self.address(o))) - 1
         return ((c + ((vals + off) & 0xFF)) & top).tolist(), w, off
 
+    def argument_offsets(self, w):
+        """The byte offsets passed for parameter ``w`` if every call supplies a constant."""
+        sites = self.mod.sites.get(self.name) if self.private else None
+        names = [v for v, _ in self.blocks[0].args]
+        if not sites or w not in names:
+            return ()
+        i = names.index(w)
+        values = {f.const_of(o.args[i]) for f, o in sites}
+        return () if None in values else sorted(v & 255 for v in values)
+
     def strided_access(self, o):
         """``(addresses, w, base, k)`` of load or store ``o`` at a constant ``c`` plus a byte
         ``w`` whose address set from the lift is ``n >= 2`` addresses at a stride ``k >= 2``
@@ -1492,13 +1502,17 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         ):
             return None
         runs = self.mod.fx(self.name).addr_sets.get((o.pc, o.name == "memref.store"))
-        addrs = sorted({a for lo, hi in runs or () for a in range(lo, hi)})
-        steps = set(np.diff(addrs).tolist())
-        if len(addrs) < 2 or len(steps) != 1 or min(steps) < 2:
-            return None
         if (cw := self.byte_index(o)) is None:
             return None
         c, w = cw
+        addrs = (
+            sorted({a for lo, hi in runs for a in range(lo, hi)})
+            if runs
+            else [c + x for x in self.argument_offsets(w)]
+        )
+        steps = set(np.diff(addrs).tolist())
+        if len(addrs) < 2 or len(steps) != 1 or min(steps) < 2:
+            return None
         base, top = addrs[0] - c, (1 << self.width(self.address(o))) - 1
         if not 0 <= base <= addrs[-1] - c <= 0xFF or addrs[-1] > top:
             return None
@@ -3970,6 +3984,13 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             _drop_unread(_forward_results(body)), self.new_var, set(self.types)
         )
         self.types.update(dict.fromkeys(words, "uint16_t"))
+        body = _signed_words(
+            body,
+            self.new_var,
+            self.types,
+            self.mod.arrays | self.mod.outer.keys(),
+            self.mod.signed_words,
+        )
         gone = before - cs.names_in(list(cs.walk(body)))
         structured = _goto_edges(body)
         locals_ = [
@@ -4281,6 +4302,76 @@ def _holding(items, e, arrays, cells, local):
             if lv.name not in cs.writes(items[:i]) | cs.writes(items[i + 1 :]):
                 got = (lv.name, read | {v.name for v in held.values()} | {lv.name})
     return got and got[0]
+
+
+def _byte_step(branch, op):
+    """The byte array element updated by one on a branch with an empty other arm."""
+    if not isinstance(branch, c_ast.If) or cs.block(branch.iffalse):
+        return None
+    match cs.block(branch.iftrue):
+        case [c_ast.Assignment(op="=", lvalue=c_ast.ArrayRef() as lhs, rvalue=rhs)]:
+            if cn.key(rhs) == cn.key(cn.binop(op, lhs, cn.const(1))):
+                return lhs
+    return None
+
+
+def _signed_step(sign, add, store, carry, types, arrays):
+    """Recognize high -= sign(delta), low += delta, high += carry(low)."""
+    high = _byte_step(sign, "-")
+    if high is None or cn.key(_byte_step(carry, "+")) != cn.key(high):
+        return None
+    if not isinstance(add, c_ast.Assignment) or not isinstance(store, c_ast.Assignment):
+        return None
+    low, result = store.lvalue, add.lvalue
+    if not isinstance(low, c_ast.ArrayRef) or not isinstance(result, c_ast.ID):
+        return None
+    if not isinstance(add.rvalue, c_ast.BinaryOp) or not isinstance(add.rvalue.left, c_ast.ID):
+        return None
+    delta = add.rvalue.left
+    if result.name == delta.name or any(types.get(x.name) != "uint8_t" for x in (delta, result)):
+        return None
+    idx = low.subscript
+    if isinstance(idx, c_ast.BinaryOp) and idx.op == "/" and isinstance(idx.right, c_ast.Constant):
+        idx = idx.left
+    if not isinstance(idx, c_ast.ID) or idx.name == result.name:
+        return None
+    names = {x.name.name for x in (low, high) if isinstance(x.name, c_ast.ID)}
+    if len(names) != 2 or not names <= arrays or cn.key(low.subscript) != cn.key(high.subscript):
+        return None
+    negative = cn.binop("<=", cn.cast("int8_t", delta), c_ast.UnaryOp("-", cn.const(1)))
+    if (
+        cn.key(sign.cond) == cn.key(negative)
+        and cn.key(add) == cn.key(cn.assign(result, cn.binop("+", delta, low)))
+        and cn.key(store) == cn.key(cn.assign(low, result))
+        and cn.key(carry.cond) == cn.key(cn.binop("<", result, delta))
+    ):
+        return high, low, delta
+    return None
+
+
+def _signed_words(items, name, types, arrays, records=None):
+    """Add signed byte deltas to split words held in separate nonvolatile byte arrays."""
+
+    for block, i, st in cs.positions(items):
+        if not isinstance(st, c_ast.If) or i + 4 > len(block):
+            continue
+        pair = _signed_step(*block[i : i + 4], types, arrays)
+        if pair is None:
+            continue
+        high, low, delta = pair
+        if records is not None:
+            records.append({"low": low.name.name, "high": high.name.name})
+        tmp = name()
+        types[tmp] = "uint16_t"
+        word = cn.binop("|", low, cn.binop("<<", cn.cast("uint16_t", high), cn.const(8)))
+        _, add, store, carry = block[i : i + 4]
+        total = cn.binop("+", word, cn.cast("int8_t", delta))
+        block[i] = cn.marked(cn.assign(tmp, total), cn.rec_of(add))
+        block[i + 1] = cn.assign(add.lvalue, cn.ident(tmp), pure=True)
+        block[i + 2] = cn.marked(cn.assign(low, cn.ident(tmp)), cn.rec_of(store))
+        upper = cn.binop(">>", cn.ident(tmp), cn.const(8))
+        block[i + 3] = cn.marked(cn.assign(high, upper), cn.rec_of(cs.block(carry.iftrue)[0]))
+    return items
 
 
 def _hold_words(items, name, local):
@@ -4614,6 +4705,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
+        self.path_accesses = {}
         #: Per instruction and kind, the index of its last slot in the proven facts.
         self.last_slot = None
         #: Per pointer object check ``(pc, object)`` the pair it checks.
@@ -4685,6 +4777,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.read_only = None
         #: Per indexed base whether a store takes it (:meth:`view_bases`); the views written.
         self.ix_bases, self.arrays = None, set()
+        self.neighbors, self.shared_views = set(), {}
+        self.field_reasons, self.signed_words = {}, []
         self.inert, self.regs, self.regfile = set(), {}, []
         self.bounded, self.cells, self.state = {}, None, Cells()
         #: The cell decisions of darc-cyty (:func:`darc_cyty.cells.cells`), or None.
@@ -4787,12 +4881,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if self.ix_bases is None:
             self.ix_bases = {}
             for f in self.funcs:
+                loads = set()
                 for o, _, _ in f.accesses():
                     if id(o) in f.dropped or id(o) in f.promoted:
                         continue
                     c = indexed_base(f, o)
                     if c is not None:
                         self.ix_bases[c] = self.ix_bases.get(c, False) or is_write(o)
+                        if not is_write(o):
+                            loads.add((c, f.split(f.address(o))[1]))
+                self.neighbors.update(c for c, w in loads if (c - 1, w) in loads)
         return self.ix_bases
 
     def contradicted(self):
@@ -4878,6 +4976,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
         anchor = view_anchor(c, org, n)
         if anchor is None or self.mem.moves(org, True) != self.mem.moves(anchor):
             return None
+        bases = self.view_bases()
+        if (
+            anchor in self.neighbors
+            and org < anchor
+            and not bases[anchor]
+            and self.mem.moves(anchor - 1) == self.mem.moves(anchor)
+            and not any(st and view_anchor(b, org, n) == anchor - 1 for b, st in bases.items())
+        ):
+            self.shared_views[anchor] = anchor - 1
+            anchor -= 1
         if anchor not in self.dobjs:
             written = any(
                 st and view_anchor(b, org, n) == anchor for b, st in self.view_bases().items()
@@ -5288,6 +5396,31 @@ class Module:  # pylint: disable=too-many-instance-attributes
         hit = np.concatenate([np.flatnonzero(self.cells[x : y + 1]) + x for x, y in runs])
         return bool(hit.size) and lo <= hit.min() and hit.max() < hi
 
+    def field_load(self, f, o, lo, hi):
+        """Dynamic index into an existing field for a byte-indexed load whose certified
+        and synthetic reads all address that field. Keep the index even for one read."""
+        if self.decided is None or self.proof is None or o.name != "memref.load":
+            return None
+        key = (o.pc, False)
+        if not self.proof.accesses.get(key) or o.pc in self.copy_pcs.get(f.name, {}):
+            return None
+        index = f.byte_index(o)
+        if index is None or self.clamped(f, o):
+            return None
+        base, w = index
+        place = self.decided.at.get(base)
+        if place is None or place[1] != 0 or lo < base:
+            return None
+        bases, _ = self.decided.structs[place[0]]
+        addrs = [int(b) + place[2] for b in bases]
+        steps = set(np.diff(addrs).tolist())
+        stride = steps.pop() if len(steps) == 1 else 0
+        if not 2 <= stride <= 255 or hi >= addrs[-1] + stride or addrs[-1] > 0xFFFF:
+            return None
+        paths = self.path_accesses.get(key)
+        valid = paths and paths.issubset(addrs) and self.proof.accesses[key].issubset(paths)
+        return (addrs, ("div", w, 0, stride)) if valid else None
+
     def promote(self):
         """Take darc-cyty's cell decisions (:func:`darc_cyty.cells.cells`, over the promotion
         candidates :meth:`objects`; without run facts its ``classify`` over the lift's own
@@ -5312,6 +5445,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 step = None if per or o.name == "func.call" else f.stepped_access(o)
                 if step is None and not per and (sa := f.strided_access(o)) is not None:
                     step = (sa[0], ("div", *sa[1:]))
+                if step is None and not per:
+                    step = self.field_load(f, o, lo, hi)
                 if step is not None and held[step[0]].all():
                     found.append((f, o, step[0], step[1]))
                     continue
@@ -5342,6 +5477,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.state = st = _read_in_c(_expressible(decided, found, why), found, seen)
         if self.decided is not None:
             _patched_kept(self.decided, st, self.insn & self.cells)
+        for a, place in decided.at.items():
+            if place is not None and a not in st.at:
+                self.field_reasons[int(a)] = (
+                    "unread" if a in st.unread else WHY[why[a]] or "field excluded"
+                )
         self.var_at = self.var_cases()
         made, gone = {}, set(st.unread)
         for f, o, one, v in found:
@@ -6235,6 +6375,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.made["gotos"] = sum(isinstance(n, c_ast.Goto) for x in nodes for n in cn.walk(x))
         self.pieces = {x for c in post for x in c.prov.get("pieces", ())}
         self.provenance(post, names)
+        self.prov["indices"] = indices.normalize(nodes, self.hw_names)
+        self.prov["field_reasons"] = self.field_reasons
+        self.prov["signed_words"] = self.signed_words
+        self.prov["shared_views"] = [
+            {"base": a, "anchor": b, "name": self.dobjs[b][0]}
+            for a, b in sorted(self.shared_views.items())
+        ]
         return out + heads + nodes
 
     def provenance(self, cfuncs, names):
