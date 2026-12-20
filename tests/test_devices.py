@@ -4,9 +4,10 @@ of register answers, recurs at and lowers to, and the lift's register sets from 
 import pytest
 
 import wholeprog_progs as W
+from synthdev import DISP, MODEL, TIMER, TONE
+
 from deity_informant import NATIVE, wholeprog
 from deity_informant import devices as D
-from synthdev import DISP, MODEL, TIMER, TONE
 
 
 def test_kinds():
@@ -110,3 +111,17 @@ def test_lift_takes_device_reads_from_the_model():
     assert _held(with_model, tax + 1, 1) == {0xF5} and len(_held(without, tax + 1, 1)) == 256
     assert _held(with_model, tay + 1, 2) == {0}
     assert _held(with_model, end, 0) == _held(without, end, 0) == set(range(256))
+
+
+def test_submasks_in_byte_order():
+    for mask in range(256):
+        assert D.submasks(mask) == [v for v in range(256) if v & mask == v]
+
+
+def test_counter_overlapping_bits():
+    st = D.State(D.Model({1: D.counter(mask=3, live=6, ones=1)}))
+    assert st.read(1) == {1, 3, 5, 7}
+    assert st.recur(1) == [{1, 3}, {3}, {5, 7}, {7}]
+    st.write(1, 2, 0)
+    assert st.read(1) == {3, 7}
+    assert st.recur(1) == [{3}, {3}, {7}, {7}]

@@ -8,6 +8,7 @@ does not describe answers any byte. A set holds every value the hardware may ans
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Callable, NamedTuple, Optional
 
 import numpy as np
@@ -33,7 +34,25 @@ ALL = frozenset(range(256))
 
 def submasks(mask):
     """The values whose bits all lie in ``mask``, ascending."""
-    return [x for x in range(256) if x & ~mask == 0]
+    values = [0]
+    mask = int(mask) & 0xFF
+    while mask:
+        bit = mask & -mask
+        values += [v | bit for v in values]
+        mask ^= bit
+    return values
+
+
+def _latched(state, addr, mask, ones):
+    """Return the fixed ones and unknown latch bits."""
+    value = state.held(addr) if mask else 0
+    return (ones, mask) if value is None else (ones | (value & mask), 0)
+
+
+@lru_cache
+def _answers(fixed, variable):
+    """All distinct bytes formed by varying bits outside the fixed ones."""
+    return frozenset(fixed | v for v in submasks(variable & ~fixed))
 
 
 @dataclass(frozen=True)
@@ -60,10 +79,8 @@ class Reg:  # pylint: disable=too-many-instance-attributes
         """The values a read of the register at ``addr`` answers in ``state`` at ``at``."""
         if self.derive is not None:
             return frozenset(self.derive(state, at))
-        w = state.held(addr) if self.latch else 0
-        base = submasks(self.latch) if w is None else [w & self.latch]
-        live = submasks(self.live)
-        return frozenset(b | self.ones | x for b in base for x in live)
+        fixed, unknown = _latched(state, addr, self.latch, self.ones)
+        return _answers(fixed, unknown | self.live)
 
 
 def latch(mask=0xFF, ones=0, live=0, fold=None):
@@ -81,9 +98,8 @@ def counter(live=0xFF, mask=0, ones=0):
     each value of its live bits recurs, with the latched bits it holds."""
 
     def recur(state, addr):
-        w = state.held(addr) if mask else 0
-        base = submasks(mask) if w is None else [w & mask]
-        return [frozenset(b | ones | x for b in base) for x in submasks(live)]
+        fixed, unknown = _latched(state, addr, mask, ones)
+        return [_answers(fixed | x, unknown) for x in submasks(live)]
 
     return Reg("counter", latch=mask, ones=ones, live=live, recur=recur)
 
@@ -145,15 +161,18 @@ class Model:
         """The register at ``addr``, or None."""
         return self.regs.get(self.canon(addr))
 
-    def described(self, volatile):
-        """``{addr: Reg}`` of the described addresses in the ``volatile`` ``[(lo, hi)]``."""
+    def _canonical_addresses(self, volatile):
         out = {}
         for lo, hi in volatile:
             for a in range(lo, min(hi, 0x10000)):
-                r = self.reg(a)
-                if r is not None:
-                    out[a] = r
+                c = self.canon(a)
+                if self.regs.get(c) is not None:
+                    out[a] = c
         return out
+
+    def described(self, volatile):
+        """Registers by described address in the volatile ranges."""
+        return {a: self.regs[c] for a, c in self._canonical_addresses(volatile).items()}
 
     def sensitive(self, volatile):
         """The addresses in ``volatile`` whose read changes the device, ascending."""
@@ -163,10 +182,10 @@ class Model:
         """``(regs, addrs)`` for the native lifter: ``regs`` ``[(canon, latch, ones, live,
         ctrl, cmask, sets)]`` with ``sets`` bitmaps per value of bits ``cmask`` of ``ctrl``
         (ascending; -1: none, one set), none for a latch; ``addrs`` ``[(addr, canon)]``."""
-        described = self.described(volatile)
-        addrs = sorted((a, self.canon(a)) for a in described)
+        described = self._canonical_addresses(volatile)
+        addrs = sorted(described.items())
         regs = []
-        for c in sorted({c for _, c in addrs}):
+        for c in sorted(set(described.values())):
             r, sets = self.regs[c], []
             if r.derive is not None:
                 for v in submasks(r.cmask) if r.ctrl is not None else [None]:
