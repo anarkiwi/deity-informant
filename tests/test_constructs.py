@@ -202,3 +202,48 @@ def test_only_unique_certified_sites_have_exact_ranges():
     assert not any(
         "exact_runs" in r for r in constructs.access_records(text, sites, paths, proof, {})
     )
+
+
+def test_wrapped_definition_owns_accesses():
+    """Align each function separately even when it shares a base or has a prototype."""
+    text = """#define W(x) { x; }
+static void drive(uint8_t a,
+                  uint8_t b);
+static __attribute__((noinline))
+void drive(uint8_t a,
+           uint8_t b)
+{
+  if (a) {
+    io_write(a, tab[b]); /* } */
+  }
+  log("}");
+}
+void other(void) { io_write(0, tab[1]); }
+"""
+    assert constructs.functions(text) == {"drive": (4, 12), "other": (13, 13)}
+    sites = {
+        ("drive", "tab"): [((7,), False)],
+        ("drive", "io_write"): [((9,), True)],
+        ("other", "tab"): [((11,), False)],
+    }
+    facts = SimpleNamespace(accesses={})
+    records = constructs.access_records(text, sites, facts, None, None)
+    assert [(r["function"], r["lines"], r["column"], r["pcs"]) for r in records] == [
+        ("drive", [9], 17, [7]),
+        ("drive", [9], 5, [9]),
+        ("other", [13], 32, [11]),
+    ]
+    broken = text.replace("tab[b]", "tab[tab[b]]")
+    records = constructs.access_records(broken, sites, facts, None, None)
+    assert [r["pcs"] for r in records] == [[9], [11]]
+
+
+def test_access_alignment_is_scoped_to_the_body():
+    """Parameter declarators and neighboring definitions on a line are outside a body."""
+    text = "void f(int x[]) { use(x[0]); } void g(void) { use(x[1]); }"
+    sites = {("f", "x"): [((1,), False)], ("g", "x"): [((2,), False)]}
+    records = constructs.access_records(text, sites, SimpleNamespace(accesses={}), None, None)
+    assert [(r["pcs"], r["column"]) for r in records] == [
+        ([1], text.index("x[0]") + 1),
+        ([2], text.index("x[1]") + 1),
+    ]

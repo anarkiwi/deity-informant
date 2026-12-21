@@ -8,33 +8,67 @@ import json
 import pathlib
 import re
 
+from pycparser.c_lexer import CLexer
+
 from cloudchaymber.isa import MODE_LEN, OPCODES
 
 from .printer import held_runs
 
 SCHEMA = 1
 
-_FUNC = re.compile(
-    r"^(?!(?:if|else|for|while|switch|do|return)\b)[A-Za-z_][\w\s\*]*?\b(\w+)\s*\([^;{]*\)\s*\{"
-)
-_KEYWORDS = {"if", "for", "while", "switch", "return", "sizeof"}
+_IGNORED = r"""#(?:\\\n|[^\n])*|//[^\n]*|/\*.*?\*/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"""
+_IGNORE = re.compile(_IGNORED, re.DOTALL)
+
+
+def _function(header):
+    """Name of a generated definition, ignoring attributes and nested parameter lists."""
+    errors = []
+    lexer = CLexer(lambda *error: errors.append(error))
+    lexer.input(header)
+    previous = name = first = None
+    depth = 0
+    for token in iter(lexer.token, None):
+        first = first or token.lineno
+        if token.type == "LPAREN":
+            if (
+                not depth
+                and previous
+                and previous.type == "ID"
+                and previous.value != "__attribute__"
+            ):
+                name = previous.value
+            depth += 1
+        elif token.type == "RPAREN":
+            depth -= 1
+        previous = token
+    return None if errors or depth or not name else (name, first)
+
+
+def _definitions(c_text):
+    """Yield each function's name, inclusive line span and body offsets after formatting."""
+    text = _IGNORE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), c_text)
+    start = depth = line = body = 0
+    definition = None
+    for token in re.finditer(r"[;{}]", text):
+        if token[0] == "{":
+            if not depth:
+                definition = _function(text[start : token.start()])
+                body = token.end()
+            depth += 1
+        elif token[0] == "}" and depth:
+            depth -= 1
+        if not depth:
+            end = line + text.count("\n", start, token.end())
+            if definition:
+                name, first = definition
+                yield name, (line + first, end + 1), body, token.start()
+                definition = None
+            line, start = end, token.end()
 
 
 def functions(c_text):
-    """``{name: (first, last)}``: the 1-based lines of each function defined in ``c_text``."""
-    out, name, start = {}, None, 0
-    for n, line in enumerate(c_text.splitlines(), 1):
-        if name is None:
-            m = _FUNC.match(line)
-            if m and m.group(1) not in _KEYWORDS:
-                name, start = m.group(1), n
-                if line.partition("//")[0].rstrip().endswith("}") and line.count("{") == line.count(
-                    "}"
-                ):
-                    out[name], name = (n, n), None
-        elif line.startswith("}"):
-            out[name], name = (start, n), None
-    return out
+    """1-based inclusive spans of definitions in the formatted translation unit."""
+    return {name: lines for name, lines, _, _ in _definitions(c_text)}
 
 
 def _owner(spans, n):
@@ -195,8 +229,7 @@ def records(c_text, info, image, paths):
 
 
 _ACCESS = re.compile(
-    r"""//[^\n]*|/\*.*?\*/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|"""
-    r"""\b(?P<name>io_write(?=\s*\()|\w+(?=\s*\[))""",
+    _IGNORED + r"""|\b(?P<name>io_write(?=\s*\()|\w+(?=\s*\[))""",
     re.DOTALL,
 )
 
@@ -204,16 +237,13 @@ _ACCESS = re.compile(
 def _aligned(c_text, accesses):
     """Match print order within each function and base, rejecting incomplete groups."""
     positions = {key: [] for key, sites in accesses.items() if any(pcs for pcs, _ in sites)}
-    spans = functions(c_text)
     starts = [0, *(m.end() for m in re.finditer("\n", c_text))]
-    owners = {n: fn for fn, (a, b) in spans.items() for n in range(a, b + 1)}
-    for token in _ACCESS.finditer(c_text):
-        if token["name"] is None:
-            continue
-        line = bisect_right(starts, token.start())
-        key = owners.get(line), token["name"]
-        if key in positions:
-            positions[key].append((line, token.start() - starts[line - 1] + 1))
+    for fn, _, start, end in _definitions(c_text):
+        for token in _ACCESS.finditer(c_text, start, end):
+            key = fn, token["name"]
+            if key in positions:
+                line = bisect_right(starts, token.start())
+                positions[key].append((line, token.start() - starts[line - 1] + 1))
     for key, places in positions.items():
         if key[0] is not None and len(places) == len(accesses[key]):
             for position, (pcs, store) in zip(places, accesses[key]):
