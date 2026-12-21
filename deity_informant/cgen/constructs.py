@@ -3,11 +3,14 @@ a translation with the instructions it came from, the facts that shaped it, and 
 the single-text C."""
 
 from bisect import bisect_right
+from collections import Counter
 import json
 import pathlib
 import re
 
 from cloudchaymber.isa import MODE_LEN, OPCODES
+
+from .printer import held_runs
 
 SCHEMA = 1
 
@@ -25,7 +28,9 @@ def functions(c_text):
             m = _FUNC.match(line)
             if m and m.group(1) not in _KEYWORDS:
                 name, start = m.group(1), n
-                if line.rstrip().endswith("}") and line.count("{") == line.count("}"):
+                if line.partition("//")[0].rstrip().endswith("}") and line.count("{") == line.count(
+                    "}"
+                ):
                     out[name], name = (n, n), None
         elif line.startswith("}"):
             out[name], name = (start, n), None
@@ -189,49 +194,64 @@ def records(c_text, info, image, paths):
     ]
 
 
-_SUBSCRIPT = re.compile(
-    r"""//[^\n]*|/\*.*?\*/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?P<name>\w+)(?=\s*\[)""",
+_ACCESS = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|"""
+    r"""\b(?P<name>io_write(?=\s*\()|\w+(?=\s*\[))""",
     re.DOTALL,
 )
 
 
-def table_reads(c_text, accesses, paths):
-    """Bind tagged array nodes to their identifier locations after C formatting."""
+def _aligned(c_text, accesses):
+    """Match print order within each function and base, rejecting incomplete groups."""
+    positions = {key: [] for key, sites in accesses.items() if any(pcs for pcs, _ in sites)}
+    spans = functions(c_text)
+    starts = [0, *(m.end() for m in re.finditer("\n", c_text))]
+    owners = {n: fn for fn, (a, b) in spans.items() for n in range(a, b + 1)}
+    for token in _ACCESS.finditer(c_text):
+        if token["name"] is None:
+            continue
+        line = bisect_right(starts, token.start())
+        key = owners.get(line), token["name"]
+        if key in positions:
+            positions[key].append((line, token.start() - starts[line - 1] + 1))
+    for key, places in positions.items():
+        if key[0] is not None and len(places) == len(accesses[key]):
+            for position, (pcs, store) in zip(places, accesses[key]):
+                if pcs and None not in pcs:
+                    yield key, position, tuple(map(int, pcs)), store
+
+
+def access_records(c_text, accesses, paths, proof, addr_sets):
+    """Bind printed accesses to instruction sites and separate proof from path evidence."""
     if paths is None:
         return []
-    positions = {name: [] for name, sites in accesses.items() if any(pcs for _, pcs in sites)}
-    if not positions:
-        return []
-    starts = [0, *(m.end() for m in re.finditer("\n", c_text))]
-    for token in _SUBSCRIPT.finditer(c_text):
-        name = token["name"]
-        if name in positions:
-            line = bisect_right(starts, token.start())
-            positions[name].append((line, token.start() - starts[line - 1] + 1))
+    uses = Counter((pc, store) for sites in accesses.values() for pcs, store in sites for pc in pcs)
     out = []
-    for name, places in positions.items():
-        if len(places) != len(accesses[name]):
-            continue
-        for (line, column), (fn, pcs) in zip(places, accesses[name]):
-            if not pcs:
-                continue
-            facts = [
-                {"kind": "access", "pc": int(pc), "store": False, "addr": int(a)}
-                for pc in pcs
-                for a in sorted(paths.accesses.get((pc, False), ()))
-            ]
-            out.append(
-                {
-                    "construct": "table-read",
-                    "c": name,
-                    "function": fn,
-                    "lines": [line],
-                    "column": column,
-                    "pcs": list(map(int, pcs)),
-                    "addrs": sorted({f["addr"] for f in facts}),
-                    "rule": "indexed",
-                    "from": "facts" if facts else "instruction",
-                    "facts": facts,
-                }
-            )
+    for (fn, name), (line, column), pcs, store in _aligned(c_text, accesses):
+        facts = [
+            {"kind": "access", "pc": pc, "store": store, "addr": int(a)}
+            for pc in pcs
+            for a in sorted(paths.accesses.get((pc, store), ()))
+        ]
+        rec = {
+            "construct": (
+                "io-write" if name == "io_write" else "table-write" if store else "table-read"
+            ),
+            "c": name,
+            "function": fn,
+            "lines": [line],
+            "column": column,
+            "pcs": list(pcs),
+            "addrs": sorted({f["addr"] for f in facts}),
+            "rule": "io" if name == "io_write" else "indexed",
+            "from": "facts" if facts else "instruction",
+            "facts": facts,
+        }
+        key = pcs[0], store
+        if len(pcs) == 1 and uses[key] == 1:
+            if proof is not None and (at := proof.accesses.get(key)):
+                rec["exact_runs"] = [list(r) for r in held_runs(sorted(map(int, at)))]
+            if addr_sets and (runs := addr_sets.get(key)):
+                rec["may_runs"] = [[int(lo), int(hi) - 1] for lo, hi in runs]
+        out.append(rec)
     return out

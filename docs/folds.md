@@ -81,9 +81,9 @@ deopt, goto and tagged indexed table read of the C. `translate(info_path=X.info.
 `{"schema": 1, "constructs": [...]}`, to `X.prov.json` (beside `X.info.json` or `X.json`). Split translations get no records.
 
 ```
-{"construct": "variable|check|deopt|goto|table-read", "c": "S_208", "function": "entry" | null,
+{"construct": "variable|check|deopt|goto|table-read|table-write|io-write", "c": "S_208", "function": "entry" | null,
  "lines": [412, 415], "pcs": [4618], "addrs": [4619],
- "rule": "cell|held|unrun|<trap kind>|unstructured edge",
+ "rule": "cell|held|unrun|<trap kind>|unstructured edge|indexed|io",
  "from": "facts|instruction|static",
  "facts": [{"kind": "access", "pc": 4618, "store": true, "addr": 4619}],
  "ranges": [[4608, 4639]], "trap": 7, "edge": [4613, 4618]}
@@ -92,11 +92,21 @@ deopt, goto and tagged indexed table read of the C. `translate(info_path=X.info.
 - `lines` are the lines of the single-text C that name the construct: a variable's name, a
   trap's `trap(k)`, or the `goto` lines of a goto's function.
 - `function` is set only when those lines lie in one function.
-- A `table-read` (rule `indexed`) identifies one emitted subscript by its base name,
-  one-based line and one-based `column`. Its `pcs` are the load instructions of that
-  expression, including folded copies. Its `facts` list the read addresses at those PCs.
-  Unattributed subscripts and bases whose printed occurrences cannot be aligned
-  with the C syntax tree are omitted.
+- A `table-read` or `table-write` (rule `indexed`) identifies a direct array subscript
+  by its base name, one-based line and one-based `column`. An `io-write` (rule `io`)
+  points to the `io_write` identifier of a direct device call. The emitter tracks
+  array views, variable-index region reads and direct region stores. Dispatch helpers,
+  pointer expressions and replayed init calls are outside this attribution.
+  The printer aligns occurrences separately for each function and name. An alignment
+  mismatch or missing instruction suppresses the corresponding records.
+- `pcs` includes folded copies. The addresses in `facts` and `addrs` include synthetic
+  paths when requested. A unique instruction and direction with a single emitted
+  occurrence can also carry two optional sets of sorted inclusive address ranges.
+  `exact_runs` contains the addresses certified for that instruction and direction
+  within the proof's run scope. `may_runs` comes from the lift's `Program.addr_sets`.
+  For example, `"exact_runs": [[4096,4097],[4100,4100]]` covers three bytes.
+  An absent field leaves that set unknown. The record alone cannot establish that
+  a byte is unused by other instructions.
 - A variable comes `from` the facts when some access fact takes its address. Its `facts` are
   those accesses and its `pcs` are their instructions. A variable comes from `instruction` when
   only an executed instruction's absolute operand names it, and from `static` otherwise. Its
