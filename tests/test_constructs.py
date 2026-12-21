@@ -184,9 +184,21 @@ def test_only_unique_certified_sites_have_exact_ranges():
         ("entry", "io_write"): [((5,), True)],
     }
     proof = SimpleNamespace(accesses={(7, False): {1}, (3, True): {8}, (9, True): {6, 2, 3}})
+    proof.banks = None
+    proof.slots = {(*key, 0): values for key, values in proof.accesses.items()}
     paths = SimpleNamespace(accesses={**proof.accesses, (9, True): {2, 3, 4, 6}, (5, True): {1}})
     recs = constructs.access_records(text, sites, paths, proof, {(9, True): [(2, 7)]})
     assert len(recs) == 5
     (write,) = [r for r in recs if "exact_runs" in r]
     assert write["pcs"] == [9] and write["exact_runs"] == [[2, 3], [6, 6]]
     assert write["addrs"] == [2, 3, 4, 6] and write["may_runs"] == [[2, 6]]
+
+    proof.banks = {9: {1, 2}}
+    assert not any(
+        "exact_runs" in r for r in constructs.access_records(text, sites, paths, proof, {})
+    )
+    proof.banks = None
+    proof.slots[9, True, 1] = {3}
+    assert not any(
+        "exact_runs" in r for r in constructs.access_records(text, sites, paths, proof, {})
+    )

@@ -221,6 +221,20 @@ def _aligned(c_text, accesses):
                     yield key, position, tuple(map(int, pcs)), store
 
 
+def _exact(proof, key):
+    """Accept a single mapping and a single slot accounting for the whole access."""
+    if (
+        proof is None
+        or not proof.slots
+        or len((getattr(proof, "banks", None) or {}).get(key[0], ())) > 1
+    ):
+        return None
+    at = proof.accesses.get(key)
+    if (*key, 1) in proof.slots or proof.slots.get((*key, 0)) != at:
+        return None
+    return at
+
+
 def access_records(c_text, accesses, paths, proof, addr_sets):
     """Bind printed accesses to instruction sites and separate proof from path evidence."""
     if paths is None:
@@ -249,7 +263,7 @@ def access_records(c_text, accesses, paths, proof, addr_sets):
         }
         key = pcs[0], store
         if len(pcs) == 1 and uses[key] == 1:
-            if proof is not None and (at := proof.accesses.get(key)):
+            if at := _exact(proof, key):
                 rec["exact_runs"] = [list(r) for r in held_runs(sorted(map(int, at)))]
             if addr_sets and (runs := addr_sets.get(key)):
                 rec["may_runs"] = [[int(lo), int(hi) - 1] for lo, hi in runs]

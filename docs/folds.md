@@ -77,7 +77,7 @@ offset from the copy's entry.
 ## Constructs
 
 `info["provenance"]["constructs"]` (`cgen.constructs`) holds one record for each variable, check,
-deopt, goto and tagged indexed table read of the C. `translate(info_path=X.info.json)` also writes these records, as
+deopt, goto and tagged array or I/O access of the C. `translate(info_path=X.info.json)` also writes these records, as
 `{"schema": 1, "constructs": [...]}`, to `X.prov.json` (beside `X.info.json` or `X.json`). Split translations get no records.
 
 ```
@@ -103,7 +103,8 @@ deopt, goto and tagged indexed table read of the C. `translate(info_path=X.info.
   paths when requested. A unique instruction and direction with a single emitted
   occurrence can also carry two optional sets of sorted inclusive address ranges.
   `exact_runs` contains the addresses certified for that instruction and direction
-  within the proof's run scope. `may_runs` comes from the lift's `Program.addr_sets`.
+  within the proof's run scope when a single access slot accounts for the entire
+  address set and the instruction has no competing memory mappings. `may_runs` comes from the lift's `Program.addr_sets`.
   For example, `"exact_runs": [[4096,4097],[4100,4100]]` covers three bytes.
   An absent field leaves that set unknown. The record alone cannot establish that
   a byte is unused by other instructions.
