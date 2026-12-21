@@ -163,7 +163,7 @@ def test_jump_back_into_expired_scope():
 def _forward(source, **kwargs):
     prelude = (
         "typedef unsigned char uint8_t; typedef unsigned short uint16_t; "
-        "unsigned char R0[2], voice[3]; uint16_t sink;"
+        "unsigned char R0[2], voice[3]; uint16_t sink; enum { bias = 7, base = 263 };"
     )
     parsed = c_parser.CParser().parse(prelude + source)
     nodes = [
@@ -304,3 +304,16 @@ def test_shared_boundary_read_after_clobber():
 def test_no_speculative_read_when_cost_is_equal():
     text = _forward(LEAF + "void run(void) { leaf(); }")
     assert "leaf();" in text
+
+
+def test_promoted_constant_in_split_word():
+    source = """
+    void start(unsigned char a) {
+        R0[0] = a + bias;
+        R0[1] = (uint16_t)((((uint16_t)a << 8) | a) + base) >> 8;
+        leaf();
+    }
+    """
+    lows = {"bias": "bias", "base": "bias"}
+    assert "leaf(word_R0);" in _forward(LEAF + source, scalars=lows)
+    assert "leaf();" in _forward(LEAF + source, scalars=dict(lows, base="other"))

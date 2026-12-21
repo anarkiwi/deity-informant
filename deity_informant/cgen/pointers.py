@@ -106,8 +106,8 @@ def _operation(expr, op):
 
 def _low(expr, stable):
     """Low byte of a lifted sum of packed words, expressed over ordinary scalars."""
-    if isinstance(expr, c.ID) and expr.name in stable:
-        return expr.name
+    if isinstance(expr, c.ID):
+        return stable.get(expr.name)
     if (
         _operation(expr, "|")
         and _operation(expr.left, "<<")
@@ -201,10 +201,10 @@ def _definitions(fn, keys, scalars, pairs):
     local = [d for items in blocks for d in items if d in declarations]
     defs = [(d, d, pair) for d in local if (pair := _pair(d.init, keys))]
     local = set(local)
-    stable = set(scalars)
+    stable = dict(scalars)
     for x in q.walk(fn):
         if isinstance(x, c.Decl) and x.name and not x.quals and isinstance(x.type, c.TypeDecl):
-            stable.add(x.name)
+            stable[x.name] = x.name
     taken = {x.name for x in q.walk(fn) if isinstance(x, (c.ID, c.Decl))}
     for items in blocks:
         defs.extend(_stores(items, local, stable, pairs, taken))

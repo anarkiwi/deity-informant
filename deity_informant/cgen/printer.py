@@ -4781,6 +4781,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The bytes init stores (``starts.Starts.mask``), and those no store may write
         #: (:meth:`unwritten`, None until found or when a store of unknown address may).
         self.init_stored, self.free = np.zeros(0x10000, dtype=bool), None
+        self.word_lows = {}
         self.reach, self.proven, self.checked, self.konsts = {}, {}, set(), {}
         #: The pointer objects ``[(lo, hi)]`` the lift checks, and those the ``.c`` names.
         self.ptr_objects, self.objs_used, self.ptr_parts = [], set(), {}
@@ -6273,6 +6274,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         if lo[2] is not None and self.mem.base(addr)[0] != self.mem.base(addr + 1)[0]:
             return None
+        if self.pointer_flow:
+            self.word_lows[lo[0]] = self.konst_of(addr)[0]
         self.konsts[lo[0]] = lo[1] | hi[1] << 8
         if lo[2] in ("CODE_ORG", "IMG_ORG"):
             self.used.add(lo[2])
@@ -6457,11 +6460,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
             }
             _reuse_pointer_reads(nodes, pairs, fields)
             if self.pointer_flow:
+                names = set(map(self.var_name, self.state.scalars)) | self.konsts.keys()
                 pointers.propagate(
                     [*heads, *nodes],
                     pairs,
                     fields,
-                    set(map(self.var_name, self.state.scalars)),
+                    {name: self.word_lows.get(name, name) for name in names},
                     preserves={"io_read", "io_write", *self.hw_names},
                     noreturn=NORETURN,
                 )
