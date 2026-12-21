@@ -4377,6 +4377,61 @@ def _signed_words(items, name, types, arrays, records=None):
     return items
 
 
+def _reuse_pointer_reads(nodes, pairs, fields):
+    """Move a word declaration before an adjacent use writing only disjoint promoted state."""
+    words = set()
+    for pair in pairs:
+        low = cn.index(pair, cn.const(0))
+        high = cn.binop("<<", cn.cast("uint16_t", cn.index(pair, cn.const(1))), cn.const(8))
+        words.update(cn.key(cn.binop("|", a, b)) for a, b in ((low, high), (high, low)))
+    if not words or not fields:
+        return
+    for fn in nodes:
+        if not isinstance(fn, c_ast.FuncDef):
+            continue
+        for block in cn.walk(fn.body):
+            if isinstance(block, c_ast.Compound) and block.block_items:
+                _reuse_adjacent(block.block_items, words, fields)
+
+
+def _reuse_adjacent(items, words, fields):
+    """Reuse the following declaration in a side-effect-free field store's expression."""
+    for i in range(1, len(items)):
+        store, decl = items[i - 1 : i + 1]
+        if not isinstance(store, c_ast.Assignment) or store.op != "=":
+            continue
+        lhs = store.lvalue
+        if not isinstance(lhs, c_ast.ArrayRef) or getattr(lhs.name, "name", None) not in fields:
+            continue
+        if not isinstance(decl, c_ast.Decl) or not isinstance(decl.init, c_ast.BinaryOp):
+            continue
+        if (
+            decl.storage
+            or decl.quals
+            or cn.key(decl.type) != cn.key(cn.type_decl("uint16_t", decl.name))
+        ):
+            continue
+        key = cn.key(decl.init)
+        if key not in words:
+            continue
+        if any(
+            isinstance(x, (c_ast.FuncCall, c_ast.UnaryOp, c_ast.Assignment))
+            or isinstance(x, c_ast.ID)
+            and x.name == decl.name
+            for expr in (lhs, store.rvalue)
+            for x in cq.walk(expr)
+        ):
+            continue
+        matches = {
+            x: cn.ident(decl.name)
+            for x in cq.walk(store.rvalue)
+            if isinstance(x, c_ast.BinaryOp) and x.op == "|" and cn.key(x) == key
+        }
+        if matches:
+            store.rvalue = cq.replaced(store.rvalue, matches.get)
+            items[i - 1], items[i] = decl, store
+
+
 def _hold_words(items, name, local):
     """``(items, held)``: ``items`` with each word read of two or more memory cells at
     constant indexes that they print more than once held in a new variable (the ``k``-th
@@ -6397,6 +6452,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.provenance(post, names)
         self.prov["indices"] = [] if self.compact else indices.normalize(nodes, self.hw_names)
         fields = {self.field_name(s, d) for s, (_, ds) in enumerate(self.state.structs) for d in ds}
+        if not self.compact:
+            pairs = {
+                f"R{k}"
+                for k, (org, n) in enumerate(self.mem.regions)
+                if n == 2 and not self.mem.vol[org : org + n].any()
+            }
+            _reuse_pointer_reads(nodes, pairs, fields)
         self.field_names = indices.field_names(nodes, self.prov["indices"], fields)
         if self.field_names:
             cn.rename(nodes, self.field_names)
