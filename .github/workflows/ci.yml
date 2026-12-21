@@ -11,7 +11,31 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  cargo-preflight:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      startsWith(github.head_ref, 'dependabot/cargo/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check locked workspace and test targets
+        run: cargo check --workspace --all-targets --locked
+
   test:
+    needs: cargo-preflight
+    if: &after-cargo >-
+      !cancelled() &&
+      (needs.cargo-preflight.result == 'success' || needs.cargo-preflight.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -47,6 +71,8 @@ jobs:
         run: pytest tests/ -n auto --cov=deity_informant --cov-fail-under=85
 
   rust:
+    needs: cargo-preflight
+    if: *after-cargo
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -66,6 +92,8 @@ jobs:
         run: cargo test --workspace --locked
 
   native:
+    needs: cargo-preflight
+    if: *after-cargo
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -88,6 +116,8 @@ jobs:
         run: docker run --rm di-native:${{ matrix.python }}
 
   sdist:
+    needs: cargo-preflight
+    if: *after-cargo
     runs-on: ubuntu-latest
     container: python:3.12-slim-trixie
     steps:
@@ -110,6 +140,8 @@ jobs:
           /tmp/venv/bin/pytest -q tests/test_lifter.py tests/test_native.py tests/test_cycletime.py tests/test_throwaway.py
 
   ghidra-integration:
+    needs: cargo-preflight
+    if: *after-cargo
     # The illegal LAX/ISC decode under the actual Ghidra headless analyzer (not
     # just libsla/pypcode), ghidra/6510/headless/run.sh. Ghidra + JDK live in a
     # multistage image (Dockerfile.ghidra); the Ghidra layer is GHA-cached.
