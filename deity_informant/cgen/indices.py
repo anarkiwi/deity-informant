@@ -17,16 +17,22 @@ def _literal(node):
     return None
 
 
-def _parameters(funcs):
-    """Immutable byte parameters of generated, directly called functions."""
+def parameters(funcs, ctype):
+    """Immutable scalar parameters of generated, directly called functions."""
     params = {}
     for name, f in funcs.items():
         if "static" not in f.decl.storage:
             continue
         skip = cq.writes(f.body) | cq.addressed(f.body)
         skip.update(d.name for d in cq.walk(f.body) if isinstance(d, c_ast.Decl))
-        for i, p in enumerate(f.decl.type.args.params):
-            if p.name and p.name not in skip and cq.spelled(p.type, "uint8_t"):
+        args = f.decl.type.args
+        for i, p in enumerate(args.params if args else ()):
+            if (
+                isinstance(p, c_ast.Decl)
+                and p.name
+                and p.name not in skip
+                and cq.spelled(p.type, ctype)
+            ):
                 params[name, i] = p
     return params
 
@@ -69,7 +75,7 @@ def normalize(nodes, registers):
     if not any(r.stride for r in registers.values()):
         return []
     funcs = {f.decl.name: f for f in nodes if isinstance(f, c_ast.FuncDef)}
-    params = _parameters(funcs)
+    params = parameters(funcs, "uint8_t")
     keys = {(n, p.name): (n, i) for (n, i), p in params.items()}
     groups, actuals = _sources(funcs, params, keys)
     values, strides, divisors = defaultdict(set), defaultdict(set), defaultdict(set)

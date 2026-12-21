@@ -6458,7 +6458,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
             _reuse_pointer_reads(nodes, pairs, fields)
             if self.pointer_flow:
                 pointers.propagate(
-                    nodes, pairs, fields, set(map(self.var_name, self.state.scalars))
+                    [*heads, *nodes],
+                    pairs,
+                    fields,
+                    set(map(self.var_name, self.state.scalars)),
+                    preserves={"io_read", "io_write", *self.hw_names},
+                    noreturn=NORETURN,
                 )
         self.field_names = indices.field_names(nodes, self.prov["indices"], fields)
         if self.field_names:
