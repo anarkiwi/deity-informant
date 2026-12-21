@@ -127,13 +127,13 @@ def test_load_sites(prefix, tmp_path):
         """
 entry:  LDX cnt
 first:  LDA tab,X
-        STA $C000
+port:   STA $C000
         INX
 second: LDA tab,X
         STA $C001
         TXA
         AND #$03
-        STA cnt
+save:   STA cnt
         RTS
 cnt:    .byte 0
 tab:    .byte 7,1,3,6,9
@@ -145,7 +145,20 @@ end:
     for offset, label in enumerate(("first", "second")):
         (r,) = [r for r in reads if r["pcs"] == [labels[label]]]
         assert r["addrs"] == list(range(labels["tab"] + offset, labels["tab"] + offset + 4))
+        assert r["exact_runs"] == [[labels["tab"] + offset, labels["tab"] + offset + 3]]
         assert c.splitlines()[r["lines"][0] - 1][r["column"] - 1 :].startswith(r["c"] + "[")
+    for label, kind, addr in [
+        ("port", "io-write", 0xC000),
+        ("save", "table-write", labels["cnt"]),
+    ]:
+        (rec,) = [
+            r for r in side["constructs"] if r["pcs"] == [labels[label]] and r["construct"] == kind
+        ]
+        assert rec["exact_runs"] == [[addr, addr]]
+        assert rec["facts"] == [
+            {"kind": "access", "pc": labels[label], "store": True, "addr": addr}
+        ]
+        assert c.splitlines()[rec["lines"][0] - 1][rec["column"] - 1 :].startswith(rec["c"])
 
 
 def test_subscript_alignment():
@@ -155,8 +168,37 @@ def test_subscript_alignment():
 0] */ const char *s = "a[0]";
 void run(void) { a[0] = a[a[1]]; } // a[2]
 """
-    sites = {"a": [("run", ()), ("run", (5,)), ("run", (6,))]}
+    sites = {("run", "a"): [((), False), ((5,), False), ((6,), False)]}
     facts = SimpleNamespace(accesses={})
-    reads = constructs.table_reads(text, sites, facts)
+    reads = constructs.access_records(text, sites, facts, None, None)
     assert [(r["pcs"], r["lines"], r["column"]) for r in reads] == [([5], [3], 25), ([6], [3], 27)]
-    assert not constructs.table_reads(text + "a[0];", sites, facts)
+    assert not constructs.access_records(text.replace("a[1]", "a[a[1]]"), sites, facts, None, None)
+
+
+def test_only_unique_certified_sites_have_exact_ranges():
+    text = """void entry(void) { io_write(1, x[0]); y[0] = y[1]; z[0] = 2; }"""
+    sites = {
+        ("entry", "x"): [((7,), False)],
+        ("entry", "y"): [((3, 4), True), ((7,), False)],
+        ("entry", "z"): [((9,), True)],
+        ("entry", "io_write"): [((5,), True)],
+    }
+    proof = SimpleNamespace(accesses={(7, False): {1}, (3, True): {8}, (9, True): {6, 2, 3}})
+    proof.banks = None
+    proof.slots = {(*key, 0): values for key, values in proof.accesses.items()}
+    paths = SimpleNamespace(accesses={**proof.accesses, (9, True): {2, 3, 4, 6}, (5, True): {1}})
+    recs = constructs.access_records(text, sites, paths, proof, {(9, True): [(2, 7)]})
+    assert len(recs) == 5
+    (write,) = [r for r in recs if "exact_runs" in r]
+    assert write["pcs"] == [9] and write["exact_runs"] == [[2, 3], [6, 6]]
+    assert write["addrs"] == [2, 3, 4, 6] and write["may_runs"] == [[2, 6]]
+
+    proof.banks = {9: {1, 2}}
+    assert not any(
+        "exact_runs" in r for r in constructs.access_records(text, sites, paths, proof, {})
+    )
+    proof.banks = None
+    proof.slots[9, True, 1] = {3}
+    assert not any(
+        "exact_runs" in r for r in constructs.access_records(text, sites, paths, proof, {})
+    )

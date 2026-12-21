@@ -34,7 +34,7 @@ class Prov(Coord):
     edges: list | None = None
     neg: c_ast.Node | None = None
     inner: int | None = None
-    loads: tuple = ()
+    access: tuple = ((), False)
 
 
 def prov(node):
@@ -318,19 +318,24 @@ class Printer(Generator):
         self.spans[n.decl.name], self.fn = (start, len(self.order)), None
         return text
 
+    def _access(self, name):
+        at = name.coord
+        self.accesses.setdefault((self.fn, name.name), []).append(
+            at.access if isinstance(at, Prov) else ((), False)
+        )
+
     def visit_ArrayRef(self, n):  # pylint: disable=invalid-name
         """Capture subscripts in print order, including unmarked uses of each base."""
         if isinstance(n.name, c_ast.ID):
-            at = n.name.coord
-            self.accesses.setdefault(n.name.name, []).append(
-                (self.fn, at.loads if isinstance(at, Prov) else ())
-            )
+            self._access(n.name)
         return super().visit_ArrayRef(n)
 
     def visit_FuncCall(self, n):  # pylint: disable=invalid-name
         """A call, recorded where :attr:`order` stands as it is printed."""
         if self.fn is not None and isinstance(n.name, c_ast.ID):
             self.calls.append((self.fn, len(self.order), n.name.name))
+            if n.name.name == "io_write":
+                self._access(n.name)
         return super().visit_FuncCall(n)
 
     def flow(self, pieces):

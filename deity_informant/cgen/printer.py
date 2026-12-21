@@ -2769,8 +2769,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             end = iv[1] + self.f.width(v) // 8 - 1
             self.mod.view_ends[name] = max(end, self.mod.view_ends.get(name, end))
         node = cn.index(name, sub.node)
-        if view is not None and not is_write(o):
-            cn.prov(node.name).loads = tuple(self.mod.copies_of(self.f.name, o.pc))
+        if view is not None or iv[0] != iv[1] or is_write(o):
+            cn.prov(node.name).access = (tuple(pcs), is_write(o))
         return E(node, 0, 255, False, True, sub.refs)
 
     def block_ref(self, o, b):
@@ -3574,7 +3574,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if callee == "io_write":
             if how[0] == "io":
                 a, v = self.hw_addr(o) or self.addr(o.args[0]), self.ex(o.args[1])
-                out.append(cn.call("io_write", a.node, stored(v, 8).node))
+                node = cn.call("io_write", a.node, stored(v, 8).node)
+                pcs = self.mod.copy_pcs.get(f.name, {}).get(o.pc, [o.pc])
+                cn.prov(node.name).access = (tuple(pcs), True)
+                out.append(node)
             else:
                 self.store(o, out)
             return

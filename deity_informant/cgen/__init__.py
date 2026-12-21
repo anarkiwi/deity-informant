@@ -1393,8 +1393,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         },
     }
     if not split:
-        info["provenance"]["constructs"] = constructs.table_reads(
-            c_text, accesses, None if p.proof is None else _paths(p)
+        info["provenance"]["constructs"] = constructs.access_records(
+            c_text, accesses, None if p.proof is None else _paths(p), p.proof, p.addr_sets
         )
     if objects_info:
         info["block_objects"] = objects_info
