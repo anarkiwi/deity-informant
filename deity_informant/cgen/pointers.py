@@ -189,6 +189,10 @@ class _State:
     local: dict
     entry: frozenset
 
+    def value(self, pair, params):
+        name = self.local.get(pair) or (pair in self.entry and params.get(pair))
+        return cn.ident(name) if name else None
+
 
 def _available(body, defs, cfg, effects, pairs, calls):
     """Track incoming words and local definitions in one must-analysis."""
@@ -232,9 +236,7 @@ def _available(body, defs, cfg, effects, pairs, calls):
 
 def _substitute(node, state, params, keys):
     def replace(x):
-        pair = _pair(x, keys)
-        name = state.local.get(pair) or (pair in state.entry and params.get(pair))
-        return cn.ident(name) if name else None
+        return state.value(_pair(x, keys), params)
 
     return q.replaced(node, replace)
 
@@ -385,9 +387,7 @@ def _arguments(nodes, functions, calls, wanted):
         for decl in {d.type: d for d in declarations}.values():
             _extend(decl, params[name][pair])
         for caller, call in sites:
-            state = calls[call]
-            value = state.local.get(pair) or (pair in state.entry and params[caller].get(pair))
-            arg = cn.ident(value) if value else _word(pair)
+            arg = calls[call].value(pair, params[caller]) or _word(pair)
             call.args = c.ExprList([*q.arguments(call), arg])
     return params
 
