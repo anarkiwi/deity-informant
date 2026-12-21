@@ -170,6 +170,9 @@ starts with.
    A three-term sum can overflow at either addition. A single widened sum
    supplies both the truncated result and the test against 255, including
    the inverted test used by a following subtract-with-borrow.
+   A constant byte addend can leave just a comparison with the remaining
+   headroom. The pass checks the exact unsigned boundary, including when
+   only the equality case depends on the incoming carry.
    The printer shares word readers across functions for adjacent promoted
    fields with the same immutable index. It renders XOR with one as logical
    negation when every definition and incoming call proves a Boolean value.

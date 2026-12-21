@@ -67,6 +67,47 @@ def _depends(f, value, source):
     return False
 
 
+def _boundary(f, flag, negate):
+    """Recover x + k overflow from (255 - k) < x or (256 - k) <= x."""
+    for inclusive in (False, True):
+        pair = _less(f, flag, negate != inclusive)
+        if pair and f.types[pair[0]] == "i8":
+            limit, x = pair[::-1] if inclusive else pair
+            k = f.const_of(limit)
+            if k is not None:
+                yield x, 255 + inclusive - (k & 255)
+
+
+def _boundary_only(f, op):
+    """x > limit or (x == limit and carry) is x + carry > limit."""
+    negate = op.name == "arith.andi"
+    inner = "arith.ori" if negate else "arith.andi"
+    for flag, extra in _terms(f, op.res[0], op.name):
+        for x, amount in _boundary(f, flag, negate):
+            for test, incoming in _terms(f, extra, inner):
+                eq = f.defining(test, "arith.cmpi")
+                if eq and eq.int_prop("predicate") == int(negate) and x in eq.args:
+                    k = f.const_of(eq.args[1 - eq.args.index(x)])
+                    if k is not None and k & 255 == 255 - amount:
+                        return x, incoming, 255 - amount, negate
+    return None
+
+
+def _partial(f, checks, flag, total, negate):
+    """Which operand of the final sum supplied the initial carry test."""
+    args = f.defs[total].args
+    if flag in checks:
+        value, inverted = checks[flag]
+        if inverted == negate and value in args:
+            return value
+    for x, amount in _boundary(f, flag, negate):
+        for partial in args:
+            for a, b in _terms(f, partial):
+                if x == a and (k := f.const_of(b)) is not None and k & 255 == amount:
+                    return partial
+    return None
+
+
 def _carries(f):
     """Index unsigned overflow predicates by their sum and optional partial sum."""
     checks = {}
@@ -81,13 +122,14 @@ def _carries(f):
                 checks[flag] = pair[0], negate
                 carries[pair[0]][None].append((flag, negate))
     for op in f.walk():
-        if op.name not in ("arith.andi", "arith.ori") or not all(x in checks for x in op.args):
+        if op.name not in ("arith.andi", "arith.ori"):
             continue
         negate = op.name == "arith.andi"
         for first, second in _terms(f, op.res[0], op.name):
-            partial, n1 = checks[first]
-            total, n2 = checks[second]
-            if n1 == n2 == negate and partial in f.defs[total].args:
+            if second not in checks or checks[second][1] != negate:
+                continue
+            total = checks[second][0]
+            if partial := _partial(f, checks, first, total, negate):
                 carries[total][partial].append((op.res[0], negate))
     chained = {
         checks[flag][0]
@@ -241,6 +283,13 @@ def recover(f):
                     return
                 left, right, negate = match
                 a, b = pack(left), pack(right)
+            elif bound := _boundary_only(f, site):
+                x, incoming, limit, negate = bound
+                if negate:
+                    bit = emit("constant", props="value = 1 : i1", ty="i1")
+                    incoming = emit("xori", incoming, bit, ty="i1")
+                a = emit("constant", props=f"value = {limit} : i16")
+                b = emit("addi", emit("extui", x), emit("extui", incoming))
             else:
                 pair = _carry_only(f, site)
                 if not pair:

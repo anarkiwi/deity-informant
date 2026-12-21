@@ -156,3 +156,27 @@ entry:  AND #$07
     ops = [n.op for n in _binary(c)]
     assert "&&" not in ops and "||" not in ops, c
     assert "-" in ops, c
+
+
+@pytest.mark.parametrize("branch", ["BCC", "BCS"])
+@pytest.mark.parametrize("amount", [3, 129])
+@pytest.mark.parametrize("store", ["", "STA $C000"])
+def test_constant_carry_branch(prefix, tmp_path, branch, amount, store):
+    """A folded constant boundary and a variable wrap test share one wide sum."""
+    src = f"""
+entry:  AND #7
+        TAX
+        LDA #{amount}
+        CMP flags,X
+        BEQ clear
+        ADC values,X
+        {store}
+        {branch} clear
+        STX $C001
+clear:  RTS
+flags:  .byte 0,0,0,0,255,255,255,255
+values: .byte {','.join(str((x - amount) % 256) for x in (254,255,256,257)*2)}
+end:
+"""
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    assert not any(n.op in ("&&", "||") for n in _binary(c)), c
