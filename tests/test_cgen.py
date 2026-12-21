@@ -2114,6 +2114,7 @@ def translate(  # pylint: disable=too-many-arguments,too-many-positional-argumen
     init=None,
     accs=None,
     acc=None,
+    compact=False,
 ):
     """``(c, h, info)`` of the program (``acc``: that value's ``.h``), ``entries[init]`` run
     for the start states (:func:`starts`); every ``goto`` names a label of its function, and
@@ -2128,6 +2129,7 @@ def translate(  # pylint: disable=too-many-arguments,too-many-positional-argumen
         loaded=loaded,
         header="t.h",
         prefix=prefix,
+        compact=compact,
         states=states,
         prologue=prologue,
     )
