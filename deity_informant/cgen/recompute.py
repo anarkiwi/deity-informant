@@ -4,7 +4,42 @@ lies on any path from the load to a use (a forward dataflow over the function's 
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections import defaultdict
+
+from ..effects import propagate_writes
+from .regions import union
+
 CHECKS = ("@codechk", "@objchk", "@io_read")
+
+
+def _summaries(functions):
+    """Alternating start and exclusive end addresses of transitive write spans."""
+    callers = defaultdict(set)
+    writes = {}
+    for name, f in functions.items():
+        direct = set()
+        for x in f.walk():
+            if id(x) in f.dropped:
+                continue
+            if x.name == "func.call" and x.prop("callee") != "@io_write":
+                callee = x.prop("callee")
+                if callee[1:] in functions:
+                    callers[callee[1:]].add(name)
+                elif callee not in CHECKS:
+                    direct.add((0, 65536))
+            elif x.name in ("memref.store", "func.call"):
+                p = f.promoted.get(id(x))
+                if p is not None and p[0] == "s":
+                    direct.add((p[1], p[1] + 1))
+                else:
+                    lo, hi = f.addr_iv(x)
+                    direct.add((lo, hi + 1))
+        writes[name] = frozenset(direct)
+    return {
+        name: tuple(v for span in union(runs) for v in span)
+        for name, runs in propagate_writes(writes, callers).items()
+    }
 
 
 class Recompute:
@@ -71,7 +106,13 @@ class Recompute:
             if callee in CHECKS:
                 return False
             if callee != "@io_write":
-                return True
+                mod = self.c.mod
+                if mod.compact or not mod.pointer_flow or callee[1:] not in mod.by_name:
+                    return True
+                if mod.write_spans is None:
+                    mod.write_spans = _summaries(mod.by_name)
+                addr = cell[1] if isinstance(cell, tuple) else cell
+                return bool(bisect_right(mod.write_spans[callee[1:]], addr) % 2)
         elif x.name != "memref.store":
             return False
         p = f.promoted.get(id(x))

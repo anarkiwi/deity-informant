@@ -8,7 +8,7 @@ import networkx as nx
 from pycparser import c_ast as c
 from wayward_eagle.c import flow, query as q, stmt
 
-from . import cnodes as cn, indices
+from . import cnodes as cn, footprints, indices
 
 
 def _word(pair):
@@ -25,36 +25,6 @@ def words(pairs):
         result[cn.key(word)] = pair
         result[cn.key(cn.binop("|", word.right, word.left))] = pair
     return result
-
-
-def _clobber(node, fields):
-    """Only promoted fields and scalar lvalues are known disjoint from region storage."""
-    lv = q.stored(node)
-    if lv is None or isinstance(lv, c.ID):
-        return False
-    return not (isinstance(lv, c.ArrayRef) and isinstance(lv.name, c.ID) and lv.name.name in fields)
-
-
-def _preserving(functions, fields, preserves):
-    """Exclude transitive callers of unknown code or potential region writers."""
-    callers = defaultdict(set)
-    unsafe = set()
-    for name, fn in functions.items():
-        for node in q.walk(fn.body):
-            if _clobber(node, fields):
-                unsafe.add(name)
-            elif isinstance(node, c.FuncCall):
-                callee = q.callee(node)
-                if callee in functions:
-                    callers[callee].add(name)
-                elif callee not in preserves:
-                    unsafe.add(name)
-    todo = list(unsafe)
-    while todo:
-        for caller in callers[todo.pop()] - unsafe:
-            unsafe.add(caller)
-            todo.append(caller)
-    return functions.keys() - unsafe
 
 
 def _immutable(fn):
@@ -217,54 +187,45 @@ class _State:
     """Words available before one evaluation, including any surviving entry values."""
 
     local: dict
-    entry: bool
+    entry: frozenset
 
 
-def _effects(node, fields, safe):
-    calls = []
-    for x in q.walk(node):
-        if _clobber(x, fields):
-            return True, ()
-        if isinstance(x, c.FuncCall):
-            calls.append(x)
-    unsafe = [call for call in calls if q.callee(call) not in safe]
-    if unsafe:
-        return True, unsafe if len(unsafe) == 1 else ()
-    return False, calls
-
-
-def _available(body, defs, fields, safe, calls, noreturn):
-    """Track an incoming word and local definitions in one must-analysis."""
-    cfg = flow.build(body, noreturn=lambda call: q.callee(call) in noreturn)
+def _available(body, defs, cfg, effects, pairs, calls):
+    """Track incoming words and local definitions in one must-analysis."""
     bits = {site: 1 << i for i, (site, _, _) in enumerate(defs)}
     visible = _scopes(body, {d: bits[site] for site, d, _ in defs}, set(cfg.nodes))
-    entry = 1 << len(defs)
-    universe = 2 * entry - 1
+    entries = {p: 1 << i for i, p in enumerate(pairs, len(defs))}
+    masks = entries.copy()
+    for site, _, pair in defs:
+        masks[pair] |= bits[site]
+    entry = sum(entries.values())
+    universe = entry | ((1 << len(defs)) - 1)
     gen, kill = [0] * len(cfg.nodes), [0] * len(cfg.nodes)
     gen[cfg.entry] = entry
-    sites = {}
+    for i in cfg.order:
+        if i in effects:
+            gen[i] = bits.get(cfg.nodes[i], 0)
+            kill[i] = sum(masks[p] for p in effects[i][0].writes)
+        elif isinstance(cfg.origin[i], c.Label):
+            kill[i] = universe & ~(entry | visible[cfg.origin[i]])
+    before, _ = flow.solve(cfg, gen, kill, universe)
+    available, incoming = {}, {}
     for i in cfg.order:
         node = cfg.nodes[i]
         if node is None:
-            if isinstance(cfg.origin[i], c.Label):
-                kill[i] = universe & ~(entry | visible[cfg.origin[i]])
             continue
-        gen[i] = bits.get(node, 0)
-        invalid, sites[i] = _effects(node, fields, safe)
-        if invalid:
-            kill[i] = universe
-    before, _ = flow.solve(cfg, gen, kill, universe)
-    available = {}
-    for i, targets in sites.items():
-        node = cfg.nodes[i]
+        effect, targets = effects[i]
         local = {}
         for k in flow.bits(before[i] & visible.get(node, 0)):
             _, d, pair = defs[k]
             local.setdefault(pair, d.name)
-        state = _State(local, bool(before[i] & entry))
+        mask = before[i] & entry
+        if mask not in incoming:
+            incoming[mask] = frozenset(p for p in entries if mask & entries[p])
+        state = _State(local, incoming[mask])
         for call in targets:
             calls[call] = state
-        if not kill[i]:
+        if not effect.writes:
             available[node] = state
     return available
 
@@ -272,7 +233,7 @@ def _available(body, defs, fields, safe, calls, noreturn):
 def _substitute(node, state, params, keys):
     def replace(x):
         pair = _pair(x, keys)
-        name = state.local.get(pair) or (state.entry and params.get(pair))
+        name = state.local.get(pair) or (pair in state.entry and params.get(pair))
         return cn.ident(name) if name else None
 
     return q.replaced(node, replace)
@@ -354,7 +315,7 @@ def _forward(wanted, incoming, calls):
         for caller, call in sites:
             state = calls[call]
             if pair not in state.local:
-                parent = (caller, pair) if state.entry else source
+                parent = (caller, pair) if pair in state.entry else source
                 costs[parent, key] += 1
                 if parent is not source:
                     pending.append(parent)
@@ -425,7 +386,7 @@ def _arguments(nodes, functions, calls, wanted):
             _extend(decl, params[name][pair])
         for caller, call in sites:
             state = calls[call]
-            value = state.local.get(pair) or (state.entry and params[caller].get(pair))
+            value = state.local.get(pair) or (pair in state.entry and params[caller].get(pair))
             arg = cn.ident(value) if value else _word(pair)
             call.args = c.ExprList([*q.arguments(call), arg])
     return params
@@ -437,15 +398,21 @@ def propagate(nodes, pairs, fields, scalars=(), *, preserves=(), noreturn=()):
         return
     keys = words(pairs)
     functions = {fn.decl.name: fn for fn in nodes if isinstance(fn, c.FuncDef)}
-    safe = _preserving(functions, fields, set(preserves) | set(noreturn)) | set(preserves)
+    definitions = {}
     calls, plans, wanted = {}, {}, Counter()
     for name, fn in functions.items():
         fn.body = q.clone(fn.body)
-        defs = _definitions(fn, keys, scalars, pairs)
-        available = _available(fn.body, defs, fields, safe, calls, noreturn)
+        definitions[name] = _definitions(fn, keys, scalars, pairs)
+    for name, cfg, effects in footprints.analyze(functions, pairs, fields, preserves, noreturn):
+        defs = definitions[name]
+        available = _available(functions[name].body, defs, cfg, effects, pairs, calls)
         plans[name] = defs, available
         for site, _, pair in defs:
-            if site in available and available[site].entry and pair not in available[site].local:
+            if (
+                site in available
+                and pair in available[site].entry
+                and pair not in available[site].local
+            ):
                 wanted[name, pair] += 1
     params = _arguments(nodes, functions, calls, wanted)
     for name, fn in functions.items():

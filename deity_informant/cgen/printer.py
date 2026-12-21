@@ -4865,6 +4865,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if o.name == "func.func" and o.regions[0] and o.regions[0][0].ops
         ]
         self.by_name = {f.name: f for f in self.funcs}
+        self.write_spans = None
 
     def calls(self):
         """Find each lifted function's call sites (:attr:`sites`) and a copy's instance index
@@ -6464,7 +6465,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 pointers.propagate(
                     [*heads, *nodes],
                     pairs,
-                    fields,
+                    fields | {f"R{k}" for k in range(len(self.mem.regions))} - pairs,
                     {name: self.word_lows.get(name, name) for name in names},
                     preserves={"io_read", "io_write", *self.hw_names},
                     noreturn=NORETURN,
