@@ -5200,7 +5200,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         sites = self.sites
         for f in self.funcs:
             f.kfold()
-            arithmetic.recover(f)
+            arithmetic.recover(f, compact=self.compact)
         self.unread_stores()
         live, work = {f.name: set() for f in self.funcs}, []
 

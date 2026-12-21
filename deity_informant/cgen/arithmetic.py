@@ -197,12 +197,12 @@ def _adjustment(f, op):
     return None
 
 
-def recover(f):
+def recover(f, *, compact=False):
     """Pack values at their use. Keep every earlier use of a low byte in place."""
     words, changes, before = {}, {}, {}
-    carries = _carries(f)
+    carries = {} if compact else _carries(f)
     differences = defaultdict(list)
-    for op in f.walk():
+    for op in (() if compact else f.walk()):
         if op.name == "arith.subi" and f.types[op.res[0]] == "i8":
             differences[tuple(op.args)].append(op)
 
@@ -250,9 +250,13 @@ def recover(f):
             flags(partial, emit("constant", props="value = 255 : i16"), wide)
             return emit("trunci", wide, ty="i8")
 
+        if compact and (t != "i8" or site.name != "arith.addi"):
+            return
         if t == "i8" and site.name in ("arith.addi", "arith.subi"):
             if site.name == "arith.addi":
                 match = _addition(f, result)
+                if compact and (not match or len(f.users[match[1]]) != 1):
+                    return
                 if not match or _depends(f, match[1], match[0]):
                     value = added()
                     if value:

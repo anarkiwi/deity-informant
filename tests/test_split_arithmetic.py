@@ -180,3 +180,11 @@ end:
 """
     c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
     assert not any(n.op in ("&&", "||") for n in _binary(c)), c
+
+
+@pytest.mark.parametrize("setup,op", [("SEC", "SBC"), ("CLC", "ADC")])
+def test_compact_byte_chain(prefix, tmp_path, setup, op):
+    """A stored low byte and an observable high carry stay byte operations."""
+    src = SPLIT.format(setup=setup, op=op, low="STA result", store="")
+    c, _, _ = T.check(prefix, tmp_path, src + TABLES, T.entry_calls(range(8)), compact=True)
+    assert not any(node.op == "<<" for node in _binary(c)), c
