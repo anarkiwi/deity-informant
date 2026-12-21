@@ -788,15 +788,12 @@ class Structurer:
         if not keys or any(k[0] != "e" for k in keys) or len({k[1] for k in keys}) > 1:
             return None
         fam = next(iter(keys))[1]
-        # The other families' exclusions share no variable with ``f``: its own decide.
-        care = conds.own[fam]
-        got, union = [], conds.bdd.false
-        for k in [*conds.families[fam], None]:
-            s = conds.sel(fam, k) & care
-            if conds.implies(s, f):
-                got.append(k)
-                union |= s
-        return (fam, got) if union == f & care else None
+        # Under mutual exclusion each outcome fixes the entire support. An absent
+        # selector has the same truth value as the all-false assignment.
+        valid = f & conds.own[fam]
+        default = (valid & conds.sel(fam, None)) != conds.bdd.false
+        selected = {k: (valid & conds.sel(fam, k)) != conds.bdd.false for _, _, k in keys}
+        return fam, [k for k in [*conds.families[fam], None] if selected.get(k, default)]
 
     def finish(self, items):
         """The statements of a function: tests its enclosing tests decide dropped, then
@@ -880,9 +877,14 @@ class Structurer:
         machine code, an arm reached from its branch ``srcs`` by the edge its first case takes
         (the default by the edge none takes), so an arm running into the next is followed by
         it; as they are when an arm's edge is not found."""
-        at = []
+        at, targets = [], {}
         for (ks, _), x in zip(arms, srcs):
-            ts = [t for t, c in self.g.succ.get(x, ()) if ks[0] in self._cases(c)]
+            if x not in targets:
+                targets[x] = {}
+                for t, c in self.g.succ.get(x, ()):
+                    for k in self._cases(c):
+                        targets[x].setdefault(k, []).append(t)
+            ts = targets[x].get(ks[0], ())
             if len(ts) != 1:
                 return arms
             at.append(self.place(ts[0]))
