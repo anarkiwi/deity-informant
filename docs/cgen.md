@@ -1178,9 +1178,21 @@ from a little-endian read or from a sum whose low and high bytes are
 stored separately. At a branch join or loop header, an equality must hold
 on every incoming path and the declaration must remain in scope.
 
-Stores through unknown aliases and calls without a proven preserving
-implementation invalidate the equalities. The analysis follows calls to
-generated helpers transitively. As in the device model, host I/O callbacks
+Each direct store invalidates only words in its region. Unknown aliases
+and opaque calls invalidate all words. Direct calls used as conditions
+carry separate may-write sets on their true and false edges. Literal
+returns of zero or one contribute only to the corresponding edge. All
+other results contribute to both. The analysis closes write sets over
+the call graph, including recursive helpers. Only paths that reach an
+exit can affect the caller after a call returns. Before C emission the same
+closure over address intervals lets a fixed byte load be recomputed
+across a helper call if no reachable store can touch it.
+
+The `deity_informant.effects.Effects` API compares sets of disjoint storage
+cells. `conflicts` identifies shared cells with a possible write and
+`independent` additionally rejects barriers. Callers must establish
+control independence and classify observable operations as barriers.
+As in the device model, host I/O callbacks
 must leave ordinary lifted RAM untouched. A trap cannot return.
 
 The same analysis tracks an incoming word until a possible write.

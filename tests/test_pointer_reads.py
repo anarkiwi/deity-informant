@@ -317,3 +317,51 @@ def test_promoted_constant_in_split_word():
     lows = {"bias": "bias", "base": "bias"}
     assert "leaf(word_R0);" in _forward(LEAF + source, scalars=lows)
     assert "leaf();" in _forward(LEAF + source, scalars=dict(lows, base="other"))
+
+
+@pytest.mark.parametrize(
+    "change, preserved", [("return 1;", True), ("return 0;", False), ("return x;", False)]
+)
+def test_conditional_clobber(change, preserved):
+    helper = f"static int step(int x) {{ if(x) {{ R0[0]=1; {change} }} return 0; }}"
+    text = _flow(f"uint16_t p={WORD}; if(step(i)) return; sink={WORD};", helper)
+    assert ("sink = p;" in text) == preserved
+
+
+def test_loop_outcome_and_common_store():
+    helper = "static int step(int x) { R0[1]=1; if(x) return 0; return 1; }"
+    text = _flow(f"uint16_t p={WORD}; while(step(i)) {{ sink={WORD}; break; }}", helper)
+    assert "sink = p;" not in text
+
+
+def test_transitive_effects_are_per_region():
+    other = WORD.replace("R0", "other")
+    src = f"""
+    typedef unsigned short uint16_t;
+    unsigned char R0[2], other[2];
+    uint16_t sink;
+    static void change(int i) {{ if (i) change(i-1); other[0]=1; }}
+    static void step(void) {{ change(3); }}
+    void run(void) {{
+        uint16_t a={WORD};
+        uint16_t b={other};
+        step();
+        sink={WORD};
+        sink={other};
+    }}
+    """
+    funcs = [n for n in c_parser.CParser().parse(src).ext if isinstance(n, c_ast.FuncDef)]
+    pointers.propagate(funcs, {"R0", "other"}, set())
+    text = CGenerator().visit(funcs[-1])
+    assert "sink = a;" in text
+    assert text.count("other[0]") == 2
+
+
+def test_helper_store_on_trapping_path_does_not_escape():
+    src = (
+        "void trap(void);"
+        "static void check(int i) { if(i) { R0[1]=1; trap(); } }"
+        f"void run(int i) {{ uint16_t p={WORD}; check(i); sink={WORD}; }}"
+    )
+    assert "sink = p;" in _forward(src, noreturn={"trap"})
+    assert "sink = p;" not in _forward(src)
