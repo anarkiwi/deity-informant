@@ -27,7 +27,7 @@ from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpe
 from wayward_eagle.c import query as cq, stmt as cs
 from wayward_eagle.c.reduce import declarators, fallthrough
 
-from . import arithmetic, llvmopt, mlir
+from . import arithmetic, booleans, llvmopt, mlir
 from .mlir import Op, _types
 from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa
 from .structure import Conds, Graph, Structurer, new_ids
@@ -6401,12 +6401,21 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     preserves={"io_read", "io_write", *self.hw_names},
                     noreturn=NORETURN,
                 )
+            booleans.simplify([*heads, *nodes])
         self.field_names = indices.field_names(nodes, self.prov["indices"], fields)
         if self.field_names:
             cn.rename(nodes, self.field_names)
             for pair in self.signed_words:
                 for part, name in pair.items():
                     pair[part] = self.field_names.get(name, name)
+        if not self.compact:
+            adjacent = {
+                self.field_name(s, d): self.field_name(s, d + 1)
+                for s, (_, ds) in enumerate(self.state.structs)
+                for d in ds
+                if d + 1 in ds
+            }
+            self.prov["field_words"] = indices.field_words(nodes, adjacent)
         self.prov["field_reasons"] = self.field_reasons
         self.prov["signed_words"] = self.signed_words
         self.prov["shared_views"] = [

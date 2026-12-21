@@ -67,25 +67,39 @@ def _depends(f, value, source):
     return False
 
 
-def _additions(f):
-    """Separate word additions from byte sums linked through a computed operand."""
-    chains, serial = {}, set()
+def _carries(f):
+    """Index unsigned overflow predicates by their sum and optional partial sum."""
+    checks = {}
+    carries = defaultdict(lambda: defaultdict(list))
     for op in f.walk():
-        if op.name != "arith.addi" or f.types[op.res[0]] != "i8":
+        if op.name != "arith.cmpi" or f.types[op.args[0]] != "i8":
             continue
-        result = op.res[0]
-        match = _addition(f, result)
-        if not match:
+        flag = op.res[0]
+        for negate in (False, True):
+            pair = _less(f, flag, negate)
+            if pair and pair[1] in _args(f, pair[0], "arith.addi"):
+                checks[flag] = pair[0], negate
+                carries[pair[0]][None].append((flag, negate))
+    for op in f.walk():
+        if op.name not in ("arith.andi", "arith.ori") or not all(x in checks for x in op.args):
             continue
-        chains[result] = match
-        lo, hi, left, right = match
-        if _depends(f, hi, lo):
-            serial.update((result, lo))
-            for term in (left[1], right[1]):
-                pair = _less(f, _extended(f, term, "i1"))
-                if pair and f.types[pair[0]] == "i8" and pair[1] in _args(f, pair[0], "arith.addi"):
-                    serial.add(pair[0])
-    return chains, serial
+        negate = op.name == "arith.andi"
+        for first, second in _terms(f, op.res[0], op.name):
+            partial, n1 = checks[first]
+            total, n2 = checks[second]
+            if n1 == n2 == negate and partial in f.defs[total].args:
+                carries[total][partial].append((op.res[0], negate))
+    chained = {
+        checks[flag][0]
+        for total in carries
+        for operand in f.defs[total].args
+        if (flag := _extended(f, operand, "i1")) in checks
+    }
+    return {
+        total: tests
+        for total, tests in carries.items()
+        if total in chained or any(key is not None for key in tests)
+    }
 
 
 def _compare(f, op):
@@ -132,22 +146,19 @@ def _carry_only(f, op):
     return None
 
 
-def _overflow(f, op, sums):
-    """Carry of the high sum or of adding the carry-in to it."""
-    negate = op.name == "arith.andi"
-    checks = [_less(f, v, negate) for v in op.args]
-    for first, second in (checks, checks[::-1]):
-        if first and second and second[0] in sums:
-            hi, word, x = sums[second[0]]
-            if first[0] == hi and first[1] in _args(f, hi, "arith.addi") and second[1] == hi:
-                return word, x, negate
+def _adjustment(f, op):
+    """An added sign-extended truth bit contributes minus one when set."""
+    for x, mask in _terms(f, op.res[0]):
+        args = _args(f, mask, "arith.extsi")
+        if args and f.types[args[0]] == "i1":
+            return x, args[0]
     return None
 
 
 def recover(f):
     """Pack values at their use. Keep every earlier use of a low byte in place."""
-    words, sums, changes, before = {}, {}, {}, {}
-    chains, serial = _additions(f)
+    words, changes, before = {}, {}, {}
+    carries = _carries(f)
     differences = defaultdict(list)
     for op in f.walk():
         if op.name == "arith.subi" and f.types[op.res[0]] == "i8":
@@ -170,35 +181,46 @@ def recover(f):
             words[pair] = site, word
             return word
 
-        if result in serial:
-            a, b = site.args
-            if result in chains:
-                _, hi, left, right = chains[result]
-                a, b = left[0], right[0]
+        def flags(key, a, b):
+            for flag, negate in carries.get(result, {}).get(key, ()):
+                if key is None and not negate:
+                    shift = emit("constant", props="value = 8 : i16")
+                    test = emit("trunci", emit("shrui", b, shift), ty="i1")
+                else:
+                    test = emit(
+                        "cmpi", b, a, ty="i1", props=f"predicate = {7 if negate else 8} : i64"
+                    )
+                changes[flag] = site, test
+
+        def added():
+            adjust = _adjustment(f, site)
+            if adjust:
+                x, flag = adjust
+                return emit("subi", x, emit("extui", flag, ty="i8"), ty="i8")
+            if result not in carries:
+                return None
+            partial = next((v for v in carries[result] if v is not None), None)
+            a, b = site.args if partial is None else f.defs[partial].args
             wide = emit("addi", emit("extui", a), emit("extui", b))
-            if result in chains:
-                z = site.args[1 - site.args.index(hi)]
+            if partial is not None:
+                z = site.args[1 - site.args.index(partial)]
                 wide = emit("addi", wide, emit("extui", z))
-                sums[result] = hi, emit("constant", props="value = 255 : i16"), wide
-            else:
-                for use in f.users.get(result, ()):
-                    if use.name != "arith.cmpi":
-                        continue
-                    check = _less(f, use.res[0])
-                    if check and check[0] == result and check[1] in site.args:
-                        shift = emit("constant", props="value = 8 : i16")
-                        high = emit("shrui", wide, shift)
-                        changes[use.res[0]] = site, emit("trunci", high, ty="i1")
-            value = emit("trunci", wide, ty="i8")
-        elif t == "i8" and site.name in ("arith.addi", "arith.subi"):
+            flags(partial, emit("constant", props="value = 255 : i16"), wide)
+            return emit("trunci", wide, ty="i8")
+
+        if t == "i8" and site.name in ("arith.addi", "arith.subi"):
             if site.name == "arith.addi":
-                match = chains.get(result)
-                if not match:
+                match = _addition(f, result)
+                if not match or _depends(f, match[1], match[0]):
+                    value = added()
+                    if value:
+                        changes[result] = site, value
+                        before[id(site)] = list(ops.values())
                     return
                 lo, hi, left, right = match
                 x = pack(left)
                 word = emit("addi", x, pack(right))
-                sums[result] = hi, word, x
+                flags(hi, word, x)
             else:
                 ah, amount = site.args
                 borrow = next(_borrow(f, amount), None)
@@ -220,15 +242,11 @@ def recover(f):
                 left, right, negate = match
                 a, b = pack(left), pack(right)
             else:
-                match = _overflow(f, site, sums)
-                if match:
-                    a, b, negate = match
-                else:
-                    pair = _carry_only(f, site)
-                    if not pair:
-                        return
-                    mask = emit("constant", props="value = 65535 : i16")
-                    a, b, negate = emit("subi", mask, pack(pair[0])), pack(pair[1]), pair[2]
+                pair = _carry_only(f, site)
+                if not pair:
+                    return
+                mask = emit("constant", props="value = 65535 : i16")
+                a, b, negate = emit("subi", mask, pack(pair[0])), pack(pair[1]), pair[2]
             value = emit("cmpi", a, b, ty="i1", props=f"predicate = {9 if negate else 6} : i64")
         else:
             return

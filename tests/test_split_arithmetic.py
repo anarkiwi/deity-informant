@@ -137,3 +137,22 @@ end:
     binary = _binary(c)
     assert not any(node.op == "<<" for node in binary), c
     assert any(node.op == ">>" for node in binary), c
+
+
+@pytest.mark.parametrize("shift", ["LSR A", "ASL A"])
+def test_carry_consumed_by_subtraction(prefix, tmp_path, shift):
+    """A shifted-out bit feeds ADC and its carry feeds SBC without a word pair."""
+    src = f"""
+entry:  AND #$07
+        TAX
+        LDA leftlo,X
+        {shift}
+        ADC rightlo,X
+        SBC #0
+        STA $C000
+        RTS
+{TABLES}"""
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    ops = [n.op for n in _binary(c)]
+    assert "&&" not in ops and "||" not in ops, c
+    assert "-" in ops, c

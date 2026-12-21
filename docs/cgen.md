@@ -167,6 +167,12 @@ starts with.
    table, the sums stay separate. Each sum uses a 16-bit intermediate.
    Its low byte supplies byte consumers and its upper bit carries into
    the next operation. This preserves wraparound at the table index.
+   A three-term sum can overflow at either addition. A single widened sum
+   supplies both the truncated result and the test against 255, including
+   the inverted test used by a following subtract-with-borrow.
+   The printer shares word readers across functions for adjacent promoted
+   fields with the same immutable index. It renders XOR with one as logical
+   negation when every definition and incoming call proves a Boolean value.
    The C printer also recognizes a signed byte added to a split word. Decrementing
    the high byte for a negative delta sign-extends it. Incrementing that byte when
    the new low byte falls below the unsigned delta adds the carry. With separate

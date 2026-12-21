@@ -5,7 +5,7 @@ from os.path import commonprefix
 
 from networkx.utils import UnionFind
 from pycparser import c_ast
-from wayward_eagle.c import query as cq
+from wayward_eagle.c import query as cq, stmt
 from wayward_eagle.c.ints import literal
 
 from . import cnodes as cn
@@ -174,3 +174,52 @@ def field_names(nodes, records, fields):
         for name, tags in families.items()
         if len(tags) == 1
     }
+
+
+def _field_word(low, high, index):
+    upper = cn.cast("uint16_t", cn.index(high, cn.ident(index)))
+    return cn.binop("|", cn.index(low, cn.ident(index)), cn.binop("<<", upper, cn.const(8)))
+
+
+def field_words(nodes, adjacent):
+    """Share little-endian reads of adjacent, nonvolatile promoted fields."""
+    funcs = {n.decl.name: n for n in nodes if isinstance(n, c_ast.FuncDef)}
+    indices = defaultdict(set)
+    for (name, _), p in parameters(funcs, "uint8_t").items():
+        if not p.quals:
+            indices[name].add(p.name)
+    sites = defaultdict(list)
+    for name, fn in funcs.items():
+        for expr in cq.walk(fn.body):
+            if not isinstance(expr, c_ast.BinaryOp) or expr.op != "|":
+                continue
+            for low, shift in ((expr.left, expr.right), (expr.right, expr.left)):
+                if not (
+                    isinstance(low, c_ast.ArrayRef)
+                    and isinstance(low.name, c_ast.ID)
+                    and isinstance(low.subscript, c_ast.ID)
+                    and low.subscript.name in indices[name]
+                ):
+                    continue
+                base, index = low.name.name, low.subscript.name
+                high = adjacent.get(base)
+                if high and cn.key(shift) == cn.key(_field_word(base, high, index).right):
+                    sites[base].append((name, expr, index))
+    changes, helpers, records = defaultdict(dict), [], []
+    taken = set(funcs)
+    for base, uses in sites.items():
+        if len({name for name, _, _ in uses}) < 2:
+            continue
+        high = adjacent[base]
+        reader = stmt.fresh("read_" + base + "_word", taken)
+        decl = cn.function(reader, "uint16_t", [("index", "uint8_t")], ("static",))
+        helpers.append(cn.define(decl, [c_ast.Return(_field_word(base, high, "index"))]))
+        for name, expr, index in uses:
+            call = cn.call(reader, cn.ident(index))
+            call.coord = expr.coord
+            changes[name][expr] = call
+        records.append({"function": reader, "low": base, "high": high, "reads": len(uses)})
+    for name, subs in changes.items():
+        funcs[name].body = cq.replaced(funcs[name].body, subs.get)
+    nodes[:0] = helpers
+    return records
