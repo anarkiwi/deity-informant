@@ -188,3 +188,60 @@ def test_compact_byte_chain(prefix, tmp_path, setup, op):
     src = SPLIT.format(setup=setup, op=op, low="STA result", store="")
     c, _, _ = T.check(prefix, tmp_path, src + TABLES, T.entry_calls(range(8)), compact=True)
     assert not any(node.op == "<<" for node in _binary(c)), c
+
+
+@pytest.mark.parametrize("setup,op", [("SEC", "SBC"), ("CLC", "ADC")])
+@pytest.mark.parametrize("store", ["state,X", "state+1,X"])
+def test_word_delta(prefix, tmp_path, setup, op, store):
+    """A low-byte update can precede the high read only for disjoint lanes."""
+    src = f"""
+entry:  AND #$06
+        TAX
+        {setup}
+        LDA state,X
+        {op} delta,X
+        STA $C000
+        STA {store}
+        LDA state+1,X
+        {op} #0
+        STA state+1,X
+        STA $C001
+        RTS
+state:  .byte 0,1,255,0,128,255,1,128
+delta:  .byte 1,0,1,0,255,0,255,0
+end:
+"""
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8), n=2))
+    binary = _binary(c)
+    assert any(node.op == "<<" for node in binary) == (store == "state,X"), c
+
+
+def test_reversed_addends(prefix, tmp_path):
+    """Commuted high reads must preserve the logical state operand."""
+    src = """
+entry:  AND #$06
+        TAX
+        CLC
+        LDA state,X
+        ADC delta,X
+        TAY
+        LDA delta+1,X
+        ADC state+1,X
+        STA state+1,X
+        STA $C001
+        STY $C000
+        TYA
+        STA state,X
+        RTS
+state:  .byte 0,1,255,0,128,255,1,128
+delta:  .byte 1,0,1,0,255,0,255,0
+end:
+"""
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    pairs = [
+        {base.name for _, base, _ in query.subscripts(node)}
+        for node in _binary(c)
+        if node.op == "|"
+    ]
+    assert sorted(map(len, pairs)) == [1, 2], c
+    assert pairs[0].isdisjoint(pairs[1]), c

@@ -159,6 +159,12 @@ starts with.
    of `(d:a) - (e:b)`. It packs byte values at the high operation, preserving
    separate loads from split tables, register values and earlier stores of
    the low byte. Only uses dominated by the new operation can read its result.
+   In readable output, adjacent byte reads with the same SSA index identify
+   word operands even when the two high addends commute. Addition and
+   subtraction of a byte use one word operation when the upper lane receives
+   only its carry or borrow. A late nonvolatile high read may move within its
+   block across a disjoint low store and output writes. The stores keep their
+   order, and the high extraction retains the upper operation’s source PC.
    A widened high-byte comparison `d < e + (a < b)` becomes `(d:a) < (e:b)`.
    This requires the sum on the right to represent 256. The same pass recovers
    `ADC` chains and final carry tests, including a carry-only test equivalent
