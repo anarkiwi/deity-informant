@@ -162,3 +162,36 @@ def test_a_partial_last_record_lifts_and_replays_as_the_original(prefix, tmp_pat
         lens = {n: int(re.search(rf"#define {n}_LEN (\d+)", h)[1]) for n in over}
         assert over and all(lens[n] > over[n] for n in over)
     assert TE.replays(tmp_path, img, labels, c, info)
+
+
+def test_store_extent_below_view(prefix, tmp_path):
+    """Every indexed store lands beyond the declared array, in a separate memory span."""
+    src = """
+init:   LDA #10
+        STA cnt
+        RTS
+play:   LDX cnt
+        LDA #1
+wr:     STA $3000,X
+        LDA $300A
+        STA $C000
+        INX
+        CPX #13
+        BNE keep
+        LDX #10
+keep:   STX cnt
+        RTS
+cnt:    .byte 0
+end:
+"""
+
+    def declared(lb):
+        return {
+            "tables": [table(0x3000, 0x3003)],
+            "overruns": [{"pc": lb["wr"], "store": True, "table": 0x3000}],
+        }
+
+    lb, img, [(c, _, info)] = translations(prefix, src, declared)
+    for got in TE.attributed(tmp_path, img, lb, c, info):
+        assert got.hits == {lb["wr"]: 1}
+        assert got.differ[0] == (1, [0xC000]) and TE.explained(got)

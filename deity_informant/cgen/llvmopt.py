@@ -15,8 +15,6 @@ from dataclasses import dataclass, field, replace
 
 from . import mlir
 
-#: Generic printing with locations, as :func:`mlir.parse` reads.
-PRINT = ("--mlir-print-op-generic", "--mlir-print-debuginfo", "--mlir-print-local-scope")
 #: LLVM's passes: InstCombine (its fixpoint unverified, as in the standard pipelines), then the
 #: facts of dominating conditions and value ranges (EarlyCSE, CVP, constraint elimination
 #: after sinking each value to its one use) and InstCombine over what they leave. None of them
@@ -45,9 +43,9 @@ STAGES = (
     ),
     ("mlir-translate", "--mlir-to-llvmir"),
     ("opt", f"-passes={PASSES}", "-S"),
-    ("mlir-translate", "--import-llvm", *PRINT),
+    ("mlir-translate", "--import-llvm", *mlir.PRINT),
 )
-TIDY = ("mlir-opt", "--canonicalize", "--cse", *PRINT)
+TIDY = ("mlir-opt", "--canonicalize", "--cse", *mlir.PRINT)
 #: The lowering of ``index``: the lift has no 64-bit integers of its own.
 INDEX = "i64"
 BINARY = {

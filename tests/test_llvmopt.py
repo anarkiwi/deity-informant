@@ -477,3 +477,22 @@ def test_positions_llvm_gives_unlocated_operations_are_no_location_numbers(lower
     as a merged one does."""
     locs = {o.name: o.loc for o in ops(recovered(lowered[1], UNLOCATED)[0])}
     assert locs["arith.xori"] == ((0x100A, "1:6"),) and locs["arith.extui"] == ((0x100E, "1:8"),)
+
+
+def test_large_switch_values_survive_generic_printing(prefix):
+    """A byte dispatch can have more cases than MLIR prints as a list by default."""
+    cases = list(range(0, 256, 2))
+    arms = ", ".join(f"{v}: ^even" for v in cases)
+    src = f"""
+func.func @dispatch(%x: i8) -> i8 {{
+  cf.switch %x : i8, [default: ^odd, {arms}]
+^even:
+  return %x : i8
+^odd:
+  %one = arith.constant 1 : i8
+  return %one : i8
+}}
+"""
+    top = mlir.parse(mlir.optimize(src, prefix))
+    switch = next(op for op in ops(top.regions[0][0].ops[0]) if op.name == "cf.switch")
+    assert [v & 255 for _, _, v in switch.edges()[1:]] == cases

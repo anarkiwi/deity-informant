@@ -15,6 +15,13 @@ from pathlib import Path
 
 IMAGE = "di-mlir"
 DOCKERFILE = Path(__file__).resolve().parents[2] / "docker" / "mlir.Dockerfile"
+#: Generic form with explicit integer lists for :meth:`Op.ints` and :meth:`Op.edges`.
+PRINT = (
+    "--mlir-print-op-generic",
+    "--mlir-print-debuginfo",
+    "--mlir-print-local-scope",
+    "--mlir-print-elementsattrs-with-hex-if-larger=-1",
+)
 #: The optimization pipeline: promote cells, inline the callees not marked ``no_inline``, fold.
 PIPELINE = (
     "--canonicalize",
@@ -26,9 +33,7 @@ PIPELINE = (
     "--sccp",
     "--canonicalize",
     "--cse",
-    "--mlir-print-op-generic",
-    "--mlir-print-debuginfo",
-    "--mlir-print-local-scope",
+    *PRINT,
 )
 #: An operation's discardable attributes, past its properties.
 _ATTRS = re.compile(r"\s*\{([^{}]*)\}")
