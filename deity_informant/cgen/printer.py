@@ -27,7 +27,7 @@ from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpe
 from wayward_eagle.c import query as cq, stmt as cs
 from wayward_eagle.c.reduce import declarators, fallthrough
 
-from . import llvmopt, mlir
+from . import arithmetic, llvmopt, mlir
 from .mlir import Op, _types
 from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa
 from .structure import Conds, Graph, Structurer, new_ids
@@ -346,24 +346,6 @@ def is_write(o):
     return o.name == "memref.store" or o.prop("callee") == "@io_write"
 
 
-def _add16(name, pc, x, y):
-    """``(operations, low byte, high byte)`` of the 16-bit sum of the byte pairs ``x`` and
-    ``y`` (``(high, low)`` values), its results named from ``name``."""
-    ops = [Op("arith.constant", [f"{name}.c"], [], "value = 8 : i16", [], ((), ("i16",)))]
-
-    def op(kind, args, t):
-        ops.append(Op(kind, [f"{name}.{len(ops)}"], list(args), "", [], ((), (t,)), pc=pc))
-        return ops[-1].res[0]
-
-    def word(h, l):
-        hz, lz = op("arith.extui", [h], "i16"), op("arith.extui", [l], "i16")
-        return op("arith.ori", [op("arith.shli", [hz, f"{name}.c"], "i16"), lz], "i16")
-
-    w = op("arith.addi", [word(*x), word(*y)], "i16")
-    low = op("arith.trunci", [w], "i8")
-    return ops, low, op("arith.trunci", [op("arith.shrui", [w, f"{name}.c"], "i16")], "i8")
-
-
 def enum_lit(names, v):
     """Enumerator ``names[v]`` as a constant expression."""
     return named(names[int(v)], int(v), int(v))
@@ -525,37 +507,6 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             self.ivs = saved
         return out
 
-    def carry16(self):
-        """Rewrite each 8-bit add whose carry only feeds the add of the byte above it as one
-        16-bit add: ``lo = a + b`` and ``hi = d + e + (lo < a)`` become the bytes of
-        ``(d:a) + (e:b)``, the 6502's own carry chain. The new operations go before the high
-        add; ``lo``'s uses after it read the new low byte."""
-        found, used = [], set()
-        for o in self.walk():
-            pat = self.carry_chain(o)
-            if pat is not None and not {pat[0].res[0], pat[5]} & used:
-                found.append(pat)
-                used |= {pat[0].res[0], pat[5]}
-        if not found:
-            return
-        hi_of, lo_of = {}, {}
-        for k, (top, a, b, hd, he, lo) in enumerate(found):
-            ops, low, high = _add16(f"%w{k}", top.pc, (hd, a), (he, b))
-            lo_of[lo] = (top, low)
-            hi_of[top.res[0]] = high
-            blk, at = self.where[id(top)]
-            blk.ops[at:at] = ops
-            for x in ops:
-                x.parent = blk
-            self.reindex()
-        for o in self.walk():
-            for i, x in enumerate(o.args):
-                if x in hi_of:
-                    o.args[i] = hi_of[x]
-                elif x in lo_of and self.after(lo_of[x][0], o):
-                    o.args[i] = lo_of[x][1]
-        self.reindex()
-
     def fold_flags(self):
         """Read each truth value (:meth:`is_flag`) an arithmetic operation consumes as the
         constant it is (:meth:`flag_value`), for LLVM's passes to fold forward."""
@@ -652,30 +603,6 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         block ``a``'s block dominates."""
         (ba, ia), (bb, ib) = self.where[id(a)], self.where[id(b)]
         return ib > ia if ba is bb else self.dominates(ba.name, bb.name)
-
-    def carry_chain(self, o):
-        """``(high add, a, b, d, e, lo)`` when ``o`` is ``lo < a`` (unsigned, ``lo = a + b`` in 8
-        bits) and its value only feeds, zero-extended, ``hi = (d + e) + carry``."""
-        if o.name != "arith.cmpi" or o.int_prop("predicate") != 6:
-            return None
-        lo, a = o.args
-        d = self.defs.get(lo)
-        if d is None or d.name != "arith.addi" or a not in d.args or self.types[lo] != "i8":
-            return None
-        b = d.args[1] if d.args[0] == a else d.args[0]
-        users = self.users.get(o.res[0], [])
-        if len(users) != 1 or users[0].name != "arith.extui":
-            return None
-        z = users[0].res[0]
-        zu = self.users.get(z, [])
-        if len(zu) != 1 or zu[0].name != "arith.addi" or self.types[z] != "i8":
-            return None
-        top = zu[0]
-        x = top.args[1] if top.args[0] == z else top.args[0]
-        dx = self.defs.get(x)
-        if dx is None or dx.name != "arith.addi" or len(self.users.get(x, [])) != 1:
-            return None
-        return (top, a, b, dx.args[0], dx.args[1], lo)
 
     def kfold(self):
         """Give each value computed from the instance index alone (not a condition: a
@@ -1921,15 +1848,19 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         ublk, j = self.where[id(u)]
         return ublk is blk and not any(self.effect(x) for x in blk.ops[i + 1 : j])
 
+    def defining(self, v, *kinds):
+        """The defining operation of value v when its opcode is among the requested kinds."""
+        op = self.defs.get(v)
+        return op if op is not None and op.name in kinds else None
+
     def const_of(self, v):
         """The value of constant ``v``, or None."""
-        d = self.defs.get(v)
-        return d.int_prop("value") if d is not None and d.name == "arith.constant" else None
+        d = self.defining(v, "arith.constant")
+        return d.int_prop("value") if d is not None else None
 
     def remat(self, v):
         """Whether ``v`` is a constant every function can print itself."""
-        d = self.defs.get(v)
-        return d is not None and d.name in REMAT
+        return self.defining(v, *REMAT) is not None
 
     def returns_only(self, b):
         """Whether block ``b`` does nothing but a ``func.return``: its other operations are
@@ -5266,7 +5197,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         sites = self.sites
         for f in self.funcs:
             f.kfold()
-            f.carry16()
+            arithmetic.recover(f)
         self.unread_stores()
         live, work = {f.name: set() for f in self.funcs}, []
 

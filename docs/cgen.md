@@ -154,9 +154,15 @@ starts with.
    `cf.cond_br` passing one value to both successors into an invalid branch, so it is not
    used; LLVM's `deadargelim` and `function-attrs` see neither the address sets that make a
    store unread nor the register-file positions the parameters are named by.
-   An 8-bit add whose carry only feeds the add of the byte above it (`lo = a + b`,
-   `hi = d + e + (lo < a)`, an `ADC` chain) becomes one 16-bit add of `(d:a) + (e:b)`, whose
-   bytes replace `hi` and the uses of `lo` after it.
+   The arithmetic pass follows unsigned carry and borrow dependencies in SSA.
+   For example, `lo = a - b` and `hi = d - (e + (a < b))` give the two bytes
+   of `(d:a) - (e:b)`. It packs byte values at the high operation, preserving
+   separate loads from split tables, register values and earlier stores of
+   the low byte. Only uses dominated by the new operation can read its result.
+   A widened high-byte comparison `d < e + (a < b)` becomes `(d:a) < (e:b)`.
+   This requires the sum on the right to represent 256. The same pass recovers
+   `ADC` chains and final carry tests, including a carry-only test equivalent
+   to `UINT16_MAX - x < y`. Independent flag uses retain their original values.
    The C printer also recognizes a signed byte added to a split word. Decrementing
    the high byte for a negative delta sign-extends it. Incrementing that byte when
    the new low byte falls below the unsigned delta adds the carry. With separate
