@@ -5162,7 +5162,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
         runs inside the interval of its address), else None."""
         if o.name not in ("memref.load", "memref.store"):
             return None
-        runs = self.fx(f.name).data.get((o.pc, is_write(o)))
+        data, store = self.fx(f.name).data, is_write(o)
+        copies = self.copy_pcs.get(f.name, {}).get(o.pc)
+        if copies:
+            runs = regions.union(
+                run for pc in copies if pc is not None for run in data.get((pc, store), ())
+            )
+        else:
+            runs = data.get((o.pc, store))
         if not runs:
             return None
         lo, hi = f.addr_iv(o)
