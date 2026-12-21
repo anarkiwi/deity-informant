@@ -97,7 +97,9 @@ deopt, goto and tagged array or I/O access of the C. `translate(info_path=X.info
   points to the `io_write` identifier of a direct device call. The emitter tracks
   array views, variable-index region reads and direct region stores. Dispatch helpers,
   pointer expressions and replayed init calls are outside this attribution.
-  The printer aligns occurrences separately for each function and name. An alignment
+  The printer aligns occurrences separately for each function and name. The C lexer
+  identifies the declarator across wrapped lines. Balanced braces delimit the body
+  so prototypes and parameter declarations stay outside the alignment. A count
   mismatch or missing instruction suppresses the corresponding records.
 - `pcs` includes folded copies. The addresses in `facts` and `addrs` include synthetic
   paths when requested. A unique instruction and direction with a single emitted
