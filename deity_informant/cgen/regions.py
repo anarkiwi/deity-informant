@@ -138,6 +138,14 @@ def _covers(bits, lo, hi):
     return hi - lo < BOUNDED and bool(bits[lo : hi + 1].all())
 
 
+def union(runs):
+    """Sorted disjoint half-open spans covering exactly the input runs."""
+    out = []
+    for a, b in sorted(runs):
+        _join(out, a, b)
+    return out
+
+
 def _join(out, a, b):
     """Append ``[a, b)`` to the sorted disjoint spans ``out``, merged with the last it meets."""
     if out and out[-1][1] >= a:

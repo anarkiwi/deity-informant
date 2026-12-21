@@ -2112,3 +2112,18 @@ def test_strided_load_without_pc_uses_all_call_offsets(prefix, tmp_path, monkeyp
     _, _, info = T.check(prefix, tmp_path, T.STRIDED_CALLED, T.entry_calls([0], 6))
     assert missing
     assert info["state"]["vars"]["V0_f00[2]"] == 0x300E
+
+
+def test_folded_pointer_blocks_cover_every_voice():
+    """A folded load reaches disjoint runs through the different voices' pointers."""
+    rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100, 0x1200]}})
+    data = {
+        (0x1000, False): [(0x2200, 0x2300)],
+        (0x1100, False): [(0x2100, 0x2250)],
+        (0x1200, False): [(0x2300, 0x2380), (0x2400, 0x2600)],
+        (0x1100, True): [(0x2000, 0x2600)],
+    }
+    mod = types.SimpleNamespace(copy_pcs=rows, fx=lambda _: types.SimpleNamespace(data=data))
+    func = types.SimpleNamespace(name="play", addr_iv=lambda _: (0x2180, 0x24FF))
+    load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
+    assert printer.Module.block(mod, func, load) == [(0x2180, 0x2380), (0x2400, 0x2500)]
