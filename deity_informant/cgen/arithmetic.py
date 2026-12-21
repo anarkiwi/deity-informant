@@ -197,6 +197,96 @@ def _adjustment(f, op):
     return None
 
 
+def _adjacent(f, low, high):
+    """Direct byte reads at successive addresses with the same SSA offset."""
+    a, b = (f.defining(v, "memref.load") for v in (low, high))
+    if not a or not b or a.args[0] != b.args[0] or a.args[0] not in f.globals:
+        return False
+    start, i = f.split(f.address(a))
+    end, j = f.split(f.address(b))
+    return j == i and end == start + 1
+
+
+def _align(f, left, right):
+    """Prefer a proven adjacent pair when both high addends commute."""
+    (x, a), (y, b) = left, right
+    if not (_adjacent(f, a, x) or _adjacent(f, b, y)) and (
+        _adjacent(f, a, y) or _adjacent(f, b, x)
+    ):
+        return (y, a), (x, b)
+    return left, right
+
+
+def _advance(f, low, site, read):
+    """Move an adjacent high read to the low operation across disjoint writes."""
+    if f.after(read, site):
+        return True
+    block, i = f.where[id(site)]
+    other, j = f.where[id(read)]
+    if block is not other:
+        return False
+    lo, hi = f.addr_iv(read)
+    if f.mod.mem.vol[lo : hi + 1].any():
+        return False
+    need = set(read.args)
+    moving = [read]
+    for op in reversed(block.ops[i:j]):
+        if op.name == "memref.store":
+            if op.args[1:] != low.args:
+                return False
+        elif op.name == "func.call":
+            if op.prop("callee") != "@io_write":
+                return False
+        elif not op.name.startswith("arith.") and op.name != "memref.load":
+            return False
+        if need.intersection(op.res):
+            if op is site or op.name not in ("arith.addi", "arith.index_castui", "arith.constant"):
+                return False
+            moving.append(op)
+            need.update(op.args)
+    moved = {id(op) for op in moving}
+    block.ops[i : j + 1] = moving[::-1] + [op for op in block.ops[i:j] if id(op) not in moved]
+    for k in range(i, j + 1):
+        f.where[id(block.ops[k])] = block, k
+    return True
+
+
+def _delta(f, op, differences):
+    """Match high +/- zero-extended carry or borrow from low +/- byte."""
+    for high, bit in _terms(f, op.res[0]):
+        for kind in ("arith.extsi", "arith.extui"):
+            args = _args(f, bit, kind)
+            if not args or f.types[args[0]] != "i1" or not (pair := _less(f, args[0])):
+                continue
+            x, a = pair
+            if kind == "arith.extsi":
+                for sub in differences.get((x, a), ()):
+                    if f.after(sub, op):
+                        yield sub, high, x, a
+            elif (total := f.defining(x, "arith.addi")) and a in total.args:
+                b = total.args[1 - total.args.index(a)]
+                yield total, high, a, b
+                yield total, high, b, a
+
+
+def _deltas(f, differences):
+    found = {}
+    adds = [op for op in f.walk() if op.name == "arith.addi" and f.types[op.res[0]] == "i8"]
+    for op in adds:
+        for site, high, low, delta in _delta(f, op, differences):
+            if id(site) in found or id(op) in found or f.types[low] != "i8":
+                continue
+            if (
+                f.where[id(site)][0] is f.where[id(op)][0]
+                and _adjacent(f, low, high)
+                and _advance(f, f.defs[low], site, f.defs[high])
+            ):
+                found[id(site)] = id(op), high, low, delta
+                found[id(op)] = None
+                break
+    return found
+
+
 def recover(f, *, compact=False):
     """Pack values at their use. Keep every earlier use of a low byte in place."""
     words, changes, before = {}, {}, {}
@@ -205,6 +295,9 @@ def recover(f, *, compact=False):
     for op in (() if compact else f.walk()):
         if op.name == "arith.subi" and f.types[op.res[0]] == "i8":
             differences[tuple(op.args)].append(op)
+
+    deltas = {} if compact else _deltas(f, differences)
+    upper_words = {}
 
     def rewrite(site):
         result = site.res[0]
@@ -250,6 +343,20 @@ def recover(f, *, compact=False):
             flags(partial, emit("constant", props="value = 255 : i16"), wide)
             return emit("trunci", wide, ty="i8")
 
+        if id(site) in deltas:
+            if deltas[id(site)]:
+                upper, high, low, delta = deltas[id(site)]
+                word = emit(
+                    site.name.removeprefix("arith."), pack((high, low)), emit("extui", delta)
+                )
+                upper_words[upper] = word
+                value = emit("trunci", word, ty="i8")
+            else:
+                shift = emit("constant", props="value = 8 : i16")
+                value = emit("trunci", emit("shrui", upper_words[id(site)], shift), ty="i8")
+            changes[result] = site, value
+            before[id(site)] = list(ops.values())
+            return
         if compact and (t != "i8" or site.name != "arith.addi"):
             return
         if t == "i8" and site.name in ("arith.addi", "arith.subi"):
@@ -264,6 +371,8 @@ def recover(f, *, compact=False):
                         before[id(site)] = list(ops.values())
                     return
                 lo, hi, left, right = match
+                if not compact:
+                    left, right = _align(f, left, right)
                 x = pack(left)
                 word = emit("addi", x, pack(right))
                 flags(hi, word, x)
