@@ -1168,9 +1168,10 @@ independent view bases, and restricts field promotion to the original
 stepped or multi-address evidence. This choice is independent of splitting
 the generated source into translation units.
 
-### Experimental pointer reuse
+### Pointer reuse
 
-Pass `pointer_flow=True` to `translate` or `render` for readable C.
+Readable C reuses proven pointer words by default. Pass
+`pointer_flow=False` to `translate` or `render` to disable this pass.
 Compact output ignores this option. The printer tracks equalities between
 immutable local words and nonvolatile two-byte regions. A word can come
 from a little-endian read or from a sum whose low and high bytes are
@@ -1179,5 +1180,17 @@ on every incoming path and the declaration must remain in scope.
 
 Stores through unknown aliases and calls without a proven preserving
 implementation invalidate the equalities. The analysis follows calls to
-generated helpers transitively. It does not add pointer parameters or
-change function signatures.
+generated helpers transitively. As in the device model, host I/O callbacks
+must leave ordinary lifted RAM untouched. A trap cannot return.
+
+The same analysis tracks an incoming word until a possible write.
+A private helper called directly can take the word as a `uint16_t`
+argument. Existing immutable parameters are reused where every caller
+already passes the word. Public and address-taken functions keep their
+signatures. Calls that cannot forward a known word can assemble it at
+the call site from the two nonvolatile bytes.
+
+A minimum cut on the call graph minimizes the number of word assemblies
+in the source, breaking ties in favor of fewer helpers taking the word.
+This cost does not predict executed instructions or the cost of additional
+arguments on an 8-bit target.

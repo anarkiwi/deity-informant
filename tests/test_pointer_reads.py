@@ -1,5 +1,7 @@
 """Reuse little-endian pointer reads only across disjoint promoted field stores."""
 
+import subprocess
+
 import pytest
 from pycparser import c_ast, c_parser
 from pycparser.c_generator import CGenerator
@@ -156,3 +158,162 @@ def test_repeated_reads_after_reload():
 def test_jump_back_into_expired_scope():
     body = f"{{ uint16_t p={WORD}; goto out; use: sink={WORD}; return; }} out: goto use;"
     assert _flow(body).count("R0[0]") == 2
+
+
+def _forward(source, **kwargs):
+    prelude = (
+        "typedef unsigned char uint8_t; typedef unsigned short uint16_t; "
+        "unsigned char R0[2], voice[3]; uint16_t sink; enum { bias = 7, base = 263 };"
+    )
+    parsed = c_parser.CParser().parse(prelude + source)
+    nodes = [
+        n for n in parsed.ext if isinstance(n, c_ast.FuncDef) or isinstance(n.type, c_ast.FuncDecl)
+    ]
+    pointers.propagate(nodes, {"R0"}, {"voice"}, **kwargs)
+    text = CGenerator().visit(c_ast.FileAST(nodes))
+    subprocess.run(
+        ["gcc", "-std=c99", "-Werror", "-fsyntax-only", "-x", "c", "-"],
+        input=prelude + text,
+        text=True,
+        check=True,
+    )
+    return text
+
+
+LEAF = f"static void leaf(void) {{ uint16_t d = {WORD}; sink = d; }}"
+
+
+def test_pointer_argument_updates_prototype_and_all_callers():
+    text = _forward(
+        "static void leaf(void);"
+        f"void a(void) {{ uint16_t p = {WORD}; leaf(); }}"
+        f"void b(void) {{ uint16_t q = {WORD}; leaf(); }}" + LEAF
+    )
+    assert text.count("R0[0]") == 2
+    assert "leaf(p);" in text and "leaf(q);" in text
+
+
+def test_pointer_argument_crosses_forwarder():
+    text = _forward(
+        LEAF + "static void middle(void) { leaf(); }"
+        f"void caller(void) {{ uint16_t p = {WORD}; middle(); }}"
+    )
+    assert text.count("R0[0]") == 1
+    assert "middle(p);" in text and "leaf();" not in text
+
+
+def test_existing_word_argument_is_reused():
+    text = _forward(
+        f"static void leaf(uint16_t value) {{ uint16_t d = {WORD}; sink = value + d; }}"
+        f"void caller(void) {{ uint16_t p = {WORD}; leaf(p); }}"
+    )
+    assert text.count("R0[0]") == 1
+    assert "leaf(p);" in text
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "void another(void) { leaf(); }",
+        "void take(void) { void (*callback)(void) = &leaf; callback(); }",
+        f"void write(void) {{ uint16_t p = {WORD}; R0[1] = 0; leaf(); }}",
+    ],
+)
+def test_every_direct_caller_must_supply_a_valid_word(extra):
+    source = LEAF + f"void caller(void) {{ uint16_t p = {WORD}; leaf(); }}" + extra
+    text = _forward(source)
+    assert text.count("R0[0]") == source.count(WORD)
+    assert "leaf();" in text
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        LEAF.removeprefix("static "),
+        f"static void leaf(void) {{ R0[1] = 0; uint16_t d = {WORD}; sink = d; }}",
+    ],
+)
+def test_public_or_clobbering_helper_keeps_read(helper):
+    text = _forward(helper + f"void caller(void) {{ uint16_t p = {WORD}; leaf(); }}")
+    assert text.count("R0[0]") == 2
+    assert "leaf();" in text
+
+
+def test_inline_word_sum():
+    source = """
+        void start(unsigned char x, unsigned char y) {
+            R0[0] = x+y;
+            R0[1] = (uint16_t)((((uint16_t)y << 8) | x) + y) >> 8;
+            leaf();
+        }
+        """
+    text = _forward(LEAF + source)
+    assert text.count("R0[0]") == 1
+    assert "leaf(word_R0);" in text
+
+
+def test_recombined_word_uses_existing_argument():
+    source = f"""
+        static void leaf(uint16_t base) {{ uint16_t d={WORD}; sink=d+base; }}
+        void entry(unsigned char a, unsigned char b) {{
+            R0[0] = a+b;
+            uint16_t ptr=(((uint16_t)b<<8)|a)+b;
+            uint16_t hi=ptr>>8;
+            R0[1]=hi;
+            uint16_t combined=(hi<<8)|(uint8_t)ptr;
+            leaf(combined);
+        }}"""
+    text = _forward(source)
+    assert "leaf(ptr);" in text and "combined" not in text
+
+
+def test_forwarding_uses_runtime_contract():
+    text = _forward(
+        "void trap(void); void device(void);"
+        + LEAF
+        + f"void start(int i) {{ uint16_t p={WORD}; if (i) trap(); device(); leaf(); }}",
+        preserves={"device"},
+        noreturn={"trap"},
+    )
+    assert "leaf(p);" in text
+
+
+def test_shared_call_nodes_get_caller_local_values():
+    source = f"""
+        void a(void) {{ uint16_t p={WORD}; leaf(); }}
+        void b(void) {{ uint16_t q={WORD}; leaf(); }}"""
+    parsed = c_parser.CParser().parse("typedef unsigned short uint16_t;" + LEAF + source)
+    leaf, a, b = parsed.ext[1:]
+    b.body.block_items[-1] = a.body.block_items[-1]
+    pointers.propagate([leaf, a, b], {"R0"}, {"voice"})
+    assert "leaf(p);" in CGenerator().visit(a)
+    assert "leaf(q);" in CGenerator().visit(b)
+
+
+def test_shared_boundary_read_after_clobber():
+    text = _forward(
+        LEAF
+        + LEAF.replace("leaf", "second")
+        + "static void both(void) { leaf(); second(); }"
+        + "void run(void) { R0[1]=1; both(); }"
+    )
+    assert text.count("R0[0]") == 1
+    assert text.index("R0[1] = 1;") < text.index("R0[0]")
+
+
+def test_no_speculative_read_when_cost_is_equal():
+    text = _forward(LEAF + "void run(void) { leaf(); }")
+    assert "leaf();" in text
+
+
+def test_promoted_constant_in_split_word():
+    source = """
+    void start(unsigned char a) {
+        R0[0] = a + bias;
+        R0[1] = (uint16_t)((((uint16_t)a << 8) | a) + base) >> 8;
+        leaf();
+    }
+    """
+    lows = {"bias": "bias", "base": "bias"}
+    assert "leaf(word_R0);" in _forward(LEAF + source, scalars=lows)
+    assert "leaf();" in _forward(LEAF + source, scalars=dict(lows, base="other"))
