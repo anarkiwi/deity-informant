@@ -1168,9 +1168,10 @@ independent view bases, and restricts field promotion to the original
 stepped or multi-address evidence. This choice is independent of splitting
 the generated source into translation units.
 
-### Experimental pointer reuse
+### Pointer reuse
 
-Pass `pointer_flow=True` to `translate` or `render` for readable C.
+Readable C reuses proven pointer words by default. Pass
+`pointer_flow=False` to `translate` or `render` to disable this pass.
 Compact output ignores this option. The printer tracks equalities between
 immutable local words and nonvolatile two-byte regions. A word can come
 from a little-endian read or from a sum whose low and high bytes are

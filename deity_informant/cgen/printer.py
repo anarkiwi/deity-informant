@@ -4758,7 +4758,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.sites, self.made, self.lifted, self.prov = {}, Counter(), {}, {}
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
         self.compact = False
-        self.pointer_flow = False
+        self.pointer_flow = True
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
         self.path_accesses = {}
@@ -6274,7 +6274,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         if lo[2] is not None and self.mem.base(addr)[0] != self.mem.base(addr + 1)[0]:
             return None
-        if self.pointer_flow:
+        if self.pointer_flow and not self.compact:
             self.word_lows[lo[0]] = self.konst_of(addr)[0]
         self.konsts[lo[0]] = lo[1] | hi[1] << 8
         if lo[2] in ("CODE_ORG", "IMG_ORG"):

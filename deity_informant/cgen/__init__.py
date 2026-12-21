@@ -1094,10 +1094,10 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     *,
     placed=False,
     compact=False,
-    pointer_flow=False,
+    pointer_flow=True,
 ):
     """``(c, h_text, info)`` of :class:`Program` ``p``: MLIR, structured and printed;
-    ``pointer_flow`` enables experimental pointer reuse in noncompact output.
+    Set ``pointer_flow=False`` to disable pointer reuse in noncompact output.
     ``compact`` retains byte offsets, separate table bases and byte arithmetic for 8-bit targets.
     ``lines``: with ``#line`` markers (*Translation cost*); ``split``: ``c`` the translation
     units ``{file: text}`` (:mod:`.units`), else one text; ``placed``: each data block at its
@@ -1702,7 +1702,7 @@ def translate(  # pylint: disable=too-many-arguments
     synthetic=None,
     info_path=None,
     compact=False,
-    pointer_flow=False,
+    pointer_flow=True,
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
@@ -1712,7 +1712,7 @@ def translate(  # pylint: disable=too-many-arguments
     (:class:`awhbitahl.provenance.State`; none: from ``image``), one ``.c`` for all, the ``.h``
     each state's by its label (``info["headers"]``, ``h_text`` the first's), ``prologue`` the
     name of the function replaying its volatile accesses;
-    ``pointer_flow`` enables experimental pointer reuse in noncompact output.
+    Set ``pointer_flow=False`` to disable pointer reuse in noncompact output.
     ``compact`` retains byte offsets, separate table bases and byte arithmetic for 8-bit targets.
     ``lines`` marks the ``.c`` with ``#line`` directives (*Translation cost*); ``split`` gives
     it as translation units ``{file: text}`` (:mod:`.units`); ``overrun="zero"`` makes an
