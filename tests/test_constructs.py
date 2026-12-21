@@ -1,6 +1,7 @@
 """Construct provenance (docs/folds.md, *Constructs*) on routines of a few instructions."""
 
 import json
+from types import SimpleNamespace
 
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
@@ -40,7 +41,7 @@ def lifted(prefix, tmp_path, src=COUNT):
         proof=facts,
         info_path=path,
     )
-    side = json.loads(constructs.sidecar(path).read_text())
+    side = json.loads(constructs.sidecar(path).read_text(encoding="utf-8"))
     return labels, c, info, side
 
 
@@ -92,9 +93,11 @@ def test_the_sidecar_sits_beside_the_info():
 def test_an_object_check_names_its_range():
     """A guard checking an object gives its range, not an address."""
     t = {"kind": "objchk", "pc": 5, "guards": [{"at": 5, "addr": [16, 31], "seen": None}]}
-    (rec,) = constructs._traps(  # pylint: disable=protected-access
+    traps = constructs._traps(  # pylint: disable=protected-access
         {"trap_info": {"3": t}}, None, {}, "trap(3);\n"
     )
+    assert len(traps) == 1
+    rec = traps[0]
     assert (rec["addrs"], rec["ranges"], rec["lines"]) == ([], [[16, 31]], [1])
 
 
@@ -114,3 +117,46 @@ def test_every_variable_and_goto_has_a_record(prefix):
         assert g["lines"] and all("goto" in text[n - 1] for n in g["lines"])
     named = {r["c"] for r in recs if r["construct"] == "variable"}
     assert named == set(info["state"]["vars"])
+
+
+def test_load_sites(prefix, tmp_path):
+    """Two reads of one table retain their own PC and their own set of addresses."""
+    labels, c, _, side = lifted(
+        prefix,
+        tmp_path,
+        """
+entry:  LDX cnt
+first:  LDA tab,X
+        STA $C000
+        INX
+second: LDA tab,X
+        STA $C001
+        TXA
+        AND #$03
+        STA cnt
+        RTS
+cnt:    .byte 0
+tab:    .byte 7,1,3,6,9
+end:
+""",
+    )
+    reads = [r for r in side["constructs"] if r["construct"] == "table-read"]
+    assert len(reads) == 2
+    for offset, label in enumerate(("first", "second")):
+        (r,) = [r for r in reads if r["pcs"] == [labels[label]]]
+        assert r["addrs"] == list(range(labels["tab"] + offset, labels["tab"] + offset + 4))
+        assert c.splitlines()[r["lines"][0] - 1][r["column"] - 1 :].startswith(r["c"] + "[")
+
+
+def test_subscript_alignment():
+    """Keep nested references distinct, excluding comments, literals and untagged reads."""
+
+    text = """/* a[
+0] */ const char *s = "a[0]";
+void run(void) { a[0] = a[a[1]]; } // a[2]
+"""
+    sites = {"a": [("run", ()), ("run", (5,)), ("run", (6,))]}
+    facts = SimpleNamespace(accesses={})
+    reads = constructs.table_reads(text, sites, facts)
+    assert [(r["pcs"], r["lines"], r["column"]) for r in reads] == [([5], [3], 25), ([6], [3], 27)]
+    assert not constructs.table_reads(text + "a[0];", sites, facts)

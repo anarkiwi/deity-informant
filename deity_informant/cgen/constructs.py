@@ -2,6 +2,7 @@
 a translation with the instructions it came from, the facts that shaped it, and its lines in
 the single-text C."""
 
+from bisect import bisect_right
 import json
 import pathlib
 import re
@@ -186,3 +187,51 @@ def records(c_text, info, image, paths):
         *_traps(info, paths, spans, c_text),
         *_gotos(info, paths, spans, c_text),
     ]
+
+
+_SUBSCRIPT = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?P<name>\w+)(?=\s*\[)""",
+    re.DOTALL,
+)
+
+
+def table_reads(c_text, accesses, paths):
+    """Bind tagged array nodes to their identifier locations after C formatting."""
+    if paths is None:
+        return []
+    positions = {name: [] for name, sites in accesses.items() if any(pcs for _, pcs in sites)}
+    if not positions:
+        return []
+    starts = [0, *(m.end() for m in re.finditer("\n", c_text))]
+    for token in _SUBSCRIPT.finditer(c_text):
+        name = token["name"]
+        if name in positions:
+            line = bisect_right(starts, token.start())
+            positions[name].append((line, token.start() - starts[line - 1] + 1))
+    out = []
+    for name, places in positions.items():
+        if len(places) != len(accesses[name]):
+            continue
+        for (line, column), (fn, pcs) in zip(places, accesses[name]):
+            if not pcs:
+                continue
+            facts = [
+                {"kind": "access", "pc": int(pc), "store": False, "addr": int(a)}
+                for pc in pcs
+                for a in sorted(paths.accesses.get((pc, False), ()))
+            ]
+            out.append(
+                {
+                    "construct": "table-read",
+                    "c": name,
+                    "function": fn,
+                    "lines": [line],
+                    "column": column,
+                    "pcs": list(map(int, pcs)),
+                    "addrs": sorted({f["addr"] for f in facts}),
+                    "rule": "indexed",
+                    "from": "facts" if facts else "instruction",
+                    "facts": facts,
+                }
+            )
+    return out
