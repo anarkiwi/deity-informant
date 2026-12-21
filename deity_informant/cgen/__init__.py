@@ -1256,7 +1256,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         )
         for x in fns
     ]
-    c_text, order = cn.render(units.single(c), mod.marks.recs, pieces=mod.pieces)
+    accesses = {}
+    c_text, order = cn.render(units.single(c), mod.marks.recs, pieces=mod.pieces, accesses=accesses)
     for b in mod.one_run_blocks() if p.proof is not None else ():
         mem.direct.add(b)
     objs = [_obj_h(j, mod.ptr_objects[j], mod.ptr_parts.get(j)) for j in sorted(mod.objs_used)]
@@ -1391,6 +1392,10 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             },
         },
     }
+    if not split:
+        info["provenance"]["constructs"] = constructs.table_reads(
+            c_text, accesses, None if p.proof is None else _paths(p)
+        )
     if objects_info:
         info["block_objects"] = objects_info
     if p.extents is not None:
@@ -1781,8 +1786,8 @@ def translate(  # pylint: disable=too-many-arguments
         }
     )
     if isinstance(c, str):
-        info["provenance"]["constructs"] = constructs.records(
-            c, info, p.image, None if p.proof is None else _paths(p)
+        info["provenance"]["constructs"].extend(
+            constructs.records(c, info, p.image, None if p.proof is None else _paths(p))
         )
     if info_path is not None:
         infojson.write(info, info_path)

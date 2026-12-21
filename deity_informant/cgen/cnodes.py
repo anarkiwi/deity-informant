@@ -34,6 +34,7 @@ class Prov(Coord):
     edges: list | None = None
     neg: c_ast.Node | None = None
     inner: int | None = None
+    loads: tuple = ()
 
 
 def prov(node):
@@ -258,6 +259,7 @@ class Printer(Generator):
         #: Each function definition's ``(start, end)`` in :attr:`order`, and each call
         #: ``(caller, position in order, callee)``.
         self.spans, self.calls, self.fn = {}, [], None
+        self.accesses = {}
 
     def directive(self, rec):
         """The ``#line`` directive of record ``rec`` on its own line, or nothing."""
@@ -316,6 +318,15 @@ class Printer(Generator):
         self.spans[n.decl.name], self.fn = (start, len(self.order)), None
         return text
 
+    def visit_ArrayRef(self, n):  # pylint: disable=invalid-name
+        """Capture subscripts in print order, including unmarked uses of each base."""
+        if isinstance(n.name, c_ast.ID):
+            at = n.name.coord
+            self.accesses.setdefault(n.name.name, []).append(
+                (self.fn, at.loads if isinstance(at, Prov) else ())
+            )
+        return super().visit_ArrayRef(n)
+
     def visit_FuncCall(self, n):  # pylint: disable=invalid-name
         """A call, recorded where :attr:`order` stands as it is printed."""
         if self.fn is not None and isinstance(n.name, c_ast.ID):
@@ -373,7 +384,7 @@ class Printer(Generator):
         )
 
 
-def render(parts, recs, line=None, pieces=None):
+def render(parts, recs, line=None, pieces=None, accesses=None):
     """``(text, order)``: the formatted C of ``parts`` (``c_ast`` declarations and
     definitions, or ``(record, text)`` verbatim C printing ``record``) and the marker records
     in text order, or with ``pieces`` in the order the functions cut run them
@@ -385,5 +396,7 @@ def render(parts, recs, line=None, pieces=None):
             out.append(gen.enter(p[0]).lstrip("\n") + p[1])
         else:
             out.append(gen.visit(p).lstrip("\n") + ("" if isinstance(p, c_ast.FuncDef) else ";"))
+    if accesses is not None:
+        accesses.update(gen.accesses)
     order = gen.order if pieces is None else gen.flow(frozenset(pieces))
     return format_c("\n".join(out) + "\n", STYLE if line is None else LINES_STYLE), order

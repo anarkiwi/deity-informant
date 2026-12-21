@@ -2768,7 +2768,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             v = o.res[0] if o.res else o.args[0]
             end = iv[1] + self.f.width(v) // 8 - 1
             self.mod.view_ends[name] = max(end, self.mod.view_ends.get(name, end))
-        return E(cn.index(name, sub.node), 0, 255, False, True, sub.refs)
+        node = cn.index(name, sub.node)
+        if view is not None and not is_write(o):
+            cn.prov(node.name).loads = tuple(self.mod.copies_of(self.f.name, o.pc))
+        return E(node, 0, 255, False, True, sub.refs)
 
     def block_ref(self, o, b):
         """The element ``Bb[...]`` of block array ``b`` access ``o`` addresses."""
