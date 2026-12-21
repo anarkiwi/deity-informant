@@ -5008,7 +5008,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def view_access(self, f, o, sub, view):
         """``(sub, guard)``: offset ``sub`` of access ``o`` of function ``f`` into ``view``
         (:meth:`view`); where it is clamped (:meth:`clamped`) a store under the condition it
-        lies in its object (None: every store made), the bound the ``.h``'s. A read is plain:
+        lies in its object (None: every store made). The header bounds the writable prefix
+        of the view, empty if the object ends before the view starts. A read is plain:
         its view holds its overrun entries, as far as its proven index reaches (an extent's
         ``reach``, else the code's)."""
         if not self.clamped(f, o):
@@ -5032,8 +5033,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return sub, None
         suffix = "" if c == anchor else f"_{c - anchor:X}" if c > anchor else f"_M{anchor - c:X}"
         key = f"{name}_END{suffix}"
-        top = self.run_reach(f, o)[1] - anchor
-        self.konsts.setdefault(key, top + 1 if ext is None else ext[1] - anchor)
+        end = self.run_reach(f, o)[1] + 1 if ext is None else ext[1]
+        if end <= anchor:
+            return sub, lit(0, 1)
+        self.konsts.setdefault(key, end - anchor)
         return sub, compare("<", sub, named(key, 0, 0xFFFF, True))
 
     def extent_sites(self):
