@@ -29,7 +29,7 @@ from wayward_eagle.c.reduce import declarators, fallthrough
 
 from . import llvmopt, mlir
 from .mlir import Op, _types
-from . import cnodes as cn, indices, marks, recompute, regions, ssa
+from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa
 from .structure import Conds, Graph, Structurer, new_ids
 
 WIDTH = {"i1": 1, "i8": 8, "i16": 16, "i32": 8, "i64": 16, "index": 16}
@@ -4379,11 +4379,7 @@ def _signed_words(items, name, types, arrays, records=None):
 
 def _reuse_pointer_reads(nodes, pairs, fields):
     """Move a word declaration before an adjacent use writing only disjoint promoted state."""
-    words = set()
-    for pair in pairs:
-        low = cn.index(pair, cn.const(0))
-        high = cn.binop("<<", cn.cast("uint16_t", cn.index(pair, cn.const(1))), cn.const(8))
-        words.update(cn.key(cn.binop("|", a, b)) for a, b in ((low, high), (high, low)))
+    words = pointers.words(pairs)
     if not words or not fields:
         return
     for fn in nodes:
@@ -4761,8 +4757,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.order, self.edges, self.ids, self.entries = [], {}, new_ids(), []
         self.sites, self.made, self.lifted, self.prov = {}, Counter(), {}, {}
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
-        #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.compact = False
+        self.pointer_flow = False
+        #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
         self.path_accesses = {}
         #: Per instruction and kind, the index of its last slot in the proven facts.
@@ -6459,6 +6456,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 if n == 2 and not self.mem.vol[org : org + n].any()
             }
             _reuse_pointer_reads(nodes, pairs, fields)
+            if self.pointer_flow:
+                pointers.propagate(
+                    nodes, pairs, fields, set(map(self.var_name, self.state.scalars))
+                )
         self.field_names = indices.field_names(nodes, self.prov["indices"], fields)
         if self.field_names:
             cn.rename(nodes, self.field_names)

@@ -1167,3 +1167,17 @@ It preserves the byte-offset calling convention, byte arithmetic and
 independent view bases, and restricts field promotion to the original
 stepped or multi-address evidence. This choice is independent of splitting
 the generated source into translation units.
+
+### Experimental pointer reuse
+
+Pass `pointer_flow=True` to `translate` or `render` for readable C.
+Compact output ignores this option. The printer tracks equalities between
+immutable local words and nonvolatile two-byte regions. A word can come
+from a little-endian read or from a sum whose low and high bytes are
+stored separately. At a branch join or loop header, an equality must hold
+on every incoming path and the declaration must remain in scope.
+
+Stores through unknown aliases and calls without a proven preserving
+implementation invalidate the equalities. The analysis follows calls to
+generated helpers transitively. It does not add pointer parameters or
+change function signatures.
