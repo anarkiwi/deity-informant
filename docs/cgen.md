@@ -163,6 +163,10 @@ starts with.
    This requires the sum on the right to represent 256. The same pass recovers
    `ADC` chains and final carry tests, including a carry-only test equivalent
    to `UINT16_MAX - x < y`. Independent flag uses retain their original values.
+   When the low sum computes a high operand, for example by indexing a
+   table, the sums stay separate. Each sum uses a 16-bit intermediate.
+   Its low byte supplies byte consumers and its upper bit carries into
+   the next operation. This preserves wraparound at the table index.
    The C printer also recognizes a signed byte added to a split word. Decrementing
    the high byte for a negative delta sign-extends it. Incrementing that byte when
    the new low byte falls below the unsigned delta adds the carry. With separate

@@ -111,3 +111,29 @@ def test_add_carry_only(prefix, tmp_path, branch):
     binary = _binary(c)
     assert sum(node.op in {"<", "<=", ">", ">="} for node in binary) == 1, c
     assert sum(node.op == "<<" for node in binary) == 2, c
+
+
+def test_sum_indexes_next_operand(prefix, tmp_path):
+    """The index wraps independently of the next byte and supplies its carry."""
+    src = """
+entry:  TAX
+        CLC
+        ADC #$40
+        TAY
+        TXA
+        ADC #0
+        TAX
+        TYA
+        ADC lookup,X
+        STA $C000
+        BCC clear
+        STX $C001
+clear:  RTS
+lookup: .byte {data}
+end:
+"""
+    src = src.format(data=",".join(f"${x:02X}" for x in range(255, -1, -1)))
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls([0, 1, 0x7F, 0xBF, 0xC0, 0xFE, 0xFF]))
+    binary = _binary(c)
+    assert not any(node.op == "<<" for node in binary), c
+    assert any(node.op == ">>" for node in binary), c

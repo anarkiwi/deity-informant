@@ -53,6 +53,41 @@ def _addition(f, value):
     return None
 
 
+def _depends(f, value, source):
+    """Whether the high operand computation consumes the low result."""
+    seen, todo = set(), [value]
+    while todo:
+        v = todo.pop()
+        if v == source:
+            return True
+        op = f.defs.get(v)
+        if op and v not in seen and f.after(f.defs[source], op):
+            seen.add(v)
+            todo.extend(op.args)
+    return False
+
+
+def _additions(f):
+    """Separate word additions from byte sums linked through a computed operand."""
+    chains, serial = {}, set()
+    for op in f.walk():
+        if op.name != "arith.addi" or f.types[op.res[0]] != "i8":
+            continue
+        result = op.res[0]
+        match = _addition(f, result)
+        if not match:
+            continue
+        chains[result] = match
+        lo, hi, left, right = match
+        if _depends(f, hi, lo):
+            serial.update((result, lo))
+            for term in (left[1], right[1]):
+                pair = _less(f, _extended(f, term, "i1"))
+                if pair and f.types[pair[0]] == "i8" and pair[1] in _args(f, pair[0], "arith.addi"):
+                    serial.add(pair[0])
+    return chains, serial
+
+
 def _compare(f, op):
     """A nonwrapping high subtrahend plus low borrow compared to the high minuend."""
     if f.types[op.args[0]] != "i16":
@@ -112,6 +147,7 @@ def _overflow(f, op, sums):
 def recover(f):
     """Pack values at their use. Keep every earlier use of a low byte in place."""
     words, sums, changes, before = {}, {}, {}, {}
+    chains, serial = _additions(f)
     differences = defaultdict(list)
     for op in f.walk():
         if op.name == "arith.subi" and f.types[op.res[0]] == "i8":
@@ -134,9 +170,29 @@ def recover(f):
             words[pair] = site, word
             return word
 
-        if t == "i8" and site.name in ("arith.addi", "arith.subi"):
+        if result in serial:
+            a, b = site.args
+            if result in chains:
+                _, hi, left, right = chains[result]
+                a, b = left[0], right[0]
+            wide = emit("addi", emit("extui", a), emit("extui", b))
+            if result in chains:
+                z = site.args[1 - site.args.index(hi)]
+                wide = emit("addi", wide, emit("extui", z))
+                sums[result] = hi, emit("constant", props="value = 255 : i16"), wide
+            else:
+                for use in f.users.get(result, ()):
+                    if use.name != "arith.cmpi":
+                        continue
+                    check = _less(f, use.res[0])
+                    if check and check[0] == result and check[1] in site.args:
+                        shift = emit("constant", props="value = 8 : i16")
+                        high = emit("shrui", wide, shift)
+                        changes[use.res[0]] = site, emit("trunci", high, ty="i1")
+            value = emit("trunci", wide, ty="i8")
+        elif t == "i8" and site.name in ("arith.addi", "arith.subi"):
             if site.name == "arith.addi":
-                match = _addition(f, result)
+                match = chains.get(result)
                 if not match:
                     return
                 lo, hi, left, right = match
