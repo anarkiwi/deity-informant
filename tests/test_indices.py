@@ -62,3 +62,28 @@ def test_field_names_follow_shared_hardware_prefix():
     for rec in records:
         rec["registers"] = ["CHIP_V_HIGH", "CHIP_V_LOW"]
     assert indices.field_names(nodes, records, {"V0_f01"}) == {"V0_f01": "chip_v_state0_f01"}
+
+
+def test_shared_field_readers_use_declared_layout():
+    def reader(name, index, flipped=False):
+        low = cn.index("fine", cn.ident("i"))
+        high = cn.binop("<<", cn.cast("uint16_t", cn.index("coarse", cn.ident(index))), cn.const(8))
+        expr = cn.binop("|", high, low) if flipped else cn.binop("|", low, high)
+        return cn.define(
+            cn.function(name, "uint16_t", [("i", "uint8_t")], ("static",)), [c_ast.Return(expr)]
+        )
+
+    nodes = [reader("read_fine_word", "i"), reader("right", "j"), reader("reverse", "i", True)]
+    left, other, reverse = nodes
+    assert not indices.field_words(nodes, {"fine": "other"})
+    assert not indices.field_words(nodes[:2], {"fine": "coarse"})
+    records = indices.field_words(nodes, {"fine": "coarse"})
+    assert len(records) == 1 and records[0]["reads"] == 2
+    helper = nodes[0]
+    assert helper.decl.name != left.decl.name
+    assert [base.name for _, base, _ in cq.subscripts(helper.body)] == ["fine", "coarse"]
+    assert not cq.calls(other.body)
+    for fn in (left, reverse):
+        (call,) = cq.calls(fn.body)
+        assert cq.callee(call) == helper.decl.name
+        assert cq.arguments(call)[0].name == "i"

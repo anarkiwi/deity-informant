@@ -1,0 +1,158 @@
+"""Lift and replay split word arithmetic with observable carry and both stored bytes."""
+
+import pytest
+from pycparser import c_ast, c_parser
+from wayward_eagle.c import query
+
+import test_cgen as T
+from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+
+pytestmark = T.pytestmark
+
+SPLIT = """
+entry:  AND #$07
+        TAX
+        {setup}
+        LDA leftlo,X
+        {op} rightlo,X
+        {low}
+        LDA lefthi,X
+        {op} righthi,X
+        STA result+1
+        {store}
+        BCC clear
+        STA $C002
+clear:  LDA result
+        STA $C000
+        LDA result+1
+        STA $C001
+        RTS
+"""
+TABLES = """
+leftlo: .byte $00,$FF,$00,$FF,$80,$00,$01,$FF
+lefthi: .byte $00,$FF,$01,$00,$7F,$80,$00,$FF
+rightlo: .byte $00,$01,$01,$FF,$80,$01,$FF,$FF
+righthi: .byte $00,$00,$00,$00,$80,$80,$FF,$FF
+result: .byte 0,0
+end:
+"""
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["early-store", "held-in-y"])
+@pytest.mark.parametrize("setup,op", [("SEC", "SBC"), ("CLC", "ADC")])
+def test_split_arithmetic(prefix, tmp_path, setup, op, early):
+    """A low-byte carry can occur independently of the final carry."""
+    src = SPLIT.format(
+        setup=setup,
+        op=op,
+        low="STA result" if early else "TAY",
+        store="" if early else "STY result",
+    )
+    c, _, _ = T.check(prefix, tmp_path, src + TABLES, T.entry_calls(range(8)))
+    binary = _binary(c)
+    assert sum(node.op in {"<", "<=", ">", ">="} for node in binary) == 1, c
+    assert any(
+        node.op == ">>" and isinstance(node.right, c_ast.Constant) and node.right.value == "8"
+        for node in binary
+    ), c
+
+
+def _binary(c):
+    preamble = (
+        "typedef unsigned char uint8_t; typedef unsigned short uint16_t;"
+        "typedef unsigned int uint32_t;"
+    )
+    body = c_parser.CParser().parse(preamble + T.body_of(c, "entry")).ext[-1].body
+    return [node for node in query.walk(body) if isinstance(node, c_ast.BinaryOp)]
+
+
+COMPARE = """
+entry:  AND #$07
+        TAX
+        SEC
+        LDA leftlo,X
+        SBC rightlo,X
+        {reset}
+        LDA lefthi,X
+        SBC righthi,X
+        BCC clear
+        STX $C002
+clear:  RTS
+"""
+
+
+@pytest.mark.parametrize("reset", ["", "SEC"], ids=["word", "discard-borrow"])
+def test_compare_only(prefix, tmp_path, reset):
+    """Clearing the borrow between subtractions reduces the comparison to high bytes."""
+    src = COMPARE.format(reset=reset) + TABLES
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    binary = _binary(c)
+    assert sum(node.op in {"<", "<=", ">", ">="} for node in binary) == 1, c
+    assert sum(node.op == "<<" for node in binary) == (0 if reset else 2), c
+    assert not any(node.op in {"-", ">>"} for node in binary), c
+
+
+def test_independent_subtractions(prefix, tmp_path):
+    """Both low and high results remain observable across an explicit carry reset."""
+    src = SPLIT.format(setup="SEC", op="SBC", low="STA result\n        SEC", store="")
+    c, _, _ = T.check(prefix, tmp_path, src + TABLES, T.entry_calls(range(8)))
+    binary = _binary(c)
+    assert sum(node.op == "-" for node in binary) == 2, c
+    assert not any(node.op in {"<<", ">>"} for node in binary), c
+
+
+@pytest.mark.parametrize("branch", ["BCC", "BCS"])
+def test_add_carry_only(prefix, tmp_path, branch):
+    """The low carry matters at an unadjusted high sum of 255."""
+    src = COMPARE.format(reset="").replace("SEC", "CLC").replace("SBC", "ADC")
+    c, _, _ = T.check(
+        prefix, tmp_path, src.replace("BCC", branch) + TABLES, T.entry_calls(range(8))
+    )
+    binary = _binary(c)
+    assert sum(node.op in {"<", "<=", ">", ">="} for node in binary) == 1, c
+    assert sum(node.op == "<<" for node in binary) == 2, c
+
+
+def test_sum_indexes_next_operand(prefix, tmp_path):
+    """The index wraps independently of the next byte and supplies its carry."""
+    src = """
+entry:  TAX
+        CLC
+        ADC #$40
+        TAY
+        TXA
+        ADC #0
+        TAX
+        TYA
+        ADC lookup,X
+        STA $C000
+        BCC clear
+        STX $C001
+clear:  RTS
+lookup: .byte {data}
+end:
+"""
+    src = src.format(data=",".join(f"${x:02X}" for x in range(255, -1, -1)))
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls([0, 1, 0x7F, 0xBF, 0xC0, 0xFE, 0xFF]))
+    binary = _binary(c)
+    assert not any(node.op == "<<" for node in binary), c
+    assert any(node.op == ">>" for node in binary), c
+
+
+@pytest.mark.parametrize("shift", ["LSR A", "ASL A"])
+def test_carry_consumed_by_subtraction(prefix, tmp_path, shift):
+    """A shifted-out bit feeds ADC and its carry feeds SBC without a word pair."""
+    src = f"""
+entry:  AND #$07
+        TAX
+        LDA leftlo,X
+        {shift}
+        ADC rightlo,X
+        SBC #0
+        STA $C000
+        RTS
+{TABLES}"""
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    ops = [n.op for n in _binary(c)]
+    assert "&&" not in ops and "||" not in ops, c
+    assert "-" in ops, c

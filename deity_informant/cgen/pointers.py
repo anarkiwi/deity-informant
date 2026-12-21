@@ -27,8 +27,8 @@ def words(pairs):
     return result
 
 
-def _immutable(fn):
-    """Unique automatic words whose value cannot change after initialization."""
+def immutable(fn, ctype="uint16_t"):
+    """Unique automatic scalars whose value cannot change after initialization."""
     names = Counter()
     excluded = q.addressed(fn.body)
     candidates = {}
@@ -39,7 +39,7 @@ def _immutable(fn):
                 x.init
                 and not x.storage
                 and not x.quals
-                and cn.key(x.type) == cn.key(cn.type_decl("uint16_t", x.name))
+                and cn.key(x.type) == cn.key(cn.type_decl(ctype, x.name))
             ):
                 candidates[x.name] = x
         elif isinstance(lv := q.stored(x), c.ID):
@@ -167,7 +167,7 @@ def _repacked(defs, local):
 
 def _definitions(fn, keys, scalars, pairs):
     blocks = [n.block_items for n in q.walk(fn.body) if isinstance(n, c.Compound) and n.block_items]
-    declarations = set(_immutable(fn).values())
+    declarations = set(immutable(fn).values())
     local = [d for items in blocks for d in items if d in declarations]
     defs = [(d, d, pair) for d in local if (pair := _pair(d.init, keys))]
     local = set(local)
@@ -276,18 +276,18 @@ def _drop_copies(body, copies):
     cn.rename([body], copies)
 
 
-def _direct(nodes, functions):
+def direct(nodes, functions):
     """Every call to a private function whose address never escapes."""
     incoming = defaultdict(list)
     private = {name for name, fn in functions.items() if "static" in fn.decl.storage}
     for node in nodes:
-        direct = set()
+        callees = set()
         if isinstance(node, c.FuncDef):
             for call in q.calls(node.body):
                 incoming[q.callee(call)].append((node.decl.name, call))
-                direct.add(call.name)
+                callees.add(call.name)
         private.difference_update(
-            x.name for x in q.walk(node) if isinstance(x, c.ID) and x not in direct
+            x.name for x in q.walk(node) if isinstance(x, c.ID) and x not in callees
         )
     return {name: incoming[name] for name in private if incoming[name]}
 
@@ -361,7 +361,7 @@ def _argument(sources, existing):
 
 
 def _arguments(nodes, functions, calls, wanted):
-    incoming = _direct(nodes, functions)
+    incoming = direct(nodes, functions)
     params = defaultdict(dict)
     existing = defaultdict(list)
     for (name, i), param in indices.parameters(functions, "uint16_t").items():
