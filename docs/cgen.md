@@ -1198,12 +1198,16 @@ the generated source into translation units.
 Readable C reuses proven pointer words by default. Pass
 `pointer_flow=False` to `translate` or `render` to disable this pass.
 Compact output ignores this option. The printer tracks equalities between
-immutable local words and nonvolatile two-byte regions. A word can come
-from a little-endian read or from a sum whose low and high bytes are
-stored separately. At a branch join or loop header, an equality must hold
+immutable local words and adjacent bytes in nonvolatile regions. For larger
+regions it tracks only fixed pairs actually assembled by a little-endian
+read. A word can come from such a read, an immutable 16-bit local stored
+as consecutive low and high bytes, or a sum stored in two parts. The
+printer introduces a local for the sum only when a later use needs it.
+At a branch join or loop header, an equality must hold
 on every incoming path and the declaration must remain in scope.
 
-Each direct store invalidates only words in its region. Unknown aliases
+A fixed store invalidates every tracked word containing its byte, including
+overlapping pairs. A variable index invalidates the whole region. Unknown aliases
 and opaque calls invalidate all words. Direct calls used as conditions
 carry separate may-write sets on their true and false edges. Literal
 returns of zero or one contribute only to the corresponding edge. All

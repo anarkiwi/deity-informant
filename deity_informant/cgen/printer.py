@@ -3956,6 +3956,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 self.prov["reduced"].append(e)
         for fd in got:
             _zeroed(fd.body.block_items)
+            _conditionals(fd, self.mod.outer)
         if not self.f.private:
             got[-1].body.block_items[:0] = self.mod.guards.get(self.name, [])
         tag = self.mod.marks.add
@@ -4031,6 +4032,44 @@ def _expressions(items):
         assert isinstance(st, (c_ast.Assignment, c_ast.FuncCall, c_ast.TernaryOp)), st
         out.append(st)
     return out
+
+
+def _carried(st, expr):
+    """Carry a folded statement's marker on its conditionally evaluated expression."""
+    rec = cn.rec_of(st)
+    return expr if rec is None else cn.marked(expr, rec)
+
+
+def _choice(st, types):
+    """Fold a choice of integer values stored to one unsigned byte or word."""
+    left, right = cs.block(st.iftrue), cs.block(st.iffalse)
+    if len(left) != 1 or len(right) != 1:
+        return st
+    a, b = left[0], right[0]
+    if not all(
+        isinstance(x, c_ast.Assignment) and x.op == "=" and isinstance(x.lvalue, c_ast.ID)
+        for x in (a, b)
+    ):
+        return st
+    dest = types.get(a.lvalue.name)
+    if not (
+        a.lvalue.name == b.lvalue.name
+        and isinstance(dest, c_ast.TypeDecl)
+        and isinstance(dest.type, c_ast.IdentifierType)
+        and dest.type.names in (["uint8_t"], ["uint16_t"])
+    ):
+        return st
+    value = c_ast.TernaryOp(st.cond, _carried(a, a.rvalue), _carried(b, b.rvalue))
+    return c_ast.Assignment("=", a.lvalue, value, st.coord)
+
+
+def _conditionals(fd, outer):
+    """Fold same-destination choices in reduced integer C."""
+    types = dict(outer)
+    types.update((n.name, n.type) for n in cq.walk(fd) if isinstance(n, c_ast.Decl))
+    for body, i, st in cs.positions(fd.body.block_items):
+        if isinstance(st, c_ast.If) and cs.block(st.iffalse):
+            body[i] = _choice(st, types)
 
 
 def _zeroed(items):
@@ -6401,10 +6440,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
             }
             _reuse_pointer_reads(nodes, pairs, fields)
             if self.pointer_flow:
+                larger = {
+                    f"R{k}": n
+                    for k, (org, n) in enumerate(self.mem.regions)
+                    if n > 2 and not self.mem.vol[org : org + n].any()
+                }
+                tracked = pointers.region_words(nodes, larger) if larger else set()
                 names = set(map(self.var_name, self.state.scalars)) | self.konsts.keys()
                 pointers.propagate(
                     [*heads, *nodes],
-                    pairs,
+                    tracked | {(name, 0) for name in pairs},
                     fields | {f"R{k}" for k in range(len(self.mem.regions))} - pairs,
                     {name: self.word_lows.get(name, name) for name in names},
                     preserves={"io_read", "io_write", *self.hw_names},

@@ -1,4 +1,4 @@
-"""Availability of little-endian pointers held in nonvolatile two-byte regions."""
+"""Availability of little-endian pointers held in adjacent bytes of nonvolatile regions."""
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -12,16 +12,36 @@ from . import cnodes as cn, footprints, indices
 
 
 def _word(pair):
-    low = cn.index(pair, cn.const(0))
-    high = cn.binop("<<", cn.cast("uint16_t", cn.index(pair, cn.const(1))), cn.const(8))
+    region, start = pair
+    low = cn.index(region, cn.const(start))
+    high = cn.binop("<<", cn.cast("uint16_t", cn.index(region, cn.const(start + 1))), cn.const(8))
     return cn.binop("|", low, high)
+
+
+def region_words(nodes, sizes):
+    """Adjacent little-endian loads actually used in larger nonvolatile regions."""
+    pairs = set()
+    for node in nodes:
+        for expr in q.walk(node):
+            if not _operation(expr, "|"):
+                continue
+            for low in (expr.left, expr.right):
+                if not isinstance(low, c.ArrayRef) or not isinstance(low.name, c.ID):
+                    continue
+                name, start = low.name.name, footprints.offset(low.subscript)
+                if start is None or not 0 <= start < sizes.get(name, 0) - 1:
+                    continue
+                pair = (name, start)
+                if pair not in pairs and cn.key(expr) in words([pair]):
+                    pairs.add(pair)
+    return pairs
 
 
 def words(pairs):
     """Map either operand order of each byte assembly to its region."""
     result = {}
     for pair in pairs:
-        word = _word(pair)
+        word = _word((pair, 0) if isinstance(pair, str) else pair)
         result[cn.key(word)] = pair
         result[cn.key(cn.binop("|", word.right, word.left))] = pair
     return result
@@ -101,6 +121,12 @@ def _split(items, i, local, taken):
     ):
         name = stmt.fresh("word_" + items[i].lvalue.name.name, taken)
         return items[i - 1], cn.decl(name, "uint16_t", value.left.expr), True
+    if i >= 2 and _operation(value, ">>"):
+        word, low = items[i - 2 : i]
+        if word in local and cn.key(value) == cn.key(
+            cn.binop(">>", cn.ident(word.name), cn.const(8))
+        ):
+            return low, word, False
     if i >= 3:
         low, word, high = items[i - 3 : i]
         if (
@@ -122,8 +148,8 @@ def _stores(items, local, stable, pairs, taken):
         target = last.lvalue
         if not isinstance(target, c.ArrayRef) or not isinstance(target.name, c.ID):
             continue
-        pair = target.name.name
-        if pair not in pairs or cn.key(target.subscript) != cn.key(cn.const(1)):
+        end = footprints.offset(target.subscript)
+        if end is None or (pair := (target.name.name, end - 1)) not in pairs:
             continue
         parts = _split(items, i, local, taken)
         if not parts:
@@ -132,8 +158,12 @@ def _stores(items, local, stable, pairs, taken):
         if not (
             isinstance(low, c.Assignment)
             and low.op == "="
-            and cn.key(low.lvalue) == cn.key(cn.index(pair, cn.const(0)))
+            and cn.key(low.lvalue) == cn.key(cn.index(pair[0], cn.const(pair[1])))
         ):
+            continue
+        if not inline and _operation(last.rvalue, ">>"):
+            if isinstance(low.rvalue, c.ID) and low.rvalue.name == word.name:
+                yield last, word, pair
             continue
         if any(
             q.stored(x) is not None or isinstance(x, c.FuncCall)
@@ -145,8 +175,6 @@ def _stores(items, local, stable, pairs, taken):
         if value and value == _low(word.init, stable):
             if inline:
                 taken.add(word.name)
-                items.insert(i, word)
-                last.rvalue = cn.binop(">>", cn.ident(word.name), cn.const(8))
             yield last, word, pair
 
 
@@ -179,7 +207,27 @@ def _definitions(fn, keys, scalars, pairs):
     for items in blocks:
         defs.extend(_stores(items, local, stable, pairs, taken))
     _drop_copies(fn.body, _repacked(defs, local))
-    return defs
+    return defs, {site: d for site, d, _ in defs if d not in local}
+
+
+def _materialize(body, pending):
+    """Bind a split sum at its high store only when another use needs the word."""
+    if not pending:
+        return
+    used = q.reads(body)
+    wanted = {site: d for site, d in pending.items() if d.name in used}
+    if not wanted:
+        return
+    for block in q.walk(body):
+        if isinstance(block, c.Compound) and block.block_items:
+            items = []
+            for site in block.block_items:
+                if site in wanted:
+                    word = wanted[site]
+                    items.append(word)
+                    site.rvalue.left = cn.ident(word.name)
+                items.append(site)
+            block.block_items = items
 
 
 @dataclass
@@ -197,7 +245,7 @@ class _State:
 def _available(body, defs, cfg, effects, pairs, calls):
     """Track incoming words and local definitions in one must-analysis."""
     bits = {site: 1 << i for i, (site, _, _) in enumerate(defs)}
-    visible = _scopes(body, {d: bits[site] for site, d, _ in defs}, set(cfg.nodes))
+    visible = _scopes(body, bits, set(cfg.nodes))
     entries = {p: 1 << i for i, p in enumerate(pairs, len(defs))}
     masks = entries.copy()
     for site, _, pair in defs:
@@ -377,7 +425,9 @@ def _arguments(nodes, functions, calls, wanted):
                 params[name][pair] = reused
                 continue
         taken = {x.name for x in q.walk(functions[name]) if isinstance(x, (c.ID, c.Decl))}
-        params[name][pair] = stmt.fresh("ptr_" + pair, taken)
+        region, start = pair
+        suffix = f"_{start}" if start else ""
+        params[name][pair] = stmt.fresh("ptr_" + region + suffix, taken)
         extend.append((name, pair))
     for name, pair in extend:
         sites = incoming[name]
@@ -396,6 +446,7 @@ def propagate(nodes, pairs, fields, scalars=(), *, preserves=(), noreturn=()):
     """Reuse proven words locally and across direct calls to private helpers."""
     if not pairs:
         return
+    pairs = {(p, 0) if isinstance(p, str) else p for p in pairs}
     keys = words(pairs)
     functions = {fn.decl.name: fn for fn in nodes if isinstance(fn, c.FuncDef)}
     definitions = {}
@@ -404,7 +455,7 @@ def propagate(nodes, pairs, fields, scalars=(), *, preserves=(), noreturn=()):
         fn.body = q.clone(fn.body)
         definitions[name] = _definitions(fn, keys, scalars, pairs)
     for name, cfg, effects in footprints.analyze(functions, pairs, fields, preserves, noreturn):
-        defs = definitions[name]
+        defs, _ = definitions[name]
         available = _available(functions[name].body, defs, cfg, effects, pairs, calls)
         plans[name] = defs, available
         for site, _, pair in defs:
@@ -417,3 +468,4 @@ def propagate(nodes, pairs, fields, scalars=(), *, preserves=(), noreturn=()):
     params = _arguments(nodes, functions, calls, wanted)
     for name, fn in functions.items():
         _rewrite(fn, keys, *plans[name], params[name])
+        _materialize(fn.body, definitions[name][1])

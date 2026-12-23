@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from pycparser import c_ast as c
 from wayward_eagle.c import flow, query as q
+from wayward_eagle.c.ints import literal
 
 from ..effects import Effects, propagate_writes
 
@@ -18,6 +19,13 @@ class Evaluation:
         return self.writes.union(*(summaries.get(q.callee(x), unknown) for x in self.calls))
 
 
+def offset(index):
+    """Constant byte subscript, or None for a possible write anywhere in the array."""
+    if isinstance(index, c.Constant) and (value := literal(index, 16)) is not None:
+        return value[0]
+    return None
+
+
 def _evaluate(node, regions, unknown):
     writes, calls = set(), []
     for x in q.walk(node):
@@ -27,7 +35,12 @@ def _evaluate(node, regions, unknown):
         if lv is None or isinstance(lv, c.ID):
             continue
         if isinstance(lv, c.ArrayRef) and isinstance(lv.name, c.ID):
-            writes.update(regions.get(lv.name.name, unknown))
+            name = lv.name.name
+            at = offset(lv.subscript)
+            if at is None or name not in regions:
+                writes.update(regions.get(name, unknown))
+            else:
+                writes.update(regions[name].intersection(((name, at - 1), (name, at))))
         else:
             writes.update(unknown)
     return Evaluation(frozenset(writes), tuple(calls))
@@ -86,8 +99,9 @@ def _returns(cfg, sites, writes, unknown):
 def analyze(functions, pairs, fields, preserves, noreturn):
     """Split direct condition edges so the must solver sees outcome-specific kills."""
     unknown = frozenset(pairs)
-    regions = dict.fromkeys(fields, frozenset())
-    regions.update({p: frozenset((p,)) for p in pairs})
+    regions = {name: set() for name in fields}
+    for pair in pairs:
+        regions.setdefault(pair[0], set()).add(pair)
     graphs, sites, branches = {}, {}, {}
     for name, fn in functions.items():
         cfg = graphs[name] = flow.build(fn.body, noreturn=lambda x: q.callee(x) in noreturn)
