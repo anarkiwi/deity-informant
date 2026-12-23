@@ -11,7 +11,8 @@ from wayward_eagle.c.ints import literal
 from . import cnodes as cn
 
 
-def _literal(node):
+def literal_value(node):
+    """Integer value of a literal index or offset, or None for other expressions."""
     if isinstance(node, c_ast.Constant) and (got := literal(node, 16)) is not None:
         return got[0]
     return None
@@ -61,10 +62,10 @@ def _operations(body, registers):
             continue
         a, b = op.left, op.right
         if op.op == "/" and isinstance(a, c_ast.ID):
-            yield a.name, _literal(b), op, None
+            yield a.name, literal_value(b), op, None
         if op.op == "+" and isinstance(b, c_ast.ID) and isinstance(a, c_ast.FuncCall):
             reg = registers.get(cq.callee(a))
-            if reg and reg.stride and a.args and _literal(a.args.exprs[0]) == 0:
+            if reg and reg.stride and a.args and literal_value(a.args.exprs[0]) == 0:
                 yield b.name, reg.stride, op, reg.name
 
 
@@ -81,7 +82,7 @@ def normalize(nodes, registers):
     values, strides, divisors = defaultdict(set), defaultdict(set), defaultdict(set)
     for dest, call, i, src in actuals:
         if src is None:
-            values[groups[dest]].add(_literal(call.args.exprs[i]))
+            values[groups[dest]].add(literal_value(call.args.exprs[i]))
     uses = defaultdict(list)
     for name, f in funcs.items():
         for var, k, op, reg in _operations(f.body, registers):
@@ -116,7 +117,7 @@ def normalize(nodes, registers):
             call.args.exprs[i] = (
                 cn.ident(names[src])
                 if src
-                else cn.const(_literal(call.args.exprs[i]) // chosen[groups[dest]])
+                else cn.const(literal_value(call.args.exprs[i]) // chosen[groups[dest]])
             )
     records = []
     for key, index in names.items():

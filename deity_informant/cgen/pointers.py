@@ -28,7 +28,7 @@ def region_words(nodes, sizes):
             for low in (expr.left, expr.right):
                 if not isinstance(low, c.ArrayRef) or not isinstance(low.name, c.ID):
                     continue
-                name, start = low.name.name, footprints.offset(low.subscript)
+                name, start = low.name.name, indices.literal_value(low.subscript)
                 if start is None or not 0 <= start < sizes.get(name, 0) - 1:
                     continue
                 pair = (name, start)
@@ -148,7 +148,7 @@ def _stores(items, local, stable, pairs, taken):
         target = last.lvalue
         if not isinstance(target, c.ArrayRef) or not isinstance(target.name, c.ID):
             continue
-        end = footprints.offset(target.subscript)
+        end = indices.literal_value(target.subscript)
         if end is None or (pair := (target.name.name, end - 1)) not in pairs:
             continue
         parts = _split(items, i, local, taken)

@@ -5,9 +5,9 @@ from dataclasses import dataclass
 
 from pycparser import c_ast as c
 from wayward_eagle.c import flow, query as q
-from wayward_eagle.c.ints import literal
 
 from ..effects import Effects, propagate_writes
+from . import indices
 
 
 @dataclass
@@ -17,13 +17,6 @@ class Evaluation:
 
     def modified(self, summaries, unknown):
         return self.writes.union(*(summaries.get(q.callee(x), unknown) for x in self.calls))
-
-
-def offset(index):
-    """Constant byte subscript, or None for a possible write anywhere in the array."""
-    if isinstance(index, c.Constant) and (value := literal(index, 16)) is not None:
-        return value[0]
-    return None
 
 
 def _evaluate(node, regions, unknown):
@@ -36,7 +29,7 @@ def _evaluate(node, regions, unknown):
             continue
         if isinstance(lv, c.ArrayRef) and isinstance(lv.name, c.ID):
             name = lv.name.name
-            at = offset(lv.subscript)
+            at = indices.literal_value(lv.subscript)
             if at is None or name not in regions:
                 writes.update(regions.get(name, unknown))
             else:
