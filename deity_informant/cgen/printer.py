@@ -3587,8 +3587,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             e = E(cn.call("io_read", a.node), hi=255, refs=a.refs)
         if self.uses.get(o.res[0]):
             self.define(o.res[0], e or self.load(o), out)
-        elif how[0] in ("io", "any"):
-            out.append((e or self.load(o)).node)
+        elif how[0] == "io":
+            out.append(e.node)
+        elif how[0] == "any":
+            self.mod.helpers.add("io_touch")
+            out.append(cn.call("io_touch", self.addr(o.args[0]).node))
 
     def assign(self, pairs, out):
         """The parallel assignment of block arguments ``[(arg, value, edge)]``, sequenced:
@@ -4893,10 +4896,17 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return sorted(got) or None
 
     def proven_set(self, f, o):
-        """The ascending addresses access ``o`` of function ``f`` takes over every run, where
-        the proven facts (:attr:`proof`) give them: its instructions' (every copy's) accesses of
-        its kind met with its address interval; None where none of them runs or takes one."""
-        if self.proof is None or o.name not in ("memref.load", "memref.store"):
+        """The ascending addresses load or store ``o`` of function ``f`` takes over every run,
+        where the proven facts (:attr:`proof`) give them (:meth:`certified`); None for an I/O
+        call, which prints by its address set (:meth:`io_set`)."""
+        return self.certified(f, o) if o.name in ("memref.load", "memref.store") else None
+
+    def certified(self, f, o):
+        """The ascending addresses access or I/O call ``o`` of function ``f``, its value used
+        (:meth:`discarded`), takes over every run, where the proven facts give them: its
+        instructions' (every copy's) accesses of its kind met with its address interval; None
+        where none of them runs or takes one."""
+        if self.proof is None or self.discarded(f, o):
             return None
         pcs = self.copies_of(f.name, o.pc)
         if not any(self.proof.ran(q) for q in pcs):
@@ -4910,6 +4920,35 @@ class Module:  # pylint: disable=too-many-instance-attributes
             cells = self.cells if self.cells is not None else np.zeros(0x10000, dtype=bool)
             got = [a for a in got if start <= a < end or not (store or cells[a])]
         return got or None
+
+    @staticmethod
+    def discarded(f, o):
+        """Whether ``o`` of function ``f`` is an I/O read whose value nothing uses: a
+        throw-away read, no data access of its instruction."""
+        return o.name == "func.call" and not is_write(o) and not f.uses.get(o.res[0])
+
+    def fixed_address(self, f, o):
+        """The one address load or store ``o`` of function ``f`` takes over every certified run
+        where every copy's instruction names it by self-modified operand bytes, no index
+        added; None where the runs take several or none, or a synthetic run takes another."""
+        if self.proof is None or o.name not in ("memref.load", "memref.store"):
+            return None
+        pcs, store = self.copies_of(f.name, o.pc), is_write(o)
+        if not pcs or not all(self.patched_direct(q) for q in pcs):
+            return None
+        paths = set().union(*(self.path_accesses.get((q, store), ()) for q in pcs))
+        if len(paths) != 1 or not any(self.proof.accesses.get((q, store)) for q in pcs):
+            return None
+        lo, hi = f.addr_iv(o)
+        a = paths.pop()
+        return a if lo <= a <= hi else None
+
+    def patched_direct(self, pc):
+        """Whether the instruction at ``pc`` takes its address from its operand alone, a byte
+        of it a cell."""
+        mode = OPS[self.mem.image[pc]][1]
+        at = [(pc + i) & 0xFFFF for i in {"zp": (1,), "abs": (1, 2)}.get(mode, ())]
+        return bool(self.cells[at].any()) if at else False
 
     def view_bases(self):
         """``{base: written}``: the constant base of every indexed access of the functions
@@ -5402,9 +5441,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def touched(self, f, o, lo, hi, per, proven=True):
         """``([(lo, hi)], why)``: the addresses access ``o`` of function ``f`` (address interval
         ``(lo, hi)``, per copy ``per``) may touch, and the :data:`state.WHY` code of its kind:
-        the proven ones where the facts give them (:meth:`proven_set`) and ``proven``; a
+        the proven ones where the facts give them (:meth:`certified`) and ``proven``; a
         clamped access with no extent its certified reach (:meth:`run_reach`)."""
-        got = self.proven_set(f, o) if proven else None
+        got = self.certified(f, o) if proven else None
         if got is not None:
             runs = [(a, a + n - 1) for a, n in masks.runs(masks.mask(at=got))]
             return runs, INDEXED if got[-1] - got[0] < regions.BOUNDED else POINTER
@@ -5486,6 +5525,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
             for o, (lo, hi), per in f.accesses():
                 if id(o) in f.dropped or o.name == "func.call" and self.mem.is_volatile(lo, hi):
                     continue
+                if self.discarded(f, o):
+                    continue
+                if not per and lo != hi and (a := self.fixed_address(f, o)) is not None:
+                    lo = hi = a
                 one = [x for x, y in per if x == y] if per else [lo] if lo == hi else []
                 if o.name != "func.call" and one and len(one) == len(per or one):
                     if held[one].all():
@@ -5697,7 +5740,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for f in self.funcs:
             f.wide, f.sure = {}, set()
             for o, (lo, hi), per in f.accesses():
-                if id(o) in f.dropped or id(o) in f.promoted:
+                if id(o) in f.dropped or id(o) in f.promoted or self.discarded(f, o):
                     continue
                 # An access into the data block touches its runs, none of the code between.
                 blk = self.block(f, o)
@@ -6454,7 +6497,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     tracked | {(name, 0) for name in pairs},
                     fields | {f"R{k}" for k in range(len(self.mem.regions))} - pairs,
                     {name: self.word_lows.get(name, name) for name in names},
-                    preserves={"io_read", "io_write", *self.hw_names},
+                    preserves={"io_read", "io_touch", "io_write", *self.hw_names},
                     noreturn=NORETURN,
                 )
             booleans.simplify([*heads, *nodes])
