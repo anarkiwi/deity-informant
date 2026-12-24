@@ -3311,12 +3311,14 @@ fn reach(
             // A table one value of a bounded index fills is no table the index walks: its
             // columns overlap.
             let n = objs.valid(&objs.table_of(base), &xs, &[]).0.max(1);
-            let ext = all[..if !proof && (n > 1 || free) {
+            let mut ext = all[..if !proof && (n > 1 || free) {
                 n
             } else {
                 all.len()
             }]
                 .to_vec();
+            // An index past the end of the zero page wraps to its start.
+            ext.sort_unstable();
             match (v.acc.iter().any(|a| a.store), free && !proof) {
                 (true, true) => {
                     wclip.insert((pc, v.op), ext);

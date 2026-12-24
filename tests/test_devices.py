@@ -113,6 +113,33 @@ def test_lift_takes_device_reads_from_the_model():
     assert _held(with_model, end, 0) == _held(without, end, 0) == set(range(256))
 
 
+#: A routine storing a zero-page table that wraps to the page's start, its index any byte and
+#: its extent up to the next object read.
+WRAPPED = """
+entry:  LDA #$77
+        STA $02
+        LDX $CB00
+        LDA $0106
+        JSR put
+        LDA $02
+        STA $C820
+        RTS
+put:    LDA #$05
+        STA $FD,X
+        RTS
+"""
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the native extension")
+def test_call_modifies_a_table_wrapping_the_zero_page():
+    """A call whose store wraps from the end of the zero page to its start may modify every
+    byte it reaches on both sides."""
+    img, lab = W.assemble(WRAPPED, 0x1000)
+    kw = {"entry_sp": 0xFD, "loaded": (0x1000, 0x1020)}
+    prog = wholeprog.lift(img, [lab["entry"]], [(DISP, 0xCC00)], devices=MODEL, **kw)
+    assert {0x05, 0x77} <= _held(prog, lab["entry"] + 15, 0)
+
+
 def test_submasks_in_byte_order():
     for mask in range(256):
         assert D.submasks(mask) == [v for v in range(256) if v & mask == v]
