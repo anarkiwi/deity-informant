@@ -476,7 +476,10 @@ or opcode): the lift fails (`printer.UnexpressedCell`, naming each) rather than 
 the facts decided is a variable in memory.
 
 - A byte every access of which has one constant address is a **scalar**, `S_<offset>` (hex,
-  from `CODE_ORG`; `S_I<offset>` from the loaded image's origin outside the code span).
+  from `CODE_ORG`; `S_I<offset>` from the loaded image's origin outside the code span). With
+  run facts, a load or store through self-modified operand bytes, no index added, that takes
+  one address on every certified run, and no other on a synthetic one, has that address
+  (`printer.Module.fixed_address`).
 - A **family** is the accesses reaching one address per copy: an instance function's access
   at a per-copy offset (the copy index's table), or a counted loop's at a constant plus a
   byte block argument whose values (enumerated to their fixpoint) step by a constant, every
@@ -516,7 +519,10 @@ the facts decided is a variable in memory.
   range, the run a bounded store writes), through a pointer whose address set holds it
   (`pointer`), at an unknown address (`unknown`), as a source of init's copies (`init`), or a
   family reaching it also reaches a byte that stays one or another struct's (`family`); a
-  byte no other access reaches is `unaccessed`.
+  byte no other access reaches is `unaccessed`. With run facts an access, an
+  `io_read` or `io_write` that may reach memory among them, touches the addresses its
+  certified runs take, not its interval (`printer.Module.certified`). A throw-away read (an
+  `io_read` whose value nothing uses, kept for a read-sensitive register) touches no byte.
 - A load through a pointer whose hull the lift bounds and no address set does (*Memory*) or
   an access of unknown address keeps no byte of the code span a byte: what it reads or writes there goes through
   `cgen_var`, the promoted byte at an address (a `switch` on its offset from `CODE_ORG`,
@@ -704,7 +710,9 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   wraps it (a fixed address in a region whose origin moves with the loaded image, one
   starting in it or where it ends, is `Rk[addr + index - Rk_ORG]`, so relocating the
   image leaves the `.c` unchanged); a load of constants in one span is `Cj[off + index]`
-  alike. One in volatile memory is `io_read`/`io_write`. One wholly in other constant code is `oob_rd`/`oob_wr`. Any
+  alike. One in volatile memory is `io_read`/`io_write`. A throw-away read whose address may
+  lie outside the volatile ranges is `io_touch(a)`, which reads in them alone: it needs no
+  array and traps on no byte. One wholly in other constant code is `oob_rd`/`oob_wr`. Any
   other goes through `rd(a)` or `wr(a, v)`: the volatile ranges and the arrays (by the `Rk_ORG`
   symbols, so data pointers holding original addresses resolve), then the unheld write below; each finds the
   array by tables of their origins and lengths (`OOB_*` over the regions outside the spans and

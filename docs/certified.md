@@ -44,7 +44,9 @@ overrun entries, those of its addresses no promoted cell holds).
 Where an access has them:
 
 - the cells it touches, which promotion classifies, are its addresses, not the hull of its
-  static interval; a clamped access (below) with no extent touches its code reach;
+  static interval, those of an I/O call that may reach memory alike
+  (`printer.Module.certified`); an access through a patched operand they keep at one cell is that cell's
+  ([cgen](cgen.md#state)); a clamped access (below) with no extent touches its code reach;
 - in an instance function, a data byte its copies reach one each is a field over the copies
   ([cgen](cgen.md#state), *Per-copy data*);
 - its data block object (`O<b>_<j>`, one per read site) has the extent its addresses give.

@@ -597,7 +597,8 @@ def _dispatch(
     outside the held spans, the volatile ranges and the held spans (whose data bytes ``Cj_DATA``
     marks), ``wr`` then :func:`_unheld_wr` (unless the host's ``oob_wr``, which ``wr`` then
     calls), ``oob_wr`` (unless the host's) ``wr``; ``rd``, ``oob_rd`` for a load the lift
-    places nowhere; and ``codechk``: whether a held constant byte would change. ``cgen_rd``
+    places nowhere; ``io_touch``, a read whose value nothing uses, made in the volatile
+    ranges only; and ``codechk``: whether a held constant byte would change. ``cgen_rd``
     and ``oob_wr`` find the promoted cells ``cases`` (``cgen_var``) first, as ``wr`` does
     where an access needs it, and the bytes in no array by :func:`_unheld_h` (``program``
     init's stores, ``ram`` the bytes a store may write, every one when True); ``ext``: the
@@ -635,6 +636,9 @@ def _dispatch(
     if "oob_wr" in helpers:
         own = VAR_WR if var and "cgen_var" not in helpers else []
         out += [WEAK + "void oob_wr(uint16_t a, uint8_t v) {", *own, "wr(a, v);", "}"]
+    if "io_touch" in helpers:
+        out += [link + "__attribute__((noinline)) void io_touch(uint16_t a) {"]
+        out += [f"if ({vol})", "(void)io_read(a);", "}"]
     if "codechk" in helpers:
         out += [link + "__attribute__((noinline)) uint8_t codechk(uint16_t a, uint8_t v) {"]
         for j in spans:
@@ -1683,6 +1687,7 @@ HELPERS = {
     "wr": lambda: cn.function("wr", "void", [("a", "uint16_t"), ("v", "uint8_t")]),
     "oob_rd": lambda: cn.function("oob_rd", "uint8_t", [("a", "uint16_t")]),
     "oob_wr": lambda: cn.function("oob_wr", "void", [("a", "uint16_t"), ("v", "uint8_t")]),
+    "io_touch": lambda: cn.function("io_touch", "void", [("a", "uint16_t")]),
     "codechk": lambda: cn.function("codechk", "uint8_t", [("a", "uint16_t"), ("v", "uint8_t")]),
     "cgen_var_at": lambda: cn.function("cgen_var_at", "uint8_t *", [("a", "uint16_t")]),
 }
