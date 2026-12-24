@@ -45,6 +45,7 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `proof` | the certified run facts of every start state (`awhbitahl.facts.Facts`; default none) ([certified](certified.md)) |
 | `synthetic` | play's synthetic facts (`awhbitahl.synth.Synthesized`; default none): joined to `proof` for the code's paths only, its unreachable sides folded ([certified](certified.md)) |
 | `overrun` | `"trap"` (the default) or `"zero"`: an access the memory map bounds outside its object traps, or reads 0 and stores nothing (*Memory*; CLI `--overrun`) |
+| `live` | `[(lo, hi)]` bytes the caller reads between calls: their stores are kept though no entry reads them back (*Live bytes*; default none; not with `proof`; CLI `--live LO-HI`) |
 
 `info` holds the stage times (`lift`, `mlir`, `layout`, `structure`, `print`), the native lift's
 phase times (`phase_times`: `{phase: seconds}` for `discover`, `vsa`, `inst.find`, `plan`,
@@ -72,6 +73,30 @@ call leaves: an entry whose code reads one before writing it takes the status by
 0 `C`, 1 `Z`, 6 `V`, 7 `N`; `info["status"]` lists those entries), the others take `a`
 alone. `deity_informant/cgen/harness.c` is a host harness; it passes `p = 0`, the flags `Program.call`
 starts with.
+
+### Live bytes
+
+The `.c` keeps what its own entries observe, so a store no entry's code reads back is dropped
+([step 4](#pipeline)). A routine translated without the code that reads its results loses
+them: `STA $4000` / `RTS` alone is an empty function. Either translate the readers too, as
+entries of the same call, or name the bytes with `live`:
+
+```python
+c, h, info = cgen.translate(image, [(0xB4B8, "routine")], volatile=[(0xD000, 0xE000)],
+                            live=[(0x0000, 0x0100), (0x0200, 0xD000), (0xE000, 0x10000)])
+```
+
+The caller finds a live byte in the arrays the header lists (`CGEN_REGIONS`, with
+`CGEN_REGIONS_ORG` and `CGEN_REGIONS_LEN`) or, where the byte is a variable, by its name in
+`info["state"]["vars"]`. Leave page 1 out unless the stack bytes themselves matter: the
+return addresses `JSR` pushes are not in the C. The registers and flags a routine leaves
+are not memory: to observe them, enter it through a stub that calls it and stores them in
+live bytes.
+
+The memory a routine starts from is `image`, so a byte no entry stores is a constant of the
+code: a repeat count another routine sets prints as the image's count, and tests of it fold.
+Give such an input as `states` (*Init*): memories holding two or more of its values, each
+naming its address in `stored`.
 
 ## Pipeline
 
@@ -140,7 +165,7 @@ starts with.
    truncation below a byte as a mask.
 4. **Liveness** (`printer.Module.prune`). An optimistic liveness over the whole module: a
    store some load may read back (outside the code span, a byte no load of any entry may read
-   by its address interval, nor init's copies, is never observed: such a store is dropped, as
+   by its address interval, nor init's copies, nor is `live`, is never observed: such a store is dropped, as
    a return address pulled into a pointer whose reads the lift forwarded), an I/O write, a trap, a read that may meet a read-sensitive address and a branch
    need their operands; a used result of a function needs the values its returns give; a used
    parameter needs its call sites' arguments. A result a function returns unchanged from a

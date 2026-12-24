@@ -780,6 +780,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     pdefs: list = ()
     #: The register named at an address (``devices.Model.names``), or None: none named.
     names: Callable | None = None
+    #: The ``[(lo, hi)]`` ranges (``hi`` exclusive) the caller reads between calls.
+    live: tuple = ()
 
     def unbounded(self):
         """``[(pc, why)]`` of the pointer accesses (``reach``) and memory-map accesses
@@ -1162,6 +1164,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     }
     mod.extents = p.extents
     mod.names = p.names
+    mod.live = masks.mask(p.live)
     mod.insn, mod.fixed = ran, fixed
     if p.fixed is not None:
         folded = masks.mask(at=p.fixed)
@@ -1708,6 +1711,7 @@ def translate(  # pylint: disable=too-many-arguments
     info_path=None,
     compact=False,
     pointer_flow=True,
+    live=(),
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
@@ -1719,6 +1723,8 @@ def translate(  # pylint: disable=too-many-arguments
     name of the function replaying its volatile accesses;
     Set ``pointer_flow=False`` to disable pointer reuse in noncompact output.
     ``compact`` retains byte offsets, separate table bases and byte arithmetic for 8-bit targets.
+    ``live`` ``[(lo, hi)]`` are the bytes the caller reads between calls, whose stores are kept
+    though no entry reads them back (*Live bytes*; not with ``proof``);
     ``lines`` marks the ``.c`` with ``#line`` directives (*Translation cost*); ``split`` gives
     it as translation units ``{file: text}`` (:mod:`.units`); ``overrun="zero"`` makes an
     access the memory map bounds read 0 or store nothing outside its object instead of
@@ -1733,6 +1739,8 @@ def translate(  # pylint: disable=too-many-arguments
     (awhbitahl's ``synth.Synthesized``, or a callable of the song set's table layout giving
     one) shapes the code's paths alone (:func:`lift`); ``info_path`` is where to write
     :func:`info_json` of ``info``, and the construct records beside it (:mod:`.constructs`)."""
+    if proof is not None and live:
+        raise ValueError("run facts decide the bytes read: live bytes need proof=None")
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None
@@ -1753,7 +1761,7 @@ def translate(  # pylint: disable=too-many-arguments
         tables,
         synthetic,
     )
-    p.sensitive, p.loaded = tuple(sensitive_reads), loaded
+    p.sensitive, p.loaded, p.live = tuple(sensitive_reads), loaded, tuple(live)
     lift_time = time.perf_counter() - t0
     phases = wholeprog.phase_times()
     c, h, info = structure.deep(
