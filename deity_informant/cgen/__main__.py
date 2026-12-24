@@ -61,6 +61,13 @@ def main(argv=None):
         "--volatile", action="append", type=addr_range, default=[], help="LO-HI, HI excl."
     )
     ap.add_argument("--sensitive", action="append", type=_int, default=[], help="kept I/O read")
+    ap.add_argument(
+        "--live",
+        action="append",
+        type=addr_range,
+        default=[],
+        help="LO-HI the caller reads, HI excl.",
+    )
     ap.add_argument("--facts", help="awhbitahl.trace.Facts JSON for computed-jump targets")
     ap.add_argument("--state", action="append", type=state, default=[], help="start state JSON")
     ap.add_argument("--prologue", help="NAME of the function replaying a state's I/O")
@@ -92,6 +99,7 @@ def main(argv=None):
         prologue=args.prologue,
         lines=args.lines,
         overrun=args.overrun,
+        live=args.live,
     )
     Path(args.out).write_text(c, encoding="utf-8")
     header.write_text(h, encoding="utf-8")

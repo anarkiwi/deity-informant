@@ -4799,6 +4799,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The held spans whose bounds-checked readers find promoted cells' variables.
         self.var_spans, self.var_at = set(), []
         self.offsets, self.insn = {}, np.zeros(0x10000, dtype=bool)
+        #: The bytes the caller reads between calls: no store of them is unread.
+        self.live = np.zeros(0x10000, dtype=bool)
         #: Per base address of state data the code indexes from, ``(name, region, pcs)``.
         self.dobjs = {}
         #: Per array the ``.c`` indexes from its origin, the sites reading it so; the arrays
@@ -5215,12 +5217,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def unread_stores(self):
         """Mark the stores no load reads back (``f.unread``): every byte they may write lies
-        outside the constant bytes of the code span (a store there is a code check) and
-        outside the addresses any load of the module may read, over every call. What they
-        hold is never observed: a return address a callee pulls into a pointer whose reads are
-        forwarded, a vector the lift resolved its transfers through, the operand cells of a
-        computed jump that switches on its index."""
-        read = np.zeros(0x10000, dtype=bool)
+        outside the constant bytes of the code span (a store there is a code check), the
+        addresses any load of the module may read, over every call, and the caller's
+        (:attr:`live`). What they hold is never observed: a return address a callee pulls into
+        a pointer whose reads are forwarded, a vector the lift resolved its transfers through,
+        the operand cells of a computed jump that switches on its index."""
+        read = self.live.copy()
         stores = []
         for f in self.funcs:
             for o, (lo, hi), per in f.accesses():
@@ -5476,7 +5478,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         scalar's address, or a field's struct, field and element (a value of the copy index)."""
         why, found = np.zeros(0x10000, dtype=np.int8), []
         lift = np.zeros(0x10000, dtype=np.int8)
-        seen = np.zeros(0x10000, dtype=bool)
+        seen = self.live.copy()
         if self.decided is None and self.extents is not None and self.extents.objects is not None:
             self.decided = decide_cells(self.extents, self.objects())
         held = self.objects() if self.decided is None else self.decided.mask()
