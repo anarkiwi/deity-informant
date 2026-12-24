@@ -739,6 +739,10 @@ struct Ctx<'a> {
     img: &'a [u8; 0x10000],
     cells: &'a FixedBitSet,
     edges: &'a FxHashMap<u16, Vec<u16>>,
+    /// Per site, the starts the certified runs went to ([`Fixpoint::took`]).
+    took: &'a FxHashMap<u16, Vec<u16>>,
+    /// The transfers the code leaves unresolved ([`Fixpoint::failed`]).
+    failed: &'a FxHashSet<u16>,
     /// Targets from the code, which replace the facts'.
     stat: &'a FxHashMap<u16, BTreeSet<u16>>,
     values: &'a FxHashMap<u16, BTreeSet<u8>>,
@@ -747,33 +751,33 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn computed(&self, pc: u16) -> Vec<u16> {
-        match self.stat.get(&pc) {
-            Some(t) => t.iter().copied().collect(),
-            None => self.facts(pc, []),
+    /// The targets of the computed transfer at `pc`: those the code gives, else those the
+    /// certified runs took, else the facts' and the `image`'s.
+    fn computed(&self, pc: u16, image: Option<u16>) -> Vec<u16> {
+        if let Some(t) = self.stat.get(&pc) {
+            return t.iter().copied().collect();
         }
-    }
-    fn facts(&self, pc: u16, more: impl IntoIterator<Item = u16>) -> Vec<u16> {
-        let mut v: Vec<u16> = self
-            .edges
-            .get(&pc)
-            .into_iter()
-            .flatten()
-            .copied()
-            .chain(more)
+        let took = self.took.get(&pc);
+        let facts = self.edges.get(&pc).into_iter().flatten();
+        let mut v: Vec<u16> = (facts.chain(took.into_iter().flatten()).copied())
+            .chain(image.filter(|_| took.is_none()))
             .collect();
         v.sort_unstable();
         v.dedup();
         v
     }
+    /// [`Self::computed`] of an `RTS`/`RTI`: the runs' targets are its calls' return sites
+    /// unless it jumps to an address the code does not give.
+    fn returned(&self, pc: u16) -> Vec<u16> {
+        match self.stat.contains_key(&pc) || self.failed.contains(&pc) {
+            true => self.computed(pc, None),
+            false => self.edges.get(&pc).cloned().unwrap_or_default(),
+        }
+    }
     fn tg(&self, pc: u16, cell: bool, image: u16) -> Tg {
-        if cell {
-            Tg::Calc(match self.stat.get(&pc) {
-                Some(t) => t.iter().copied().collect(),
-                None => self.facts(pc, [image]),
-            })
-        } else {
-            Tg::At(image)
+        match cell {
+            true => Tg::Calc(self.computed(pc, Some(image))),
+            false => Tg::At(image),
         }
     }
     fn word(&self, a: u16) -> u16 {
@@ -804,17 +808,14 @@ impl Ctx<'_> {
                 f: next,
             },
             CtrlKind::Jmp => Flow::Jmp(self.tg(pc, opnd, w)),
-            CtrlKind::JmpInd => Flow::JmpInd(self.computed(pc)),
+            CtrlKind::JmpInd => Flow::JmpInd(self.computed(pc, None)),
             CtrlKind::Jsr => Flow::Jsr {
                 t: self.tg(pc, opnd, w),
                 ret: next,
             },
-            CtrlKind::Rts => Flow::Rts(self.computed(pc)),
-            CtrlKind::Rti => Flow::Rti(self.computed(pc)),
-            CtrlKind::Brk => Flow::Brk(match self.stat.get(&pc) {
-                Some(t) => t.iter().copied().collect(),
-                None => self.facts(pc, [self.brk]),
-            }),
+            CtrlKind::Rts => Flow::Rts(self.returned(pc)),
+            CtrlKind::Rti => Flow::Rti(self.returned(pc)),
+            CtrlKind::Brk => Flow::Brk(self.computed(pc, Some(self.brk))),
             CtrlKind::Jam => Flow::Jam,
         }
     }
@@ -863,13 +864,13 @@ pub fn entry_config(m: &BankMap, img: &[u8; 0x10000], facts: &Facts, pc: u16) ->
 /// they give and analyses it, and they only grow. `loaded` is the `[lo, hi)` the program was
 /// loaded to, where tables end at the latest. An `RTS`/`RTI` whose pulled address the code
 /// gives targets for jumps through it within the same fixpoint; which computed transfers stay
-/// unresolved (to their facts' targets) is decided on a converged program, and the fixpoint is
-/// recomputed until that does not grow. The bytes of the `volatile` ranges are never
-/// constant: a device answers any value, what `devices` gives. With `reach` the graph holds
-/// the address hulls of pointer loads. `free` holds the variables the host's init leaves: bytes of
-/// unknown value (their values over its runs, in run order), as the facts' writes are. With
-/// `once` each entry runs once from `img`: a store makes cells only of the code bytes of the
-/// instructions that may run after it ([`After`]) and needs no code check.
+/// unresolved (to the targets the certified runs took, else their facts') is decided on a
+/// converged program, and the fixpoint is recomputed until that does not grow. The bytes of the
+/// `volatile` ranges are never constant: a device answers any value, what `devices` gives. With
+/// `reach` the graph holds the address hulls of pointer loads. `free` holds the variables the
+/// host's init leaves: bytes of unknown value (their values over its runs, in run order), as the
+/// facts' writes are. With `once` each entry runs once from `img`: a store makes cells only of the
+/// code bytes of the instructions that may run after it ([`After`]) and needs no code check.
 pub fn discover(
     inp: &Input,
     matched: bool,
@@ -892,6 +893,12 @@ pub fn discover(
     for v in edges.values_mut() {
         v.sort_unstable();
         v.dedup();
+    }
+    let mut took: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+    if let Some(x) = executed {
+        for &(p, q) in inp.ran_edges.iter().filter(|e| x.contains(e.1 as usize)) {
+            took.entry(p).or_default().push(q);
+        }
     }
     // Run once from the image, an entry no input decides runs one path: its instructions'
     // operands are those of that run.
@@ -917,6 +924,7 @@ pub fn discover(
         executed,
         matched,
         edges,
+        took,
         failed: FxHashSet::default(),
         reach,
         zeroed,
@@ -974,10 +982,11 @@ pub fn discover(
             from = Some(start);
             continue;
         }
-        let failed: Vec<u16> = jumps
-            .iter()
-            .filter(|(pc, j)| **j == crate::dispatch::Jump::Fail && !fix.failed.contains(pc))
+        let failed: Vec<u16> = (jumps.iter())
+            .filter(|(_, j)| **j == crate::dispatch::Jump::Fail)
             .map(|(&pc, _)| pc)
+            .chain(fix.refuted(&g, &jumps))
+            .filter(|pc| !fix.failed.contains(pc))
             .collect();
         if failed.is_empty() {
             fix.reach(&mut g);
@@ -1165,6 +1174,10 @@ struct Fixpoint<'a> {
     inp: &'a Input<'a>,
     matched: bool,
     edges: FxHashMap<u16, Vec<u16>>,
+    /// Per site, the starts the certified runs went to from it ([`crate::Opts::ran_edges`]).
+    took: FxHashMap<u16, Vec<u16>>,
+    /// The transfers whose targets the code does not give, or gives without one the certified
+    /// runs took ([`Fixpoint::refuted`]).
     failed: FxHashSet<u16>,
     /// Loaded bytes taken as constant: those no store with an address set wrote in an
     /// earlier round, nor the facts.
@@ -1197,6 +1210,8 @@ pub struct Input<'a> {
     /// Per access site `(pc, store)` the addresses the certified runs give it
     /// ([`crate::Opts::ran_accesses`]).
     pub ran_at: FxHashMap<(u16, bool), Vec<u16>>,
+    /// The transfers the certified runs record ([`crate::Opts::ran_edges`]).
+    pub ran_edges: &'a [(u16, u16)],
     /// The field of each byte of a decided field ([`crate::Opts::fields`]).
     pub fields: FxHashMap<u16, u32>,
     /// Each entry runs once ([`discover`]).
@@ -1247,6 +1262,7 @@ impl<'a> Input<'a> {
             ran_at: (opts.ran_accesses.iter())
                 .map(|(pc, store, at)| ((*pc, *store), at.clone()))
                 .collect(),
+            ran_edges: &opts.ran_edges,
             fields: opts.fields.iter().copied().collect(),
             once: opts.once,
             entry_sp: opts.entry_sp,
@@ -1298,6 +1314,32 @@ pub fn observed(
 }
 
 impl Fixpoint<'_> {
+    /// The computed transfers of `g` the certified runs took to a target it leaves out: the
+    /// code gives others (`jumps`), or takes an `RTS`/`RTI` to return to its calls alone.
+    fn refuted(&self, g: &Graph, jumps: &FxHashMap<u16, crate::dispatch::Jump>) -> Vec<u16> {
+        let rets: FxHashSet<u16> = (g.vars.iter())
+            .flat_map(|(&pc, vs)| vs.iter().map(move |v| (pc, v)))
+            .filter_map(|(pc, v)| match v.flow {
+                Flow::Jsr { ret, .. } => Some(ret),
+                Flow::Brk(_) => Some(pc.wrapping_add(2)),
+                _ => None,
+            })
+            .collect();
+        (self.took.iter())
+            .filter(|(pc, to)| {
+                let vs = g.vars.at(**pc);
+                let returns = !jumps.contains_key(pc)
+                    && (vs.iter()).any(|v| matches!(v.flow, Flow::Rts(_) | Flow::Rti(_)));
+                let known = |t: &u16| {
+                    returns && rets.contains(t)
+                        || vs.iter().any(|v| flow_succs(&v.flow).contains(t))
+                };
+                (returns || jumps.contains_key(pc)) && !to.iter().all(known)
+            })
+            .map(|(&pc, _)| pc)
+            .collect()
+    }
+
     /// The pointer reach of the program `g` the rounds settled on, when wanted.
     fn reach(&self, g: &mut Graph) {
         let Some(r) = self.reach else {
@@ -1392,6 +1434,8 @@ impl Fixpoint<'_> {
                     img: &cimg,
                     cells: &cells,
                     edges: &self.edges,
+                    took: &self.took,
+                    failed: &self.failed,
                     stat: &stat,
                     values: &values,
                     brk: u16::from_le_bytes([vec(0xfffe), vec(0xffff)]),

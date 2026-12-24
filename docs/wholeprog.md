@@ -954,7 +954,8 @@ the facts, so a proof holds on every execution that stays in lifted code.
   store with an address set writes, the facts did not see written (a store of unknown
   address is checked against them, `codechk`) and outside the volatile ranges; otherwise, or when a byte is untagged on a
   path or two bytes are indexed by unrelated values, the transfer is unresolved and keeps its
-  facts' targets. An index the code does not bound that its register holds as a byte of the
+  facts' targets (the certified runs', where those are given:
+  [certified](certified.md#computed-transfers)). An index the code does not bound that its register holds as a byte of the
   loaded program (outside page 1 and the volatile ranges), read from an operand plus an index
   register both standing since (no store since may write the byte, no instruction writes the
   register), takes the values that byte may hold at the addresses the register's values

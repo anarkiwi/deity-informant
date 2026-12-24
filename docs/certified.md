@@ -122,3 +122,19 @@ the addresses of every copy that ran. A side one copy never takes (an unreachabl
 the straight-line code from it in step with a copy that runs it) is that copy's constant code
 of the class, so copies whose unreachable sides differ fold as one function; the arm is dropped
 only where every copy holding the branch finds it unreachable.
+
+### Computed transfers
+
+A `JMP (ind)`, a `JMP`/`JSR`/branch whose operand is a code cell, an `RTS`/`RTI` through a
+pushed address and a `BRK` take their targets from, in order:
+
+- **the code** ([Computed jumps](wholeprog.md#static-proofs)), where it gives them and every
+  target the runs took is among them. The set is not widened: its targets no run reached are
+  deopts, and where none is left out the transfer needs no deopt;
+- **the runs**, where the code leaves the transfer open, or gives a set the runs refute (a
+  table the runs read past its extent): exactly the targets they took, any other a deopt
+  (`ind`). The image's operand is a target only where the runs took it. The refuted set's
+  table and index guards are dropped with it.
+
+An `RTS`/`RTI` is a return unless the code pushes an address there it cannot resolve, or
+the runs take it anywhere but to a call's return site.
