@@ -5222,6 +5222,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         i = self.last_slots().get((pc, False))
         return at if i is None else self.proof.slots[(pc, False, i)]
 
+    def run_reads(self, f, o):
+        """The addresses the proven runs read as the data of load ``o``'s instruction, at every
+        copy."""
+        pcs = self.copies_of(f.name, o.pc)
+        return sorted(set().union(*(self.own_accesses(q, False) for q in pcs)))
+
     def last_slots(self):
         """``{(pc, store): i}``: the last access of each instruction the facts have slots of."""
         if self.last_slot is None:
@@ -5258,15 +5264,21 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """Mark the stores no load reads back (``f.unread``): every byte they may write lies
         outside the constant bytes of the code span (a store there is a code check), the
         addresses any load of the module may read, over every call, and the caller's
-        (:attr:`live`). What they hold is never observed: a return address a callee pulls into
-        a pointer whose reads are forwarded, a vector the lift resolved its transfers through,
-        the operand cells of a computed jump that switches on its index."""
+        (:attr:`live`). A load of an instruction's data reads what the proven runs read there
+        (:meth:`run_reads`), a table's overruns included, any other its interval. What they
+        hold is never observed: a return address a callee pulls into a pointer whose reads are
+        forwarded, a vector the lift resolved its transfers through, the operand cells of a
+        computed jump that switches on its index."""
         read = self.live.copy()
         stores = []
         for f in self.funcs:
             for o, (lo, hi), per in f.accesses():
                 if o.name == "memref.load":
-                    masks.mask(per or [(lo, hi)], True, out=read)
+                    got = [] if self.proof is None else self.run_reads(f, o)
+                    if any(lo <= a <= hi for a in got):
+                        read[got] = True
+                    else:
+                        masks.mask(per or [(lo, hi)], True, out=read)
                 elif o.name == "memref.store":
                     stores.append((f, o, per or [(lo, hi)]))
         lo, hi = self.mem.code_span
@@ -5378,16 +5390,25 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """The interval of the byte load ``o`` of function ``f`` reads where its instruction
         (every copy's, constant code) loads it into a register (``LDA``, ``LDX``, ``LDY``,
         ``LAX``): that register's values at the next instruction start (:meth:`reg_iv`), else
-        None."""
+        None. A byte of the instruction's data address (:meth:`fetches_address`) is no such
+        load."""
         pcs = self.copies_of(f.name, o.pc)
         ops = {self.mem.image[q] for q in pcs}
         if len(ops) != 1 or not all(self.fixed[q] for q in pcs):
             return None
         op = ops.pop()
         r, n = loaded_register(op), semantics.role(op).len
-        if r not in self.regfile:
+        if r not in self.regfile or self.fetches_address(f, o, pcs, n):
             return None
         return self.reg_iv(f.name, [(q + n) & 0xFFFF for q in pcs], self.regfile.index(r))
+
+    def fetches_address(self, f, o, pcs, n):
+        """Whether byte load ``o`` of the ``n``-byte instructions ``pcs`` reads a byte of
+        their data address instead of the data: an operand byte (a patched one), or a pointer's
+        byte of an indirect mode."""
+        lo, hi = f.iv(f.address(o))
+        indirect = OPS[self.mem.image[min(pcs)]][1] in ("indx", "indy")
+        return indirect and hi < 0x100 or min(pcs) < lo and hi < max(pcs) + n
 
     def entry_iv(self, name, j):
         """The interval of register-file position ``j`` at the entry of lifted function
