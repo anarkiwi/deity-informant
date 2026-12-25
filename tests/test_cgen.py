@@ -8245,6 +8245,100 @@ def test_pointer_from_state_data_stays_in_the_data_block(prefix, tmp_path, aim):
     play(tmp_path, c, h, img, labels, calls, trap=(1, k) if aim else None)
 
 
+#: Stores through a pointer to registers of three voices; a routine that plays data reads through
+#: the same pointer, so the pointer is memory.
+VOICE_POINTER = """
+entry:  LDA #$C0
+        STA $FC
+        LDX #$02
+voice:  LDA regs,X
+        STA $FB
+        LDA #$08
+        LDY #$00
+        STA ($FB),Y
+        INY
+        STA ($FB),Y
+        DEX
+        BPL voice
+        JSR next
+        JSR next
+        RTS
+next:   LDX row
+        INC row
+        LDA rows,X
+        STA $FB
+        LDA #hi(data)
+        STA $FC
+        LDY #$00
+        LDA ($FB),Y
+        STA $C010
+        RTS
+row:    .byte 0
+regs:   .byte 0,7,14
+rows:   .byte lo(data),lo(data+1),lo(data+2),lo(data+3)
+data:   .byte 1,2,3,4
+end:
+"""
+
+
+def test_a_pointer_the_lift_keeps_in_the_device_stores_to_it_alone(prefix, tmp_path):
+    """A store whose address set the code decides is all device registers is an I/O write,
+    wherever its pointer's value is held: no store to any address."""
+    c, _, _ = check(prefix, tmp_path, VOICE_POINTER, entry_calls([0]))
+    assert not re.search(r"\bwr\(", c) and "CGEN_RAM" not in c
+
+
+#: Copies of a loop storing through a pointer from each copy's own table, the first copy's to
+#: device registers, the others' to memory; a device write makes each store read its pointer.
+COPIED_POINTER = (
+    """
+entry:  STA $C020
+"""
+    + "".join(f"""
+        LDX #$01
+s{k}:     LDA lo{k},X
+        STA $FB
+        LDA hi{k},X
+        STA $FC
+        LDY #$00
+        STY $C010
+        LDA v{k}
+        STA ($FB),Y
+        INC v{k}
+        DEX
+        BPL s{k}
+""" for k in range(3))
+    + """
+        LDA buf
+        STA $C012
+        LDA buf+3
+        STA $C013
+        RTS
+lo0:    .byte $00,$07
+hi0:    .byte $C0,$C0
+lo1:    .byte lo(buf),lo(buf+1)
+hi1:    .byte hi(buf),hi(buf+1)
+lo2:    .byte lo(buf+2),lo(buf+3)
+hi2:    .byte hi(buf+2),hi(buf+3)
+v0:     .byte 1
+v1:     .byte 5
+v2:     .byte 9
+buf:    .byte 0,0,0,0
+end:
+"""
+)
+
+
+def test_a_folded_store_is_the_devices_only_where_every_copys_is(prefix):
+    """A store folded from copies prints as an I/O write only where every copy's address set
+    is the device's, not the first copy's alone: one that may reach memory goes through
+    ``wr``."""
+    img, labels, loaded = assemble(COPIED_POINTER)
+    c, _, info = translate(prefix, img, labels, loaded)
+    assert info["stats"]["instance_copies"] == 3
+    assert re.findall(r"\b(io_write|wr)\(", body_of(c, "f1")) == ["io_write", "wr"]
+
+
 CARRIED = """
 entry:  LDY #$01
         LDX #$04
@@ -8288,6 +8382,25 @@ end:
     c, _, _ = check(prefix, tmp_path, src, entry_calls([0, 1]))
     body = body_of(c, "entry")
     assert bool(re.search(r"\bv\d+\b", body)) == late
+
+
+#: A cell loaded, stored and only then branched on: by the flags of the value loaded.
+OVERWRITTEN = """
+entry:  LDY cell
+        STA cell
+        BEQ out
+        STA $C000
+out:    RTS
+cell:   .byte 0
+end:
+"""
+
+
+def test_a_branch_past_a_store_tests_the_value_loaded_before_it(prefix, tmp_path):
+    """A condition prints as a comparison of the value its branch tests, evaluated there: a
+    load of a cell stored between the comparison and the branch keeps its variable."""
+    c, _, _ = check(prefix, tmp_path, OVERWRITTEN, entry_calls([0, 3, 0, 5, 7]))
+    assert re.search(r"if \((v\d+) [!=]= 0\)", body_of(c, "entry"))
 
 
 def test_a_header_initialises_only_the_regions_the_c_names(prefix):
@@ -8465,3 +8578,54 @@ def test_a_copy_into_memory_stays():
     assert held == ["w0"] and _c(got).startswith(
         f"w0 = {WORD.replace('(uint16_t)R0[1]', '((uint16_t) R0[1])')}"
     )
+
+
+#: Three countdowns alike but for their counters, the first of which starts a loop that ends when
+#: none is left to run: the head of the loop is a call of the function they fold into.
+FOLDED_HEAD = (
+    """
+entry:  AND #$03
+        STA n
+        LDX #0
+top:
+"""
+    + "".join(f"""
+c{k}:     LDA f{k}
+        BEQ c{k + 1}
+        DEC f{k}
+        TXA
+        CLC
+        ADC d{k}
+        TAX
+        STX $C000
+        JMP out
+""" for k in range(3))
+    + """
+c3:     LDA n
+        BEQ out
+        DEC n
+        LDA #2
+        STA f0
+        STA f1
+        STA f2
+        JMP top
+out:    RTS
+n:      .byte 0
+f0:     .byte 1
+f1:     .byte 1
+f2:     .byte 1
+d0:     .byte 3
+d1:     .byte 5
+d2:     .byte 7
+end:
+"""
+)
+
+
+def test_a_loop_head_that_calls_an_instance_is_its_copys_entry(prefix, tmp_path):
+    """A loop that starts with a call of an instance function, which is no instruction's, has
+    the called copy's entry as its head, listed with the other copies'."""
+    c, _, info = check(prefix, tmp_path, FOLDED_HEAD, entry_calls(range(4), 2))
+    _, labels, _ = assemble(FOLDED_HEAD)
+    assert "for (;;)" in c and info["stats"]["instance_copies"] == 3
+    assert info["provenance"]["loops"] == [labels[k] for k in ("c0", "c1", "c2")]

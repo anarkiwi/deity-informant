@@ -450,7 +450,7 @@ steps in order, each deciding on the graph the earlier ones leave:
 | `functions` | `{C name: {"entry", "index", "calls", "copies", "pcs", "pieces", "file"}}`: the entry pc, whether it takes an instance index, `[site, target]` of each call and tail call of it (a tail call printed in place names the instruction taking the edge), the entries of the copies folded into it, the instructions (every copy's) its operations were emitted for, the C functions the cognitive-complexity reduction split it into (sections, tails, extracted blocks), and the unit defining it with `split` (else `None`) |
 | `gotos` | `[from, to]` per printed `goto`: the instruction taking the edge (a branch, or the `JMP` the lift threaded into it, or a branch the flag the edge into it decides; each branch of a short-circuit condition with an edge to the target) and where it lands (before instructions the target block translates to nothing) |
 | `reduced` | `[from, to]` per `goto` the structuring placed and the cognitive-complexity reduction (wayward-eagle) expressed without one: a call of a tail, or a return |
-| `loops` | the head of each printed loop |
+| `loops` | the head of each printed loop an instruction starts (an instance call's: its copies' entries) |
 | `conditions` | the branch addresses composed into each short-circuit condition |
 | `switches` | the dispatch, or the first compare of the chain, of each printed `switch` |
 | `cells` | the code bytes the lift treats as variables (*State* classifies them) |
@@ -714,7 +714,8 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   wraps it (a fixed address in a region whose origin moves with the loaded image, one
   starting in it or where it ends, is `Rk[addr + index - Rk_ORG]`, so relocating the
   image leaves the `.c` unchanged); a load of constants in one span is `Cj[off + index]`
-  alike. One in volatile memory is `io_read`/`io_write`. A throw-away read whose address may
+  alike. One in volatile memory (its interval, or every address of the set the code gives
+  it) is `io_read`/`io_write`. A throw-away read whose address may
   lie outside the volatile ranges is `io_touch(a)`, which reads in them alone: it needs no
   array and traps on no byte. One wholly in other constant code is `oob_rd`/`oob_wr`. Any
   other goes through `rd(a)` or `wr(a, v)`: the volatile ranges and the arrays (by the `Rk_ORG`
