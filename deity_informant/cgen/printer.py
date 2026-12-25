@@ -545,12 +545,16 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         if math.prod(len(d) for d in doms) > FLAG_INPUTS:
             return None
         grid = np.meshgrid(*doms, indexing="ij")
-        env = {x: g.ravel() for x, g in zip(used, grid)}
+        vals = self.values(c, {x: g.ravel() for x, g in zip(used, grid)})
+        vals = () if vals is None else np.unique(vals)
+        return int(vals[0]) if len(vals) == 1 else None
+
+    def values(self, v, env):
+        """:meth:`evaluate` of ``v`` over the values ``env``, or None where it reads others."""
         try:
-            vals = np.unique(self.evaluate(c, env, {}))
+            return self.evaluate(v, env, {})
         except (Unknown, IndexError):
             return None
-        return int(vals[0]) if len(vals) == 1 else None
 
     def is_flag(self, v, seen):
         """Whether value ``v`` is a truth value: an ``i1``, its zero extension, or a block
@@ -4341,11 +4345,52 @@ def _signed_step(sign, add, store, carry, types, arrays):
     return None
 
 
+def _signed_total(sign, total, store, upper, types, arrays):
+    """Recognize high -= sign(delta), word = (high:low) + delta, low = word, high = word >> 8:
+    the word with its delta sign-extended, or None."""
+    high = _byte_step(sign, "-")
+    if high is None or not all(isinstance(x, c_ast.Assignment) for x in (total, store, upper)):
+        return None
+    word, low, sum_ = total.lvalue, store.lvalue, total.rvalue
+    if not isinstance(word, c_ast.ID) or types.get(word.name) != "uint16_t":
+        return None
+    if (
+        not isinstance(low, c_ast.ArrayRef)
+        or not isinstance(sum_, c_ast.BinaryOp)
+        or sum_.op != "+"
+    ):
+        return None
+    names = {x.name.name for x in (low, high) if isinstance(x.name, c_ast.ID)}
+    if len(names) != 2 or not names <= arrays or cn.key(low.subscript) != cn.key(high.subscript):
+        return None
+    pack = cn.binop("|", cn.binop("<<", cn.cast("uint16_t", high), cn.const(8)), low)
+    for pair, delta in ((sum_.left, sum_.right), (sum_.right, sum_.left)):
+        if not isinstance(delta, c_ast.ID) or types.get(delta.name) != "uint8_t":
+            continue
+        negative = cn.binop("<=", cn.cast("int8_t", delta), c_ast.UnaryOp("-", cn.const(1)))
+        if (
+            cn.key(sign.cond) == cn.key(negative)
+            and _word_key(pair, {}) == _word_key(pack, {})
+            and cn.key(store) == cn.key(cn.assign(low, word))
+            and cn.key(upper) == cn.key(cn.assign(high, cn.binop(">>", word, cn.const(8))))
+        ):
+            return cn.binop("+", pair, cn.cast("int8_t", delta))
+    return None
+
+
 def _signed_words(items, name, types, arrays, records=None):
     """Add signed byte deltas to split words held in separate nonvolatile byte arrays."""
 
     for block, i, st in cs.positions(items):
         if not isinstance(st, c_ast.If) or i + 4 > len(block):
+            continue
+        total = _signed_total(*block[i : i + 4], types, arrays)
+        if total is not None:
+            if records is not None:
+                low, high = block[i + 2].lvalue, block[i + 3].lvalue
+                records.append({"low": low.name.name, "high": high.name.name})
+            block[i + 1].rvalue = total
+            del block[i]
             continue
         pair = _signed_step(*block[i : i + 4], types, arrays)
         if pair is None:
@@ -4747,6 +4792,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.sites, self.made, self.lifted, self.prov = {}, Counter(), {}, {}
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
         self.compact = False
+        #: How many of each arithmetic idiom were read as one operation (:mod:`.arithmetic`).
+        self.idioms = Counter()
         self.pointer_flow = True
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None

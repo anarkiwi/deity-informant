@@ -54,7 +54,9 @@ runs make is lowered as unrun; `mlir`, `layout`,
 `structure`, `print`), the native lift's
 phase times (`phase_times`: `{phase: seconds}` for `discover`, `vsa`, `inst.find`, `plan`,
 `objects`, `emit`, `opt` and others, each summed over its runs and threads and including
-the phases it runs, as `discover` holds `vsa`), the regions
+the phases it runs, as `discover` holds `vsa`), how many arithmetic idioms were read as
+one operation (`idioms`: `{"add", "sub", "shl", "shr", "store"}`, [arithmetic](arithmetic.md)),
+the regions
 `[(origin, length)]`, the code span, the traps in the `.c` (`{k: ("deopt", pc)}` or `("ind", pc,
 ...)` for a computed jump with no target) and what each stands for (`trap_info`, *Trap
 metadata*), the traps the runtime's access helpers may take (`runtime_traps`: `{OOB_TRAP:
@@ -183,21 +185,11 @@ naming its address in `stored`.
    `cf.cond_br` passing one value to both successors into an invalid branch, so it is not
    used; LLVM's `deadargelim` and `function-attrs` see neither the address sets that make a
    store unread nor the register-file positions the parameters are named by.
-   The arithmetic pass follows unsigned carry and borrow dependencies in SSA.
+   The arithmetic pass ([arithmetic](arithmetic.md)) reads byte operations joined by a carry
+   as one word operation: an `ADC` or `SBC` chain, a carry branch that steps the high byte, a
+   two-byte shift, and a store the next store to its byte overwrites.
    For example, `lo = a - b` and `hi = d - (e + (a < b))` give the two bytes
-   of `(d:a) - (e:b)`. It packs byte values at the high operation, preserving
-   separate loads from split tables, register values and earlier stores of
-   the low byte. Only uses dominated by the new operation can read its result.
-   In readable output, adjacent byte reads with the same SSA index identify
-   word operands even when the two high addends commute. Addition and
-   subtraction of a byte use one word operation when the upper lane receives
-   only its carry or borrow. A late nonvolatile high read may move within its
-   block across a disjoint low store and output writes. The stores keep their
-   order, and the high extraction retains the upper operation’s source PC.
-   A widened high-byte comparison `d < e + (a < b)` becomes `(d:a) < (e:b)`.
-   This requires the sum on the right to represent 256. The same pass recovers
-   `ADC` chains and final carry tests, including a carry-only test equivalent
-   to `UINT16_MAX - x < y`. Independent flag uses retain their original values.
+   of `(d:a) - (e:b)`, and `d < e + (a < b)` becomes `(d:a) < (e:b)`.
    When the low sum computes a high operand, for example by indexing a
    table, the sums stay separate. Each sum uses a 16-bit intermediate.
    Its low byte supplies byte consumers and its upper bit carries into

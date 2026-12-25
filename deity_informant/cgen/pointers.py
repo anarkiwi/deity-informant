@@ -136,6 +136,14 @@ def _split(items, i, local, taken):
             and cn.key(high.init) == cn.key(cn.binop(">>", cn.ident(word.name), cn.const(8)))
         ):
             return low, word, False
+        word, high, low = items[i - 3 : i]
+        if (
+            word in local
+            and high in local
+            and cn.key(value) == cn.key(cn.ident(high.name))
+            and cn.key(high.init) == cn.key(cn.binop(">>", cn.ident(word.name), cn.const(8)))
+        ):
+            return low, word, False
     return None
 
 
@@ -161,9 +169,10 @@ def _stores(items, local, stable, pairs, taken):
             and cn.key(low.lvalue) == cn.key(cn.index(pair[0], cn.const(pair[1])))
         ):
             continue
+        if not inline and isinstance(low.rvalue, c.ID) and low.rvalue.name == word.name:
+            yield last, word, pair
+            continue
         if not inline and _operation(last.rvalue, ">>"):
-            if isinstance(low.rvalue, c.ID) and low.rvalue.name == word.name:
-                yield last, word, pair
             continue
         if any(
             q.stored(x) is not None or isinstance(x, c.FuncCall)

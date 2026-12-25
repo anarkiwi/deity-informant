@@ -39,6 +39,7 @@ c, h, info = cgen.translate(image, [(0x1003, "tick")], volatile=[(0xC000, 0xC020
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |
 | `cgen/` | machine code as structured C99 | [cgen](docs/cgen.md) |
 | `cgen` `proof`, `synthetic` | the certified and synthetic run facts (awhbitahl's) the C generator is given | [certified](docs/certified.md) |
+| `cgen.arithmetic` | byte arithmetic joined by a carry as word arithmetic | [arithmetic](docs/arithmetic.md) |
 | `cgen.folds`, `tools/folds.py` | why copies folded or not, and the fact behind each difference | [folds](docs/folds.md) |
 | `cgen.harness` | compiling a translation with a host harness and replaying it against the reference | [cgen](docs/cgen.md#validation) |
 | `tools/pcode2c.py` and others | a lift as C, MLIR and structured C | [structured](docs/structured.md) |
