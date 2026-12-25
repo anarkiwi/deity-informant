@@ -16,8 +16,7 @@ state's own accesses, in order, from which its header's layout comes
 starts from. Whether the facts cover every run is not checked: that is awhbitahl's proof.
 Facts of the tune's length only (awhbitahl's length mode, `certify(..., calls=N)`) are
 the same `Facts`; the lift takes them as given.
-`proof` needs `overrun="trap"`: the facts are the machine's runs, which the zero rule's reads
-leave. `info["certified"]` reports the facts' summary and the producer's records
+`info["certified"]` reports the facts' summary and the producer's records
 (`Facts.summary`).
 
 `synthetic` is the `awhbitahl.synth.Synthesized` of play's frontier
@@ -52,15 +51,14 @@ Where an access has them:
 - its data block object (`O<b>_<j>`, one per read site) has the extent its addresses give.
 
 The native lift (`crates/di-lift`, `certified.rs`) bounds the data accesses by the same
-addresses, in place of the static pointer model (`objects.rs`, `ptr.rs`), where the entry SP is
+addresses, where the entry SP is
 declared and memory is not banked:
 
 - a store's addresses decide the bytes it may write, so what is a code cell and what is
   constant; a store none of whose addresses is constant code has no `codechk`, and code the
   runs do store to is checked where it runs (`opcode`);
 - an access through a pointer or a patched operand has its addresses as its address set, and
-  is served by the data block where that holds them all: it has no `window`, `objchk` or
-  `zone` check;
+  is served by the data block where that holds them all: it has no `zone` check;
 - a plain indexed access has the hull of its addresses as its interval;
 - a class copy that never ran traps before its access, which needs no check; an instruction
   that ran with no addresses keeps its static ones.
@@ -71,8 +69,7 @@ addresses belongs in the set.
 
 A scratch byte lives in no memory (`cgen.scratch_bytes`) where the code alone shows it:
 every path through each entry, callees followed, stores it at a constant address before any
-load there (`cgen.stored_first`; an entry's pointer window checks load no byte, and a byte
-such a check of an entry reads lives in memory), it is no instruction byte, and every access
+load there (`cgen.stored_first`), it is no instruction byte, and every access
 the facts have reach it takes it at a constant address (the pointer bytes of a `(zp),Y`
 outside an instance function count as such). Its loads and stores are a register of the
 functions, which pass it as they pass `A`, `X` and `Y`, so it is an SSA value of each

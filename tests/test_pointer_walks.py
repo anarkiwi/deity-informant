@@ -1,6 +1,5 @@
-"""Pointer objects (``docs/wholeprog.md``, *Pointer objects*): the bounds checks of the loads
-through a zero-page pointer pair hoisted to the pair's definitions, the loads proven inside
-the object plus their indices."""
+"""Programs reading records through zero-page pointers and cursors, bounded by their data alone:
+their static lifts replay exactly."""
 
 import pytest
 
@@ -118,51 +117,33 @@ def plan(acc, n):
 
 
 def replay(img, prog, labels, accs, n):
-    """``init`` then ``n`` calls of ``play`` replayed for each of ``accs``."""
+    """``init`` then ``n`` calls of ``play`` replayed for each of ``accs``, no call leaving the
+    lifted code."""
     for acc in accs:
         differential(img, prog, [labels["init"], labels["play"]], plan(acc, n))
-
-
-def loads(img, labels):
-    """The ``LDA ($FB),Y`` starts of ``play``."""
-    return [a for a in range(labels["play"], labels["stop"]) if img[a] == 0xB1]
-
-
-def test_records_read_inside_their_object():
-    """One check, before the first load of each call, keeps the pointer in the streams: every
-    load of a field reads proven inside them, and the lift replays every stream."""
-    img, labels, prog = lift(STREAM)
-    [(lo, hi, pcs)] = prog.objects
-    assert (lo, hi) == (labels["s0"], labels["play"])
-    assert pcs == loads(img, labels)
-    assert prog.stats["obj_guards"] == 1
-    proven = dict(prog.proven)
-    for pc in pcs:
-        assert proven[pc][0] >= lo and proven[pc][1] <= hi + 2
-    replay(img, prog, labels, range(4), 400)
     assert not dict(prog.deopts)
 
 
-def test_pointer_run_off_its_object_deopts():
-    """A pointer the data advance past its streams fails the check before the next load: the
-    run leaves the lifted code there and the reference reads on."""
+@pytest.mark.parametrize("src", [STREAM, CODE], ids=["streams", "code"])
+def test_records_replay(src):
+    """Records walked by their lengths replay, a pointer into init's code read as bytes."""
+    img, labels, prog = lift(src)
+    replay(img, prog, labels, range(4), 400 if src is STREAM else 50)
+
+
+def test_pointer_run_off_its_records_reads_on():
+    """A pointer the data advance past its records reads the memory there."""
     img, labels, prog = lift(FAR)
-    assert prog.objects and prog.stats["obj_guards"] == 1
     mem = bytearray(img)
-    mem[0xC003] = 3
-    differential(img, prog, [labels["init"], labels["play"]], plan(1, 40), synth=False, mem=mem)
-    assert not dict(prog.deopts)
-    mem[0xC003] = 0xF0
-    differential(img, prog, [labels["init"], labels["play"]], plan(1, 40), synth=False, mem=mem)
-    assert dict(prog.deopts)
+    for step in (3, 0xF0):
+        mem[0xC003] = step
+        differential(img, prog, [labels["init"], labels["play"]], plan(1, 40), synth=False, mem=mem)
 
 
-def test_store_that_may_write_the_pair_keeps_its_checks():
-    """A store through a pointer read from I/O may write the pair: the pointer holds no
-    bounds every run keeps, so its loads keep their hulls, and a run whose store retargets
+def test_store_that_may_write_the_pair_replays():
+    """A store through a pointer read from I/O may write the pair: a run whose store retargets
     the pair replays exactly."""
     img, labels, prog = lift(ALIAS, ("init", "play", "poke"))
-    assert not prog.objects and not prog.stats["obj_guards"]
     pcs = [labels["init"], labels["play"], labels["poke"]]
     mem = bytearray(img)
     calls = [(0, 2)] + [(1, 0), (2, 0)] * 20
@@ -171,23 +152,15 @@ def test_store_that_may_write_the_pair_keeps_its_checks():
         differential(img, prog, pcs, calls, synth=False, mem=mem)
 
 
-@pytest.mark.parametrize("src", [CODE], ids=["code"])
-def test_pointer_into_code_keeps_its_checks(src):
-    """A pointer whose words may name code holds no object: its loads keep their hulls."""
-    img, labels, prog = lift(src)
-    assert not prog.objects and not prog.stats["obj_guards"]
-    replay(img, prog, labels, range(4), 50)
-
-
 def lift_and_replay(src, calls):
-    """The objects and deopts of the static lift of ``src`` replayed over ``calls``."""
+    """The deopts of the static lift of ``src`` replayed over ``calls``."""
     img, labels, prog = lift(src)
     differential(img, prog, [labels["init"], labels["play"]], calls)
-    return prog.objects, dict(prog.deopts)
+    return dict(prog.deopts)
 
 
-def test_objects_end():
-    """The reaching definitions of every pair of many end within the limit."""
+def test_a_lift_of_many_pairs_ends():
+    """The lift of an entry reading through many pairs ends within the limit."""
     pairs = "".join(
         f"        LDY #{k}\n        LDA ($FB),Y\n        STA ${0x10 + 2 * k:02X}\n"
         f"        LDA #0\n        STA ${0x11 + 2 * k:02X}\n        LDA (${0x10 + 2 * k:02X}),Y\n"
@@ -195,8 +168,7 @@ def test_objects_end():
     )
     src = STREAM.replace("play:   LDY #0\n", "play:   LDY #0\n" + pairs + "        LDY #0\n")
     with ProcessPool(max_workers=1) as pool:
-        objs, deopts = pool.schedule(lift_and_replay, (src, plan(0, 30)), timeout=LIMIT).result()
-    assert objs and not deopts
+        assert not pool.schedule(lift_and_replay, (src, plan(0, 30)), timeout=LIMIT).result()
 
 
 def runs(marker, lens, slot=16, fill=0x11):
@@ -270,48 +242,19 @@ def walk_lift(src, entries=("init", "play")):
     return img, labels, prog
 
 
-def served(prog, pc):
-    """The objects serving the load at ``pc``."""
-    return [o for o in prog.objects if pc in o[2]]
-
-
-def test_walk_to_a_marker_reads_its_runs():
-    """The walk from the pointer to its run's sign-bit marker reads proven inside the runs:
-    one check after ``LDY`` of the pointer plus ``Y``; every run replays."""
-    img, labels, prog = walk_lift(SIGN)
-    [(lo, hi, pcs)] = served(prog, labels["loop"])
-    assert lo == labels["r0"] and hi < labels["play"] and pcs == [labels["loop"]]
-    a, b = dict(prog.proven)[labels["loop"]][:2]
-    assert labels["r0"] <= a and b < labels["play"]
-    replay(img, prog, labels, range(4), 30)
-    assert not dict(prog.deopts)
-
-
-@pytest.mark.parametrize("src", [WRITTEN, UNTESTED], ids=["written", "untested"])
-def test_walk_unproven_keeps_its_check(src):
-    """A walk over bytes a store may write, or past a byte it did not test, holds no bound of
-    its own: the memory map alone checks its load, against the run of data the tables its
-    pointer is copied from lie in, and every run replays."""
+@pytest.mark.parametrize(
+    "src", [SIGN, WRITTEN, UNTESTED, OPEN], ids=["sign", "written", "untested", "open"]
+)
+def test_walks_replay(src):
+    """A walk from the pointer to its run's sign-bit marker replays every run: over bytes a
+    store writes, past a byte it did not test, and past a run with no marker into the code."""
     img, labels, prog = walk_lift(src)
-    assert [o[:2] for o in served(prog, labels["loop"])] == [(labels["tlo"], labels["play"] - 1)]
     replay(img, prog, labels, range(4), 30)
 
 
-def test_walk_with_no_marker_deopts_when_run_off():
-    """A run with no marker before the held bytes end fails the check after ``LDY``: its
-    walk leaves the lifted code there, the others read unchecked."""
-    img, labels, prog = walk_lift(OPEN)
-    [(lo, hi, _)] = served(prog, labels["loop"])
-    assert lo == labels["r0"] and hi < labels["r3"]
-    replay(img, prog, labels, range(3), 30)
-    assert not dict(prog.deopts)
-    replay(img, prog, labels, [3], 30)
-    assert dict(prog.deopts)
-
-
-def test_seeded_pairs_need_no_check():
-    """Init's per-argument pointers, which the entry never stores, seed the pair: the walk from
-    each to its zero marker reads proven inside its run with no check."""
+def test_walks_from_pointers_init_leaves_replay():
+    """The walk from each of init's per-argument pointers, which the entry never stores, to its
+    zero marker replays, the pointer's bytes variables of the lift."""
     src = walk_src(runs(0, [5, 9, 3, 12]), test="BEQ done")
     img, labels = W.assemble(src)
     init = provenance.run(img, labels["init"], range(4), [W.IO])
@@ -325,17 +268,15 @@ def test_seeded_pairs_need_no_check():
         fold=True,
         free=init.values(),
     )
-    assert not prog.stats["obj_guards"]
-    a, b = dict(prog.proven)[labels["loop"]][:2]
-    assert labels["r0"] <= a and b < labels["play"]
     for acc in range(4):
         mem = bytearray(init.states[acc].tobytes())
         differential(image, prog, [labels["play"]], [(0, 0)] * 5, mem=mem)
+    assert not dict(prog.deopts)
 
 
 def chain_lift(n):
-    """The object guards of the static lift of a chain of ``n`` pairs loaded with the program,
-    each stored through the one before, replayed."""
+    """The static lift of a chain of ``n`` pairs loaded with the program, each stored through
+    the one before, replayed."""
     chain = "".join(
         f"        LDA #${0x12 + 2 * k:02X}\n        STA (${0x10 + 2 * k:02X}),Y\n" for k in range(n)
     )
@@ -345,14 +286,14 @@ def chain_lift(n):
         img[0x10 + 2 * k], img[0x11 + 2 * k] = 0x12 + 2 * k, 0
     prog = wholeprog.lift(img, [labels["play"]], [W.IO], entry_sp=0xFD, loaded=(0, labels["end"]))
     differential(img, prog, [labels["play"]], [(0, 0)] * 3)
-    return prog.stats["obj_guards"]
+    return True
 
 
-def test_seeds_end():
-    """The seeds of a chain of pairs, each stored through the one before, end within the
-    limit: a store through a pair no longer a seed may write any."""
+def test_a_lift_of_a_chain_of_pairs_ends():
+    """The lift of a chain of pairs, each stored through the one before, ends within the
+    limit."""
     with ProcessPool(max_workers=1) as pool:
-        assert pool.schedule(chain_lift, (40,), timeout=LIMIT).result() == 0
+        assert pool.schedule(chain_lift, (40,), timeout=LIMIT).result()
 
 
 def cursor_src(gate="", step="INC cur,X", tail=""):
@@ -472,17 +413,11 @@ def cursor_lift(src, entries=("play",), model=None):
     [(CURSOR, None), (COUNTED, None), (POLLED, STEP)],
     ids=["plain", "counted", "polled"],
 )
-def test_cursors_read_inside_the_program(src, model):
-    """Cursors kept between calls, reset at their data's markers, read proven inside the
-    program: the bases lie in it, so the memory map holds every valid run's reads there,
-    each checked before it (a counter deciding a turn taken both ways, an I/O step its
-    modelled values); every run replays past many resets."""
+def test_cursors_replay(src, model):
+    """Cursors kept between calls, reset at their data's markers (a counter deciding a turn
+    taken both ways, an I/O step its modelled values), replay past many resets."""
     img, labels, init, prog = cursor_lift(src, model=model)
-    proven = dict(prog.proven)
-    for pc in (labels["rd"], labels["seg"]):
-        lo, hi = proven[pc][:2]
-        assert 0x1000 <= lo and hi < labels["end"]
-    assert prog.stats["obj_guards"]
     for acc in range(4):
         mem = bytearray(init.states[acc].tobytes())
         differential(img, prog, [labels["play"]], [(0, 0)] * 200, synth=False, mem=mem)
+    assert not dict(prog.deopts)

@@ -67,7 +67,7 @@ fn accesses(at: &[u16]) -> Accesses {
 
 /// The kinds of the static checks of the data access at `pc`.
 fn checks(p: &Program, pc: u16) -> Vec<Kind> {
-    let of = [Kind::Code, Kind::Window, Kind::Obj, Kind::Zone, Kind::Stack];
+    let of = [Kind::Code, Kind::Zone, Kind::Stack];
     (p.functions.iter())
         .flat_map(|f| f.whys.iter())
         .filter(|w| w.at == pc && of.contains(&w.kind))

@@ -1,4 +1,4 @@
-"""Induction variables of loops: start, step and trip bound; trip bounds tighten pointer windows."""
+"""Induction variables of loops: start, step and trip bound."""
 
 import pytest
 
@@ -76,10 +76,10 @@ loop:   LDA ($FB),Y
 """
 
 
-def test_a_trip_bound_tightens_the_pointer_window():
+def test_a_trip_bound_bounds_an_index():
     seen = [(0, 0x10), (0, 0xF0)]
     prog, labels = exact(COUNTED, seen + [(0, 0xF8), (0, 0xF9), (0, 0x10)], seen)
     trips = {(i["head"], i["reg"]): i["trips"] for i in prog.induction}
     assert trips[(labels["loop"], "y")] == 8
-    assert prog.stats["stack_private"] and prog.stats["stack_guards"] == 0
+    assert prog.stats["stack_private"]
     assert sum(prog.deopts.values()) == 1

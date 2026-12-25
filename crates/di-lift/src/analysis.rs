@@ -79,9 +79,9 @@ impl Iv {
     pub fn meets(self, lo: u32, hi: u32) -> bool {
         self.lo < hi && lo <= self.hi
     }
-    /// Whether the interval meets page 1 ([`crate::ptr::PAGE1`]).
+    /// Whether the interval meets page 1 ([`PAGE1`]).
     pub fn page1(self) -> bool {
-        self.meets(crate::ptr::PAGE1.0, crate::ptr::PAGE1.1)
+        self.meets(PAGE1.0, PAGE1.1)
     }
 }
 
@@ -260,10 +260,6 @@ pub const TOP_ENV: Env = {
     e
 };
 
-/// Per zero-page pointer pair (by the address of its low byte), the largest index `m` its
-/// pointer is kept clear of page 1 for (`None`: unprotected); see [`crate::ptr`].
-pub type Win = [Option<u16>; 0x100];
-
 /// A zero-page pointer an address is built from: the address of its low byte (when the
 /// address uses it), of its high byte, and the largest byte added to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,24 +269,41 @@ pub struct Ptr {
     pub idx: u32,
 }
 
-impl Ptr {
-    /// The pairs whose windows keep the address out of page 1 and the window `m` each needs:
-    /// the address is `p + i` (`i <= m`) for a pointer `p` outside `[$100 - m, $1FF]`.
-    pub fn need(&self) -> (impl Iterator<Item = u8>, u32) {
-        let pair = matches!(
-            (self.lo.and_then(Iv::value), self.hi.value()),
-            (Some(l), Some(h)) if (l + 1) & 0xff == h
-        );
-        let m = match self.idx {
-            0 => 0,
-            i if pair => i,
-            _ => 0x100,
-        };
-        (
-            (self.hi.lo..=self.hi.hi).map(|h| (h as u8).wrapping_sub(1)),
-            m,
-        )
-    }
+/// Page 1.
+pub const PAGE1: (u32, u32) = (0x100, 0x200);
+/// [`PAGE1`] as an interval.
+pub const PAGE1_IV: Iv = Iv {
+    lo: PAGE1.0,
+    hi: PAGE1.1 - 1,
+};
+
+/// Page 1 and the pages of the volatile ranges.
+pub fn zones(volatile: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut z = vec![PAGE1];
+    z.extend(
+        volatile
+            .iter()
+            .map(|&(lo, hi)| (lo & 0xff00, ((hi + 0xff) & !0xff).min(0x10000)))
+            .filter(|&(lo, hi)| lo < hi),
+    );
+    z
+}
+
+/// Whether opcode `op`'s template reads an index register.
+pub(crate) fn indexed(op: u8) -> bool {
+    use di_pcode::reg::{X, Y};
+    let ops = di_pcode::Template::of(op).ops();
+    (ops.iter().flat_map(|o| o.ins))
+        .any(|v| v.space() == Space::Reg && matches!(v.off() as usize, X | Y))
+}
+
+/// Whether opcode `op`'s template writes register `r`.
+pub(crate) fn writes(op: u8, r: usize) -> bool {
+    use di_pcode::ir::Space;
+    di_pcode::Template::of(op)
+        .ops()
+        .iter()
+        .any(|o| o.out.space() == Space::Reg && o.out.off() as usize == r)
 }
 
 /// A memory access of an instruction's template: address interval and value interval
@@ -310,25 +323,16 @@ pub struct Access {
     /// The zero-page pointer the address is, or is plus a byte.
     pub ptr: Option<Ptr>,
     /// A check before the instruction keeps the address out of every zone (page 1 and the
-    /// volatile pages): a static lift's pointer access whose pair no window keeps.
+    /// volatile pages): a static lift's pointer access.
     pub zone: bool,
     /// The zone check is proved: every page the address may name is outside the zones.
     pub zfree: bool,
 }
 
 impl Access {
-    /// Whether the access may reach page 1 given the pointer windows `win`.
-    pub fn page1(&self, win: &Win) -> bool {
-        self.addr.page1() && !self.windowed(win)
-    }
-    /// Whether the access is kept out of every zone: by its own check, or through pairs the
-    /// windows `win` keep.
-    pub fn windowed(&self, win: &Win) -> bool {
-        self.zone
-            || self.ptr.is_some_and(|p| {
-                let (mut qs, m) = p.need();
-                qs.all(|q| win[q as usize].is_some_and(|t| t as u32 >= m))
-            })
+    /// Whether the access may reach page 1 unchecked.
+    pub fn page1(&self) -> bool {
+        self.addr.page1() && !self.zone
     }
 }
 
@@ -594,12 +598,12 @@ pub struct Graph {
     pub rom_code: FixedBitSet,
     /// The configuration each start was decoded in.
     pub cfg: FxHashMap<u16, u8>,
-    /// Zero-page pointer pairs kept clear of page 1 and their checks (see [`crate::ptr`]).
-    pub prot: crate::ptr::Prot,
-    /// The zones the pointer windows keep pointers out of (page 1 first).
+    /// Page 1 and the pages of the volatile ranges ([`zones`]), which pointer stores are
+    /// checked to stay out of.
     pub zones: Vec<(u32, u32)>,
-    /// Pointer objects and the checks keeping them (see [`crate::objects`]).
-    pub objs: crate::objects::Objs,
+    /// The accesses into the data block ([`crate::certified`]), the runs `[lo, hi)`: plain
+    /// accesses into them.
+    pub data: FxHashMap<AccessKey, Vec<(u32, u32)>>,
     /// Address hulls of the loads through pointers and cell operands while table loads stay
     /// inside their extents ([`crate::vsa`]'s `reach`) and of their bases, by `(pc, opcode,
     /// access index)`.
@@ -875,7 +879,6 @@ pub fn discover(
     inp: &Input,
     matched: bool,
     reach: Option<crate::vsa::Wanted>,
-    zeroed: &FixedBitSet,
     executed: Option<&FixedBitSet>,
 ) -> Graph {
     let _span = crate::prof::span("discover");
@@ -927,7 +930,6 @@ pub fn discover(
         took,
         failed: FxHashSet::default(),
         reach,
-        zeroed,
         constant: {
             let mut c = FixedBitSet::with_capacity(0x10000);
             if let Some((lo, hi)) = loaded {
@@ -1184,8 +1186,6 @@ struct Fixpoint<'a> {
     constant: FixedBitSet,
     /// What the address hulls of pointer loads take, when wanted.
     reach: Option<crate::vsa::Wanted<'a>>,
-    /// Instruction starts whose loads may read 0 in place of a byte ([`crate::vsa::Given::zeroed`]).
-    zeroed: &'a FixedBitSet,
     /// The operands of the one run no input decides ([`crate::once`]).
     ran: crate::once::Ran,
     /// The instruction starts the run facts show ran ([`crate::Opts::ran`]).
@@ -1271,16 +1271,14 @@ impl<'a> Input<'a> {
     }
 
     /// What the value analysis takes of this input, with the bytes taken as `constant`,
-    /// those stores with address sets write (`written`) and their sets (`aimed`), the operands
-    /// of the one run (`ran`) and the loads that may read 0 (`zeroed`); no pointer reach,
-    /// driver head or exit.
+    /// those stores with address sets write (`written`) and their sets (`aimed`) and the operands
+    /// of the one run (`ran`); no pointer reach, driver head or exit.
     pub fn given(
         &'a self,
         constant: &'a FixedBitSet,
         written: &'a FixedBitSet,
         aimed: &'a crate::vsa::Aimed,
         ran: &'a crate::once::Ran,
-        zeroed: &'a FixedBitSet,
     ) -> crate::vsa::Given<'a> {
         crate::vsa::Given {
             inp: self,
@@ -1291,7 +1289,6 @@ impl<'a> Input<'a> {
             ran,
             drive: None,
             exit: false,
-            zeroed,
         }
     }
 }
@@ -1360,7 +1357,7 @@ impl Fixpoint<'_> {
             reach: true,
             drive: r.driven.filter(|_| !inp.once),
             exit: inp.once,
-            ..inp.given(&self.constant, &written, &g.aimed, &self.ran, self.zeroed)
+            ..inp.given(&self.constant, &written, &g.aimed, &self.ran)
         };
         let an = crate::vsa::analyze(&g.img, &g.cells, &mut g.vars, self.matched, &g.disp, &given);
         (g.reach, g.proven, g.regs, g.runs) = (an.reach, an.proven, an.regs, an.runs);
@@ -1499,7 +1496,7 @@ impl Fixpoint<'_> {
                 })
                 .collect();
             let none = FixedBitSet::new();
-            let given = inp.given(&self.constant, &none, &aimed, &self.ran, self.zeroed);
+            let given = inp.given(&self.constant, &none, &aimed, &self.ran);
             let mut an = crate::vsa::analyze(&cimg, &cells, &mut vars, self.matched, &disp, &given);
             let facts_only = crate::certified::aim(&mut an.stores, &vars, &inp.ran_at);
             let mut written: FxHashMap<u16, BTreeSet<u8>> = FxHashMap::default();
@@ -1742,9 +1739,8 @@ impl Fixpoint<'_> {
                     img: cimg,
                     rom_code,
                     cfg,
-                    prot: crate::ptr::Prot::default(),
-                    objs: crate::objects::Objs::default(),
-                    zones: vec![crate::ptr::PAGE1],
+                    data: FxHashMap::default(),
+                    zones: vec![PAGE1],
                     from: an.from,
                     live: an.live,
                     dec: an.dec,
@@ -2127,23 +2123,14 @@ mod tests {
             (p.lo, p.hi, p.idx),
             (Some(Iv::exact(0xfb)), Iv::exact(0xfc), 7)
         );
-        assert_eq!(p.need().1, 7);
         assert!(a.addr.meets(0x100, 0x200));
         let a = data_access(0xb1, [Some(0xff), None], Iv::full(1), Iv::full(1));
-        let p = a.ptr.unwrap();
-        assert_eq!(
-            (p.hi, p.need().0.collect::<Vec<_>>()),
-            (Iv::exact(0), vec![0xff])
-        );
+        assert_eq!(a.ptr.unwrap().hi, Iv::exact(0));
         let a = data_access(0xa1, b, Iv::exact(2), Iv::full(1));
         assert_eq!(a.ptr.unwrap().hi, Iv::exact(0xfe));
-        assert_eq!(a.ptr.unwrap().need().1, 0);
         let a = data_access(0xa1, b, Iv { lo: 0, hi: 3 }, Iv::full(1));
-        let (qs, m) = a.ptr.unwrap().need();
-        assert_eq!(
-            (qs.collect::<Vec<_>>(), m),
-            (vec![0xfb, 0xfc, 0xfd, 0xfe], 0)
-        );
+        let p = a.ptr.unwrap();
+        assert_eq!((p.hi, p.idx), (Iv { lo: 0xfc, hi: 0xff }, 0));
     }
 
     #[test]
@@ -2158,28 +2145,14 @@ mod tests {
         }
         let a = data_access(0xb1, [None, None], Iv::full(1), Iv::exact(3));
         assert_eq!(a.ptr.unwrap().hi, Iv::full(1));
-        assert_eq!(a.ptr.unwrap().need().1, crate::ptr::FULL);
+        assert_eq!(a.ptr.unwrap().idx, 3);
     }
 
     #[test]
-    fn windows_exclude_page_1() {
-        let a = data_access(
-            0xb1,
-            [Some(0xfb), None],
-            Iv::full(1),
-            Iv { lo: 0, hi: 0x10 },
-        );
-        let mut win: Win = [None; 0x100];
-        assert!(a.page1(&win));
-        win[0xfb] = Some(0x0f);
-        assert!(a.page1(&win));
-        win[0xfb] = Some(0x10);
-        assert!(!a.page1(&win));
-        let wide = data_access(0xb1, [None, None], Iv::full(1), Iv::full(1));
-        win = [Some(0xff); 0x100];
-        assert!(wide.page1(&win));
-        win = [Some(crate::ptr::FULL as u16); 0x100];
-        assert!(!wide.page1(&win));
+    fn flags_written_by_their_templates() {
+        let (c, z) = (di_pcode::reg::C, di_pcode::reg::Z);
+        assert!(writes(0x69, c) && writes(0xe6, z) && !writes(0xe6, c));
+        assert!(!writes(0x85, c) && !writes(0x85, z) && writes(0x18, c));
     }
 
     #[test]

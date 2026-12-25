@@ -202,9 +202,6 @@ impl Bits {
     pub(crate) fn add(&mut self, v: u32) {
         self.0[(v >> 6) as usize & 3] |= 1 << (v & 63);
     }
-    pub(crate) fn has(&self, v: u32) -> bool {
-        self.0[(v >> 6) as usize & 3] >> (v & 63) & 1 == 1
-    }
     pub(crate) fn or(self, o: Bits) -> Bits {
         Bits(std::array::from_fn(|i| self.0[i] | o.0[i]))
     }
@@ -304,8 +301,7 @@ pub(crate) struct St {
     pred: [Option<Pred>; 3],
     /// `A`, `X` and `Y` as `base + off` of the register `base` at the function's entry.
     pub(crate) rel: [Option<(u8, u8)>; DATA],
-    /// Zero-page bytes stored at an exact address on every path since the entry: a protected
-    /// pointer pair whose high byte is one holds its window, as its stores are checked.
+    /// Zero-page bytes stored at an exact address on every path since the entry.
     stored: [u128; 2],
     /// The entries (bit `i % 64` for entry `i`) the state is reached from.
     pub(crate) from: u64,
@@ -339,12 +335,6 @@ pub(crate) struct St {
     /// The values tracked bytes of [`St::mem`] may hold beyond their intervals, by address,
     /// at most [`CAP`] each.
     pub(crate) mset: Vec<(u16, Bits)>,
-    /// Pointer pairs some instruction since the entry stored, by low byte, and their values
-    /// ([`crate::word`], [`reach`]'s pass only).
-    pub(crate) wide: Vec<(u16, Option<crate::word::Wv>)>,
-    /// What `A`, `X` and `Y`, and tracked bytes, hold of 16-bit quantities.
-    pub(crate) half: [Option<crate::word::Half>; DATA],
-    pub(crate) mhalf: Vec<(u16, crate::word::Half)>,
     /// Per `(zp),Y` pointer pair, by low byte, the words it may hold (where a store of one
     /// of its bytes completed it from [`Code::seeds`]), each with the values `Y` may hold
     /// while it does: `{(p, y)}`, at most [`CAP`] words.
@@ -437,9 +427,6 @@ impl St {
             xsp: None,
             mem: Vec::new(),
             mset: Vec::new(),
-            wide: Vec::new(),
-            half: [None; DATA],
-            mhalf: Vec::new(),
             pw: Vec::new(),
             via: [None; DATA],
         }
@@ -632,9 +619,6 @@ impl St {
             set: self.set,
             mem: self.mem.clone(),
             mset: self.mset.clone(),
-            wide: self.wide.clone(),
-            half: self.half,
-            mhalf: self.mhalf.clone(),
             pw: self.pw.clone(),
             via: self.via,
             ..St::new(self.env)
@@ -980,12 +964,6 @@ pub(crate) fn refine(code: &Code, st: &St, flag: usize, want: bool) -> Option<St
     }
     let mut s = st.clone();
     s.env[flag] = Iv::exact(want as u32);
-    if flag == di_pcode::reg::C && code.reach_pass() {
-        crate::word::carry(&mut s, want);
-    }
-    if flag == di_pcode::reg::Z && code.reach_pass() {
-        crate::word::zero(&mut s, want);
-    }
     let pred = FLAGS
         .iter()
         .position(|&f| f == flag)
@@ -1101,25 +1079,9 @@ pub(crate) struct Code<'a> {
     pub(crate) bound: Vec<Option<Iv>>,
     /// Per zero-page byte, the hull of the values stores write ([`reach`]; empty otherwise).
     pub(crate) stored: Vec<Option<Iv>>,
-    /// Per pointer pair, the least value it holds at every entry ([`crate::word`]; empty
-    /// otherwise).
-    pub(crate) floor: FxHashMap<u16, (u32, u32)>,
-    /// Per pair of the host init's variables, the word it holds on each of its runs
-    /// ([`reach`]; empty otherwise).
-    pub(crate) inits: FxHashMap<u16, Vec<u16>>,
-    /// The runs `[lo, hi)` of data bytes (no byte of an instruction) of the loaded program,
-    /// ascending: a pointer whose bytes are read from one points into it ([`reach`]'s pass
-    /// that takes table loads inside their extents; empty otherwise).
-    pub(crate) runs: Vec<(u32, u32)>,
-    /// Word columns: per two table bases `(lo, hi)` whose bytes only stores of the two halves
-    /// of one pointer at one index write, the hull of the pointers stored ([`crate::word`]).
-    pub(crate) words: FxHashMap<(u16, u16), (u32, u32)>,
     /// Per return site, the address intervals its callee may store into ([`mods`], the reach
     /// pass's).
     pub(crate) mods: FxHashMap<u16, Vec<(u32, u32)>>,
-    /// The bytes a store with an address set or of a bounded address writes ([`reach`]'s
-    /// pass; empty otherwise): a table of others holds its entry bytes.
-    pub(crate) pinned: FixedBitSet,
     /// The address sets the stores they key write ([`Aimed`]).
     pub(crate) aimed: Aimed,
     /// Per store `(pc, opcode)` completing a `(zp),Y` pointer pair, the pair's low byte and
@@ -1144,11 +1106,6 @@ pub(crate) struct Code<'a> {
     /// Iterate the driver head: each entry is called again with what the returns to the host
     /// leave joined into its start ([`Work::drive`]).
     pub(crate) drive: bool,
-    /// The variants, `(pc, op)` sorted, after which a path ends ([`unread`]).
-    pub(crate) kill: Vec<(u16, u8)>,
-    /// Instruction starts whose loads may read 0 in place of a byte ([`Given::zeroed`]): their
-    /// values are their bytes' and 0, and none is the byte of a table.
-    pub(crate) zeroed: FixedBitSet,
 }
 
 /// Per store `(pc, opcode, access index)` the addresses it writes: a store with a set
@@ -1179,12 +1136,7 @@ impl<'a> Code<'a> {
             clip: FxHashMap::default(),
             bound: Vec::new(),
             stored: Vec::new(),
-            floor: FxHashMap::default(),
-            inits: FxHashMap::default(),
-            runs: Vec::new(),
-            words: FxHashMap::default(),
             mods: FxHashMap::default(),
-            pinned: FixedBitSet::new(),
             aimed: FxHashMap::default(),
             seeds: FxHashMap::default(),
             ram: Vec::new(),
@@ -1195,21 +1147,7 @@ impl<'a> Code<'a> {
             ran,
             seed: None,
             drive: false,
-            kill: Vec::new(),
-            zeroed: FixedBitSet::new(),
         }
-    }
-    /// Whether the loads at `pc` may read 0 in place of a byte ([`Code::zeroed`]).
-    pub(crate) fn zeroed(&self, pc: u16) -> bool {
-        self.zeroed.contains(pc as usize)
-    }
-    /// The values a load at `pc` reads besides its bytes': 0 where it is [`Code::zeroed`].
-    fn zero_set(&self, pc: u16) -> Bits {
-        let mut out = Bits::default();
-        if self.zeroed(pc) {
-            out.add(0);
-        }
-        out
     }
     /// The carry group of the instruction at `pc` writing register `r`: its class's least.
     pub(crate) fn grp(&self, pc: u16, r: usize) -> u32 {
@@ -1272,18 +1210,10 @@ impl<'a> Code<'a> {
             }
         })
     }
-    /// The run of data bytes ([`Code::runs`]) holding byte `a`.
-    pub(crate) fn run_of(&self, a: u32) -> Option<(u32, u32)> {
-        let i = self.runs.partition_point(|r| r.1 <= a);
-        self.runs.get(i).copied().filter(|r| r.0 <= a)
-    }
     /// The byte the load of opcode `op` at `pc` in state `st` reads, as its operand plus its
     /// index register (absolute or unindexed), where every address it may name lies in one
     /// run of [`Code::ram`].
     fn src(&self, pc: u16, op: u8, st: &St) -> Option<(u16, u8)> {
-        if self.zeroed(pc) {
-            return None;
-        }
         let Some(Tab::T { reg, .. }) = table(self, pc, op) else {
             return None;
         };
@@ -1342,7 +1272,7 @@ impl<'a> Code<'a> {
     /// constant bytes and described device registers from its operand plus its index
     /// register's values.
     fn load_set(&self, pc: u16, op: u8, st: &St) -> Option<Bits> {
-        let mut out = self.zero_set(pc);
+        let mut out = Bits::default();
         for a in self.set_addrs(pc, op, st)? {
             match self.dev.contains(a as usize) {
                 true => out = out.or(self.dev_set(a as u16, st)?),
@@ -1413,7 +1343,7 @@ impl<'a> Code<'a> {
     /// The values the `(zp),Y` load of opcode `op` at `pc` reads in state `st` when every
     /// byte it reaches ([`Code::ptr_addrs`]) is constant.
     fn ptr_set(&self, pc: u16, op: u8, st: &St) -> Option<Bits> {
-        let mut out = self.zero_set(pc);
+        let mut out = Bits::default();
         for a in self.ptr_addrs(pc, op, st)? {
             out.add(self.byte(a as u32, st)?.value()?);
         }
@@ -1431,16 +1361,8 @@ impl<'a> Code<'a> {
     /// bytes: the hull of constant bytes ([`Code::konst`]), else of the bytes' bounds
     /// ([`Code::byte`]); where `clip` lists the bytes an indexed load at `pc` reads, the hull
     /// of those in `a`; from a constant base plus an index register, of the bytes its values
-    /// address; with 0 at a [`Code::zeroed`] start.
+    /// address.
     pub(crate) fn load(&self, pc: u16, op: u8, a: Iv, st: &St) -> Option<Iv> {
-        let r = self.load_bytes(pc, op, a, st)?;
-        Some(match self.zeroed(pc) {
-            true => hull(r, Iv::exact(0)),
-            false => r,
-        })
-    }
-    /// [`Code::load`] of the bytes alone.
-    fn load_bytes(&self, pc: u16, op: u8, a: Iv, st: &St) -> Option<Iv> {
         let byte = |x: u32| self.byte(x, st);
         let r = crate::dispatch::index_reg(Template::of(op));
         if let Some((r, base)) = r.and_then(|r| Some((r, self.base(pc, op, r)?))) {
@@ -1513,27 +1435,6 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
                 };
                 a.addr = meet(a.addr, iv).unwrap_or(a.addr);
             }
-        }
-    }
-    // A store through a cell operand pair reaches the pair's values plus its index; none
-    // while the pair holds none.
-    let q = pc.wrapping_add(1);
-    let through = code.reach_pass() && t.len == 3 && b.iter().any(Option::is_none);
-    let through = through && acc.iter().any(|a| a.store) && crate::word::pair(code, q);
-    let mut vacant = false;
-    if through {
-        let idx = crate::dispatch::index_reg(t).map_or(Iv::exact(0), |r| st.env[r]);
-        match crate::word::reach(code, st, q, idx) {
-            Some(iv) if iv.hi <= 0xffff => {
-                for a in acc
-                    .iter_mut()
-                    .filter(|a| a.store && !a.dummy && a.ptr.is_none())
-                {
-                    a.addr = meet(a.addr, iv).unwrap_or(a.addr);
-                }
-            }
-            Some(_) => {}
-            None => vacant = true,
         }
     }
     if v.op == 0x40 {
@@ -1676,9 +1577,6 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
         },
         mem: st.mem.clone(),
         mset: st.mset.clone(),
-        wide: st.wide.clone(),
-        half: st.half,
-        mhalf: st.mhalf.clone(),
         pw: st.pw.clone(),
         via: st.via,
     };
@@ -1728,7 +1626,7 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
         _ => {}
     }
     let mut unseat: Vec<u8> = Vec::new();
-    for (ai, a) in acc.iter().enumerate().filter(|(_, a)| a.store && !vacant) {
+    for (ai, a) in acc.iter().enumerate().filter(|(_, a)| a.store) {
         // A pointer store whose sum may wrap reaches the low addresses it wraps to; one with
         // an address set, only those.
         let reach = a.ptr.and_then(|p| st.reach(p));
@@ -1792,19 +1690,6 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
             s.mem.sort_unstable_by_key(|e| e.0);
             s.mset_put(m as u16, vals);
         }
-    }
-    if code.reach_pass() {
-        let i = crate::word::Ins {
-            pc,
-            op: v.op,
-            ops,
-            b,
-            acc,
-            sym: &sym,
-            written,
-            vacant,
-        };
-        crate::word::step(code, &i, st, &mut s);
     }
     // A load of a tracked byte stored since the entry, its one read, reads what was stored: a
     // return address pulled into a pointer and loaded back is the address, not the image's.
@@ -2095,9 +1980,6 @@ fn store_base(t: &Template, b: [Option<u8>; 2]) -> Option<u16> {
 /// The tag of the byte the instruction `op` at `pc` loads when its address is its operand
 /// plus at most one index register (no memory pointer, no cell operand).
 pub(crate) fn table(code: &Code, pc: u16, op: u8) -> Option<Tab> {
-    if code.zeroed(pc) {
-        return None;
-    }
     let reg = crate::dispatch::index_reg(Template::of(op)).map_or(NOREG, |r| r as u8);
     crate::dispatch::load_addr(code, pc, op, reg, 0)?;
     Some(Tab::T {
@@ -2240,12 +2122,7 @@ fn join(code: &Code, a: &St, b: &St, widen: Option<&Thresholds>) -> St {
         t => t,
     };
     let tab = |x: Option<Tab>, y: Option<Tab>| jt(x?, y?);
-    let (half, mhalf) = crate::word::join_halves(a, b);
-    let wide = crate::word::join(code, a, b, widen.is_some());
     St {
-        wide,
-        half,
-        mhalf,
         env,
         pred,
         rel,
@@ -2554,7 +2431,6 @@ fn apply(ret: &St, call: &St, linked: bool, kept: Option<&[(u32, u32)]>) -> St {
         // The tracked bytes the callee stores into none of keep what they held at the call.
         if let Some(m) = kept {
             let free = |x: u16| !m.iter().any(|&(lo, hi)| (lo..=hi).contains(&(x as u32)));
-            let pair = |q: u16| free(q) && free(q.wrapping_add(1));
             s.mem.retain(|e| !free(e.0));
             s.mem
                 .extend(call.mem.iter().filter(|e| free(e.0)).map(|&(a, mut t, i)| {
@@ -2565,12 +2441,6 @@ fn apply(ret: &St, call: &St, linked: bool, kept: Option<&[(u32, u32)]>) -> St {
             s.mset_keep(|m| !free(m));
             s.mset.extend(call.mset.iter().filter(|e| free(e.0)));
             s.mset.sort_unstable_by_key(|e| e.0);
-            s.mhalf.retain(|e| !free(e.0));
-            s.mhalf.extend(call.mhalf.iter().filter(|e| free(e.0)));
-            s.mhalf.sort_unstable_by_key(|e| e.0);
-            s.wide.retain(|e| !pair(e.0));
-            s.wide.extend(call.wide.iter().filter(|e| pair(e.0)));
-            s.wide.sort_unstable_by_key(|e| e.0);
         }
     } else {
         (s.push, s.pv, s.above, s.depth) = ([None; 3], [None; 3], [None; 2], None);
@@ -2995,9 +2865,6 @@ fn solve<'a>(
             }
             acc.clear();
             let out = step(code, pc, v, &st, &mut acc);
-            if code.kill.binary_search(&(pc, v.op)).is_ok() {
-                continue;
-            }
             match (&v.flow, Template::of(v.op).ctrl) {
                 (Flow::Br { t: tg, f }, CtrlKind::Br { flag, pol }) => {
                     let taken = refine(code, &out, flag as usize, pol != 0);
@@ -3172,8 +3039,6 @@ struct Pass<'a> {
     thr: &'a Thresholds,
     /// The loops' bounds of `X` and `Y` per start.
     xy: [&'a FxHashMap<u16, Iv>; 2],
-    /// The bytes of the instructions.
-    insn: &'a FixedBitSet,
 }
 
 impl Pass<'_> {
@@ -3276,7 +3141,7 @@ fn reach(
     stores: &[crate::dispatch::Store],
     given: &Given,
     proof: bool,
-) -> (Hulls, Hulls, Regs, Runs, Vec<Option<Iv>>) {
+) -> (Hulls, Hulls, Regs, Vec<Option<Iv>>) {
     let code = p.code;
     let addrs: FxHashMap<(u16, u8, usize), &[u16]> = stores
         .iter()
@@ -3346,66 +3211,6 @@ fn reach(
         entry[a as usize] = Some(iv);
     }
     let top = vec![None; 0x10000];
-    let runs = match proof {
-        true => Vec::new(),
-        false => data_runs(given, p.insn),
-    };
-    // A pair's floor starts at its entry word; one with a byte the facts saw written (an init's
-    // variable) at the run of data bytes holding every word its bytes were seen to make (an
-    // init's pair, every word it holds on a run that points into a run: one pointing into
-    // none, an idle voice's null or the pointer init's own patching leaves, is taken not to be
-    // read through, as a table is not read past its extent), else at every word.
-    let seen = |a: u16| match given
-        .inp
-        .values
-        .get(&a)
-        .filter(|_| given.inp.free_bits.contains(a as usize))
-    {
-        Some(v) => v.first().zip(v.last()).map(|(&l, &h)| (l as u32, h as u32)),
-        None => entry[a as usize].and_then(Iv::value).map(|b| (b, b)),
-    };
-    let run_of = |a: u32| {
-        let i = runs.partition_point(|r| r.1 <= a);
-        runs.get(i).copied().filter(|r| r.0 <= a)
-    };
-    // The words pair `q` of init's variables holds on each run, both its bytes free.
-    let words = |q: u16| -> Option<Vec<u16>> {
-        let (l, h) = (
-            given.inp.free.get(&q)?,
-            given.inp.free.get(&q.wrapping_add(1))?,
-        );
-        (l.len() == h.len()).then(|| {
-            let ws = l.iter().zip(h).map(|(&l, &h)| u16::from_le_bytes([l, h]));
-            ws.collect()
-        })
-    };
-    let floor = (code.vecs.iter().copied())
-        .filter(|&q| crate::word::pair(code, q))
-        .map(|q| {
-            let free = given.inp.free_bits.contains(q as usize)
-                || given.inp.free_bits.contains(q as usize + 1);
-            let w = seen(q)
-                .zip(seen(q + 1))
-                .map(|(l, h)| (h.0 << 8 | l.0, h.1 << 8 | l.1));
-            let f = match (w, words(q)) {
-                (Some(w), _) if !free => w,
-                (_, Some(ws)) if !runs.is_empty() => {
-                    let mut at = ws.iter().filter_map(|&w| run_of(w as u32));
-                    match at.next() {
-                        Some(r) if at.all(|x| x == r) => (r.0, r.1 - 1),
-                        Some(_) => (0, 0xffff),
-                        None => crate::word::EMPTY,
-                    }
-                }
-                (Some((lo, hi)), _) => match (run_of(lo), run_of(hi)) {
-                    (Some(a), Some(b)) if a == b => (a.0, a.1 - 1),
-                    _ => (0, 0xffff),
-                },
-                (None, _) => (0, 0xffff),
-            };
-            (q, f)
-        })
-        .collect();
     let mut c = Code {
         pull_clear: code.pull_clear,
         vecs: code.vecs.clone(),
@@ -3414,17 +3219,11 @@ fn reach(
         clip: clips(code.img, &idx, &top),
         bound: top,
         stored: vec![Some(Iv::full(1)); 0x100],
-        floor,
-        inits: (given.inp.free.keys())
-            .filter_map(|&q| Some((q, words(q)?)))
-            .collect(),
-        runs,
         aimed: code.aimed.clone(),
         ram: code.ram.clone(),
         dev: code.dev.clone(),
         classes: code.classes.clone(),
         seed: code.seed.clone(),
-        zeroed: code.zeroed.clone(),
         ..Code::new(code.img, code.cells, code.known, code.devices, code.ran)
     };
     let mut sh = p.sh;
@@ -3437,42 +3236,11 @@ fn reach(
             c.mods = mods(&c, p.vars, &FxHashMap::default(), &sh.live);
             continue;
         }
-        // Each pair's floor widens to the hull of the values an entry's return leaves in it: an
-        // upper bound that rises widens to the end of the run of data bytes it lies in, past
-        // every run to the top, so a pointer advanced on every call rises once per run.
-        let mut floor = c.floor.clone();
-        for (&(pc, cx), st) in &state {
-            let exit = p.vars[&pc]
-                .iter()
-                .any(|v| matches!(v.flow, Flow::Rts(_) | Flow::Rti(_)));
-            if !exit || cx < ANY && !sh.rets.wild.contains(&pc) {
-                continue;
-            }
-            for (q, l) in floor.iter_mut() {
-                let r = match st.wide.binary_search_by_key(q, |e| e.0) {
-                    Ok(_) => crate::word::value(&c, st, *q).range(),
-                    Err(_) => None,
-                };
-                if let Some((lo, hi)) = r {
-                    let h = match hi > l.1 && l.0 <= l.1 {
-                        true => c.run_of(hi).map_or(crate::word::MAX, |r| r.1 - 1),
-                        false => l.1.max(hi),
-                    };
-                    *l = (l.0.min(lo), h);
-                }
-            }
-        }
         let merged = merge(&c, &state);
         // Per byte the hull of the values stores write (every value for a store of unknown
         // address or value), none where no store writes it.
         let mut wrote: Vec<Option<Iv>> = vec![None; 0x10000];
-        // Stores of `A` from a table base plus an index register: what they store of a
-        // pointer, at which index; the bytes other stores write.
-        let mut halves = Vec::new();
-        let mut other = FixedBitSet::with_capacity(0x10000);
         let mut stored_at: FxHashMap<u16, Vec<(u32, u32)>> = FxHashMap::default();
-        let mut pinned = c.observed.clone();
-        pinned.grow(0x10000);
         for (&pc, vs) in p.vars {
             let Some(st) = p.at(&merged, pc) else {
                 continue;
@@ -3484,18 +3252,8 @@ fn reach(
                     let val = svals
                         .get(&(pc, v.op, ai))
                         .map_or(a.val, |&h| meet(a.val, h).unwrap_or(h));
-                    let half = (matches!(v.op, 0x99 | 0x9d) && !c.runs.is_empty())
-                        .then(|| {
-                            let r = crate::dispatch::index_reg(Template::of(v.op))?;
-                            let b = crate::dispatch::load_addr(&c, pc, v.op, r as u8, 0)?;
-                            Some((b, st.half[0]?))
-                        })
-                        .flatten();
-                    let cand = half.is_some();
-                    halves.extend(half.map(|(b, h)| (pc, b, crate::word::whole(&c, &st, h))));
                     let mut put = |x: usize, v: Iv| {
                         wrote[x] = Some(wrote[x].map_or(v, |h| hull(h, v)));
-                        other.set(x, other.contains(x) || !cand);
                     };
                     let set = wclip.get(&(pc, v.op)).map(Vec::as_slice);
                     let sset = set.or_else(|| addrs.get(&(pc, v.op, ai)).copied());
@@ -3511,16 +3269,8 @@ fn reach(
                             a.addr.meets(x as u32, x as u32 + 1)
                                 && at.as_ref().is_none_or(|at| at.binary_search(&x).is_ok())
                         });
-                        set.for_each(|&x| {
-                            pinned.insert(x as usize);
-                            put(x as usize, val)
-                        });
+                        set.for_each(|&x| put(x as usize, val));
                     } else {
-                        if a.addr.hi - a.addr.lo < 0x100 {
-                            pinned.insert_range(
-                                a.addr.lo as usize..a.addr.hi.min(0xffff) as usize + 1,
-                            );
-                        }
                         let v = if a.addr.hi - a.addr.lo < 0x100 {
                             val
                         } else {
@@ -3532,9 +3282,6 @@ fn reach(
                 }
             }
         }
-        let words = crate::word::columns(&c, &halves, &other, |a, b| {
-            straight(p.vars, a, b, code) || straight(p.vars, b, a, code)
-        });
         let with = |e: Option<Iv>, w: Option<Iv>| match (e, w) {
             (Some(e), Some(w)) => Some(hull(e, w)),
             (e, None) => e,
@@ -3567,51 +3314,19 @@ fn reach(
             .zip(&wrote)
             .map(|(&o, &n)| o.zip(n).map(|(o, n)| meet(o, n).unwrap_or(n)))
             .collect();
-        // The floors are a least fixpoint over runs whose bytes keep their bounds: they fall
-        // once the bounds hold.
         if bound == c.bound && stored == c.stored {
-            // The word columns' stored pointers are a least fixpoint: a column found holds
-            // none, then rises to the pointers its stores write; floors fall once they hold.
-            // A column's bounds widen to the run of data bytes they move in, else to the
-            // extremes, so the rise ends.
-            let rose: FxHashMap<(u16, u16), (u32, u32)> = (c.words.iter())
-                .map(|(k, &(lo, hi))| {
-                    let (l, h) = words.get(k).copied().unwrap_or(crate::word::EMPTY);
-                    let run = |x: u32| c.run_of(x).filter(|_| lo <= hi);
-                    let l = match l < lo && lo <= hi {
-                        true => run(l).map_or(0, |r| r.0),
-                        false => lo.min(l),
-                    };
-                    let h = match h > hi && lo <= hi {
-                        true => run(h).map_or(crate::word::MAX, |r| r.1 - 1),
-                        false => hi.max(h),
-                    };
-                    (*k, (l, h))
-                })
-                .collect();
             let mods = mods(&c, p.vars, &stored_at, &sh.live);
-            if mods != c.mods {
-                c.mods = mods;
-            } else if words.keys().any(|k| !c.words.contains_key(k)) {
-                for &k in words.keys() {
-                    c.words.entry(k).or_insert(crate::word::EMPTY);
-                }
-            } else if rose != c.words {
-                c.words = rose;
-            } else if floor == c.floor {
+            if mods == c.mods {
                 break merged;
-            } else {
-                c.floor = floor;
             }
+            c.mods = mods;
         }
         c.clip = clips(code.img, &idx, &bound);
-        c.pinned = pinned;
         (c.bound, c.stored) = (bound, stored);
     };
     let mut out = FxHashMap::default();
     let mut bases = Hulls::default();
     let mut regs = Regs::default();
-    let mut runs = Runs::default();
     for (&pc, vs) in p.vars {
         let Some(st) = p.at(&merged, pc) else {
             continue;
@@ -3628,60 +3343,15 @@ fn reach(
             step(&c, pc, v, &st, &mut acc);
             step(&c, pc, v, &zero, &mut base);
             let ix = crate::dispatch::index_reg(t);
-            let idx = ix.map_or(Iv::exact(0), |r| st.env[r]);
-            let narrow = |a: Iv, w: Option<Iv>| match w {
-                Some(w) if a.hi <= 0xffff => meet(a, w).unwrap_or(a),
-                Some(w) => w,
-                None => a,
-            };
-            // A store through a cell operand pair holding a pointer into one run of data
-            // bytes writes that run.
-            for (ai, a) in acc.iter().enumerate().filter(|(_, a)| a.store && !a.dummy) {
-                let q = (cell && t.len == 3 && a.ptr.is_none()).then_some(pc.wrapping_add(1));
-                let pair = q.filter(|&q| crate::word::pair(&c, q));
-                let at = |x: u32| c.run_of(x);
-                if let (false, None, Some(q)) = (proof, c.aimed.get(&(pc, v.op, ai)), pair) {
-                    if let Some((lo, hi)) = crate::word::value(&c, &st, q).range() {
-                        if let (Some(r), true) = (at(lo), at(lo) == at(hi)) {
-                            runs.insert((pc, v.op, ai), r);
-                        }
-                    }
-                }
-            }
             for (ai, (a, b)) in acc.iter().zip(&base).enumerate() {
                 // Every access of no one address: its hull and its base's, the index
-                // registers zero (a pointer they select, `(zp,X)`, its every word), the
-                // pointer pair or operand cells it is formed from at their words.
+                // registers zero.
                 if !a.dummy && a.addr.value().is_none() {
-                    let q = match a.ptr {
-                        Some(crate::analysis::Ptr {
-                            lo: Some(l), hi, ..
-                        }) => (l.value())
-                            .filter(|&l| hi.value() == Some(l + 1))
-                            .map(|l| l as u16),
-                        Some(_) => None,
-                        None => (cell && t.len == 3).then_some(pc.wrapping_add(1)),
-                    }
-                    .filter(|&q| crate::word::pair(&c, q));
-                    let w = |i: Iv| q.and_then(|q| crate::word::reach(&c, &st, q, i));
-                    // `(zp,X)`: the words of the pairs `X` selects.
-                    let selected = || {
-                        let xs = Bits::from_words(st.vals(di_pcode::reg::X).0);
-                        let o = code.img[pc.wrapping_add(1) as usize];
-                        (xs.values().map(|x| o.wrapping_add(x as u8) as u16))
-                            .map(|q| {
-                                let q = Some(q).filter(|&q| crate::word::pair(&c, q))?;
-                                crate::word::reach(&c, &st, q, Iv::exact(0))
-                            })
-                            .reduce(|x, y| Some(hull(x?, y?)))
-                            .flatten()
-                    };
                     let base = match a.ptr {
-                        Some(p) if p.idx == 0 && q.is_none() => narrow(a.addr, selected()),
-                        Some(p) if p.idx == 0 => narrow(a.addr, w(idx)),
-                        _ => narrow(b.addr, w(Iv::exact(0))),
+                        Some(p) if p.idx == 0 => a.addr,
+                        _ => b.addr,
                     };
-                    bases.insert((pc, v.op, ai), (narrow(a.addr, w(idx)), base));
+                    bases.insert((pc, v.op, ai), (a.addr, base));
                 }
                 // With `proof`, a load from a constant base and an index register too: the
                 // bounds of the bytes its index comes from hold for every run.
@@ -3690,60 +3360,12 @@ fn reach(
                     && a.addr.hi <= 0xffff
                     && acc.iter().all(|x| x.ptr.is_none());
                 if !a.store && !a.dummy && (a.ptr.is_some() || cell || indexed) {
-                    // The pair the address is formed from: a zero-page pointer, or the cell
-                    // operand.
-                    let q = match a.ptr {
-                        Some(crate::analysis::Ptr {
-                            lo: Some(l), hi, ..
-                        }) => l
-                            .value()
-                            .filter(|&l| hi.value() == Some(l + 1))
-                            .map(|l| l as u16),
-                        Some(_) => None,
-                        None => (t.len == 3).then_some(pc.wrapping_add(1)),
-                    }
-                    .filter(|&q| crate::word::pair(&c, q));
-                    let w = |i: Iv| q.and_then(|q| crate::word::reach(&c, &st, q, i));
-                    let (a, b) = (narrow(a.addr, w(idx)), narrow(b.addr, w(Iv::exact(0))));
-                    out.insert((pc, v.op, ai), (a, b));
+                    out.insert((pc, v.op, ai), (a.addr, b.addr));
                 }
             }
         }
     }
-    (out, bases, regs, runs, c.bound)
-}
-
-/// Stores writing one run of data bytes `[lo, hi)`, by `(pc, opcode, access index)`.
-type Runs = FxHashMap<(u16, u8, usize), (u32, u32)>;
-
-/// Whether the instruction at `a` runs on to the one at `b` by fall-through alone, writing
-/// neither index register on the way: indexed stores at both index one value.
-fn straight(vars: &FxHashMap<u16, Vec<Var>>, a: u16, b: u16, code: &Code) -> bool {
-    let mut pc = a;
-    loop {
-        let [v] = vars.get(&pc).map_or(&[][..], Vec::as_slice) else {
-            return false;
-        };
-        let Flow::Next(n) = v.flow else {
-            return false;
-        };
-        if n <= pc || n > b {
-            return false;
-        }
-        if n == b {
-            return true;
-        }
-        let Some(w) = vars.get(&n).and_then(|vs| vs.first()) else {
-            return false;
-        };
-        let t = Template::of(w.op);
-        let bs = operand_bytes(code.img, code.cells, n, t.len);
-        let (_, written) = symbolic(t.ops(), bs, None);
-        if written & (1 << di_pcode::reg::X | 1 << di_pcode::reg::Y) != 0 {
-            return false;
-        }
-        pc = n;
-    }
+    (out, bases, regs, c.bound)
 }
 
 /// The addresses the access of opcode `op` at `pc` reaches from a constant operand with each
@@ -3837,9 +3459,6 @@ pub struct Given<'a> {
     pub drive: Option<&'a [(u16, Vec<u8>)]>,
     /// Find [`Analysis::exit`].
     pub exit: bool,
-    /// Instruction starts whose loads may read 0 in place of a byte (the memory map's
-    /// accesses outside their objects, [`crate::Opts::overrun_zero`]).
-    pub zeroed: &'a FixedBitSet,
 }
 
 /// The runs of the loaded program outside page 1 and the volatile ranges ([`Code::ram`]).
@@ -3847,7 +3466,7 @@ fn ram(given: &Given) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     if let Some((mut lo, hi)) = given.inp.loaded {
         let mut vol = given.inp.volatile.to_vec();
-        vol.push(crate::ptr::PAGE1);
+        vol.push(crate::analysis::PAGE1);
         vol.sort_unstable();
         for (a, b) in vol.into_iter().chain([(hi, hi)]) {
             if a.min(hi) > lo {
@@ -3881,7 +3500,6 @@ fn code_of<'a>(
         aimed: given.aimed.clone(),
         ram: ram(given),
         dev,
-        zeroed: given.zeroed.clone(),
         ..Code::new(img, cells, &given.inp.known, given.inp.devices, given.ran)
     }
 }
@@ -3899,73 +3517,6 @@ fn drive_seed(code: &Code, init: &[(u16, Vec<u8>)]) -> St {
         st.mset_put(*a, Some(b));
     }
     st
-}
-
-/// Per byte of `xs`, the starts of the driver loop (`given.drive`) a path reaches from
-/// init's exit with no store of a register into the byte since: where the byte may hold
-/// what init left it. A path ends at such a store; the returns of the others join the head
-/// as in [`head`], whatever the data.
-pub fn unread(
-    img: &[u8; 0x10000],
-    cells: &FixedBitSet,
-    vars: &FxHashMap<u16, Vec<Var>>,
-    matched: bool,
-    disp: &FxHashSet<u16>,
-    given: &Given,
-    xs: &[u16],
-) -> FxHashMap<u16, FixedBitSet> {
-    let Some(init) = given.drive else {
-        let mut all = FixedBitSet::with_capacity(0x10000);
-        all.insert_range(..);
-        return xs.iter().map(|&x| (x, all.clone())).collect();
-    };
-    let entries = &given.inp.entries[..];
-    let mut live = FixedBitSet::with_capacity(0x10000);
-    live.extend(vars.keys().map(|&pc| pc as usize));
-    let full = shape(vars, entries, matched, disp, live);
-    let mut kills: FxHashMap<u16, Vec<(u16, u8)>> = xs.iter().map(|&x| (x, Vec::new())).collect();
-    for (&pc, vs) in vars {
-        for v in vs
-            .iter()
-            .filter(|v| matches!(crate::objects::mem_src(v.op), Some(Some(_))))
-        {
-            for a in v.acc.iter().filter(|a| a.store && !a.dummy) {
-                if let Some(k) = a.addr.value().and_then(|x| kills.get_mut(&(x as u16))) {
-                    k.push((pc, v.op));
-                }
-            }
-        }
-    }
-    for k in kills.values_mut() {
-        k.sort_unstable();
-        k.dedup();
-    }
-    let mut groups: Vec<&Vec<(u16, u8)>> = kills.values().collect();
-    groups.sort_unstable();
-    groups.dedup();
-    use rayon::prelude::*;
-    let reached: FxHashMap<&Vec<(u16, u8)>, FixedBitSet> = groups
-        .into_par_iter()
-        .map(|kill| {
-            let base = code_of(img, cells, vars, entries, given);
-            let seed = drive_seed(&base, init);
-            let code = Code {
-                constant: FixedBitSet::new(),
-                seed: Some(seed),
-                drive: true,
-                kill: kill.clone(),
-                ..base
-            };
-            let thr = Thresholds::new(vars, &code);
-            let w = solve(&code, vars, entries, &full, disp, &thr, true);
-            let mut r = FixedBitSet::with_capacity(0x10000);
-            r.extend(w.fx.state.keys().map(|k| k.0 as usize));
-            (kill, r)
-        })
-        .collect();
-    (kills.iter())
-        .map(|(&x, k)| (x, reached[k].clone()))
-        .collect()
 }
 
 /// Fill each variant's accesses from the interval states at its start. With `matched`, an
@@ -4181,7 +3732,7 @@ pub fn analyze(
             }
         }
         let indexed = crate::dispatch::indexed_loads(&code, vars, &sets);
-        let (reach, bases, proven, regs, runs, bound) = if given.reach {
+        let (reach, bases, proven, regs, bound) = if given.reach {
             // A store of the byte a switch's arm was selected by writes the arm's case values.
             let mut armed = stores.clone();
             crate::dispatch::arm_values(&code, vars, &sets, &objs, &mut armed, &mut Vec::new());
@@ -4194,25 +3745,22 @@ pub fn analyze(
                 disp,
                 thr: &thr,
                 xy: [&xb, &yb],
-                insn: &bytes,
             };
             // The passes share nothing they write: one thread each.
-            let ((assumed, mut bases, _, runs, _), (proven, sure, regs, _, bound)) =
-                crate::par::join(
-                    || reach(&pass, &sets, &objs, &armed, given, false),
-                    || reach(&pass, &sets, &objs, &armed, given, true),
-                );
+            let ((assumed, mut bases, ..), (proven, sure, regs, bound)) = crate::par::join(
+                || reach(&pass, &sets, &objs, &armed, given, false),
+                || reach(&pass, &sets, &objs, &armed, given, true),
+            );
             // An access the pass taking tables inside their extents never reaches has the
             // proof pass's hulls.
             for (k, h) in sure {
                 bases.entry(k).or_insert(h);
             }
-            (assumed, bases, proven, regs, runs, bound)
+            (assumed, bases, proven, regs, bound)
         } else {
             Default::default()
         };
-        let mut bounded = bounded_stores(&code, vars, &regs, &bytes, loaded);
-        bounded.extend(runs);
+        let bounded = bounded_stores(&code, vars, &regs, &bytes, loaded);
         for (&key, &(lo, hi)) in &bounded {
             narrow_access(vars, key, Iv { lo, hi: hi - 1 });
         }

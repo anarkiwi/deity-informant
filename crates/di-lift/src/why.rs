@@ -26,10 +26,6 @@ pub enum Kind {
     Opcode,
     /// A store changing a byte of constant code (`codechk`).
     Code,
-    /// A zero-page pointer pair's word inside a zone's window.
-    Window,
-    /// A pointer outside its object (`objchk`).
-    Obj,
     /// An access reaching page 1 outside the bytes it may.
     Stack,
     /// A pointer store reaching page 1 or a volatile page.
@@ -64,8 +60,6 @@ impl Kind {
             Kind::Index => "index",
             Kind::Opcode => "opcode",
             Kind::Code => "codechk",
-            Kind::Window => "window",
-            Kind::Obj => "objchk",
             Kind::Stack => "stack",
             Kind::Zone => "zone",
             Kind::Return => "return",
@@ -163,14 +157,6 @@ pub struct Why {
     pub ok: Vec<(u32, u32)>,
     /// An index guard's tables.
     pub tables: Vec<Extent>,
-    /// The pointer pair checked (its low byte) and an object check's object.
-    pub pair: Option<u8>,
-    pub obj: Option<u32>,
-    /// What an object check checks: the pair's pointer at an entry (`"entry"`), at a load
-    /// defining it (`"load"`), after a store defining it (`"store"`) or after a walk's anchor
-    /// (`"walk"`); an access's address before it, its bases in the program (`"machine"`: the
-    /// memory map holds a valid run's access there, [`crate::objects`]).
-    pub def: Option<&'static str>,
     /// The guarded access's address interval.
     pub addr: Option<Iv>,
     /// The values the analysis finds the register holds at the guard.
@@ -192,9 +178,6 @@ impl Why {
             reg: None,
             ok: Vec::new(),
             tables: Vec::new(),
-            pair: None,
-            obj: None,
-            def: None,
             addr: None,
             seen: None,
             held: None,

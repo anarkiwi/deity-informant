@@ -141,12 +141,6 @@ def test_a_counter_is_proven_on_the_bits_its_branches_need():
     assert labels["hi"] in c["open"]["no bit needed"]
 
 
-def test_certified_facts_need_the_trap_rule():
-    """The facts are of the machine's runs: the zero rule's reads differ from them."""
-    with pytest.raises(ValueError):
-        lifted(WRAP, overrun="zero")
-
-
 def test_translate_reports_its_facts(prefix):
     """``info["certified"]`` names how each entry is proven and what is assumed."""
     img, labels, loaded = T.assemble(WRAP)
@@ -362,17 +356,15 @@ end:
 """
 
 
-def test_proven_reads_need_no_fused_check(prefix, tmp_path):
-    """A check folded into the data block's reader goes where the facts prove the reads it
-    guards stay inside its object, as an unfused check does: the entry reads through the plain
-    reader, the read is traced and not unbounded, and every state still replays."""
+def test_proven_reads_need_no_check(prefix, tmp_path):
+    """Where the facts prove a pointer's reads stay inside the data block they are plain, with no
+    bounds-checked reader; without them they go through it. Every state replays."""
     labels, img, (c0, _, plain), (c, _, info) = both(prefix, WALK)
-    rd, fused = labels["rd"], re.compile(r"\bB\d+c\d+\(")
-    assert fused.search(T.body_of(c0, "play")) and [rd, "checked", 1] in map(
-        list, plain["unbounded"]
-    )
+    checked = re.compile(r"\b(?:rd|oob_rd|rdC\d+)\(")
+    assert checked.search(T.body_of(c0, "play"))
+    assert labels["rd"] in {pc for pc, _ in plain["unbounded"]}
     body = T.body_of(c, "play")
-    assert not fused.search(body) and "trap(" not in body and not info["unbounded"]
+    assert not checked.search(body) and "trap(" not in body and not info["unbounded"]
     plays(tmp_path, img, labels, c, info, 12)
 
 
@@ -881,12 +873,13 @@ def test_a_per_copy_table_is_indexed_by_each_called_copys_own_index():
 
 
 def test_a_read_through_a_pointer_from_the_data_is_proven_by_the_facts(prefix, tmp_path):
-    """A read through a pointer from the data is checked by the memory map without the
-    facts; with them every pointer its loads read over the song set's runs lies inside its
-    object, so the facts prove it: no check, nothing unbounded. Both states replay."""
-    labels, img, (_, _, plain), (c, _, info) = both(prefix, T.machine_src("zpy"))
-    assert T.machine_guard(plain, labels["rd"]) is not None
-    assert T.machine_guard(info, labels["rd"]) is None and not info["unbounded"]
+    """A read through a pointer from the data goes through the held span's checked reader
+    without the facts; with them every address it takes over the song set's runs is known:
+    no check, nothing unbounded. Both states replay."""
+    labels, img, (c0, _, _), (c, _, info) = both(prefix, T.machine_src("zpy"))
+    checked = re.compile(r"\b(?:rd|oob_rd|rdC\d+)\(")
+    assert checked.search(T.body_of(c0, "play"))
+    assert not checked.search(T.body_of(c, "play")) and not info["unbounded"]
     plays(tmp_path, img, labels, c, info, 20)
 
 
@@ -1291,7 +1284,7 @@ def test_the_trap_kinds_count_no_static_check_of_a_certified_access(prefix, tmp_
     """``info["trap_kinds"]`` counts the guards the printed traps stand for by kind: static
     data checks without facts, none with them. The C replays."""
     labels, img, (*_, bare), (c, _, info) = both(prefix, WALKER)
-    static = {"objchk", "opcode", "codechk", "window", "zone", "stack"}
+    static = {"opcode", "codechk", "zone", "stack"}
     assert not static & info["trap_kinds"].keys() and info["unbounded"] == []
     plays(tmp_path, img, labels, c, info, 12)
     assert static & bare["trap_kinds"].keys()
@@ -1702,7 +1695,7 @@ def test_a_byte_holding_one_value_stays_a_byte(prefix, tmp_path):
     takes, is a deopt. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, CONSTANT)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
-    assert "0x55" in plain and "table0[" in plain and "R0[0]" in plain
+    assert "0x55" in plain and "R0[0]" in plain
     assert "0x55" not in proven and "table0[" in proven and "R0[0] != 0" in proven
     assert unrun_traps(info) == [(labels["other"], labels["play"] + 3)]
     assert "R0[1] = v1 + 1;" in proven
@@ -1743,7 +1736,7 @@ def test_an_indexed_access_to_bytes_holding_one_value_stays_a_read(prefix, tmp_p
     compare still read and write the array, as without the facts."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, INDEXED_CONSTANT)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
-    assert "] = 2;" in plain and "!= R0[" in plain
+    assert "v1 == 2" not in plain
     assert "] = 2;" in proven and "v1 == 2" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 
@@ -1902,7 +1895,7 @@ def test_a_read_at_a_patched_base_reads_at_the_patched_word(prefix, tmp_path):
     the patched word plus the index, no table the facts' bases name. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, PATCHED)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
-    assert re.search(r"\bW_\w+ \+ R0\[0\]", plain) and "R0[v1 - R0_ORG]" in plain
+    assert re.search(r"\bW_\w+ \+ R0\[0\]", plain) and "table0" not in plain
     assert re.search(r"\bW_\w+ \+ R0\[0\]", proven) and "table0" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 
@@ -1932,10 +1925,10 @@ def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
     """With the facts, a table the code span holds that only loads read is a table of its own
     at its base, a pointer to constant bytes into the array holding it, indexed plainly by
     the index (its value flow ends the table before the code after it); without them it is
-    the held span at its placed offset. Both states replay."""
+    read through the held span's reader. Both states replay."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, BETWEEN)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
-    assert re.search(r"C\d+\[C\d+_AT\w+ \+ R\d+\[0\]\]", plain)
+    assert re.search(r"\brdC\d+\(", plain)
     assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\);", proven)
     assert not re.search(r"\bC\d+\[", proven)
     for h in info["headers"].values():
@@ -2012,18 +2005,6 @@ def test_a_byte_the_runs_do_not_hold_scratch_is_state():
     p, funcs = scratch_program([])
     p.proof = p.paths = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
     assert cgen.scratch_bytes(p, funcs) == {0xFB}
-
-
-def test_a_byte_an_entry_check_reads_is_not_scratch():
-    """A pointer pair every run stores before loading is scratch, but where the entry checks
-    its window before the first instruction, reading the pair from memory, it lives there."""
-    p, funcs = scratch_program([])
-    assert cgen.scratch_bytes(p, funcs) == {0xFB, 0xFC}
-    check = ["LOAD", ["u", 0, 2], [["c", 0xFB, 2]], None, 0]
-    p, funcs = scratch_program([check])
-    assert not cgen.scratch_bytes(p, funcs)
-    p.entries = [(0x2000, "other")]
-    assert cgen.scratch_bytes(p, funcs) == {0xFB, 0xFC}
 
 
 #: Init points play's indexed store at an array, which lies past a byte play stores too, by

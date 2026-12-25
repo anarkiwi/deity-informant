@@ -20,7 +20,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
 const NONE: Vn = Vn::NONE;
-use crate::ptr::PAGE1_IV as PAGE1;
+use crate::analysis::PAGE1_IV as PAGE1;
 
 /// Program-wide facts the emitter consults.
 pub struct Shared<'a> {
@@ -69,9 +69,6 @@ pub struct Shared<'a> {
     /// The bytes data operands are read from memory at: the cells and the bytes the host's
     /// init holds ([`crate::Opts::held`]), whose values are data the program has, not code.
     pub read: FixedBitSet,
-    /// The memory map's accesses read 0 or store nothing outside their objects
-    /// ([`crate::Opts::overrun_zero`]).
-    pub zero: bool,
     /// The store instructions made only inside their objects ([`crate::Opts::guarded`]).
     pub guarded: FxHashSet<u16>,
 }
@@ -162,11 +159,6 @@ struct Em<'a, 'b> {
     /// copy's start (`None`: a copy that does not run it).
     mem: Option<(u16, u16, Vec<Option<u16>>)>,
     carries: &'a crate::carry::Carries,
-    /// Whether the current access lies outside the object the memory map keeps it in, when
-    /// that skips it ([`Shared::zero`]): its own checks hold only where it is made.
-    skip: Vn,
-    /// The flags of the current access when skipped ([`mem::zero`]), else 0.
-    zflags: u32,
 }
 
 /// What emitting a function produced.
@@ -177,8 +169,6 @@ pub struct Counts {
     pub raw: usize,
     pub code_guards: usize,
     pub stack_guards: usize,
-    pub ptr_guards: usize,
-    pub obj_guards: usize,
     pub zone_guards: usize,
     pub slot_ops: usize,
     /// Dispatches on SP after SP-setting instructions.
@@ -194,8 +184,6 @@ impl crate::ir::Stats {
         self.raw_ops += n.raw;
         self.code_guards += n.code_guards;
         self.stack_guards += n.stack_guards;
-        self.ptr_guards += n.ptr_guards;
-        self.obj_guards += n.obj_guards;
         self.zone_guards += n.zone_guards;
         self.slot_ops += n.slot_ops;
         self.sp_dispatch += n.sp_dispatch;
@@ -252,8 +240,6 @@ pub fn emit(
         coded: false,
         mem: None,
         carries: &sh.carries[fi],
-        skip: NONE,
-        zflags: 0,
     };
     em.new_block(plan.pc);
     if em.cont {
@@ -300,26 +286,6 @@ pub fn emit(
         em.guard(bad, plan.pc, vec![why]);
         em.emit(Opc::Copy, r1(R::SP), k(s as u32, 1), NONE, 0);
     }
-    if plan.top {
-        let pre =
-            sh.g.prot
-                .pre
-                .get(&plan.pc)
-                .into_iter()
-                .flat_map(|b| b.ones());
-        let mut bad: Vec<(Vn, Why)> = pre.map(|q| em.window(q as u8)).collect();
-        for &c in sh.g.objs.pre.get(&plan.pc).into_iter().flatten() {
-            let q = c.q as u32;
-            bad.push(em.obj_bad(k(q, 2), Iv { lo: q, hi: q + 1 }, c, "entry"));
-        }
-        let (bad, mut whys): (Vec<Vn>, Vec<Why>) = bad.into_iter().unzip();
-        for w in &mut whys {
-            w.at = plan.pc;
-        }
-        if let Some(c) = bad.into_iter().reduce(|a, b| em.op(Opc::IntOr, 1, a, b)) {
-            em.guard(c, plan.pc, whys);
-        }
-    }
     let roots: Vec<Key> = plan
         .entry
         .iter()
@@ -360,10 +326,6 @@ pub fn emit(
     }
     (em.f, em.n)
 }
-
-/// A check after an object's pointer is defined: its pair's address, bytes, check and whether
-/// its access is skipped ([`Em::skip`]).
-type After = (Vn, Iv, crate::objects::ObjChk, Vn);
 
 /// Renumbers the registers `from` of `blocks`' ops to start at `to`.
 fn remap(blocks: &mut [Block], from: std::ops::Range<u32>, to: u32) {
@@ -603,7 +565,6 @@ impl<'a> Em<'a, '_> {
             Some(Back::Rom) => match iv.value() {
                 Some(a) => {
                     self.emit(Opc::Copy, out, k(m.rom[a as usize] as u32, 1), NONE, 0);
-                    self.unless_skipped(out);
                 }
                 None => self.emit(Opc::Load, out, addr, NONE, flags | mem::ROM),
             },
@@ -613,7 +574,6 @@ impl<'a> Em<'a, '_> {
                 let nd = self.op(Opc::IntXor, 1, d, k(0xff, 1));
                 let lo = self.op(Opc::IntAnd, 1, nd, k(m.pull as u32, 1));
                 self.emit(Opc::IntOr, out, hi, lo, 0);
-                self.unless_skipped(out);
             }
             b => {
                 let f = flags | self.bflags(b, iv);
@@ -719,7 +679,6 @@ impl<'a> Em<'a, '_> {
     /// address in `iv`, a stack guard letting the addresses `ok` pass.
     fn stack_guard(&mut self, hit: Vn, iv: Iv, pc: u16, ok: Vec<(u32, u32)>) {
         self.n.stack_guards += 1;
-        let hit = self.made(hit);
         let why = Why {
             ok,
             addr: Some(iv),
@@ -1143,22 +1102,6 @@ impl<'a> Em<'a, '_> {
         self.emit(Opc::CallOther, NONE, pc, NONE, other::DEOPT);
         self.f.blocks[self.cur].ops.last_mut().unwrap().why = why;
     }
-    /// Check `c` of the current access, holding only where the access is made ([`Em::skip`]).
-    fn made(&mut self, c: Vn) -> Vn {
-        if self.skip.is_none() {
-            return c;
-        }
-        let ok = self.op(Opc::IntXor, 1, self.skip, k(1, 1));
-        self.op(Opc::IntAnd, 1, c, ok)
-    }
-    /// `v` where the current access is made, 0 where it is skipped ([`Em::skip`]).
-    fn unless_skipped(&mut self, v: Vn) {
-        if !self.skip.is_none() {
-            let ok = self.op(Opc::IntXor, 1, self.skip, k(1, 1));
-            let all = self.op(Opc::IntSub, 1, k(0, 1), ok);
-            self.emit(Opc::IntAnd, v, v, all, 0);
-        }
-    }
     /// `x | c` (one byte), `c` alone when `x` is [`NONE`].
     fn or(&mut self, x: Vn, c: Vn) -> Vn {
         match x.is_none() {
@@ -1381,91 +1324,11 @@ impl<'a> Em<'a, '_> {
         let l = self.zext(lo, 2);
         self.op(Opc::IntOr, 2, h, l)
     }
-    /// Whether the pointer pair at `q` is in its window, read from memory.
-    fn window(&mut self, q: u8) -> (Vn, Why) {
-        let t = self.sh.g.prot.win[q as usize].unwrap() as u32;
-        let ld = |em: &mut Self, a: u8| em.load(k(a as u32, 2), Iv::exact(a as u32), 0);
-        let lo = ld(self, q);
-        let hi = ld(self, q.wrapping_add(1));
-        let p = self.word(lo, hi);
-        self.n.ptr_guards += 1;
-        let mut bad = NONE;
-        let mut runs = Vec::new();
-        for &(zl, zh) in &self.sh.g.zones {
-            let lo = zl.wrapping_sub(t) & 0xffff;
-            let hi = lo + zh - zl + t - 1;
-            runs.push((lo, hi.min(0xffff)));
-            if hi > 0xffff {
-                runs.push((0, hi - 0x10000));
-            }
-            let off = self.op(Opc::IntSub, 2, p, k(zl.wrapping_sub(t) & 0xffff, 2));
-            let c = self.op(Opc::IntLess, 1, off, k(zh - zl + t, 2));
-            bad = self.or(bad, c);
-        }
-        let why = Why {
-            pair: Some(q),
-            ok: complement(runs, 0xffff),
-            ..Why::new(Kind::Window, self.ipc)
-        };
-        (bad, why)
-    }
-    /// Whether the pointer of the pair at `at` (its bytes in `iv`), plus the flag `c.flag`
-    /// times 256, lies outside object `c.obj`: with `c.of`, the pointer plus `Y`.
-    fn obj_bad(
-        &mut self,
-        at: Vn,
-        iv: Iv,
-        c: crate::objects::ObjChk,
-        def: &'static str,
-    ) -> (Vn, Why) {
-        use crate::objects::Of;
-        let lo = self.load(
-            at,
-            Iv {
-                hi: iv.hi - 1,
-                ..iv
-            },
-            0,
-        );
-        let a1 = self.op(Opc::IntAdd, 2, at, k(1, 2));
-        let hi = self.load(
-            a1,
-            Iv {
-                lo: iv.lo + 1,
-                ..iv
-            },
-            0,
-        );
-        let mut p = self.word(lo, hi);
-        if let Some(f) = c.flag {
-            let cy = self.zext(r1(f as usize), 2);
-            let cy = self.op(Opc::IntLeft, 2, cy, k(8, 1));
-            p = self.op(Opc::IntAdd, 2, p, cy);
-        }
-        if c.of == Of::PtrY {
-            let y = self.zext(r1(R::Y), 2);
-            p = self.op(Opc::IntAdd, 2, p, y);
-        }
-        self.obj_test(p, c.obj, u8::try_from(c.q).ok(), def)
-    }
-    /// Whether address `p` lies outside object `obj`, the check of pair `pair`.
-    fn obj_test(&mut self, p: Vn, obj: u16, pair: Option<u8>, def: &'static str) -> (Vn, Why) {
-        self.n.obj_guards += 1;
-        let p = if p.size() == 2 { p } else { self.zext(p, 2) };
-        let bad = self.op(Opc::CallOther, 1, p, k(obj as u32, 2));
-        self.f.blocks[self.cur].ops.last_mut().unwrap().aux = other::OBJCHK;
-        let why = Why {
-            pair,
-            obj: Some(obj as u32),
-            def: Some(def),
-            ..Why::new(Kind::Obj, self.ipc)
-        };
-        (bad, why)
-    }
-    /// Whether access `ac` is through pairs whose windows keep it out of the volatile
-    /// ranges (pointer windows with a declared entry SP).
+    /// Whether access `ac` is a plain access of memory though its interval meets a volatile
+    /// range: a static lift's pointer access (`Access::zone`), whose store deopts before a zone
+    /// and whose load reads the translation's memory model.
     fn quiet(&self, ac: &Access) -> bool {
-        self.sh.bank.is_none() && self.sh.g.zones.len() > 1 && ac.windowed(&self.sh.g.prot.win)
+        self.sh.bank.is_none() && self.sh.g.zones.len() > 1 && ac.zone
     }
     /// Deopt to `pc` when any check fired; after a code check with every register handed
     /// over, as the reference may run changed code.
@@ -1591,13 +1454,9 @@ impl<'a> Em<'a, '_> {
         let ops = Template::of(opc).ops();
         let stack = is_stack_op(opc);
         let mut chk = Vec::new();
-        // Object checks read the pair and the flags once the instruction is done.
-        let mut objs_after: Vec<After> = Vec::new();
         let mut ai = 0;
         let mut zone = NONE;
         let mut zwhy = Vec::new();
-        // The addresses the memory map's checks of the instruction test.
-        let mut machined: Vec<Vn> = Vec::new();
         for op in ops {
             let mut map = |em: &mut Self, v: Vn| -> Vn {
                 match v.space() {
@@ -1652,31 +1511,6 @@ impl<'a> Em<'a, '_> {
                     zone: false,
                     zfree: false,
                 });
-                // An access the memory map bounds deopts before it leaves the bytes it may; in
-                // overrun-zero, outside them a load reads 0 and a store does nothing.
-                let mapped = self.sh.g.objs.machine.get(&(pc, opc, ai));
-                (self.skip, self.zflags) = (NONE, 0);
-                match (mapped, machined.contains(&a)) {
-                    (Some(&(obj, _)), _) if self.sh.zero => {
-                        self.skip = self.obj_test(a, obj, None, "machine").0;
-                        self.zflags = mem::zero(obj);
-                    }
-                    (Some(&(obj, run)), false) => {
-                        machined.push(a);
-                        let (bad, why) = self.obj_test(a, obj, None, "machine");
-                        let ok = match self.sh.g.objs.parts.get(&obj) {
-                            Some(rs) => rs.iter().map(|r| (r.0, r.1 - 1)).collect(),
-                            None => vec![(run.lo, run.hi)],
-                        };
-                        let why = Why {
-                            addr: Some(ac.addr),
-                            ok,
-                            ..why
-                        };
-                        self.replay_guard(bad, pc, vec![why]);
-                    }
-                    _ => {}
-                }
                 // A zone-checked store deopts before it may reach a zone; a load reads memory
                 // (a pointer read leaving the data is the program's error, reading the
                 // translation's memory model).
@@ -1686,7 +1520,6 @@ impl<'a> Em<'a, '_> {
                 if checked(&ac, ai) && !stack {
                     // One exit before the last checked access covers the instruction's.
                     let c = self.in_zone(a);
-                    let c = self.made(c);
                     let ok = complement(
                         self.sh
                             .g
@@ -1711,13 +1544,7 @@ impl<'a> Em<'a, '_> {
                 }
                 if op.opc == Opc::Load && op.out.is_none() {
                     ai += 1;
-                    // Kept out of the zones by its own check, or through windowed pairs.
-                    let mut via = acc
-                        .iter()
-                        .filter(|x| !x.dummy && x.ptr.is_some())
-                        .peekable();
-                    let windowed = via.peek().is_some() && via.all(|x| self.quiet(x));
-                    if !ac.zone && !windowed {
+                    if !ac.zone {
                         self.touch(a, b, ac.addr);
                     }
                     continue;
@@ -1725,14 +1552,14 @@ impl<'a> Em<'a, '_> {
                 if let (Some(r), false, Check::Own, Opc::Store) =
                     (self.sh.stack, stack, page1_check(opc, ai), op.opc)
                 {
-                    if ac.addr.meets(r.lo, r.hi + 1) && ac.page1(&self.sh.g.prot.win) {
+                    if ac.addr.meets(r.lo, r.hi + 1) && ac.page1() {
                         self.range_guard(a, ac.addr, pc, r);
                     }
                 } else if self.sh.stack.is_none()
                     && !stack
                     && page1_check(opc, ai) == Check::Own
                     && self.sh.private
-                    && ac.page1(&self.sh.g.prot.win)
+                    && ac.page1()
                 {
                     match self.plan.narrowed(&self.sh.seen, pc, opc, ai, ac.addr) {
                         Some(r) => self.page1_guard(a, ac.addr, pc, Some(r)),
@@ -1757,71 +1584,19 @@ impl<'a> Em<'a, '_> {
                     }
                     (true, _) => self.store_flags(ac.addr) | mem::STACK,
                     (false, Opc::Load) if quiet => {
-                        self.emit(Opc::Load, out, a, NONE, self.zflags);
-                        continue;
-                    }
-                    (false, Opc::Load) => {
-                        self.load_into(out, a, ac.addr, self.zflags);
+                        self.emit(Opc::Load, out, a, NONE, 0);
                         continue;
                     }
                     _ if quiet => 0,
+                    (false, Opc::Load) => {
+                        self.load_into(out, a, ac.addr, 0);
+                        continue;
+                    }
                     _ => self.store_flags(ac.addr),
                 };
                 if op.opc == Opc::Store {
                     let guard = mem::GUARD * u32::from(self.sh.guarded.contains(&pc));
-                    self.emit(Opc::Store, out, a, b, aux | self.zflags | guard);
-                    let pairs = self.sh.g.prot.chk.get(&(pc, opc, ai - 1));
-                    for &q in pairs.into_iter().flatten().filter(|_| !stack) {
-                        let (mut bad, why) = self.window(q);
-                        if ac.addr.value().is_none() {
-                            // Only the pair the store wrote: the others keep their state.
-                            // A completing store also stands for its pair's other byte.
-                            let off = self.op(Opc::IntSub, 2, a, k(q as u32, 2));
-                            let hit = self.op(Opc::IntLess, 1, off, k(3, 2));
-                            bad = self.op(Opc::IntAnd, 1, bad, hit);
-                        }
-                        let bad = self.made(bad);
-                        chk.push((
-                            bad,
-                            Why {
-                                addr: Some(ac.addr),
-                                ..why
-                            },
-                        ));
-                    }
-                    let objs = self.sh.g.objs.chk.get(&(pc, opc, ai - 1));
-                    for &c in objs.into_iter().flatten().filter(|_| !stack) {
-                        let q = c.q as u32;
-                        // The pair the store's own byte is in, per copy of an instance.
-                        let own = self
-                            .sh
-                            .g
-                            .vars
-                            .at(pc)
-                            .iter()
-                            .find(|v| v.op == opc)
-                            .and_then(|v| v.acc[ai - 1].addr.value())
-                            .map(|x| x.wrapping_sub(q))
-                            .filter(|&d| d < 2);
-                        let (at, iv) = match own {
-                            Some(0) => (
-                                a,
-                                Iv {
-                                    lo: ac.addr.lo,
-                                    hi: ac.addr.hi + 1,
-                                },
-                            ),
-                            Some(d) => (
-                                self.op(Opc::IntSub, 2, a, k(d, 2)),
-                                Iv {
-                                    lo: ac.addr.lo - d,
-                                    hi: ac.addr.hi,
-                                },
-                            ),
-                            None => (k(q, 2), Iv { lo: q, hi: q + 1 }),
-                        };
-                        objs_after.push((at, iv, c, self.skip));
-                    }
+                    self.emit(Opc::Store, out, a, b, aux | guard);
                     if self.sh.hits_code(ac.addr) && !self.sh.g.nocode.contains(&(pc, opc, ai - 1))
                     {
                         self.n.code_guards += 1;
@@ -1831,7 +1606,7 @@ impl<'a> Em<'a, '_> {
                         };
                         let c = self.op(Opc::CallOther, 1, a, b);
                         self.f.blocks[self.cur].ops.last_mut().unwrap().aux = other::CODECHK;
-                        chk.push((self.made(c), why));
+                        chk.push((c, why));
                         self.coded = true;
                     }
                     continue;
@@ -1840,24 +1615,6 @@ impl<'a> Em<'a, '_> {
             let aux = if self.dec { crate::ir::DECIMAL } else { aux };
             self.emit(op.opc, out, a, b, aux);
         }
-        for (at, iv, c, skip) in objs_after {
-            self.skip = skip;
-            // The memory map check of a pointer after its definition (`objects::Objs::defined`).
-            if self.sh.g.objs.defined.contains(&c.obj) {
-                let (bad, why) = self.obj_bad(at, iv, c, "machine");
-                let o = &self.sh.g.objs.objects[c.obj as usize];
-                let ok = match self.sh.g.objs.parts.get(&c.obj) {
-                    Some(rs) => rs.iter().map(|r| (r.0, r.1 - 1)).collect(),
-                    None => vec![(o.0 as u32, o.1 as u32)],
-                };
-                let bad = self.made(bad);
-                chk.push((bad, Why { ok, ..why }));
-            } else {
-                let (bad, why) = self.obj_bad(at, iv, c, "store");
-                chk.push((self.made(bad), why));
-            }
-        }
-        (self.skip, self.zflags) = (NONE, 0);
         chk
     }
 
@@ -1978,32 +1735,6 @@ impl<'a> Em<'a, '_> {
                 None,
             ),
         };
-        // A load defining its pair's pointer checks it against the pair's object, per copy
-        // the pair its operand names.
-        if let Some(cs) = self.sh.g.objs.pre.get(&pc) {
-            let qs: Vec<u32> = match &self.mem {
-                Some((_, _, ms)) => (ms.iter().flatten())
-                    .map(|&m| self.sh.img[m.wrapping_add(1) as usize] as u32)
-                    .collect(),
-                None => cs.iter().map(|c| c.q as u32).collect(),
-            };
-            let iv = Iv {
-                lo: *qs.iter().min().unwrap(),
-                hi: *qs.iter().max().unwrap() + 1,
-            };
-            let mut bad = NONE;
-            let mut whys = Vec::new();
-            for &c in cs {
-                let at = match self.mem.is_some() {
-                    true => self.zext(ob[0], 2),
-                    false => k(c.q as u32, 2),
-                };
-                let (b, why) = self.obj_bad(at, iv, c, "load");
-                whys.push(why);
-                bad = self.or(bad, b);
-            }
-            self.replay_guard(bad, pc, whys);
-        }
         let mut memo: FxHashMap<(Slot, u8), Vn> = FxHashMap::default();
         let mut slot = move |em: &mut Self, s: Slot, size: u8| -> Vn {
             if let Some(&v) = memo.get(&(s, size)) {
@@ -2044,11 +1775,6 @@ impl<'a> Em<'a, '_> {
         }
         let mut umap = FxHashMap::default();
         let mut chk = self.ops(pc, *op, acc, &mut slot, &mut umap);
-        // A walk's anchor checks its pair's pointer plus the `Y` it leaves.
-        for &c in self.sh.g.objs.post.get(&pc).into_iter().flatten() {
-            let q = c.q as u32;
-            chk.push(self.obj_bad(k(q, 2), Iv { lo: q, hi: q + 1 }, c, "walk"));
-        }
         // Penalties use the registers the instruction leaves.
         let maxpen = match t.pen {
             _ if !self.sh.cycles => 0,

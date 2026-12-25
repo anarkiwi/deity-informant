@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .._native import NREG
+from .._native import NREG  # pylint: disable=import-error
 
 BIN = {
     "INT_ADD": "addi",
@@ -30,7 +30,6 @@ EXTERNS = {
     "io_write": "(i16, i8) -> ()",
     "trap": "(i16) -> ()",
     "codechk": "(i16, i8) -> i8",
-    "objchk": "(i16, i16) -> i8",
 }
 #: Entry register values besides ``A`` (index: value; others 0): ``SP`` below the return address.
 ENTRY_REGS = {3: 0xFD, 16: 0xFF}
@@ -146,31 +145,10 @@ class Body:  # pylint: disable=too-many-instance-attributes
             addr = self.op(f"arith.addi {addr}, {self.const(k, 2)} : i16")
         return self.op(f"arith.index_castui {addr} : i16 to index")
 
-    def unless(self, op, addr, call):
-        """The ``call`` (``io_read``'s or ``io_write``'s text) of access ``op`` that reads 0 or
-        stores nothing outside its object, made where ``addr`` lies in it: a branch on its
-        ``objchk`` around it; a load's value, 0 where it is skipped."""
-        j = self.const(op[3][0], 2)
-        bad = self.truth(self.op(f"func.call @objchk({addr}, {j}) : {EXTERNS['objchk']}"), 1)
-        label, zero = f"^b{self.block_id}_z{self.n}", op[1] and self.const(0, 1)
-        self.put(f"cf.cond_br {bad}, {label}j{_arg(zero)}, {label}")
-        self.lines.append(f"  {label}:")
-        val = self.op(call) if zero else self.put(call)
-        res = zero and self.new()
-        self.put(f"cf.br {label}j{_arg(val)}")
-        self.lines.append(f"  {label}j{_arg(res, ':')}:")
-        return res
-
-    @staticmethod
-    def zero(op):
-        """The attribute of an access reading 0 or storing nothing outside object ``j``
-        (``op[3]`` ``(j, volatile)``), else ``""``."""
-        return f" {{zero = {op[3][0]} : i16}}" if isinstance(op[3], (tuple, list)) else ""
-
     @staticmethod
     def volatile(op):
         """Whether access ``op`` may be volatile."""
-        return op[3] == "volatile" or isinstance(op[3], (tuple, list)) and op[3][1]
+        return op[3] == "volatile"
 
     def byte_at(self, at, k):
         """The ``k``-th byte of the access at address varnode ``at`` where ``at`` is a
@@ -186,14 +164,14 @@ class Body:  # pylint: disable=too-many-instance-attributes
         if self.volatile(op):
             assert out[2] == 1, op
             read = f"func.call @io_read({addr}) : (i16) -> i8"
-            return self.unless(op, addr, read) if self.zero(op) else self.op(read)
-        val, zero = None, self.zero(op)
+            return self.op(read)
+        val = None
         for k in range(out[2]):
             reg = self.byte_at(op[2][0], k)
             if reg is not None:
                 byte = self.read(reg)
             else:
-                byte = self.op(f"memref.load %M[{self.index(addr, k)}]{zero} : memref<65536xi8>")
+                byte = self.op(f"memref.load %M[{self.index(addr, k)}] : memref<65536xi8>")
             part = self.fit(byte, 1, out[2])
             if k:
                 sh = self.const(8 * k, out[2])
@@ -209,12 +187,8 @@ class Body:  # pylint: disable=too-many-instance-attributes
         if self.volatile(op):
             assert val[2] == 1, op
             write = f"func.call @io_write({a}, {value}) : (i16, i8) -> ()"
-            if self.zero(op):
-                self.unless(op, a, write)
-            else:
-                self.put(write)
+            self.put(write)
             return
-        zero = self.zero(op)
         for k in range(val[2]):
             part = value
             if k:
@@ -225,7 +199,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
             if reg is not None:
                 self.write(reg, part)
                 continue
-            self.put(f"memref.store {part}, %M[{self.index(a, k)}]{zero} : memref<65536xi8>")
+            self.put(f"memref.store {part}, %M[{self.index(a, k)}] : memref<65536xi8>")
 
     def dummy(self, op):
         """A throw-away read: an ``io_read`` when kept, made when its predicate is nonzero."""
@@ -329,7 +303,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
                 return self.switch(op, i)
             elif name == "CALL":
                 self.call(op[3])
-            elif name == "CALLOTHER" and op[3] in ("codechk", "objchk"):
+            elif name == "CALLOTHER" and op[3] == "codechk":
                 a, v = (self.read(x) for x in op[2] if x)
                 self.write(op[1], self.op(f"func.call @{op[3]}({a}, {v}) : {EXTERNS[op[3]]}"))
             elif name == "CALLOTHER":

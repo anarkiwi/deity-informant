@@ -80,7 +80,6 @@ def lift(
     known=None,
     driven=None,
     started=False,
-    overrun="trap",
     ran=None,
     ran_edges=(),
     unreachable=(),
@@ -109,19 +108,17 @@ def lift(
     given, its other bytes of one value; ``Program.held`` those it holds); ``devices`` a
     :class:`deity_informant.devices.Model` of what the volatile addresses answer; ``holds``
     ``[(lo, hi)]`` runs past the program the host holds as data besides those the lift's
-    stores write (another lift's stores: a pointer object's loads may read them,
-    ``docs/wholeprog.md``, *Pointer objects*); ``checked=True`` that the host checks the
-    entries' declared ``A``, ``X`` and ``Y`` values before each call (the analysis takes them,
-    no entry guard tests them); ``known`` ``{addr: values}`` every value a byte of ``free``
-    may hold after the init, which that init's lift bounds it to (*Init*); ``driven``
+    stores write (another lift's stores: part of the data block); ``checked=True`` that the
+    host checks the entries' declared ``A``, ``X`` and ``Y`` values before each call (the
+    analysis takes them, no entry guard tests them); ``known`` ``{addr: values}`` every
+    value a byte of ``free`` may hold after the init, which that init's lift bounds it to
+    (*Init*); ``driven``
     ``{addr: values}``, where the host calls the entries in a loop after such an init, what
     the init leaves whatever the data (``Program.exit`` of its lift): every entry starts
     from the driver head (*Driver loop*); ``started=True`` that the entries are lifted
-    from given start states, apart from the prologue that left them: their pointers from a
-    state's data stay in its data block (*Machine model*); ``overrun="zero"`` that an access
-    the memory map bounds reads 0 (a load) or does nothing (a store) where its address leaves
-    its object,
-    instead of trapping (``"trap"``); ``ran`` the
+    from given start states, apart from the prologue that left them: with run facts the
+    accesses that stay in the data block are plain accesses into it (*Certified accesses*);
+    ``ran`` the
     instruction starts the run facts show ran, any other lifted as a deopt (kind ``unrun``;
     None: every reached instruction lifted), ``ran_edges`` ``[(from, to)]`` the transfers
     they record, a branch arm none records a deopt of the same kind unless ``unreachable``
@@ -160,7 +157,6 @@ def lift(
             else sorted((int(a), sorted(int(x) for x in v)) for a, v in driven.items())
         ),
         started=started,
-        overrun=overrun,
         ran=None if ran is None else sorted(int(a) for a in ran),
         ran_edges=sorted((int(a), int(b)) for a, b in ran_edges),
         unreachable=sorted((int(a), int(b)) for a, b in unreachable),

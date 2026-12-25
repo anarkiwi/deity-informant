@@ -1,6 +1,5 @@
 """Translation cost (docs/cgen.md, *Translation cost*): printed copies of each instruction,
-the checks and the pointer definitions they check, and the ``#line`` markers owning the
-compiled bytes."""
+the checks and their traps, and the ``#line`` markers owning the compiled bytes."""
 
 import re
 import shutil
@@ -11,7 +10,7 @@ import pytest
 import wholeprog_progs as W
 from test_cgen import FXSHARE, assemble, starts
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant import NATIVE, cgen, wholeprog
+from deity_informant import NATIVE, cgen
 from deity_informant.cgen import harness
 from deity_informant.cgen import cost, marks
 
@@ -49,6 +48,19 @@ done:   RTS
 tab:    .byte lo(d0),hi(d0),lo(d1),hi(d1)
 d0:     .byte 1,2,3,4,5,6
 d1:     .byte 7,8,9
+end:
+"""
+
+
+#: A store through a pointer the argument names: checked against the zones and the code.
+TRAPS = """
+entry:  STA $FC
+        LDA #$00
+        STA $FB
+        TAY
+        STA ($FB),Y
+        STA $C000
+        RTS
 end:
 """
 
@@ -93,51 +105,16 @@ def test_structuring_copies_count_each_printing(prefix):
     assert len(e1) == copies[t1] + copies[t2] - 2
 
 
-def test_checks_past_one_per_pointer_definition(prefix):
-    """A pointer the entry starts with, read at three offsets, each read checked: every read
-    has its bytes' entry definitions alone, so every check past the first is redundant, each
-    with at most one trap path of its own."""
-    c, _, info, _ = lift(prefix, CURSOR, ("init", "play"), init=0, accs=range(2))
+def test_each_check_past_a_traps_first_is_a_site(prefix):
+    """Every check the ``.c`` makes is listed with its instruction and its trap, and each printed
+    way to a trap beyond one per check is an E2 site."""
+    _, _, info, _ = lift(prefix, TRAPS)
     e = info["emission"]
-    checks = [x for x in e["checks"] if x["kind"] == "objchk"]
-    printed = len(re.findall(r"\bB\d+c\d+\((?!uint)|cgen_out\d+\(v|CGEN_OBJ\d+_ORG\) >", c))
-    assert len(checks) == printed > 0
-    defs = sorted({d for x in checks for d in x["defs"]})
-    assert sorted(e["defs"][d][:4] for d in defs) == [["w", 0xFB, 0, None], ["w", 0xFB, 1, None]]
-    assert e["unproven"]["play"] == defs and "init" not in e["unproven"]
-    assert len(kinds(e).get("E2", [])) == printed - 1
-    assert all(e["traps"].get(x["trap"], 0) <= 1 for x in checks)
-
-
-def test_pointer_definitions_reach_through_calls():
-    """A callee's store defines the pair's byte for the read past the call's return site, the
-    caller's earlier store for the read before the call; the other byte keeps its store."""
-    src = """
-entry:  STA $FB
-        LDA #$20
-        STA $FC
-        LDY #$00
-        LDA ($FB),Y
-        STA $C000
-        JSR set
-        LDA ($FB),Y
-        STA $C001
-        RTS
-set:    LDA #$30
-        STA $FC
-        RTS
-end:
-"""
-    img, labels = W.assemble(src)
-    prog = wholeprog.lift(
-        img, [labels["entry"]], [W.IO], entry_sp=0xFD, loaded=(0x1000, labels["end"])
-    )
-    defs, at, e = list(prog.pdefs), dict(prog.pdefs_at), labels["entry"]
-    assert sorted(defs[d] for d in at[e + 8]) == [("w", 0xFB, 0, e), ("w", 0xFB, 1, e + 4)]
-    assert sorted(defs[d] for d in at[e + 16]) == [
-        ("w", 0xFB, 0, e),
-        ("w", 0xFB, 1, labels["set"] + 2),
-    ]
+    assert {x["kind"] for x in e["checks"]} >= {"zone", "codechk"}
+    assert all(set(x) == {"kind", "at", "trap"} for x in e["checks"])
+    per = {k: max(1, sum(x["trap"] == k for x in e["checks"])) for k in e["traps"]}
+    extra = sum(max(0, n - per[k]) for k, n in e["traps"].items())
+    assert len(kinds(e).get("E2", [])) == extra
 
 
 def test_lines_own_every_byte(prefix, tmp_path):
@@ -161,10 +138,10 @@ def test_lines_own_every_byte(prefix, tmp_path):
     subprocess.run(cmd, check=True)
     own = pytest.importorskip("csize").owners(so, "t.c")
     assert own and {f for f, _ in own} <= set(marks.FILES)
-    starts = set(info["starts"])
-    assert {n for f, n in own if f == "6502"} <= starts
+    begun = set(info["starts"])
+    assert {n for f, n in own if f == "6502"} <= begun
     e = info["emission"]
     assert {n for f, n in own if f == "check"} <= set(range(1, len(e["checks"]) + 1))
     assert {n - 1 for f, n in own if f == "trap"} <= set(e["traps"])
     assert sum(b for (f, _), b in own.items() if f == "check") > 0
-    assert labels["play"] in starts
+    assert labels["play"] in begun

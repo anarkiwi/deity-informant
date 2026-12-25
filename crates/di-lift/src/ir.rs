@@ -67,10 +67,7 @@ pub mod other {
     /// `codechk(addr, value)`: 1 when `addr` is a code byte the program treats as constant and
     /// `value` differs from it.
     pub const CODECHK: u32 = 1;
-    /// `objchk(p, j)`: 1 when the pointer `p` lies outside object `j`
-    /// ([`super::Program::objects`]).
-    pub const OBJCHK: u32 = 2;
-    pub const NAMES: [&str; 3] = ["deopt", "codechk", "objchk"];
+    pub const NAMES: [&str; 2] = ["deopt", "codechk"];
 }
 
 /// `aux` of a value op emitted for an instruction at which the decimal flag may be set: its
@@ -93,9 +90,6 @@ pub mod mem {
     pub const BANK: u32 = 16;
     /// A device in a bank's I/O window.
     pub const IO: u32 = 32;
-    /// An access the memory map bounds ([`crate::Opts::overrun_zero`]): where its address
-    /// lies outside the object ([`obj`], bits 16-31) a load reads 0 and a store does nothing.
-    pub const ZERO: u32 = 64;
     /// A store made only where its address lies inside its table object ([`crate::Opts::guarded`]):
     /// a later load of its address reads memory, whether the store was made or not.
     pub const GUARD: u32 = 128;
@@ -103,19 +97,7 @@ pub mod mem {
     pub const fn config(aux: u32) -> u8 {
         (aux >> 8) as u8
     }
-    /// The flags of an access reading 0 or storing nothing outside object `obj` ([`ZERO`]).
-    pub const fn zero(obj: u16) -> u32 {
-        ZERO | (obj as u32) << 16
-    }
-    /// The object of a [`ZERO`] access.
-    pub const fn obj(aux: u32) -> u16 {
-        (aux >> 16) as u16
-    }
 }
-
-/// An instruction start of the memory map's accesses, its objects' runs `[lo, hi]` and the
-/// hull `(lo, hi)` of its addresses ([`Program::overruns`]).
-pub type Overrun = (u16, Vec<(u32, u32)>, (u32, u32));
 
 /// One lifted op: `out = opc(ins[0], ins[1])`; `aux` is the target block (`BRANCH`,
 /// `CBRANCH`), target table (`BRANCHIND`), function (`CALL`), operation (`CALLOTHER`) or
@@ -174,10 +156,10 @@ impl LOp {
         matches!(self.opc, Opc::Load | Opc::Store) && self.aux & mem::VOLATILE != 0
     }
     /// A memory access the optimizer may forward and remember: not volatile, not a ROM
-    /// read or device, not resolved per configuration at run time, not one reading 0 or
-    /// storing nothing outside its object, not a guarded store.
+    /// read or device, not resolved per configuration at run time, not a guarded
+    /// store.
     pub fn plain(&self) -> bool {
-        self.aux & (mem::VOLATILE | mem::ROM | mem::BANK | mem::IO | mem::ZERO | mem::GUARD) == 0
+        self.aux & (mem::VOLATILE | mem::ROM | mem::BANK | mem::IO | mem::GUARD) == 0
     }
     /// Has an effect beyond writing `out`.
     pub fn effectful(&self) -> bool {
@@ -355,10 +337,6 @@ pub struct Stats {
     pub stack_private: bool,
     /// Accesses checked at run time not to reach page 1.
     pub stack_guards: usize,
-    /// Checks on zero-page pointer high bytes: entries and stores.
-    pub ptr_guards: usize,
-    /// Checks keeping pointers in their objects ([`crate::objects`]).
-    pub obj_guards: usize,
     /// Checks keeping a pointer access out of page 1 and the volatile pages.
     pub zone_guards: usize,
     /// Accesses that reached page 1 in the facts or cannot be checked (each keeps the stack
@@ -428,16 +406,6 @@ pub struct Program {
     pub addr_sets: Vec<AddrSet>,
     /// Per `(zp),Y` access whose pointer holds a set of words on every path, the words.
     pub ptr_sets: Vec<(u16, Vec<u16>)>,
-    /// The pointer objects `[lo, hi]` the `objchk` checks name ([`crate::objects`]), each with
-    /// the instruction starts of the loads it serves.
-    pub objects: Vec<(u16, u16, Vec<u16>)>,
-    /// The pointer definitions of the accesses and where they reach ([`crate::pdefs`]).
-    pub pdefs: crate::pdefs::PDefs,
-    /// Per object of several runs (a data block, [`crate::objects`]), its runs `[lo, hi)`.
-    pub parts: Vec<(u16, Vec<(u32, u32)>)>,
-    /// Per object of a pointer's check after its definition, the block it checks the pointer
-    /// plus `lo` in with `k` bytes past it: `(object, (block, lo, k))` ([`crate::objects`]).
-    pub slack: Vec<(u16, (u16, u16, u16))>,
     /// The accesses `(pc, store, runs)` through pointers from the program's data: plain
     /// accesses into the runs `[lo, hi)` of the data block they lie in, their address sets.
     pub data: Vec<AddrSet>,
@@ -447,14 +415,8 @@ pub struct Program {
     /// The hulls of `reach` that hold on every run.
     pub proven: Vec<Reach>,
     /// Every access of no one address: its address hull and its base's, the index registers
-    /// zero, as the pointers' provenance gives them ([`crate::objects`], *Machine model*).
+    /// zero.
     pub bases: Vec<Reach>,
-    /// The instruction starts of the accesses the memory map checks before them.
-    pub machine: Vec<u16>,
-    /// Per planned instruction start of the memory map's accesses (every copy's of an instance
-    /// function), ascending: the runs `[lo, hi]` of the objects they are checked against and
-    /// the hull `(lo, hi)` of the addresses they may take ([`crate::Opts::overrun_zero`]).
-    pub overruns: Vec<Overrun>,
     /// Per instruction start the values `A`, `X` and `Y` hold on every run (bit `v` for
     /// `v`), ascending by start.
     pub regs: Vec<(u16, [[u64; 4]; 3])>,
@@ -546,12 +508,6 @@ impl std::fmt::Display for Program {
                             format!(" bank{}", mem::config(op.aux))
                         }
                         _ => String::new(),
-                    };
-                    let aux = match op.opc {
-                        Opc::Load | Opc::Store if op.aux & mem::ZERO != 0 => {
-                            format!("{aux} zero{}", mem::obj(op.aux))
-                        }
-                        _ => aux,
                     };
                     let aux = match op.opc {
                         Opc::Store if op.aux & mem::GUARD != 0 => format!("{aux} guard"),

@@ -116,7 +116,7 @@ deopt, goto and tagged array or I/O access of the C. `translate(info_path=X.info
   `rule` is `cell` when darc-cyty decided the address a cell, else `held`.
 - A deopt's `rule` is `unrun`. Its `edge` is the branch arm no run takes, and its `facts` are
   that edge, marked `taken: false`.
-- A check's `ranges` are the `[lo, hi]` objects its guards check (`objchk`).
+- A check's `ranges` are the `[lo, hi]` address intervals of the accesses its guards check.
 - A check's `rule` is its trap kind (`info["trap_info"]`). It comes `from` the facts when a
   guard saw values, and from `static` otherwise.
 - A goto comes `from` the facts when the facts take its edge, and from `instruction` otherwise.

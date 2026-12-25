@@ -11,10 +11,6 @@ from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
 import wholeprog_progs as W
-from awhbitahl import trace
-from deity_informant import NATIVE, wholeprog
-from deity_informant.smc import banked, machines
-from deity_informant.smc.witnesses import base_image
 from wholeprog_progs import (
     CODEHIT,
     GEN,
@@ -28,6 +24,10 @@ from wholeprog_progs import (
     hi,
     lo,
 )
+from awhbitahl import trace
+from deity_informant import NATIVE, wholeprog
+from deity_informant.smc import banked, machines
+from deity_informant.smc.witnesses import base_image
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 
@@ -124,7 +124,7 @@ def differential(
             np.frombuffer(m1, np.uint8, 0x10000) != np.frombuffer(m2, np.uint8, 0x10000)
         )
         diff = diff[(diff < 0x100) | (diff > 0x100 + sp)]
-        assert not len(diff), (n, [hex(i) for i in diff[:8]])
+        assert diff.size == 0, (n, [hex(i) for i in diff[:8]])
         s1 = {"reg": list(r["reg"]), "cycles": r["cycles"]}
         s2 = {"reg": list(o["reg"]), "cycles": o["cycles"] if prog.cycles else r["cycles"]}
     return m1
@@ -629,8 +629,8 @@ def test_reads_replay_volatile_reads_in_order():
         (0xE405, 0),
     ]
     prog = wholeprog.lift(img, [0x1000], [(0xE000, 0xF000)])
-    lifted = prog.call(bytearray(img), 0, reads=b"\x12\x34", log=True)["log"]
-    assert [e[:2] for e in lifted] == [e[:2] for e in o["log"]]
+    got = prog.call(bytearray(img), 0, reads=b"\x12\x34", log=True)["log"]
+    assert [e[:2] for e in got] == [e[:2] for e in o["log"]]
     assert wholeprog.reference_call(bytearray(img), 0x1000, **kw)["reg"][2] == 0x77
 
 
@@ -656,7 +656,7 @@ def test_calls_return_past_their_return_address():
     img[0x1100:0x1103] = bytes.fromhex("686802")  # PLA; PLA; JAM
     prog = wholeprog.lift(img, [0x1000, 0x1100])
     for run in (
-        lambda m, e, **kw: prog.call(m, e, **kw),
+        prog.call,
         lambda m, e, **kw: wholeprog.reference_call(m, (0x1000, 0x1100)[e], **kw),
     ):
         mem = bytearray(img)
@@ -689,10 +689,26 @@ def test_hold_holds_the_bytes_of_one_value_no_store_writes():
     """``hold`` holds the bytes of ``free`` of one value in every run that no store may write:
     the pair at $20 (its store writes the table, past the page); not the counter play writes,
     nor the pair at $30, whose low byte differs between runs, and so its high byte; the bytes
-    of one value it lets go are ``known`` and ``driven`` with that value."""
+    of one value it lets go are ``known`` and ``driven`` with that value. Without the
+    store's certified addresses it may write any byte, and nothing is held."""
     img, labels = W.assemble(HOLD)
     free = {0x10: [0, 0], 0x20: [0x00, 0x00], 0x21: [0x40, 0x40], 0x30: [0, 8], 0x31: [0x40, 0x40]}
     kw = {"entry_sp": 0xFD, "loaded": (0x1000, labels["end"]), "free": free}
+    bare = wholeprog.lift(img, [labels["entry"]], [IO], hold=True, known={}, driven={}, **kw)
+    assert bare.held == []
+    starts = (labels["entry"] + np.cumsum([0, 2, 2, 2, 3, 2, 3, 2, 2])).tolist()
+    at = dict(zip(("inc", "ldy", "rd", "out", "rd2", "out2", "y0", "wr", "rts"), starts))
+    seen = [
+        (at["inc"], False, [0x10]),
+        (at["inc"], True, [0x10]),
+        (at["ldy"], False, [0x10]),
+        (at["rd"], False, [0x4001, 0x4002]),
+        (at["out"], True, [0xC000]),
+        (at["rd2"], False, [0x4001, 0x4002, 0x4009, 0x400A]),
+        (at["out2"], True, [0xC001]),
+        (at["wr"], True, [0x4000]),
+    ]
+    kw.update(ran=starts, ran_edges=list(zip(starts, starts[1:])), ran_accesses=seen, started=True)
     held = wholeprog.lift(img, [labels["entry"]], [IO], hold=True, known={}, driven={}, **kw)
     assert held.held == [0x20, 0x21]
     alone = wholeprog.lift(img, [labels["entry"]], [IO], **kw)

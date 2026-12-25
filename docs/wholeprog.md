@@ -55,8 +55,7 @@ prog.addr_sets        # {(pc, store): [(lo, hi), ...]} address sets of pointer a
 prog.ptr_sets         # {pc: [word, ...]} the words a (zp),Y access's pointer may hold
 prog.reach            # {pc: (lo, hi, base_lo, base_hi)} pointer loads' hulls (*Pointer reach*;
                       #   hi past $FFFF: a pointer advanced without bound)
-prog.proven           # the hulls of reach that hold on every run (*Pointer reach*, *Pointer objects*)
-prog.objects          # [(lo, hi, [pc, ...])] pointer objects and the loads each serves (*Pointer objects*)
+prog.proven           # the hulls of reach that hold on every run (*Pointer reach*, *Certified accesses*)
 prog.regs             # {pc: (a, x, y)} values the registers hold there on every run, as bytes
 prog.bounded          # {pc: (lo, hi)} stores bounded to the array holding their base (*Pointer reach*)
 prog.bounds           # {address: (lo, hi)} bytes whose every store has an exact address
@@ -87,7 +86,7 @@ Inputs:
 | `alias` | `[(lo, g, delta)]`: operand pairs of `free` holding pair `g` plus `delta`, which the entries read instead (*Init*). |
 | `once` | Each entry runs once, from `image` (an init): stores into code make cells only of what may run after them (*Init*). |
 | `devices` | A `devices.Model` of what the volatile addresses answer (*Devices*; default none: any byte). |
-| `holds` | `[(lo, hi)]`: bytes past the program the host holds as data besides those the lift's stores write (another lift's stores), which a pointer object's loads may read (*Pointer objects*). |
+| `holds` | `[(lo, hi)]`: bytes past the program the host holds as data besides those the lift's stores write (another lift's stores): part of the data block (*Certified accesses*). |
 | `guarded` | Store instructions a translation makes only inside their table objects ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#overruns)): no load is given a value one stored, only memory. |
 
 `awhbitahl.trace.collect(image, driver)` gathers the facts ([trace](https://github.com/anarkiwi/awhbitahl/blob/main/docs/trace.md)); the lift uses the
@@ -365,15 +364,10 @@ each is a variable:
 
 - never constant: an instruction byte is a cell (a free opcode byte dispatches over its values),
   a free byte no constant table, and with the facts' writes, data stores with address sets
-  write (the runs of *Pointers into the data* reach the bytes it filled past the program);
+  write;
 - its entry value unknown: no byte bound, cell value set or vector is taken from the image;
   a free opcode byte still decodes, beside its values, the values stores of known values
-  write to it (an entry storing an `RTS` over the opcode init set);
-- a pointer pair with a free byte has as its floor (*Pointer pairs*) the run of data bytes
-  holding every word its bytes' values make (the words it holds on each run, where both bytes
-  are free: *Pointers into the data*), else any word: an entry reads through an operand init
-  relocated with that run's bounds-checked reader, and a store through it writes that run
-  (*Bounded stores*).
+  write to it (an entry storing an `RTS` over the opcode init set).
 
 `alias` (`[(lo, g, delta)]`, from the provenance of init's run, `awhbitahl.provenance.Run`) makes
 an operand pair `lo` read as pair `g` plus `delta`, where all four bytes are free cells no lifted
@@ -383,7 +377,7 @@ store may write: the operands init set from one word at constant offsets are one
 it has one, else its address interval. A host passes as `held` instead of `free` the bytes init
 leaves one value on every run that none of them is (cgen [*Init*](cgen.md#init)): the lift
 reads them from the image like any other byte, and they are data the program has past its
-image, as `free` bytes are, for the runs a pointer pair's floor is taken from. Its analysis
+image, as `free` bytes are. Its analysis
 takes their values; its code loads a data operand of them from memory as a cell's (a branch's,
 jump's or call's stays its target), so the values are data of the code, not code.
 
@@ -437,11 +431,8 @@ entry per value they may hold, joined with discovery's rounds.
 | A callee's `TXS` restoring a saved stack pointer sets SP to its saved height | `X` compared with SP plus the height difference | deopt before the instruction |
 | After an SP-setting instruction, SP is at a height the facts saw the next start at | SP dispatch: `SP - E` compared per height without wrapping (`stats["sp_dispatch"]`), SP restated as `E + height - 2`; a function with a dispatch loads its stack slots from memory at entry | deopt at the next start |
 | A store may hit constant code | `codechk(addr, value)` after the store, when the address interval (*Static proofs*) meets constant code or a table the lift read (*Computed jumps*, *Stores*) and its address set, when it has one, does too | deopt after the instruction; the program stays invalid until its constant code matches again |
-| A zero-page pointer pair whose loads read unchecked lies in its object (*Pointer objects*) | a store that may write a byte of the pair reads it back after its instruction (a pair's two stores on one instruction chain once after the second; a low byte left to a flag adds the flag times 256), and a load an entry reaches before any store checks the pair before its instruction (`stats["obj_guards"]`, `objchk`) | deopt after the store; deopt before the instruction |
-| A walk's pointer plus `Y` lies in its object (*Walks*) | after the anchor setting `Y`, the pair's pointer plus `Y` (`stats["obj_guards"]`, `objchk`) | deopt after the anchor |
-| An access whose bases lie in the program stays in it (*Machine model*) | before the access, its address (`stats["obj_guards"]`, `objchk`, `def` `"machine"`) | deopt before the instruction |
-| A zero-page pointer pair that accesses rely on stays outside the window of their indices (*Pointer windows*) | an entry reads back the pairs some access reads before every path to it stores their high byte; a store that may write a byte of one and may leave it in its window reads the pair back after the instruction, a pair's two stores on one instruction chain once after the second (`stats["ptr_guards"]`) | deopt at the entry; deopt after the store |
 | An access that may reach page 1 (by its address interval) does not, while stack bytes are kept out of memory | the address's page is compared with 1 before the access (`stats["stack_guards"]`); with `entry_sp`, only a store that may hit the *Stack extent*, against it | deopt before the instruction |
+| A store through a pointer that may reach a volatile page does not (*Zones*) | the address's page is compared with the zone pages before the store (`stats["zone_guards"]`) | deopt before the instruction |
 | A callee that may store into page 1 returns to its caller (stack not private) | the return-address bytes are compared after `CALL` | deopt at the address the `RTS` pulled |
 | Entry register value (its declared values) | compare at entry: one value, a range check for a run of values, else a test of each; none for `A`, `X`, `Y` with `checked` (the host's) | deopt at the entry |
 | The decimal flag is clear at an entry (unless the entry declares `d`) | compare at entry | deopt at the entry |
@@ -569,62 +560,17 @@ the facts, so a proof holds on every execution that stays in lifted code.
   remains valid after any deopt and from any memory state. The stack-privacy decision still
   uses the facts' page-1 accesses as before.
 
-- **Pointer windows.** The address of a `(zp),Y` or `(zp,X)` access is a zero-page pointer
-  `p = mem[q] | mem[q+1] << 8` plus an index `i <= m` (the upper bound of `Y` at a `(zp),Y`
-  access; 0 for `(zp,X)`, whose index selects the pair), which is outside page 1 whenever `p`
-  is outside the window `[$100 - m, $1FF]`: below it `p + i` stays in page 0, from `$200` up it
-  stays at or above `$200` or wraps past `$FFFF` into page 0. A high byte of at least 2 is
-  outside every window, and a high byte of 0 is outside it when `lo + m < $100`, so pointers
-  into zero page qualify. The analysis (`analysis::Access::ptr`, a tag on the template's op
-  chain) names the pair's low and high byte addresses and the index; a pointer whose low byte
-  is not a known pair of its high byte needs `m = $100` (high byte at least 2) when indexed.
-  `ptr.rs` protects pairs with the window of the largest index of the accesses they free,
-  when those accesses outnumber the checks they cost, never one with a byte that is volatile,
-  code or a port register, whose high byte the facts saw stored as 1 or as 0 with a stored low
-  byte past `$FF - m` (its checks would fail on every call), nor for an access that reached
-  page 1 in the facts. An access whose pairs all hold windows covering its index needs no
-  page-1 guard. The invariant holds because
-  - every lifted store whose address interval meets a byte of a protected pair, except one
-    that writes back the byte it just loaded, reads the pair back after its instruction and
-    deopts when it is in its window, unless the value interval proves it is not: a high byte
-    that is not 1 (nor 0, for `m > 0`), a low byte when `m` is 0 or `$100` (the low byte does
-    not matter), or a low byte `v` with `v + m < $100` when every path to the store stored the
-    high byte (so the pair held its window before);
-  - two stores of a pair on one straight instruction chain (fall-through instructions of one
-    variant, as `LDA lo,X; STA q; LDA hi,X; STA q+1`) with nothing between them that reads
-    through the pair or may store into it are read back once, after the second: the pointer
-    between them is transient and no access sees it;
-  - every entry reads back the pairs some access it reaches reads before a store on every path
-    has stored their high byte (`St::stored` in `vsa.rs`, an intersection over paths and a
-    union over a balanced call), as memory may have been written by the host or by the
-    reference after a deopt, which ends the call;
-  - lifted code is never interrupted: a call with interrupts runs on the reference, and each
-    handler it enters is a lifted entry that checks its own pairs.
-
-  A read-back is two byte loads combined into a word (one 2-byte load where nothing between
-  may store into them, *Carry chains*), so value numbering folds it where the stored bytes are
-  known; a deopt fires when `(p - ($100 - m)) & $FFFF < $100 + m`.
-
-  With a declared entry SP (a static lift) the windows keep pointers out of every *zone*:
-  page 1 and the volatile ranges widened to whole pages (`ptr::zones`), each window
-  `[lo - m, hi - 1]` of a zone `[lo, hi)`. An access through protected pairs then reaches no
-  device, so its throw-away read is not made and it is not volatile. With no facts a pair is
-  not protected when a lifted load reads one of its bytes other than to dereference or step
-  it (a pair also used as data may hold any value between its uses as a pointer), and its
-  window is narrowed to `$FF` (else given up) when a store to its high byte names only pages
-  inside the `$100` window (a pair cleared to zero). A store of unknown address checks only
-  the pair it wrote (`a - q < 3`, the completing store's partner included); an indexed store
-  completes a pair when a later one on its chain stores at its addresses plus one through the
-  same, unchanged index register (`STA $21,X; ...; STA $22,X`). Every other access through a
-  pointer that may reach a zone (a pair no window keeps, or an absolute operand that is a
-  cell) is *zone-checked*: a store's address and its throw-away read's high bytes are
-  compared with the zone pages before the instruction (`stats["zone_guards"]`, deopt before
-  it); a load reads memory with no throw-away read (a pointer read leaving the program's data
-  is the program's error, and reads the translation's memory: in cgen, `rd`), unless every value its pointer's high byte may hold (the initial byte and every stored
-  value, or a closed cell's values) names, with the next page when indexed, no zone page. A
-  pointer whose high byte some store sets to a value naming only zone pages, or an operand
-  whose high byte names one in the image, means the device or the stack and is left as it is. Pushes are stored to memory only for loads that may still
-  reach page 1.
+- **Zones.** With a declared entry SP (a static lift) the *zones* are page 1 and the volatile
+  ranges widened to whole pages (`analysis::zones`). A pointer access (through a zero-page
+  pair or an operand that is a cell) whose interval may reach a zone is *zone-checked*: a
+  store's address is compared with the zone pages before the instruction
+  (`stats["zone_guards"]`, deopt before it); a load reads memory with no throw-away read (a
+  pointer read leaving the program's data is the program's error, and reads the translation's
+  memory: in cgen, `rd`). None is made where an address set, or every page a constant or
+  closed operand names (with the next when indexed), lies outside the zones. A pointer whose
+  high byte some store sets to a value naming only zone pages, or an operand whose high byte
+  names one in the image, means the device or the stack and is left as it is. Pushes are
+  stored to memory only for loads that may still reach page 1.
 - **Induction variables.** `scev.rs` finds, per loop head entered only at its head, each index
   register and each byte a loop instruction loads and stores back (`INC`/`DEC`) that changes by
   one constant on every path from the head to each instruction start of the loop, and by a
@@ -742,49 +688,6 @@ the facts, so a proof holds on every execution that stays in lifted code.
     one value. A conditional branch also cuts the set of the index register of a table byte
     a register holds (the index still its value) to the indices whose byte passes: an end
     marker tested before its pointer is used leaves the pointer.
-  - *Pointer pairs* (`word.rs`). A pair of tracked bytes `q, q + 1` holds a 16-bit value as
-    integers that do not wrap: a base plus a non-negative offset, unbounded above. `CLC; ADC`
-    of the pair's low byte stored back into it owes the high byte the carry until the branch
-    on the carry and an `INC` of the high byte (or an `ADC #0` of it stored there) settle it,
-    and a pair whose two bytes are stored from the two bytes of one pair or sum holds that
-    value; `INC lo; BNE; INC hi` advances it by one alike, owing the high byte while the zero
-    flag is set; any other store gives a pair its bytes' hull, or, where its bytes hold table bytes
-    indexed by one value, the hull of the words of the index values both loads read. A value past `$FFFF` is a pointer
-    walked past the top of memory, which reads out of bounds. A pair no instruction since
-    the entry stored holds a value in its floor: the hull of its entry word (*Init* for a
-    pair with a free byte) and of the values every return of an entry leaves, a least
-    fixpoint the rounds reach once the byte bounds hold, whose upper bound, where a return
-    raises it, widens as at a loop head (a pointer advanced on every call). At a loop head
-    an upper bound that rises widens to the end of the run of data bytes it lies in, past
-    every run to the top; a pair's first value and its bytes' hull do not widen. A callee
-    keeps the caller's tracked bytes and pairs it stores into none of (the address intervals
-    of the stores it runs until it returns). `ADC #0` of a
-    byte holding a pair's high byte while the carry holds a sum of the pair's low byte gives
-    the sum's high byte, wherever the sum is stored.
-  - *Pointers into the data* (the first pass only). The program's data bytes are its loaded
-    bytes of no instruction and the bytes from its start up that stores with address sets
-    write (a block copy's destination, the host init's stores: data it unpacks), past the
-    program up to the last of them below the volatile ranges with the bytes between, in runs.
-    A pair of the host init's variables (*Init*) has as its floor the run holding every word
-    it holds on one of init's runs that points into a run (one pointing into none, an idle
-    voice's null or the pointer init's own patching of code leaves, is taken not to be read
-    through, as a table is taken not to be read past its extent: cgen reads it through
-    `oob_rd`; no such word: no value, until the entries' returns give it one). A
-    byte of a run (read through a pointer into it, or from a table inside it) added with a
-    clear carry to the low byte of such a pair pointing into that run on each of init's runs,
-    and a byte of it added with the carry left to the high byte, are the parts of a
-    relocated word (data offsets plus the origin a relocating init left): a pair stored
-    from the two parts points into that run. A pointer whose two bytes are read through
-    one pointer (a jump command's operand) points into what that pointer points into: it
-    holds that pointer's values. A pair whose two bytes are table bytes indexed by one value,
-    not all constant (a store with an address set or a bounded address writes one), read from
-    one run, points into that run. Two stores at one index (the
-    instructions between them falling through and writing no index register) of the low and
-    high bytes of one pair or sum make their tables' bases a word column when no other store
-    writes a byte of either base's run and every store into those runs is such a store: a
-    pair loaded from the two columns at one index holds the pointers the columns' stores
-    write (a return stack's pop reads what its push stored), a least fixpoint from none. The
-    pass's registers on every run (`Program.regs`) are the second pass's.
   - *Bounded stores* (`Program.bounded`). A store from a constant base plus an index register
     that may hold any byte on some run of the second pass, whose base is a data byte of the
     program and that may reach an instruction byte past it, writes the run of data bytes
@@ -793,156 +696,17 @@ the facts, so a proof holds on every execution that stays in lifted code.
     pointer into one run of data bytes.
   An index register is one the instruction's template reads before writing (`LDX abs,Y`
   reads `Y`).
-- **Pointer objects** (`objects.rs`, static lifts). The hulls of *Pointer reach* hold of the
-  loads through a `(zp),Y` pair only while tables are read inside their extents; checks at
-  the pair's definitions make them hold on every run. The definitions of a pair are the
-  stores that may write either byte (one whose address is exact replaces it), and, where a
-  path from an entry reaches a load before any store or other load, that load: the pointer
-  an entry finds (one init left per argument). A forward dataflow over every flow edge (a
-  return whose targets are not computed reaching every return site) gives the definitions
-  reaching each load; definitions sharing a load, and the loads they reach, are one
-  *object*: from the least base of the loads' reach hulls (a data byte) to the greatest, up
-  to the end of the last run of data bytes starting between them that the host holds (a
-  pointer may stand one past its last byte). Each
-  store definition reads the pair back after its instruction and each load definition before
-  it, and deopts where the pointer lies outside the object; two stores on one straight chain
-  are read back once, after the second, and a store of the low byte that leaves the high byte
-  to a flag (`STA lo; BCC l; INC hi` after an add, `INC lo; BNE l; INC hi`; nothing between
-  writes the flag or the pair or reads through it, the increment entered from the branch
-  alone) checks the pointer plus the flag times 256, the increment none. Between those points
-  only lifted stores, whose address intervals are sound, write the pair, so a load of the
-  object reads its base plus `Y` (its values on every run, `Program.regs`): `Program.proven`
-  holds that hull for each load whose `Y` stays within the object's fields (the largest `Y`
-  a load adds as one value) and whose hull lies in the bytes the host holds (`loaded`, and
-  the bytes past it below the volatile ranges that stores with address sets or `holds`
-  write); a load reading until its data says stop keeps its hull. An object is made where
-  the loads it serves outnumber its checks; `Program.objects` lists each object's bounds and
-  the loads it serves, which the checks (`objchk`) name.
-- **Seeds** (`objects::seeds`, static lifts). A pair some pointer access reads through
-  (`(zp),Y`, or `(zp,X)` for each value of `X`) that no lifted store may write holds, at
-  every entry, one of its *words*: the image's, or, for bytes of `free`, those of init's runs
-  (lo and hi paired by run). A greatest fixpoint drops a pair a store may write while every
-  remaining pair holds its words (a store through such pairs writes their words plus `Y`).
-  An access through seeds alone reaches its words plus `Y`: its address interval narrows to
-  their hull and, where they are a few, they are its address set (`Program.addr_sets`; a
-  store's are then written, and with no code byte need no `codechk`). A load through a seed
-  needs no check: `Program.proven` holds its words plus `Y` where that lies in held bytes.
-- **Walks** (`walks.rs`, static lifts). The loads of a `(zp),Y` pair neither an object nor a
-  seed serves are read from an *anchor*: an instruction writing `Y` other than `INY`/`DEY`.
-  A forward dataflow per pair carries, from each anchor until another or a store that may
-  write the pair, the offsets of `Y` from the anchor's (`INY` adds one, `DEY` takes one;
-  offsets wider than a byte are none) and a *marker walk*: an `INY` on the edge where the byte
-  at `p + Y` was found no marker (after its `LDA`/`LAX`, `N` clear (sign bit) or `Z` clear
-  (zero); after a `CMP #k` of it, `Z` clear (`k`) or `C` clear (at least `k`)) leaves every
-  byte from the walk's start to `p + Y` short of a marker. An `INY` without the test, or a
-  `DEY`, ends the walk; joins hull offsets and keep a marker both paths imply. A load at
-  offsets `d` reads the anchor's `p + Y` plus `d`; one walking reads from its start to the
-  first marker after it, on the image's bytes and each of init's runs, where no store may
-  write them. Where the pair's words are known (a seed's, or `Program.ptr_sets`) and each
-  word plus each value `Y` leaves the anchor with reads held bytes on every walk, the loads
-  need no check. Otherwise the anchor checks its pointer plus
-  `Y` (`objchk`, deopt after it) against an object: from the least start (a data byte of the
-  loads' reach bases, or the words, plus `Y`) to the greatest, where every load then ends in
-  the data bytes the host holds and no offset carries `Y` past `$FF`. Only walks' starts end
-  before the greatest, at the last marker every run holds: a valid run's walk ends at one, so
-  no bound below what the reach hulls assume fails a run that keeps them. The anchor's check is
-  made where it serves more than one load or a walk.
-- **Machine model** (`objects::machine`, static lifts with an entry SP over flat memory
-  whose entries are called repeatedly, not `once`). The memory map is fixed: the program,
-  other RAM, the I/O pages and the ROMs. The entries after init are closed and deterministic and it
-  works, so an access whose every base lies in the bytes the host holds of the program (its
-  image and the bytes past it its stores write, *Pointer objects*) stays in them on every
-  valid run: outside them it would take I/O, ROM or RAM the program never held for its own.
-  The rule is one over every load and store of no one address, whatever its addressing mode
-  (`Graph::bases`), and the code alone decides it, so the state's data reaches only the `.h`: along
-  the definitions reaching the access, through copies (loads, transfers, stores), the
-  sources of its address's bytes (its pointer pair's, the pairs `X` selects for `(zp,X)`, or
-  its operand's) are the program's bytes (a table the code indexes, or the held data bytes
-  and init's runs at the entries), constants (the code's, its instruction bytes among them,
-  or the machine's state outside the
-  program at the entries), or anything else (arithmetic on them, an entry register, a
-  device). In entries lifted apart from the init that selects the state, a pointer
-  from the state's data stays in the *data block*: the data bytes the host holds of the
-  program, none an instruction of the entries', a cell, or a variable among their code (a
-  byte a store writes between the first instruction and the last); init's code, which they
-  never run, is bytes they may read. Its
-  high byte's value comes, along every definition reaching it, from the data block (the
-  program's data bytes or init's runs at an entry, a table in the data block the code reads,
-  a byte read through such a pointer), through copies and arithmetic on one such value (the
-  other operand an offset, whatever it holds); its low byte's from those or code constants.
-  A byte's value at an entry is what init left it only where a path of the driver loop
-  reaches the access from init's exit with no store of a register into the byte since
-  (`vsa::unread`: the driver head's fixpoint from init's exit, each path ending at such a
-  store, whatever the data); elsewhere it is what the entries stored, so an operand cell
-  an entry fills from the data's tables before any read of it is the state's though its image
-  bytes are code.
-  Were it to reach the code, the program would take its own instructions for data and
-  would not run as it does, so leaving the block is invalid input: it is checked before its
-  instruction against the block (`objchk`, `def` `"machine"`; a block of several runs is
-  one search of the runs the `.h` lists, `CGEN_OBJj_LO` and `CGEN_OBJj_LIM`) and every such access, load or store, is a
-  plain access into the block (`Program.data`, its address set the block's runs; a store
-  needs no code check), as is a load the code keeps to one run of data bytes (below), in
-  that run's part of the block. It holds no code as data and finds no cell by address.
-  A routine's pointer summary moves the check of the reads through a zero-page pair to the
-  pair's definitions (`objects::hoist`): where every definition of both bytes reaching such
-  a read (a zero-page pair, or an absolute access's operand cells) is a store of a register
-  whose other byte is stored on the same straight chain of
-  instructions, the pair is checked once after the chain's later store, against the block's
-  runs less the range of the constant `Y` of the reads every path from there makes before
-  it returns or redefines the pair (`P + min Y` in a run with `max Y − min Y` bytes past it,
-  the block's one test taking the slack, `Program.slack`): those reads happen whatever
-  the data, so a pair failing the check would leave the block. A read whose `Y` lies in the
-  range of each check reaching it is plain; the others keep their own checks. A pair whose
-  value at an entry reaches a read (one an entry stored on an earlier call, not init's) is
-  checked so at every definition of the entries, the invariant carried across calls.
-  A check left is left out where a dominating check of the same address *form* covers it
-  (`cover.rs`): the values of the pair's bytes or of an absolute operand the program writes
-  or init leaves (each named per location by the instruction or merge last defining it,
-  along the flow with each call stepping over its callee) and of the index's base, plus a
-  constant offset. Two accesses of one form, one dominating the other, differ by their
-  offsets alone, so the dominating check tests the hull of the offsets of its form every
-  path from it reads before a value of the form is redefined or the routine returns (the
-  block's slack test, as above), and every access it dominates in that hull is plain. An
-  absolute operand of the code is a constant offset; one init stores is a value, so the state's data
-  reaches no check of the `.c`.
-  Otherwise,
-  an address the program's bytes form, whatever they hold, stays in its block on
-  every valid run: a load's the run of data bytes holding every table its high byte is
-  copied from, or with no such table the held bytes where no cell (a scalar in the C) lies
-  in them; a store's the held bytes, its stores' checks keeping the code it may write. It
-  is checked before its instruction against the block (`objchk` of the address itself,
-  `def` `"machine"`), always: an address outside the block is invalid input, trapped there.
-  An address the code's constants form, its bases in the held bytes (a store *Bounded
-  stores* holds to its run of data bytes, which it takes to change no code, that run), is
-  proven there (`Program.proven`), with no check where its index (one the code's constants
-  and their arithmetic give, else any its index guard passes) keeps it inside. Any other
-  source, a constant base outside the held bytes (a device, RAM never loaded) or one of a
-  page holding a cell, leaves the access as it was. Zero-page indexing wraps inside zero
-  page: its base is no byte of the program and it needs none.
-  With `overrun="zero"` (`Opts::overrun_zero`) leaving the block is defined instead: the
-  access reads 0 or stores nothing there. Its check is a branch around the access, its
-  checks after it hold only where it is made, and no hoisted or covering check stands for
-  it; the interval analysis is run again taking each such load's values as its bytes' and 0,
-  none a table's byte (`vsa::Code::zeroed`), until every one is so taken
-  (`Program.overruns`: per instruction start its object's runs and the hull of its
-  addresses).
-- **Pointer definitions** (`pdefs.rs`). What each access's address is formed from, from
-  the code alone: a *location*, the word at a `(zp),Y` access's pair (its index lies in
-  `[0, 255]`) or at an instruction's stored operand bytes, else an index register added to a
-  constant base (`X` choosing a `(zp,X)` pair too), one per run of data bytes holding bases
-  (one bound of the register keeps every base of a run in it). A *definition* is a byte of a
-  location (a word's low or high byte, a register) and the instruction that last wrote it on
-  a path to the access (`None`: the value the entry starts with); a write of one known
-  address replaces the byte's, one that may miss it adds its own. Definitions flow along the
-  edges, into a call's callees and from a return back to the return sites of the calls of
-  each procedure reaching it without a call (through tail calls too); an entry's returns
-  leave. A location's definitions also pass a call whose callees (and theirs) never write it
-  straight to the return site, and a return of such procedures reaches the callers only
-  through those calls. `Program.pdefs` lists them by id (`(loc, at, byte, by)`: `loc` `"w"` the word at
-  `at`, `"x"` or `"y"` the register of the run starting at `at`, `"a"`, `"x"` or `"y"` with
-  `at` `0xFFFFFFFF` the register's value; `byte` 0 or 1; `by` the writer), `pdefs_at` the ids
-  reaching each access's instruction, and `pdefs_past` those of a word reaching past each
-  instruction writing it and each anchor of a walk's check.
+- **Certified accesses** (`certified.rs`, static lifts with an entry SP over flat memory given
+  `ran_accesses`). The addresses the certified runs take at an instruction
+  ([certified](certified.md#consumers)) bound its accesses: an indexed access has their hull
+  as its interval (`Program.proven`), and one through a pointer or a patched operand has them
+  as its address set (`Program.addr_sets`). Where the *data block* holds them all, the access
+  is a plain access into it (`Program.data`: its hull where one run of the block holds it,
+  else the block's runs). The data block is the data bytes the host holds of the program (its
+  image, the bytes past it its stores or `holds` write), none an instruction of the entries, a
+  cell, or a variable among their code. A store none of whose addresses is constant code needs
+  no code check. A lift without `ran_accesses` bounds a pointer access by its address set
+  alone, where the code gives one.
 - **Computed jumps** (`dispatch.rs`). A `JMP (ind)` whose pointer bytes are tagged on every
   path into it, a `JMP`/`JSR` whose cell operand bytes are (a byte that is not a cell is a
   constant), and an `RTS`/`RTI` whose return-address bytes are pushed so on every path, goes
@@ -1039,7 +803,7 @@ the facts, so a proof holds on every execution that stays in lifted code.
 - **Stack extent** (`lib.rs`). With `entry_sp` declared, the stack bytes the program can hold
   are `[$100 + s + 1 - D, $1FF]`, `D` the deepest byte a push or an elided `CALL`'s return
   address reaches through the plans' call chains (all of page 1 for a recursive plan or an
-  unknown height). Zero-page pointers keep no windows: while the stack is private every push
+  unknown height). While the stack is private every push
   and every `CALL` also stores its bytes where a load may reach page 1, so loads read the
   stack exactly and need no check, and only a store that may hit the extent is checked
   against it before the instruction. A pointer into zero page or elsewhere in page 1 is
@@ -1216,16 +980,7 @@ and the code using it deopts or traps.
   sets per register: each block is revisited only when its entry facts grow); the guards the
   proof pass leaves out are read once off its registers.
 - Pointer reach (`vsa::reach`): byte bounds only descend (each round's meet with the last),
-  word columns and floors only rise, to the end of the run of data bytes they move in or the
-  extremes, so a pointer every call advances rises once per run; the callees' store
-  intervals are recomputed until they repeat.
-- Pointer objects (`objects::objects`): per pair a reaching-definitions fixpoint of bit sets
-  over its definitions (unions only rise), run twice, the second with the loads the first
-  found an entry reaching.
-- Seeds (`objects::seeds`): the pairs only shrink, by at least one a round.
-- Walks (`walks::walks`): per pair and instruction an anchor, offsets whose hull only widens
-  (to none past a byte's width) and a marker only weakening (to none); an anchor or a store
-  of the pair restarts it.
+  and the callees' store intervals are recomputed until they repeat.
 
 `tests/test_termination.py` lifts such programs under a wall-clock limit and replays them.
 
@@ -1234,7 +989,7 @@ and the code using it deopts or traps.
 - Instruction bytes in volatile ranges are treated as memory.
 - With the stack private, stack bytes below SP (popped pushes, returned frames) are not in
   memory unless a load other than a pull may reach page 1 (by its address interval alone,
-  whatever the facts saw and the pointer windows assume): then every push and every `CALL`
+  whatever the facts saw): then every push and every `CALL`
   also stores its bytes, so a read of them, by lifted code or by the reference after a deopt,
   sees what the machine's stack holds. Code that sets SP (`TXS`, `TAS`, `LAS`) can still expose
   bytes the program never stored, so the random-program tests never store those opcodes.

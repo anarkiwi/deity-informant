@@ -1,4 +1,5 @@
-"""Zero-page pointers are guarded where they are defined, not at each access through them."""
+"""Reads through zero-page pointers that may name the stack page: exact, in the lifted code or by
+leaving it before the read."""
 
 import pytest
 
@@ -164,13 +165,12 @@ hitab:  .byte $20, $20, $01, $00
 @pytest.mark.parametrize(
     "vol", [(IO,), (IO, (0xF0, PTR))], ids=["io", "volatile-range-ends-before-its-end-address"]
 )
-def test_defined_pointer_needs_no_access_guard(vol, cycles):
-    """A pointer defined where it is set needs no guard at its accesses, also beside a volatile
-    range ending at its address (which the range leaves out)."""
+def test_a_pointer_off_the_stack_needs_no_deopt(vol, cycles):
+    """Reads through a pointer clear of the stack page stay in the lifted code, also beside a
+    volatile range ending at its address (which the range leaves out)."""
     calls = [(0, 0), (0, 1)]
     img, pcs, prog, _ = lift_entry(TABLE, calls, volatile=vol, cycles=cycles)
-    st = prog.stats
-    assert st["stack_private"] and st["stack_guards"] == 0 and st["ptr_guards"] > 0
+    assert prog.stats["stack_private"]
     mem = bytearray(img)
     mem[PTR + 1] = 0x20
     differential(img, prog, pcs, calls, mem=mem, volatile=vol)
@@ -189,31 +189,27 @@ def test_a_load_that_may_read_page_1_reads_the_returned_frames_exactly(cycles):
     "src,seen",
     [(TABLE, [0, 1]), (BUMP, [0x1F, 0x20]), (INDEXED, [0x20]), (INDEXED_X, [0x20, 0x21])],
 )
-def test_pointer_into_the_stack_deopts_exactly(src, seen, cycles):
+def test_a_pointer_into_the_stack_reads_it_exactly(src, seen, cycles):
     seen = [(0, a) for a in seen]
     img, pcs, prog, _ = lift_entry(src, seen, cycles=cycles)
-    assert prog.stats["stack_guards"] == 0
     calls = seen + [(0, a) for a in (2, 3, 0xFF, 0xF0, 0xFB, 0xFC, 0x0C, 0x20, 0)]
     differential(img, prog, pcs, calls)
-    assert prog.deopts
 
 
 @pytest.mark.parametrize("cycles", [False, True])
 @pytest.mark.parametrize("src", [BRANCH, CALLS])
-def test_a_pointer_set_on_one_path_only_is_checked_at_entry(src, cycles):
+def test_a_pointer_set_on_one_path_only_reads_what_it_held(src, cycles):
     calls = [(0, 1), (0, 0)]
     img, pcs, prog, _ = lift_entry(src, calls, cycles=cycles)
-    assert prog.stats["stack_guards"] == 0 and prog.stats["ptr_guards"] > 0
     for hi in (0x20, 0x01):
         mem = bytearray(img)
         mem[0xFC] = hi
         differential(img, prog, pcs, [(0, 0), (0, 1), (0, 0)], mem=mem)
-    assert len(prog.deopts) == 1
 
 
 # The pair is defined from tables by the input: zero-page targets ($10 + Y and $E0 + Y stay in
 # page 0), targets at $20F8 and $20FC and two that reach the stack page (hi 0 with lo + Y past
-# $FF, hi 1). Each store pair is checked once, after the high byte.
+# $FF, hi 1).
 PAIRS = (
     """
 entry:  AND #$07
@@ -233,22 +229,19 @@ hitab:  .byte $00, $00, $20, $00, $01, $20, $00, $00
 )
 
 
-def test_zero_page_pointers_need_no_access_guard():
+def test_zero_page_pointers_need_no_deopt():
     calls = [(0, 0), (0, 1), (0, 2)]
     img, pcs, prog, _ = lift_entry(PAIRS, calls)
-    st = prog.stats
-    assert st["stack_private"] and st["stack_guards"] == 0 and st["ptr_guards"] == 1
+    assert prog.stats["stack_private"]
     differential(img, prog, pcs, calls + [(0, 5), (0, 6), (0, 7), (0, 0)])
     assert not prog.deopts
 
 
 @pytest.mark.parametrize("cycles", [False, True])
-def test_pointers_into_the_stack_page_deopt_after_the_pair(cycles):
+def test_pointers_from_tables_into_the_stack_page_read_it_exactly(cycles):
     calls = [(0, 0), (0, 1), (0, 2)]
     img, pcs, prog, _ = lift_entry(PAIRS, calls, cycles=cycles)
-    assert prog.stats["stack_guards"] == 0
     differential(img, prog, pcs, [(0, 3), (0, 0), (0, 4), (0, 2)])
-    assert sum(prog.deopts.values()) == 2
 
 
 def test_a_low_byte_past_the_window_keeps_the_access_guard():
@@ -278,7 +271,6 @@ hitab:  .byte $00, $20
 def test_the_transient_pointer_between_the_stores_is_not_checked():
     calls = [(0, 0), (0, 1)]
     img, pcs, prog, _ = lift_entry(TRANSIENT, calls)
-    assert prog.stats["stack_guards"] == 0
     differential(img, prog, pcs, [(0, 0), (0, 1), (0, 0), (0, 1)])
     assert not prog.deopts
 
@@ -294,41 +286,34 @@ entry:  JSR sub
 
 
 @pytest.mark.parametrize(
-    "src,seen,calls,pokes,deopts",
+    "src,calls,pokes",
     [
         (
             PERSIST,
             [(0, 0x20), (1, 0)],
-            [(0, 0x20), (1, 0)],
             [{0xFC: hi, 0x1800: 0x55, 0x1801: 0x55, 0x1802: 0x55} for hi in (0x21, 1, 0, 0x7F)],
-            2,
         ),
         (
             ZP_PERSIST,
-            [(0, 0x40), (1, 0)],
             [(0, 0x40), (1, 0), (0, 0xF0), (1, 0)],
             [
                 {0xFB: lo, 0xFC: hi}
                 for lo, hi in ((0xF8, 0), (0x40, 1), (0xFA, 0), (0xF9, 0), (0, 2))
             ],
-            3,
         ),
     ],
     ids=["left-below-page-2", "zero-page"],
 )
-def test_a_pointer_init_leaves_is_checked_at_entry(src, seen, calls, pokes, deopts):
-    """A pointer ``init`` leaves for ``entry`` is checked at ``entry``: ``calls`` replay
-    without a deopt, and of the pointers then poked between calls of ``entry`` (one left below
-    page 2, or one in the zero page) those outside the checked window deopt there."""
-    img, pcs, prog, _ = lift_entry(src, seen, ("init", "entry"))
-    assert prog.stats["stack_guards"] == 0 and prog.stats["ptr_guards"] > 0
+def test_a_pointer_init_leaves_reads_what_it_names(src, calls, pokes):
+    """A pointer ``init`` leaves for ``entry`` reads what it names, and so does each pointer
+    then poked between calls of ``entry``, the stack page's among them."""
+    img, pcs, prog, _ = lift_entry(src, calls[:2], ("init", "entry"))
     mem = differential(img, prog, pcs, calls)
     assert not prog.deopts
     for poke in pokes:
         for a, v in poke.items():
             mem[a] = v
         differential(img, prog, pcs, [(1, 0)], mem=mem)
-    assert prog.deopts == {pcs[1]: deopts}
 
 
 # The pointer at $FF has its high byte at $00.
@@ -351,6 +336,4 @@ sub:    LDY #$03
 def test_a_pointer_at_ff_wraps_to_its_high_byte_at_00():
     calls = [(0, 0x10), (0, 0x80)]
     img, pcs, prog, _ = lift_entry(WRAP, calls)
-    assert prog.stats["stack_guards"] == 0
     differential(img, prog, pcs, calls + [(0, 0xFE), (0, 0x20)])
-    assert sum(prog.deopts.values()) == 1

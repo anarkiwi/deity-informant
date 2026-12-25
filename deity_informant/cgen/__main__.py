@@ -74,12 +74,6 @@ def main(argv=None):
     ap.add_argument("-o", "--out", required=True, help="the .c")
     ap.add_argument("--header", help="the .h (default: the .c's name with .h)")
     ap.add_argument("--lines", action="store_true", help="#line markers (translation cost)")
-    ap.add_argument(
-        "--overrun",
-        choices=("trap", "zero"),
-        default="trap",
-        help="a memory-map access outside its object traps, or reads 0 and stores nothing",
-    )
     args = ap.parse_args(argv)
     data = Path(args.image).read_bytes()
     image = bytearray(0x10000)
@@ -98,7 +92,6 @@ def main(argv=None):
         states=args.state,
         prologue=args.prologue,
         lines=args.lines,
-        overrun=args.overrun,
         live=args.live,
     )
     Path(args.out).write_text(c, encoding="utf-8")

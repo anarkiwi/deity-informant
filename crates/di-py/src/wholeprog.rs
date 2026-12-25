@@ -483,9 +483,6 @@ fn why<'py>(py: Python<'py>, w: &di_lift::why::Why) -> PyResult<Bound<'py, PyDic
         tables.append(t)?;
     }
     d.set_item("tables", tables)?;
-    d.set_item("pair", w.pair)?;
-    d.set_item("obj", w.obj)?;
-    d.set_item("def", w.def)?;
     d.set_item("addr", w.addr.map(|a| (a.lo, a.hi)))?;
     d.set_item("seen", w.seen.as_ref().map(values))?;
     match &w.held {
@@ -614,9 +611,8 @@ pub(crate) fn with_mem<R>(
 impl Program {
     /// Functions: ``{"pc", "entry", "blocks": [{"pc", "ops"}], "tables", "whys", "exits"}``;
     /// an op is ``[name, out, ins, aux, pc]``, varnodes ``[space, offset, size]``; ``aux`` is
-    /// the target block, table, callee, ``CALLOTHER`` name, ``"volatile"`` or, for an access
-    /// reading 0 or storing nothing outside object ``j``, ``(j, volatile)``, ``pc`` the
-    /// instruction the op was emitted for (0: made by the optimizer); a deopt or
+    /// the target block, table, callee, ``CALLOTHER`` name, or
+    /// ``"volatile"``, ``pc`` the instruction the op was emitted for (0: made by the optimizer); a deopt or
     /// ``BRANCHIND`` standing for guards or a transfer has a sixth element, its index into
     /// ``exits``, each a list of indices into ``whys``, the guards (``docs/cgen.md``, *Trap
     /// metadata*).
@@ -639,10 +635,9 @@ impl Program {
                         ),
                         Opc::Load | Opc::Store => (
                             op.opc.name(),
-                            match (op.aux & mem::VOLATILE != 0, op.aux & mem::ZERO != 0) {
-                                (v, true) => (mem::obj(op.aux), v).into_pyobject(py)?.into_any(),
-                                (true, _) => "volatile".into_pyobject(py)?.into_any(),
-                                _ => py.None().into_bound(py),
+                            match op.aux & mem::VOLATILE != 0 {
+                                true => "volatile".into_pyobject(py)?.into_any(),
+                                false => py.None().into_bound(py),
                             },
                         ),
                         Opc::Branch | Opc::CBranch | Opc::BranchInd | Opc::Call => {
@@ -714,8 +709,6 @@ impl Program {
         d.set_item("instance_copies", s.instance_copies)?;
         d.set_item("stack_private", s.stack_private)?;
         d.set_item("stack_guards", s.stack_guards)?;
-        d.set_item("ptr_guards", s.ptr_guards)?;
-        d.set_item("obj_guards", s.obj_guards)?;
         d.set_item("zone_guards", s.zone_guards)?;
         d.set_item("guard_evals", self.exec.guard_evals())?;
         d.set_item("page1_sites", s.page1_sites)?;
@@ -918,60 +911,6 @@ impl Program {
         self.prog.ptr_sets.iter().cloned().collect()
     }
 
-    /// The pointer objects the ``objchk`` checks name, by index: ``[(lo, hi, [pc, ...])]``,
-    /// the pointer's bounds (inclusive) and the loads whose proven hulls rely on them.
-    #[getter]
-    fn objects(&self) -> Vec<(u16, u16, Vec<u16>)> {
-        self.prog.objects.clone()
-    }
-
-    /// The pointer definitions (``deity_informant.wholeprog`` *Pointer definitions*), by id:
-    /// ``[(loc, at, byte, by)]``, ``loc`` ``"w"`` the word at ``at`` and the byte past it,
-    /// ``"x"`` or ``"y"`` a register indexing the run of data bytes starting at ``at``, ``"a"``,
-    /// ``"x"`` or ``"y"`` with ``at`` ``0xFFFFFFFF`` the register's value;
-    /// ``byte`` 0 the low byte (or the register), 1 the high; ``by`` the instruction writing
-    /// it, ``None`` the value an entry starts with.
-    #[getter]
-    fn pdefs(&self) -> Vec<(&'static str, u32, u8, Option<u16>)> {
-        use di_lift::pdefs::Loc;
-        (self.prog.pdefs.defs.iter())
-            .map(|&(l, byte, by)| match l {
-                Loc::Word(q) => ("w", q as u32, byte, by),
-                Loc::Reg(r, run) if r as usize == di_pcode::reg::A => ("a", run, byte, by),
-                Loc::Reg(r, run) if r as usize == di_pcode::reg::X => ("x", run, byte, by),
-                Loc::Reg(_, run) => ("y", run, byte, by),
-            })
-            .collect()
-    }
-
-    /// Per instruction start of an access, the ids of the definitions reaching it of the
-    /// locations its addresses are formed from: ``{pc: [id, ...]}``.
-    #[getter]
-    fn pdefs_at(&self) -> HashMap<u16, Vec<u32>> {
-        self.prog.pdefs.at.iter().cloned().collect()
-    }
-
-    /// Per instruction start writing a word, and per anchor of a walk's check, the ids of the
-    /// word's definitions reaching past it: ``{pc: [id, ...]}``.
-    #[getter]
-    fn pdefs_past(&self) -> HashMap<u16, Vec<u32>> {
-        self.prog.pdefs.past.iter().cloned().collect()
-    }
-
-    /// The runs of each object of several (a data block): ``{j: [(lo, hi), ...]}``, ``hi``
-    /// exclusive; a pointer lies in one of them.
-    #[getter]
-    fn parts(&self) -> HashMap<u16, Vec<(u32, u32)>> {
-        self.prog.parts.iter().cloned().collect()
-    }
-
-    /// Per object of a pointer's check after its definition, the block it checks the pointer
-    /// plus ``lo`` in with ``k`` bytes past it: ``{j: (block, lo, k)}``.
-    #[getter]
-    fn slack(&self) -> HashMap<u16, (u16, u16, u16)> {
-        self.prog.slack.iter().cloned().collect()
-    }
-
     /// The accesses through pointers from the program's data, plain accesses into the data
     /// block: ``{(pc, store): [(lo, hi), ...]}``, its runs (``hi`` exclusive).
     #[getter]
@@ -1002,20 +941,6 @@ impl Program {
     #[getter]
     fn bases(&self) -> HashMap<u16, (u32, u32, u32, u32)> {
         hulls(&self.prog.bases)
-    }
-
-    /// The instruction starts whose accesses the memory map checks before them.
-    #[getter]
-    fn machine(&self) -> Vec<u16> {
-        self.prog.machine.clone()
-    }
-
-    /// Per planned instruction start of the memory map's accesses (every copy's of an instance
-    /// function), ascending: ``[(pc, [(lo, hi)], (lo, hi))]``, the inclusive runs of the
-    /// objects they are checked against and the hull of the addresses they may take.
-    #[getter]
-    fn overruns(&self) -> Vec<di_lift::ir::Overrun> {
-        self.prog.overruns.clone()
     }
 
     /// Stores from a constant base plus an index the code does not bound: ``{pc: (lo, hi)}``,
@@ -1607,7 +1532,7 @@ pub fn reference_calls(
 /// ``[(pc, [(reg, values)])]``, ``volatile`` as ``[(lo, hi)]``, ``facts`` as a dict with
 /// ``starts``, ``edges``, ``writes``, ``page1`` and ``heights``; ``optimize=False`` keeps the emitted
 /// P-Code; ``cycles=True`` counts cycles; ``entry_sp`` declares the SP every entry is called
-/// at (a calling convention: pointer windows also keep pointers out of the volatile pages,
+/// at (a calling convention: pointer stores are also checked to stay out of the volatile pages,
 /// stack checks against the stack's extent); ``sensitive`` the volatile addresses whose reads
 /// have effects (a throw-away read reaching none of them is not made);
 /// ``loaded`` the ``(lo, hi)`` the program was loaded to, where tables end at the latest;
@@ -1626,8 +1551,7 @@ pub fn reference_calls(
 /// of ``free`` may hold that the host's init's lift bounds it to; ``driven``
 /// ``[(addr, values)]``, where the host calls the entries in a loop after its init, what init
 /// leaves whatever the data (``Program.exit`` of its lift); ``started=True`` that the entries are
-/// lifted from start states; ``overrun="zero"`` that an access the memory map bounds reads 0 or stores nothing
-/// outside its object instead of deopting (``"trap"``);
+/// lifted from start states;
 /// ``ran`` the instruction starts the run facts show ran: any other is lifted as a deopt
 /// (kind ``unrun``, naming the instruction a path to it leaves); None: every reached one;
 /// ``ran_edges`` ``[(from, to)]`` with ``ran`` the transfers the facts record, a branch arm
@@ -1641,7 +1565,7 @@ pub fn reference_calls(
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, overrun="trap", ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], guarded=vec![], fields=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], guarded=vec![], fields=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1667,7 +1591,6 @@ pub fn lift_program(
     known: Vec<(u16, Vec<u8>)>,
     driven: Option<Vec<(u16, Vec<u8>)>>,
     started: bool,
-    overrun: &str,
     ran: Option<Vec<u16>>,
     ran_edges: Vec<(u16, u16)>,
     unreachable: Vec<(u16, u16)>,
@@ -1675,15 +1598,6 @@ pub fn lift_program(
     guarded: Vec<u16>,
     fields: Vec<(u16, u32)>,
 ) -> PyResult<Program> {
-    let overrun_zero = match overrun {
-        "trap" => false,
-        "zero" => true,
-        _ => {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "overrun is \"trap\" or \"zero\"",
-            ))
-        }
-    };
     let img = self::image(image)?;
     let es = self::entries(entries);
     let f = self::facts(facts)?;
@@ -1706,7 +1620,6 @@ pub fn lift_program(
         known,
         driven,
         started,
-        overrun_zero,
         ran,
         ran_edges,
         unreachable,
