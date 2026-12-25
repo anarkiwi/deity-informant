@@ -710,7 +710,8 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   wraps it (a fixed address in a region whose origin moves with the loaded image, one
   starting in it or where it ends, is `Rk[addr + index - Rk_ORG]`, so relocating the
   image leaves the `.c` unchanged); a load of constants in one span is `Cj[off + index]`
-  alike. One in volatile memory is `io_read`/`io_write`. A throw-away read whose address may
+  alike. One in volatile memory (its interval, or every address of the set the code gives
+  it) is `io_read`/`io_write`. A throw-away read whose address may
   lie outside the volatile ranges is `io_touch(a)`, which reads in them alone: it needs no
   array and traps on no byte. One wholly in other constant code is `oob_rd`/`oob_wr`. Any
   other goes through `rd(a)` or `wr(a, v)`: the volatile ranges and the arrays (by the `Rk_ORG`

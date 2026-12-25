@@ -8245,6 +8245,100 @@ def test_pointer_from_state_data_stays_in_the_data_block(prefix, tmp_path, aim):
     play(tmp_path, c, h, img, labels, calls, trap=(1, k) if aim else None)
 
 
+#: Stores through a pointer to registers of three voices; a routine that plays data reads through
+#: the same pointer, so the pointer is memory.
+VOICE_POINTER = """
+entry:  LDA #$C0
+        STA $FC
+        LDX #$02
+voice:  LDA regs,X
+        STA $FB
+        LDA #$08
+        LDY #$00
+        STA ($FB),Y
+        INY
+        STA ($FB),Y
+        DEX
+        BPL voice
+        JSR next
+        JSR next
+        RTS
+next:   LDX row
+        INC row
+        LDA rows,X
+        STA $FB
+        LDA #hi(data)
+        STA $FC
+        LDY #$00
+        LDA ($FB),Y
+        STA $C010
+        RTS
+row:    .byte 0
+regs:   .byte 0,7,14
+rows:   .byte lo(data),lo(data+1),lo(data+2),lo(data+3)
+data:   .byte 1,2,3,4
+end:
+"""
+
+
+def test_a_pointer_the_lift_keeps_in_the_device_stores_to_it_alone(prefix, tmp_path):
+    """A store whose address set the code decides is all device registers is an I/O write,
+    wherever its pointer's value is held: no store to any address."""
+    c, _, _ = check(prefix, tmp_path, VOICE_POINTER, entry_calls([0]))
+    assert not re.search(r"\bwr\(", c) and "CGEN_RAM" not in c
+
+
+#: Copies of a loop storing through a pointer from each copy's own table, the first copy's to
+#: device registers, the others' to memory; a device write makes each store read its pointer.
+COPIED_POINTER = (
+    """
+entry:  STA $C020
+"""
+    + "".join(f"""
+        LDX #$01
+s{k}:     LDA lo{k},X
+        STA $FB
+        LDA hi{k},X
+        STA $FC
+        LDY #$00
+        STY $C010
+        LDA v{k}
+        STA ($FB),Y
+        INC v{k}
+        DEX
+        BPL s{k}
+""" for k in range(3))
+    + """
+        LDA buf
+        STA $C012
+        LDA buf+3
+        STA $C013
+        RTS
+lo0:    .byte $00,$07
+hi0:    .byte $C0,$C0
+lo1:    .byte lo(buf),lo(buf+1)
+hi1:    .byte hi(buf),hi(buf+1)
+lo2:    .byte lo(buf+2),lo(buf+3)
+hi2:    .byte hi(buf+2),hi(buf+3)
+v0:     .byte 1
+v1:     .byte 5
+v2:     .byte 9
+buf:    .byte 0,0,0,0
+end:
+"""
+)
+
+
+def test_a_folded_store_is_the_devices_only_where_every_copys_is(prefix):
+    """A store folded from copies prints as an I/O write only where every copy's address set
+    is the device's, not the first copy's alone: one that may reach memory goes through
+    ``wr``."""
+    img, labels, loaded = assemble(COPIED_POINTER)
+    c, _, info = translate(prefix, img, labels, loaded)
+    assert info["stats"]["instance_copies"] == 3
+    assert re.findall(r"\b(io_write|wr)\(", body_of(c, "f1")) == ["io_write", "wr"]
+
+
 CARRIED = """
 entry:  LDY #$01
         LDX #$04

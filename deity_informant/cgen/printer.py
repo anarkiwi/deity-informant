@@ -2617,8 +2617,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return ("var",)
         lo, hi = self.f.addr_iv(o)
         mem = self.mod.mem
-        if o.name == "func.call" and mem.is_volatile(lo, hi):
-            return ("io",)
+        if o.name == "func.call":
+            at = self.mod.io_set(self.f, o)
+            if mem.is_volatile(lo, hi) or at and all(mem.is_volatile(a, a) for a in at):
+                return ("io",)
         blk = self.mod.block(self.f, o)
         if blk and self.mod.arrayed(blk):
             b = mem.block_of(blk[0][0], blk[-1][1] - 1)
@@ -4896,11 +4898,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def io_set(self, f, o):
         """The ascending addresses I/O call ``o`` of function ``f`` may take: the lift's
-        address set, which the code alone decides, not which runs the facts hold; None where
-        it gives none."""
+        address sets of every copy's instruction, which the code alone decides, not which runs
+        the facts hold; None where it gives one none."""
         lo, hi = f.addr_iv(o)
-        runs = self.addr_set(f.name, o) or ()
-        got = {a for a0, a1 in runs for a in range(max(a0, lo), min(a1, hi + 1))}
+        sets = [self.addr_sets.get((q, is_write(o))) for q in self.copies_of(f.name, o.pc)]
+        if not all(sets):
+            return None
+        got = {a for runs in sets for a0, a1 in runs for a in range(max(a0, lo), min(a1, hi + 1))}
         return sorted(got) or None
 
     def proven_set(self, f, o):
