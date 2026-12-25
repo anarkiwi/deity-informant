@@ -12,7 +12,7 @@ import copy
 import re
 import math
 import operator
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 
 import networkx as nx
@@ -1479,8 +1479,11 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
 
     def divided(self, o, w, base, k, first, gap):  # pylint: disable=too-many-arguments
         """The element number ``first + (w - base) / k * gap`` (:meth:`strided_access`),
-        computed just before access ``o``; ``gap`` divides ``k`` (:func:`_gap`)."""
+        computed just before access ``o``, the whole steps in ``base`` taken from ``first``;
+        ``gap`` divides ``k`` (:func:`_gap`)."""
         k //= gap
+        whole = min(first, base // k)
+        first, base = first - whole, base - whole * k
         new, pre = {}, f"%dc{len(self.defs)}."
         consts = [
             self.kop(new, "arith.constant", [], "i8", None, f"value = {x} : i8", prefix=pre)
@@ -2551,7 +2554,16 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """``(base, index)`` expressions of the address of access ``o`` when it is a 16-bit
         value plus a zero-extended byte, else None."""
         bi = self.f.base_index(o)
-        return None if bi is None else (self.addr(bi[0]).node, self.ex(bi[1]).node)
+        return None if bi is None else (self.addr(bi[0]).node, self.byte_index(o, bi[1]).node)
+
+    def byte_index(self, o, v):
+        """The expression of the byte ``v`` that indexes access ``o``, reduced to it but where the
+        run facts' index values of its instruction (every copy's) show it never wraps."""
+        e = self.ex(v)
+        ys = self.mod.run_indices(self.f, o)
+        if ys and max(e.hi - 0x100, -1) < min(ys) and max(ys) < min(e.lo, 0) + 0x100:
+            return e
+        return clean(e, 8)
 
     def base_tests(self, o, how):
         """Per choice of a pointer access ``o`` over regions and spans (``how``), a test of its
@@ -2903,7 +2915,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             self.mod.mem.blocks_used.add(how[1])
             bi = self.f.base_index(o)
             if bi is not None:
-                at, idx = bi[0], self.ex(bi[1])
+                at, idx = bi[0], self.byte_index(o, bi[1])
             else:
                 at, idx = self.f.address(o), lit(0, 8)
             p = self.addr(at)
@@ -5133,6 +5145,17 @@ class Module:  # pylint: disable=too-many-instance-attributes
         pcs = self.copies_of(f.name, o.pc)
         return sorted(set().union(*(self.own_accesses(q, False) for q in pcs)))
 
+    def run_indices(self, f, o):
+        """The values the proven runs index access ``o``'s instruction by, at every copy, or an
+        empty set where a copy that ran has none recorded."""
+        out, st = set(), is_write(o)
+        for q in self.copies_of(f.name, o.pc) if self.proof is not None else ():
+            got = self.proof.bases.get((q, st, self.last_slots().get((q, st), -1)))
+            if not got and self.proof.ran(q):
+                return set()
+            out |= {y for _, y in got or ()}
+        return out
+
     def last_slots(self):
         """``{(pc, store): i}``: the last access of each instruction the facts have slots of."""
         if self.last_slot is None:
@@ -5440,7 +5463,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         (:func:`_expressible`), and mark each access of a cell (``f.promoted``): a
         scalar's address, or a field's struct, field and element (a value of the copy index)."""
         why, found = np.zeros(0x10000, dtype=np.int8), []
-        lift = np.zeros(0x10000, dtype=np.int8)
+        lift, offsets = np.zeros(0x10000, dtype=np.int8), []
         seen = self.live.copy()
         if self.decided is None and self.extents is not None and self.extents.objects is not None:
             self.decided = decide_cells(self.extents, self.objects())
@@ -5469,6 +5492,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 if step is not None:
                     sel = why[step[0]]
                     why[step[0]] = np.where(sel == 0, INDEXED, sel)
+                    offsets.append((f, step[1]))
                     continue
                 runs, kind = self.touched(f, o, lo, hi, per)
                 if o.name == "memref.load":
@@ -5487,6 +5511,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for _, _, a, v in found:
             if isinstance(v, tuple) and lift[a].any():
                 why[a] = np.where(why[a] == 0, INDEXED, why[a])
+        for a in self.offset_fields(found, offsets):
+            why[a] = np.where(why[a] == 0, INDEXED, why[a])
         decided = self.decided
         if decided is None:
             decided = Cells(*classify(held, [a for _, _, a, _ in found], why))
@@ -5528,6 +5554,36 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 f.prepend(new)
             made[key] = e
             f.promoted[id(o)] = ("v", s, d, e)
+
+    def offset_fields(self, found, offsets):
+        """The addresses of each family of ``found`` a division indexes by a value that is
+        mostly the byte offset of records left bytes: as fields they take the element number,
+        so every access by the offset (``offsets``: ``(func, index)`` each, and those of the
+        families given here) needs a conversion, and the value converts more accesses than
+        it indexes families. A self-modified instruction byte stays a cell."""
+        same = nx.utils.UnionFind()
+        for f in self.funcs:
+            for v, srcs in f.arg_src.items():
+                same.union((f.name, v), *((f.name, o.args[i]) for o, i, _ in srcs))
+            for i, (v, _) in enumerate(f.blocks[0].args):
+                calls = self.sites.get(f.name, ()) if f.private else ()
+                same.union((f.name, v), *((g.name, o.args[i]) for g, o in calls))
+
+        def root(f, v):
+            return same[f.name, v[1] if isinstance(v, tuple) else v]
+
+        patched = self.insn & self.cells
+        by, families = defaultdict(Counter), defaultdict(set)
+        for f, _, a, v in found:
+            if isinstance(v, tuple) and not patched[a].any():
+                by[tuple(a)][root(f, v)] += 1
+                families[root(f, v)].add(tuple(a))
+        converted, out = Counter(root(f, v) for f, v in offsets), set()
+        while gone := {a for r, fs in families.items() if converted[r] > len(fs) for a in fs} - out:
+            out |= gone
+            for a in gone:
+                converted.update(by[a])
+        return [list(a) for a in sorted(out)]
 
     def objects(self):
         """The promotion candidates: the code cells and the other variable bytes of the code
@@ -5661,7 +5717,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if self.cells is not None:
             self.promote()
         ranges, stores, unknown, joined, ptrs, writes = [], set(), False, [], [], []
-        bound = []
+        bound, across = [], []
         for f in self.funcs:
             f.wide, f.sure = {}, set()
             for o, (lo, hi), per in f.accesses():
@@ -5683,6 +5739,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 lo, hi = f.proven_iv(o) or (lo, hi)
                 # An address the proven facts give it past that is touched and held too.
                 seen = self.proven_set(f, o)
+                if seen and is_write(o) and seen[-1] - seen[0] < regions.BOUNDED:
+                    across.append((seen[0], seen[-1]))
                 if seen and (seen[0] < lo or seen[-1] > hi):
                     left = held_runs(seen)
                     ranges.extend(left)
@@ -5765,6 +5823,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.state.mask(),
             sorted({r for f in self.funcs for r in self.blocks(f)}),
             sorted({h for f in self.funcs for h in self.block_hulls(f)}),
+            across,
         )
 
     def block_hulls(self, f):

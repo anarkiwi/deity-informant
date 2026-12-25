@@ -346,10 +346,30 @@ def _block(mem, lo, hi):
     return b if b in mem.blocks_used else None
 
 
-#: The type of a data block's array. Its element is at an address less the block's origin, which
-#: llvm-mos folds into a byte relocation that does not hold it where it has put the array in zero
-#: page: the array names its section.
-BLOCK = '__attribute__((section(".data"))) uint8_t'
+#: The type of an array the ``.c`` indexes from a place far below its start (:func:`_displaced`):
+#: llvm-mos reduces that place to a byte where it has put the array in zero page, so the array
+#: names its section.
+DATA = '__attribute__((section(".data"))) uint8_t'
+#: How far below its start an array in zero page may be indexed from: llvm-mos places its 32
+#: imaginary registers there below any.
+ZP_SLACK = 32
+
+
+def _displaced(mem, mod, fns):
+    """The arrays (``Rk``, ``Cj``) the functions ``fns`` or a span's reader index, themselves or
+    through a view, from a place more than :data:`ZP_SLACK` below their start."""
+    views = {name: k for name, k, _ in mod.dobjs.values()}
+    slices = _slices(mem, mod.used)
+    out = {f"C{j}" for j in mod.checked}
+    for name in cn.displaced(fns, ZP_SLACK):
+        k = views.get(name, name)
+        out.add(k if isinstance(k, str) else f"C{k[1]}" if isinstance(k, tuple) else f"R{k}")
+    return out | {f"C{j}" for k, j in enumerate(slices) if j is not None and f"R{k}" in out}
+
+
+def _type(mem, name):
+    """The type array ``name`` is defined with."""
+    return DATA if name in mem.displaced else "uint8_t"
 
 
 def _storage(mem, used, helpers, regions, placed=None):
@@ -362,12 +382,12 @@ def _storage(mem, used, helpers, regions, placed=None):
     packs = mem.packs
     spans = range(len(mem.held)) if "CODE" in used else range(0)
     blocks = sorted(mem.blocks_used)
-    defs = [(BLOCK, f"B{b}", f"B{b}_LEN", f"B{b}_INIT") for b in blocks]
+    defs = [(DATA, f"B{b}", f"B{b}_LEN", f"B{b}_INIT") for b in blocks]
     out, slices = [], _slices(mem, used)
     for j in spans:
         b = _block(mem, *mem.held[j])
         if b is None:
-            defs.append(("uint8_t", f"C{j}", f"C{j}_LEN", f"C{j}_INIT"))
+            defs.append((_type(mem, f"C{j}"), f"C{j}", f"C{j}_LEN", f"C{j}_INIT"))
         else:
             out.append(packing.view(b, packs.get(b), f"C{j}", mem.held[j][0]))
     for k in regions:
@@ -378,7 +398,7 @@ def _storage(mem, used, helpers, regions, placed=None):
         elif b is not None:
             out.append(packing.view(b, packs.get(b), f"R{k}", org))
         else:
-            defs.append(("uint8_t", f"R{k}", f"R{k}_LEN", f"R{k}_INIT"))
+            defs.append((_type(mem, f"R{k}"), f"R{k}", f"R{k}_LEN", f"R{k}_INIT"))
     for j in spans if "codechk" in helpers else ():
         if j in slices:
             defs.append(("const uint8_t", f"C{j}_DATA", "", f"C{j}_DATA_INIT"))
@@ -1196,6 +1216,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         mod.regions_used
         | (set(range(len(mem.regions))) if helpers & {"oob_rd", "rd", "wr", "oob_wr"} else set())
     )
+    mem.displaced = _displaced(mem, mod, fns)
     runtime, access = (mod.marks.add(("tag", f)) for f in ("runtime", "access"))
     c = [units.Part((runtime, PROLOGUE.format(header=header)), units.EVERY)]
     if mod.hw_names:
