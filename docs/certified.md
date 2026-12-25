@@ -83,7 +83,7 @@ A different song of the set may change only extents, sizes, packing and placemen
   (`info["unreachable"]`). A side they close is code; any other side stays a deopt. The
   paths the lift takes, the song set's facts joined with the synthetic ones, are
   `info["paths"]` (`executed`, `edges`). `synthetic` may be a callable of the song set's
-  table layout (the lift along the proof's runs alone), as awhbitahl's synth takes darc-cyty's
+  table layout (the proof's runs' alone, its index ranges those of their certified graph), as awhbitahl's synth takes darc-cyty's
   bounds from it.
 - **A store only synthetic runs make is unrun.** The join proves no address of a store only
   synthetic calls make (awhbitahl's `synth.unproven`). Where the joined facts prove the store's

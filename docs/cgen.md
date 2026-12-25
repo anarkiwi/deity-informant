@@ -47,7 +47,10 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `overrun` | `"trap"` (the default) or `"zero"`: an access the memory map bounds outside its object traps, or reads 0 and stores nothing (*Memory*; CLI `--overrun`) |
 | `live` | `[(lo, hi)]` bytes the caller reads between calls: their stores are kept though no entry reads them back (*Live bytes*; default none; not with `proof`; CLI `--live LO-HI`) |
 
-`info` holds the stage times (`lift`, `mlir`, `layout`, `structure`, `print`), the native lift's
+`info` holds the stage times (`lift`, and of it `lift.tables` the table layout, `lift.synthetic`
+a callable giving the synthetic facts and `lift.native` the native lifts, `lifts` of them: one,
+and a second where a store only synthetic runs make is lowered as unrun; `mlir`, `layout`,
+`structure`, `print`), the native lift's
 phase times (`phase_times`: `{phase: seconds}` for `discover`, `vsa`, `inst.find`, `plan`,
 `objects`, `emit`, `opt` and others, each summed over its runs and threads and including
 the phases it runs, as `discover` holds `vsa`), the regions

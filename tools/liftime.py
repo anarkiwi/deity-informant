@@ -1,7 +1,8 @@
 """Where a gravity-inversion lift spends its time, per tune, table mode and phase.
 
 ``python tools/liftime.py GI_TREE [TUNE...] [--modes detected,oracle,none] [--json PATH]
-[--cprofile DIR] [--pyspy DIR]`` in gravity-inversion's image, this checkout first on PYTHONPATH:
+[--cprofile DIR] [--pyspy DIR] [--scope length|forever] [--calls N] [--hvsc ROOT]``
+in gravity-inversion's image, this checkout first on PYTHONPATH:
 each phase's (``PHASES``) inclusive seconds and calls, each certification's work in counts
 (awhbitahl's cost records, ``COST``), a pstats or py-spy file per lift.
 """
@@ -170,10 +171,11 @@ def tables_of(name, mode):
     return tabletruth.export(name) if mode == "oracle" else transliterate.tables_arg(mode)
 
 
-def one(name, psid, mode, clock, cprofile=None):
+def one(name, psid, mode, clock, cprofile=None, scope=None):
     """``({"wall": seconds, phase: {"s", "n"}}, c, h, extents, facts)`` of one lift of ``psid``
-    with ``mode``'s tables, its header ``gen.h``, its table extents and certified run facts as
-    JSON, its pstats into ``cprofile`` where given."""
+    with ``mode``'s tables over ``scope`` (gravity-inversion's ``runscope.Asked``), its header
+    ``gen.h``, its table extents and certified run facts as JSON, its pstats into ``cprofile``
+    where given."""
     import transliterate  # pylint: disable=import-outside-toplevel,import-error
 
     tables = tables_of(name, mode)
@@ -182,7 +184,7 @@ def one(name, psid, mode, clock, cprofile=None):
     t = time.perf_counter()
     if prof:
         prof.enable()
-    c, h, info = transliterate.transliterate(psid, "gen.h", tables=tables)
+    c, h, info = transliterate.transliterate(psid, "gen.h", tables=tables, scope=scope)
     if prof:
         prof.disable()
         prof.dump_stats(str(pathlib.Path(cprofile) / f"{name}-{mode}.pstats"))
@@ -215,6 +217,7 @@ def same(texts, out, against):
 
 def table(results):
     """A markdown table of ``results`` (``{run: {phase: ...}}``): seconds (calls) per phase."""
+    results = {run: r for run, r in results.items() if "error" not in r}
     runs = list(results)
     labels = ["wall"] + [p for p, _, _ in PHASES if any(p in r for r in results.values())]
     parts = sorted({k for r in results.values() for k in r if k.startswith(("native", "cost"))})
@@ -251,9 +254,15 @@ def main(argv=None):
     ap.add_argument("--rate", type=int, default=250, help="py-spy samples per second")
     ap.add_argument("--out", type=pathlib.Path, help="write DIR/<tune>/<mode>/ OUTPUTS")
     ap.add_argument("--against", type=pathlib.Path, help="compare with DIR/<tune>/<mode>")
+    ap.add_argument("--scope", choices=("length", "forever"), help="the calls the facts hold over")
+    ap.add_argument("--calls", type=int, help="the calls played from each start state")
+    ap.add_argument("--hvsc", help="HVSC root, for the songs' documented lengths")
     args = ap.parse_args(argv)
     gi = args.gi.resolve()
     sys.path[:0] = [str(gi / "tools")]
+    import runscope  # pylint: disable=import-outside-toplevel,import-error
+
+    scope = runscope.Asked(args.scope, args.calls, args.hvsc)
     modes = args.modes.split(",")
     for d in (args.cprofile, args.pyspy):
         if d:
@@ -266,7 +275,12 @@ def main(argv=None):
     for tune, mode in tqdm(runs, desc="lifts", unit="lift"):
         name, psid = psid_of(gi, tune)
         run = f"{name}/{mode}"
-        results[run], *texts = one(name, psid, mode, clock, args.cprofile)
+        try:
+            results[run], *texts = one(name, psid, mode, clock, args.cprofile, scope)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            results[run] = {"error": f"{type(e).__name__}: {e}"}
+            tqdm.write(f"{run}: {results[run]['error']}")
+            continue
         where = [d / name / mode if d else None for d in (args.out, args.against)]
         results[run]["identical"] = same(texts, *where)
         got = results[run]
@@ -282,7 +296,7 @@ def main(argv=None):
                 tqdm.write(f"{run}: py-spy exited {spy.returncode}: {spy.stderr.decode()[-200:]}")
     print(table(results))
     if args.against:
-        differ = [run for run, r in results.items() if not r["identical"]]
+        differ = [run for run, r in results.items() if not r.get("identical")]
         print(f"identical to {args.against}: {len(results) - len(differ)}/{len(results)}", differ)
     if args.json:
         args.json.write_text(json.dumps(results, indent=1), encoding="utf-8")
