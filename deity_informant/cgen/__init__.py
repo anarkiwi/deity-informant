@@ -346,6 +346,12 @@ def _block(mem, lo, hi):
     return b if b in mem.blocks_used else None
 
 
+#: The type of a data block's array. Its element is at an address less the block's origin, which
+#: llvm-mos folds into a byte relocation that does not hold it where it has put the array in zero
+#: page: the array names its section.
+BLOCK = '__attribute__((section(".data"))) uint8_t'
+
+
 def _storage(mem, used, helpers, regions, placed=None):
     """The ``.h``'s arrays, laid out by where the state puts its data: ``CGEN_STORAGE`` (the
     ``.c`` defines them by it) holds the held spans, the ``regions`` not inside one and the
@@ -356,7 +362,7 @@ def _storage(mem, used, helpers, regions, placed=None):
     packs = mem.packs
     spans = range(len(mem.held)) if "CODE" in used else range(0)
     blocks = sorted(mem.blocks_used)
-    defs = [("uint8_t", f"B{b}", f"B{b}_LEN", f"B{b}_INIT") for b in blocks]
+    defs = [(BLOCK, f"B{b}", f"B{b}_LEN", f"B{b}_INIT") for b in blocks]
     out, slices = [], _slices(mem, used)
     for j in spans:
         b = _block(mem, *mem.held[j])
@@ -474,7 +480,8 @@ def _packs(mem, mod, text, acc):
     its accesses ``acc``, the ``.c`` ``text``), and per object base its extent: an array the
     ``.c`` names only by its sites' offsets is an object from its origin, any other whole; one
     a site of no instruction (operations the lift fused, whose reads no fact places) names
-    also from its origin to the last byte such a site may reach (``view_ends``)."""
+    also from its origin to the last byte such a site may reach (``view_ends``); one holding a
+    site's own operand, which no access records, also from its origin to that operand."""
     names, packs, extents = packing.named(text), {}, {}
     arrays = [(x, o, n) for x, (o, n) in _arrays(mem).items()]
     for b in sorted(mem.blocks_used):
@@ -489,9 +496,11 @@ def _packs(mem, mod, text, acc):
             for base, (_, k, pcs) in mod.dobjs.items()
             if _block(mem, *_span_end(mem, k)) == b or lo <= base < hi
         }
-        for x, o, _ in arrays:
+        for x, o, n in arrays:
             if x in names and x in mod.view_pcs and x not in mod.whole_views and lo <= o < hi:
                 objs[o] = set(objs.get(o, ())) | mod.view_pcs[x] - {None}
+                sites = objs[o]
+                views += [(o, q + 1 - o) for p in sites for q in (p + 1, p + 2) if o <= q < o + n]
         starts = {x: o for x, o, _ in arrays} | {n: o for o, (n, _, _) in mod.dobjs.items()}
         views += [
             (o, n)

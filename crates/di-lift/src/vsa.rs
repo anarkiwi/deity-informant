@@ -1070,6 +1070,8 @@ pub(crate) struct Code<'a> {
     pub(crate) vecs: Vec<u16>,
     /// The bytes the facts saw written.
     pub(crate) observed: FixedBitSet,
+    /// The bytes the certified runs' stores reach.
+    pub(crate) ran_stored: FixedBitSet,
     /// The bytes whose entry value is not known: the variables the host's init leaves.
     pub(crate) free: FixedBitSet,
     /// Variables of `free` and every value each may hold at entry: the host's init's lift
@@ -1137,6 +1139,7 @@ impl<'a> Code<'a> {
             pull_clear: false,
             vecs: Vec::new(),
             observed: FixedBitSet::new(),
+            ran_stored: FixedBitSet::new(),
             free: FixedBitSet::new(),
             known,
             constant: FixedBitSet::new(),
@@ -3235,6 +3238,7 @@ fn reach(
         pull_clear: code.pull_clear,
         vecs: code.vecs.clone(),
         observed: code.observed.clone(),
+        ran_stored: code.ran_stored.clone(),
         free: code.free.clone(),
         clip: clips(code.img, &idx, &top),
         bound: top,
@@ -3518,6 +3522,7 @@ fn code_of<'a>(
         pull_clear: pull_clear(vars, entries),
         vecs,
         observed: given.inp.observed.clone(),
+        ran_stored: given.inp.ran_stored.clone(),
         free: given.inp.free_bits.clone(),
         constant: given.constant.clone(),
         aimed: given.aimed.clone(),

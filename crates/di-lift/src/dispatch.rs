@@ -902,12 +902,13 @@ fn resolve(
 }
 
 /// The bytes a store of `stores` with known addresses may write, those the facts saw written
-/// and the volatile bytes. A store of unknown address is checked against every byte the lift
-/// takes as constant (`codechk`), tables included.
+/// or the certified runs' stores reach and the volatile bytes. A store of unknown address is
+/// checked against every byte the lift takes as constant (`codechk`), tables included.
 fn written(code: &Code, stores: &[Store]) -> FixedBitSet {
     let mut w = code.observed.clone();
     w.grow(0x10000);
     w.union_with(&code.dev);
+    w.union_with(&code.ran_stored);
     for a in stores.iter().filter_map(|s| s.addrs.as_ref()) {
         a.iter().for_each(|&x| w.insert(x as usize));
     }

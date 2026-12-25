@@ -4093,7 +4093,9 @@ def test_sensitive_reads_are_kept(prefix, tmp_path):
     play(tmp_path, c, h, img, labels, calls, [0xC005, 0xC000])
 
 
-def test_mos_build(prefix, tmp_path_factory):
+def mos(tmp_path_factory, name, files, cmd):
+    """The run of the llvm-mos command ``cmd`` beside ``files`` (``{name: text}``) in
+    ``out/<name>``; skips without Docker or the image."""
     if not shutil.which("docker"):
         pytest.skip("needs Docker")
     with locked(tmp_path_factory):
@@ -4101,33 +4103,20 @@ def test_mos_build(prefix, tmp_path_factory):
             ["docker", "pull", "-q", MOS], capture_output=True, check=False
         ).returncode:
             pytest.skip("llvm-mos image unavailable")
+    out = Path(__file__).resolve().parents[1] / "out" / name
+    out.mkdir(parents=True, exist_ok=True)
+    for f, text in files.items():
+        (out / f).write_text(text)
+    run = ["docker", "run", "--rm", "-v", f"{out}:/w", "-w", "/w", MOS, *cmd]
+    return subprocess.run(run, capture_output=True, text=True, check=False)
+
+
+def test_mos_build(prefix, tmp_path_factory):
     img, labels, loaded = assemble(RELOC)
     c, h, _ = translate(prefix, img, labels, loaded)
-    out = Path(__file__).resolve().parents[1] / "out" / "cgen-mos"
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "t.c").write_text(c)
-    (out / "t.h").write_text(h)
-    cmd = [
-        "docker",
-        "run",
-        "--rm",
-        "-v",
-        f"{out}:/w",
-        "-w",
-        "/w",
-        MOS,
-        "mos-common-clang",
-        "-std=c99",
-        "-Os",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-c",
-        "t.c",
-        "-o",
-        "t.o",
-    ]
-    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    flags = ["-std=c99", "-Os", "-Wall", "-Wextra", "-Werror"]
+    cmd = ["mos-common-clang", *flags, "-c", "t.c", "-o", "t.o"]
+    done = mos(tmp_path_factory, "cgen-mos", {"t.c": c, "t.h": h}, cmd)
     assert done.returncode == 0, done.stderr
 
 

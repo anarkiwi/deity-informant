@@ -797,12 +797,17 @@ With run facts (*Certified facts*, `Facts.states`: each state's accesses), each 
 header holds of a data block only the bytes that state needs, packed in address order
 (`deity_informant/cgen/packing.py`): every byte the `.c` names otherwise than by a read
 site's offset, each read site's object from its origin to the last byte it reaches in that
-state's run, and every other byte the state's run accesses there. An array so held and named
+state's run, each array from its origin to an operand of its sites it holds (no access of
+the run records an instruction's fetch), and every other byte the state's run accesses there.
+An array so held and named
 at an access that is none of its recorded sites is an error. The `.c` reads a block as
 `Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the part holding `a` by
 `CGEN_Bb_LO` and places it by `CGEN_Bb_POS`. Without the facts, or where the `.c` has a helper
 that finds an array by an address alone (`rd`, `wr`, `oob_*`, `cgen_var`, `codechk`), a block
 is whole and `Bb_IX(a)` is the address less `Bb_ORG`.
+
+A block's array is defined in section `.data`: llvm-mos folds its place less the origin of an
+object into a byte relocation, which does not hold it for an array it puts in zero page.
 
 With run facts, each reader site of a block reads its own object, numbered by site in code
 order (`Ob_j[(uint16_t)(p - Ob_j_ORG)]`), whatever packing saves: each state's header gives

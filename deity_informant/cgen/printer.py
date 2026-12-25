@@ -1675,7 +1675,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         ]
         for x in ops:
             x.parent, x.pc, x.loc, x.where = blk, o.pc, o.loc, o.where
-            self.defs[x.res[0]] = x
+            self.defs[x.res[0]], self.types[x.res[0]] = x, x.types[1][0]
         blk.ops[i:i] = ops
         o.args[-1] = n + "i"
 
