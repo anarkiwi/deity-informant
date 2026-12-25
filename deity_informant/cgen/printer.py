@@ -385,6 +385,33 @@ def enum_names(cell, vals):
     return {v: f"{cell}_{name(v, *op)}" for v, op in zip(vals, ops)}
 
 
+class Found:
+    """What the functions of a module cached of their intervals while one was assumed."""
+
+    def __init__(self):
+        self.made = None
+
+    def keep(self, cache, key, val):
+        """``val``, kept in ``cache`` at ``key``; under an assumption, until it fails."""
+        cache[key] = val
+        if self.made is not None:
+            self.made.append((cache, key))
+        return val
+
+    def assuming(self, held):
+        """Whether ``held()`` finds an assumed interval true; where not, everything kept while
+        finding out is dropped, as it may rest on the assumption."""
+        outer, self.made = self.made, []
+        ok = held()
+        made, self.made = self.made, outer
+        if not ok:
+            for cache, key in made:
+                cache.pop(key, None)
+        elif outer is not None:
+            outer += made
+        return ok
+
+
 class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     """One ``func.func`` of the optimized module: its values, their ranges and uses."""
 
@@ -395,6 +422,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         self.block_of = {b.name: b for b in self.blocks}
         self.defs, self.types, self.uses, self.where = {}, {}, {}, {}
         self.users, self.dropped, self.globals = {}, set(), set()
+        self.found = Found() if mod is None else mod.found
         self.ivs = self.ivs0 = {}
         self.unread = set()
         #: The loads printed as their base and index (a block's checked read).
@@ -1168,8 +1196,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
                 r = (a[0] << b[0], a[1] << b[0]) if a[1] << b[0] <= top else full
         else:
             r = full
-        self.ivs[v] = r
-        return r
+        return self.found.keep(self.ivs, v, r)
 
     def points(self, v):
         """The values ``v`` takes, ascending, when they are at most :data:`POINTS` that its
@@ -1215,14 +1242,12 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         if exact is not None:
             return exact
         self.ivs[v] = first
-        before = set(self.ivs)
-        for o, i, _ in back:
-            lo, hi = self.iv(o.args[i])
-            if lo < first[0] or hi > first[1]:
-                for k in set(self.ivs) - before:
-                    del self.ivs[k]
-                return full
-        return first
+
+        def held():
+            ivs = (self.iv(o.args[i]) for o, i, _ in back)
+            return all(first[0] <= lo and hi <= first[1] for lo, hi in ivs)
+
+        return first if self.found.assuming(held) else full
 
     def param_iv(self, v, full):
         """The hull of the arguments a lifted function's call sites pass for parameter
@@ -1352,25 +1377,29 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         ]
         return e
 
-    def plus(self, e, k):
-        """``e + k`` (bytes) for an element block argument ``e``, at the start of its block."""
-        if not k:
-            return e
-        blk, new = self.arg_block[e], {}
-        c = self.kop(
-            new,
-            "arith.constant",
-            [],
-            "i8",
-            None,
-            f"value = {k & 0xFF} : i8",
-            prefix=f"%ec{len(self.defs)}.",
-        )
-        self.prepend(new)
-        res = f"%ep{len(self.defs)}"
-        self.insert_first(blk, [Op("arith.addi", [res], [e, c], "", [], (("i8", "i8"), ("i8",)))])
-        self.types[res] = "i8"
-        return res
+    def plus(self, e, k, times=1):
+        """``e * times + k`` (bytes) for an element block argument ``e``, at the start of its
+        block."""
+        blk, new = self.arg_block[e], []
+        for name, c in (("arith.muli", times), ("arith.addi", k)):
+            if c == (name == "arith.muli"):
+                continue
+            pre, val = {}, f"value = {c & 0xFF} : i8"
+            c = self.kop(pre, "arith.constant", [], "i8", None, val, prefix=f"%ec{len(self.defs)}.")
+            self.prepend(pre)
+            res = f"%ep{len(self.defs)}"
+            new.append(Op(name, [res], [e, c], "", [], (("i8", "i8"), ("i8",))))
+            self.types[res], e = "i8", res
+        self.insert_first(blk, new)
+        return e
+
+    def spaced(self, v, first, gap):
+        """The element number of a field a block argument ``v`` steps through (:meth:`stepped`),
+        ``first`` at its first value and ``gap`` more at each next."""
+        vals, step, _ = self.stepped(v)
+        if gap == step:
+            return self.plus(v, first - int(vals[0]))
+        return self.plus(self.element(v), first, gap)
 
     def pass_arg(self, o, case, val):
         """Append ``val`` to the operands terminator ``o`` passes on its edge ``case``,
@@ -1457,9 +1486,10 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             return None
         return addrs, w, base, min(steps)
 
-    def divided(self, o, w, base, k, first):
-        """The element number ``first + (w - base) / k`` (:meth:`strided_access`), computed
-        just before access ``o``."""
+    def divided(self, o, w, base, k, first, gap):  # pylint: disable=too-many-arguments
+        """The element number ``first + (w - base) / k * gap`` (:meth:`strided_access`),
+        computed just before access ``o``; ``gap`` divides ``k`` (:func:`_gap`)."""
+        k //= gap
         new, pre = {}, f"%dc{len(self.defs)}."
         consts = [
             self.kop(new, "arith.constant", [], "i8", None, f"value = {x} : i8", prefix=pre)
@@ -1473,7 +1503,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             ("arith.divui", consts[1], k),
             ("arith.addi", consts[2], first),
         ):
-            if name == "arith.divui" or used:
+            if used != (name == "arith.divui"):
                 res = f"%dv{len(self.defs)}.{len(made)}"
                 y = Op(name, [res], [x, c], "", [], (("i8", "i8"), ("i8",)), parent=blk, pc=o.pc)
                 made.append(y)
@@ -1715,7 +1745,8 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             return None
         if id(o) not in self.knowns:
             lo, hi = self.iv0(self.address(o))
-            self.knowns[id(o)] = self.mod.known(self.name, lo) if lo == hi else None
+            k = self.mod.known(self.name, lo) if lo == hi else None
+            self.found.keep(self.knowns, id(o), k)
         return self.knowns[id(o)]
 
     def exact(self, o):
@@ -2166,15 +2197,25 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         return not self.pure(o) or any(self.uses.get(r) for r in o.res)
 
 
+def _gap(els, v):
+    """The spacing of the elements ``els`` an index ``v`` steps through in order (``("div", w,
+    base, k)`` an offset divided by ``k``, a multiple of it), else None."""
+    gaps = set(np.diff(els).tolist())
+    gap = gaps.pop() if len(gaps) == 1 else 0
+    return gap if gap > 0 and not (isinstance(v, tuple) and v[3] % gap) else None
+
+
 def _expressible(decided, found, why):
     """darc-cyty's cells ``decided`` less those the lift cannot reach as variables: a byte some
     other access touches (``why``), or one an access of ``found`` (``(func, op, addresses,
-    _)``) reaches at addresses of no one scalar or field; a field goes whole."""
+    index)``) reaches at addresses of no one scalar or field, or at elements its index gives no
+    even spacing of (:func:`_gap`); a field goes whole."""
     bad = set(np.flatnonzero(why).tolist())
     st = decided
     while True:
-        for _, _, one, _ in found:
-            if len(set(one)) == 1 or st.field_of(one) is not None:
+        for _, _, one, v in found:
+            place = None if len(set(one)) == 1 else st.field_of(one)
+            if len(set(one)) == 1 or place and (v is None or _gap(place[2], v)):
                 continue
             if any(a in st.at for a in one):
                 bad.update(one)
@@ -4782,6 +4823,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def __init__(self, top, mem):
         self.results_ivs = {}
+        self.found = Found()
         self.mem, self.used, self.helpers, self.regions_used = mem, set(), set(), set()
         self.addr_sets, self.data, self.spans_used = {}, {}, set()
         #: The readers and writers of data blocks of several regions, by kind and places.
@@ -5490,10 +5532,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
             d = f.defs.get(o.args[j])
             out.append(r if r or d is not None and d.name == "ub.poison" else f.iv0(o.args[j]))
         out = [r for r in out if r is not None]
-        self.results_ivs[key] = r = (
-            (min(lo for lo, _ in out), max(hi for _, hi in out)) if out else None
-        )
-        return r
+        r = (min(lo for lo, _ in out), max(hi for _, hi in out)) if out else None
+        return self.found.keep(self.results_ivs, key, r)
 
     def run_of(self, f, o):
         """The run ``(lo, hi)`` (inclusive) of data bytes store ``o`` of function ``f`` writes
@@ -5663,13 +5703,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     f.dropped.add(id(o))
                 continue
             s, d, els = place
-            key = (f.name, v, int(els[0])) if v is not None else (f.name, tuple(els.tolist()))
+            first, gap = int(els[0]), None if v is None else _gap(els, v)
+            key = (f.name, tuple(els.tolist())) if v is None else (f.name, v, first, gap)
             if isinstance(v, tuple):
-                e = f.divided(o, *v[1:], int(els[0]))
+                e = f.divided(o, *v[1:], first, gap)
             elif key in made:
                 e = made[key]
             elif v is not None:
-                e = f.plus(f.element(v), int(els[0]))
+                e = f.spaced(v, first, gap)
             elif (els == f.kvals).all():
                 e = f.kparam
             else:

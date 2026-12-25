@@ -1300,6 +1300,37 @@ def test_the_trap_kinds_count_no_static_check_of_a_certified_access(prefix, tmp_
         assert i["trap_kinds"] == {k: guards.count(k) for k in sorted(set(guards))}
 
 
+#: A loop whose index is each time the table's byte at the last.
+CHAINED = """
+init:   STA song
+        RTS
+play:   LDX #0
+each:   INC cnt,X
+        LDA cnt,X
+        CLC
+        ADC song
+        STA $C000,X
+        LDA next,X
+        BMI done
+        TAX
+        JMP each
+done:   RTS
+song:   .byte 0
+cnt:    .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+next:   .byte 7,0,0,0,0,0,0,14,0,0,0,0,0,0,255
+end:
+"""
+
+
+@pytest.mark.parametrize("certified_", [False, True])
+def test_an_index_read_from_a_table_by_the_last_one_varies(prefix, tmp_path, certified_):
+    """The interval assumed of a loop's index while its own next value is found leaves nothing
+    behind when it fails: the table is read at each index, not as its first byte."""
+    labels, img, (c, _, info) = translated(prefix, CHAINED, {} if certified_ else {"proof": False})
+    assert re.search(r"v1 = \w+\[[^;]*v1\]", T.body_of(c, "play"))
+    plays(tmp_path, img, labels, c, info, 6)
+
+
 def test_a_byte_the_runs_store_takes_its_orbit_values_at_the_entry():
     """Of the bytes init leaves, one the runs store takes every value the facts' cells give
     it at the entry; one they never store, or whose values they do not bound, none."""

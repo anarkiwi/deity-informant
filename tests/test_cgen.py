@@ -7375,6 +7375,44 @@ def test_strided_records_reached_from_two_elements_divide_alike(prefix, tmp_path
     assert not re.search(r"/ [01]\b", c) and len(re.findall(r"/ 7\b", c)) >= 2
 
 
+#: Bytes among the code a loop steps through by 7 and another one by one.
+SPACED = """
+entry:  LDX #0
+one:    LDA cells,X
+        CLC
+        ADC #3
+        STA cells,X
+        STA $C000,X
+        TXA
+        CLC
+        ADC #7
+        TAX
+        CPX #14
+        BNE one
+        LDX #15
+        JMP all
+cells:  .byte 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16
+all:    INC cells,X
+        DEX
+        BPL all
+        RTS
+end:
+"""
+
+
+@pytest.mark.parametrize("called", [False, True])
+def test_a_step_over_several_elements_reaches_each_one_it_names(prefix, tmp_path, called):
+    """An index stepping by 7, in a loop or over a routine's calls, through an array of single
+    bytes reads its elements 0 and 7, not its first two."""
+    src = SPACED
+    if called:
+        loop = "        TXA\n        CLC\n        ADC #7\n        TAX\n        CPX #14\n        BNE one\n"
+        calls = "        JSR one\n        LDX #7\n        JSR one\n        JMP on\n"
+        src = src.replace(loop, "        RTS\non:").replace("one:", calls + "one:", 1)
+    c, _, _ = check(prefix, tmp_path, src, entry_calls([0], 6))
+    assert re.search(r"V0_f00\[", c)
+
+
 def test_strided_records_aliased_by_an_interval_stay_memory(prefix, tmp_path):
     # A load at $3000 plus the entry's A may reach any record byte at $3000: those stay bytes
     # of a region, the records at $3140 no other access reaches are fields.
