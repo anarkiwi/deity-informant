@@ -1,6 +1,9 @@
 """Fold attribution (docs/folds.md) on routines of copies the song set covers unequally."""
 
+# pylint: disable=import-error,unbalanced-tuple-unpacking,protected-access
+
 import json
+import types
 
 from importlib.metadata import version
 
@@ -97,6 +100,26 @@ def test_copies_covered_three_ways_name_each_copys_side(prefix, tmp_path, capsys
     assert sides[labels["b2"]] == ("unreachable", "synthetic")
     assert tool.main([str(path)]) == 0
     assert rec["why"] in capsys.readouterr().out
+
+
+def test_copies_compare_only_what_lies_in_them():
+    """A copy's run starts and taken edges are matched by merged instruction, else by offset
+    within its span; what the joined facts hold outside every copy counts for none."""
+    paths = types.SimpleNamespace(
+        executed={0x1000, 0x1002, 0x1010, 0x1012, 0x1014, 0x2000},
+        edges={(0x1000, 0x1002), (0x1010, 0x1012), (0x1012, 0x1014), (0x2000, 0x1000)},
+    )
+    nodes = [[0x1000, 0x1010], [0x1002, 0x1012]]
+    cmp = folds._Copies(
+        [0x1000, 0x1010], nodes, folds._Paths(paths), {0x1012: [(0x1014, "closed")]}
+    )
+    assert cmp.only(0) == {"executed": [], "edges": [], "sides": []}
+    assert cmp.only(1) == {
+        "executed": [0x1014],
+        "edges": [[0x1012, 0x1014]],
+        "sides": [{"side": [0x1012, 0x1014], "outcome": "closed"}],
+    }
+    assert cmp.key(0, 0x2000) is None and cmp.key(1, 0x1014) == ("off", 4)
 
 
 def test_diff_names_sets_of_copies_gone_or_new():

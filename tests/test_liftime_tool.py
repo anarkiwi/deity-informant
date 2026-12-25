@@ -1,5 +1,7 @@
 """tools/liftime.py: lift phase timing."""
 
+# pylint: disable=no-member,import-error
+
 import sys
 import types
 from pathlib import Path
@@ -70,7 +72,7 @@ def test_psid_of_reads_a_named_path(tmp_path):
 
 
 def test_same_writes_each_output_and_compares_all_of_them(tmp_path):
-    texts = ("int c;", "int h;", "[]", "[]")
+    texts = ("int c;", "int h;", "[]", "[]", "[]")
     assert liftime.same(texts, tmp_path / "a", None) is None
     assert [(tmp_path / "a" / f).read_text() for f in liftime.OUTPUTS] == list(texts)
     assert liftime.same(texts, None, tmp_path / "a") is True

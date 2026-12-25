@@ -777,6 +777,10 @@ class Program:  # pylint: disable=too-many-instance-attributes
     #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`), a
     #: check of the run facts.
     ranges: dict | None = None
+    #: The seconds :func:`lift` spent by part: ``tables`` (the layout), ``synthetic`` (a
+    #: callable giving the synthetic facts) and ``native`` (the native lifts, ``lifts`` of them).
+    times: dict | None = None
+    lifts: int = 0
     #: ``[(pc, copy)]`` run only as another copy of its class ran (``Program.class_run``).
     class_run: list = ()
     #: ``[(entries, rule, nodes)]``: every set of copies the fold considered (``Program.classes``).
@@ -939,6 +943,17 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
 
     given = None if proof is None else _given(proof, image, state)
 
+    spent = collections.Counter()
+
+    def timed(part, f, *args):
+        """``f(*args)``, its seconds added to ``part`` of ``spent`` and its call counted."""
+        t = time.perf_counter()
+        try:
+            return f(*args)
+        finally:
+            spent[part] += time.perf_counter() - t
+            spent[part, "calls"] += 1
+
     def entries_lift(paths, dead=(), guarded=(), fields=()):
         """The lift of the entries but init along ``paths``' runs (none: every reached
         instruction), the sides ``dead`` dropped, the bytes of one value no store writes held
@@ -996,19 +1011,19 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         return got, code
 
     unproven = frozenset()
-    prog = entries_lift(given)
-    layout, code = layout_of(prog)
+    prog = timed("native", entries_lift, given)
+    layout, code = timed("tables", layout_of, prog)
     if callable(synthetic) and given is not None:
-        synthetic = synthetic(layout)
+        synthetic = timed("synthetic", synthetic, layout)
     paths = given if given is None or synthetic is None else synth.join(given, synthetic)
     dead = _unreachable(synthetic) if given is not None else ()
     guarded = () if layout is None else sorted({r.pc for r in layout.overruns() if r.store})
     fields = () if layout is None else _fields(layout)
     if paths is not given or guarded or fields:
-        prog = entries_lift(paths, dead, guarded, fields)
+        prog = timed("native", entries_lift, paths, dead, guarded, fields)
     unproven = _unproven(given, synthetic, paths, prog.functions)
     if unproven:
-        prog = entries_lift(paths, dead, guarded, fields)
+        prog = timed("native", entries_lift, paths, dead, guarded, fields)
     funcs, _ = _ranked([prog])
     fixed = frozenset(prog.held)
     starts = set(prog.starts)
@@ -1025,6 +1040,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         {"pc": pc, "ok": [list(r) for r in ok], "addr": list(a)} for pc, ok, a in prog.overruns
     ]
     p.pdefs = [_pdefs(prog)]
+    p.times = {k: spent[k] for k in ("tables", "synthetic", "native") if spent[k, "calls"]}
+    p.lifts = spent["native", "calls"]
     if given is not None:
         p.proof, p.paths = given, paths
         p.unreachable = dict(dead)
@@ -1800,7 +1817,9 @@ def translate(  # pylint: disable=too-many-arguments
         compact=compact,
         pointer_flow=pointer_flow,
     )
-    info["times"] = {"lift": lift_time, **info["times"]}
+    parts = {f"lift.{k}": v for k, v in (p.times or {}).items()}
+    info["times"] = {"lift": lift_time, **parts, **info["times"]}
+    info["lifts"] = p.lifts
     info["phase_times"] = phases
     info["facts_edges"] = list(jf.edges) if jf is not None else []
     info["stats"] = stats

@@ -2,6 +2,10 @@
 folded, the check that decided it, and per copy what it has that its siblings lack (run
 instructions, taken edges, synthetic sides), each with the fact that gives it."""
 
+import collections
+
+import numpy as np
+
 SCHEMA = 1
 
 #: The fold's checks in the order it applies them, then those a class can still lose by.
@@ -77,10 +81,29 @@ def _sides(synthetic):
     return out
 
 
+class _Paths:
+    """The joined facts ``paths`` indexed for the comparison of copies: the run starts and the
+    sources of the taken edges in address order, each source's targets."""
+
+    def __init__(self, paths):
+        self.ran = frozenset(getattr(paths, "executed", ()) or ())
+        self.starts = np.array(sorted(self.ran), dtype=np.int64)
+        self.targets = collections.defaultdict(list)
+        for p, q in getattr(paths, "edges", ()) or ():
+            self.targets[p].append(q)
+        self.sources = np.array(sorted(self.targets), dtype=np.int64)
+
+    @staticmethod
+    def within(ordered, lo, hi):
+        """The addresses of ``ordered`` from ``lo`` to ``hi`` (exclusive)."""
+        return ordered[slice(*np.searchsorted(ordered, (lo, hi)))].tolist()
+
+
 class _Copies:
     """The copies entered at ``entries``, their merged instructions ``nodes`` (per instruction
-    each copy's start) and the joined facts ``paths``, compared copy against copy: a start is
-    its merged instruction where the walk merged it, else its offset in its copy."""
+    each copy's start) and the joined facts ``paths`` (a :class:`_Paths`), compared copy
+    against copy: a start is its merged instruction where the walk merged it, else its offset
+    in its copy."""
 
     def __init__(self, entries, nodes, paths, sides):
         self.entries, self.sides = entries, sides
@@ -97,8 +120,33 @@ class _Copies:
             min(span, *(b - e for b in ends if b > e)) if any(b > e for b in ends) else span
             for e in entries
         ]
-        self.executed = set() if paths is None else set(paths.executed)
-        self.edges = set() if paths is None else set(paths.edges)
+        copies = range(self.n)
+        self.ran = [self.keys(j, self.held(j, paths.starts, paths.ran)) for j in copies]
+        self.took = [
+            {
+                (self.key(j, p), b): (p, q)
+                for p in self.held(j, paths.sources, paths.targets)
+                for q in paths.targets[p]
+                if (b := self.key(j, q)) is not None
+            }
+            for j in copies
+        ]
+        self.out = [
+            {
+                (self.key(j, b), self.key(j, t) or ("to", t - b)): (b, t, o)
+                for b, ts in sides.items()
+                if self.key(j, b) is not None
+                for t, o in ts
+            }
+            for j in copies
+        ]
+
+    def held(self, j, ordered, among):
+        """The addresses of ``ordered`` (all of them ``among``) that lie in copy ``j``."""
+        e = self.entries[j]
+        return {pc for pc in self.at[j] if pc in among}.union(
+            _Paths.within(ordered, e, e + self.span[j])
+        )
 
     def key(self, j, pc):
         """Where ``pc`` lies in copy ``j``, or None outside it."""
@@ -117,32 +165,14 @@ class _Copies:
         outcome differs, each matched by its place in the copy."""
         others = [j for j in range(self.n) if j != k]
         got = {"executed": [], "edges": [], "sides": []}
-        ran = [self.keys(j, self.executed) for j in range(self.n)]
-        for key, pc in sorted(ran[k].items(), key=lambda e: e[1]):
-            if any(key not in ran[j] for j in others):
+        for key, pc in sorted(self.ran[k].items(), key=lambda e: e[1]):
+            if any(key not in self.ran[j] for j in others):
                 got["executed"].append(pc)
-        took = [
-            {
-                (a, b): (p, q)
-                for p, q in self.edges
-                if (a := self.key(j, p)) is not None and (b := self.key(j, q)) is not None
-            }
-            for j in range(self.n)
-        ]
-        for key, ed in sorted(took[k].items(), key=lambda e: e[1]):
-            if any(key not in took[j] for j in others):
+        for key, ed in sorted(self.took[k].items(), key=lambda e: e[1]):
+            if any(key not in self.took[j] for j in others):
                 got["edges"].append(list(ed))
-        out = [
-            {
-                (self.key(j, b), self.key(j, t) or ("to", t - b)): (b, t, o)
-                for b, ts in self.sides.items()
-                if self.key(j, b) is not None
-                for t, o in ts
-            }
-            for j in range(self.n)
-        ]
-        for key, (b, t, o) in sorted(out[k].items(), key=lambda e: e[1]):
-            if any(out[j].get(key, (0, 0, None))[2] != o for j in others):
+        for key, (b, t, o) in sorted(self.out[k].items(), key=lambda e: e[1]):
+            if any(self.out[j].get(key, (0, 0, None))[2] != o for j in others):
                 got["sides"].append({"side": [b, t], "outcome": o})
         return got
 
@@ -184,10 +214,11 @@ def records(rows, given, paths, synthetic, functions):
         if f.get("index") and f.get("copies")
     }
     runs, sides = _side_runs(synthetic), _sides(synthetic)
+    joined = _Paths(paths)
     out = []
     for entries, rule, nodes, *pair in rows:
         entries = [int(e) for e in entries]
-        cmp = _Copies(entries, [list(pcs) for pcs in nodes], paths, sides)
+        cmp = _Copies(entries, [list(pcs) for pcs in nodes], joined, sides)
         name = folded.get(tuple(entries))
         copies = []
         for k, e in enumerate(entries):

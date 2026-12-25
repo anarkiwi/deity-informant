@@ -2,6 +2,8 @@
 (awhbitahl's ``runfacts.certify``) from each state init leaves, anything unproven refused, and
 the C generator lifting with the facts it is given and the synthetic facts of its frontier."""
 
+# pylint: disable=import-error,redefined-outer-name,unbalanced-tuple-unpacking,unnecessary-dunder-call,no-value-for-parameter
+
 import functools
 import re
 import types
@@ -220,6 +222,9 @@ def test_unreachable_sides_fold_and_synthetic_facts_change_no_layout(prefix):
 
     called = cgen.translate(img, ents, [T.W.IO], prefix=prefix, synthetic=of_layout, **kw)
     assert called[:2] == joined[:2] and seen and seen[0] is not None
+    assert [r[2]["lifts"] for r in (plain, joined, called)] == [2, 2, 2]
+    assert "lift.synthetic" in called[2]["times"] and "lift.synthetic" not in joined[2]["times"]
+    assert all(r[2]["times"]["lift.native"] <= r[2]["times"]["lift"] for r in (plain, called))
     assert called[2]["paths"] == joined[2]["paths"]
     edges = {tuple(e) for e in called[2]["paths"]["edges"]}
     assert {tuple(e) for e in plain[2]["paths"]["edges"]} <= edges
@@ -551,6 +556,7 @@ def test_a_store_only_synthetic_runs_make_is_unrun(prefix):
     assert labels["st"] in joined[2]["paths"]["executed"]
     assert unrun_traps(joined[2]) == unrun_traps(plain[2]) == [(labels["st"], labels["br"])]
     assert joined[:2] == plain[:2]
+    assert (plain[2]["lifts"], joined[2]["lifts"]) == (2, 3)
 
 
 def counter(k):
