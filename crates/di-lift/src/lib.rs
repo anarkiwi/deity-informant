@@ -25,6 +25,7 @@ pub mod opt;
 pub mod par;
 pub mod prof;
 pub mod scev;
+mod steps;
 pub mod vsa;
 pub mod why;
 pub mod wide;
@@ -729,7 +730,9 @@ fn ran_hulls(g: &analysis::Graph, ran: &[(u16, bool, Vec<u16>)]) -> FxHashMap<Ac
     for (pc, store, at) in ran {
         for v in g.vars.at(*pc) {
             for (i, a) in v.acc.iter().enumerate() {
-                let xs = at.iter().map(|&x| x as u32);
+                let of = g.ran_ops.get(&(*pc, v.op, *store));
+                let xs =
+                    (at.iter().filter(|x| of.is_none_or(|of| of.contains(x)))).map(|&x| x as u32);
                 let xs: Vec<u32> = xs.filter(|x| a.addr.lo <= *x && *x <= a.addr.hi).collect();
                 if let (true, false, Some(&lo), Some(&hi)) =
                     (a.store == *store, a.dummy, xs.first(), xs.last())
