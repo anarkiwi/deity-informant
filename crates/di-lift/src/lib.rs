@@ -20,6 +20,7 @@ pub mod ir;
 pub mod jit;
 pub mod known;
 pub mod lanes;
+mod memo;
 pub mod once;
 pub mod opt;
 pub mod par;
@@ -832,6 +833,7 @@ impl<'a> Cx<'a> {
         facts: &Facts,
         opts: &'a Opts,
         bank: Option<&'a BankMap>,
+        solves: &'a vsa::Solves,
     ) -> Self {
         let loads = (opts.ran_accesses.iter())
             .filter(|e| !e.1)
@@ -842,7 +844,7 @@ impl<'a> Cx<'a> {
         };
         Cx {
             roots: entries.iter().map(|e| e.pc).collect(),
-            inp: analysis::Input::new(img, declared(entries), facts, volatile, opts, bank),
+            inp: analysis::Input::new(img, declared(entries), facts, volatile, opts, bank, solves),
             opts,
             held: addr_bits(opts.held.iter().copied()),
         }
@@ -1373,30 +1375,24 @@ pub fn lift_banked(
             .collect();
         analysis::Hold::new(&opts.free, &stored)
     });
+    let solves = vsa::Solves::new(vsa::SOLVES);
     loop {
         let o = hold
             .as_ref()
             .map_or_else(|| opts.clone(), |h| opts.holding(h));
-        if let Some(p) = lift_holding(img, entries, volatile, facts, o, bank, hold.as_mut()) {
+        let cx = Cx::new(img, entries, volatile, facts, &o, bank, &solves);
+        if let Some(p) = lift_holding(&cx, facts, hold.as_mut()) {
             return p;
         }
     }
 }
 
-/// [`lift_banked`] with the bytes `hold` holds, where given; None where the lift lets go of
+/// [`lift_banked`] of `cx`'s program with the bytes `hold` holds, where given; None where the lift lets go of
 /// some ([`layout`]).
-fn lift_holding(
-    img: &[u8; 0x10000],
-    entries: &[Entry],
-    volatile: &[(u32, u32)],
-    facts: &Facts,
-    opts: Opts,
-    bank: Option<&BankMap>,
-    hold: Option<&mut analysis::Hold>,
-) -> Option<Program> {
-    let cx = Cx::new(img, entries, volatile, facts, &opts, bank);
-    let mut runs = Runs::new(&cx);
-    let l = layout(&cx, runs.as_mut(), hold)?;
+fn lift_holding(cx: &Cx, facts: &Facts, hold: Option<&mut analysis::Hold>) -> Option<Program> {
+    let (opts, volatile, bank) = (cx.opts, cx.inp.volatile, cx.inp.bank);
+    let mut runs = Runs::new(cx);
+    let l = layout(cx, runs.as_mut(), hold)?;
     let (g, plans, private) = (&l.g, &l.plans, l.private);
     let img: &[u8; 0x10000] = &g.img;
     let mut promote = FixedBitSet::with_capacity(plans.len());
@@ -1404,7 +1400,7 @@ fn lift_holding(
         promote.insert_range(..);
         promote.difference_with(&l.recursive);
     }
-    let kept_bytes = (plans.iter().zip(&l.slots).enumerate().take(entries.len()))
+    let kept_bytes = (plans.iter().zip(&l.slots).enumerate().take(cx.roots.len()))
         .map(|(i, (p, s))| {
             let mut k = p.pushed(g);
             if promote.contains(i) {
@@ -1545,7 +1541,7 @@ fn lift_holding(
         ),
         class_run: runs.map(|r| r.class_run).unwrap_or_default(),
         code: code.ones().map(|a| (a as u16, img[a])).collect(),
-        ..export(&cx, &l, starts, &planned)
+        ..export(cx, &l, starts, &planned)
     })
 }
 

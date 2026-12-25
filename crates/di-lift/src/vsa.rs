@@ -45,12 +45,14 @@ use crate::analysis::{
 };
 use crate::ir::fold;
 use crate::known::{self, Kb};
+use crate::memo::Memo;
 use di_flow::{Fixpoint, Order};
 use di_pcode::{CtrlKind, Op, Opc, Slot, Space, Template, Vn, UNIQUE_SIZE};
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::sync::Arc;
 
 /// Flag registers with predicates: C, Z, N.
 const FLAGS: [usize; 3] = [8, 9, 14];
@@ -1115,6 +1117,8 @@ pub(crate) struct Code<'a> {
     pub(crate) drive: bool,
     /// What the certified runs executed, per start state.
     steps: Option<&'a crate::steps::Steps>,
+    /// The fixpoints solved before ([`Solves`]).
+    solves: Option<&'a Solves>,
 }
 
 /// Per store `(pc, opcode, access index)` the addresses it writes: a store with a set
@@ -1158,6 +1162,7 @@ impl<'a> Code<'a> {
             seed: None,
             drive: false,
             steps: None,
+            solves: None,
         }
     }
     /// The carry group of the instruction at `pc` writing register `r`: its class's least.
@@ -2003,6 +2008,7 @@ pub(crate) fn table(code: &Code, pc: u16, op: u8) -> Option<Tab> {
 }
 
 /// Program constants and their neighbours: the bounds a widened register stops at.
+#[derive(Clone, PartialEq)]
 struct Thresholds {
     up: [u8; 256],
     down: [u8; 256],
@@ -2263,7 +2269,7 @@ fn frame(
 }
 
 /// Where `RTS`s and `RTI`s may return besides their facts' targets.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Returns {
     /// Every return site each one may reach, for loop detection.
     edges: FxHashMap<u16, Vec<u16>>,
@@ -2360,6 +2366,40 @@ fn loop_heads(roots: &[u16], succ: &dyn Fn(u16) -> Vec<u16>) -> FxHashSet<u16> {
     heads
 }
 
+/// Each start's place in a reverse postorder of the program `vars` from `roots`, so that a loop
+/// settles before what follows it: a call's return site is walked before its callee, which
+/// then comes before it.
+fn ranks(roots: &[u16], vars: &FxHashMap<u16, Vec<Var>>) -> FxHashMap<u16, u32> {
+    let succ = |pc: u16| -> Vec<u16> {
+        let ret = |v: &Var| match v.flow {
+            Flow::Jsr { ret, .. } => Some(ret),
+            _ => None,
+        };
+        (vars[&pc].iter())
+            .flat_map(|v| ret(v).into_iter().chain(flow_succs(&v.flow)))
+            .filter(|s| vars.contains_key(s))
+            .collect()
+    };
+    let (mut seen, mut post) = (FxHashSet::default(), Vec::new());
+    for &r in roots.iter().filter(|r| vars.contains_key(r)) {
+        if !seen.insert(r) {
+            continue;
+        }
+        let mut stack = vec![(r, succ(r).into_iter())];
+        while let Some((pc, out)) = stack.last_mut() {
+            match out.next() {
+                Some(n) if seen.insert(n) => stack.push((n, succ(n).into_iter())),
+                Some(_) => {}
+                None => {
+                    post.push(*pc);
+                    stack.pop();
+                }
+            }
+        }
+    }
+    (post.into_iter().rev().zip(0..)).collect()
+}
+
 /// A node of the analysis: an instruction start in the context of the `JSR` return site its
 /// function was called from (`NONE`: not in a called function; `ANY`: reached by a return
 /// that goes somewhere other than its call's return site, so in no known call).
@@ -2384,8 +2424,10 @@ fn unlinked(st: &St) -> St {
 
 struct Work<'a> {
     code: &'a Code<'a>,
-    /// The state per start and context, the keys whose state changed queued first in first out.
+    /// The state per start and context, the keys whose state changed queued by their start's
+    /// place in `ranks`.
     fx: Fixpoint<Key, St>,
+    ranks: &'a FxHashMap<u16, u32>,
     heads: &'a FxHashSet<u16>,
     thr: &'a Thresholds,
     /// Per return site: the states its function's `RTS`s return with and the states of the
@@ -2402,7 +2444,7 @@ struct Work<'a> {
     envs: Vec<(u16, Env)>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Site {
     /// Joined states of the `RTS`s returning to the caller, and of those that may return
     /// anywhere.
@@ -2523,7 +2565,8 @@ impl Work<'_> {
     fn flow(&mut self, key: Key, st: St) {
         let (code, widen) = (self.code, self.heads.contains(&key.0).then_some(self.thr));
         let join = |old: &St, st: St| Ok::<_, Infallible>(join(code, old, &st, widen));
-        let Ok(_) = self.fx.put(key, st, 0, join);
+        let rank = self.ranks.get(&key.0).copied().unwrap_or(u32::MAX);
+        let Ok(_) = self.fx.put(key, st, rank, join);
     }
     /// An `RTS` returns to site `r` with `st`: to the caller, or (unless `matched`) anywhere.
     fn give(&mut self, r: u16, st: &St, matched: bool) {
@@ -2673,6 +2716,8 @@ struct Shape {
     heads: FxHashSet<u16>,
     brk_rets: FxHashSet<u16>,
     succs: FxHashMap<u16, Vec<u16>>,
+    /// [`ranks`] of the program.
+    ranks: FxHashMap<u16, u32>,
     /// The starts the frames and the callees' stores are taken over.
     live: FixedBitSet,
 }
@@ -2704,8 +2749,10 @@ fn shape(
         .map(|(&pc, _)| pc.wrapping_add(2))
         .collect();
     let succs = vars.keys().map(|&pc| (pc, succ_of(pc))).collect();
+    let ranks = ranks(&roots, vars);
     Shape {
         rets,
+        ranks,
         roots,
         heads,
         brk_rets,
@@ -2778,9 +2825,8 @@ fn fixpoint(
     sh: &Shape,
     disp: &FxHashSet<u16>,
     thr: &Thresholds,
-) -> (FxHashMap<Key, St>, FxHashMap<u16, Site>) {
-    let w = solve(code, vars, entries, sh, disp, thr, false);
-    (w.fx.state, w.ret)
+) -> Arc<Solved> {
+    solve(code, vars, entries, sh, disp, thr, false)
 }
 
 /// The driver loop `for (;;) entry()` after the host's init (`init`: the tracked bytes it
@@ -2802,12 +2848,12 @@ fn head(
         ..code.clone()
     };
     let w = solve(&c, vars, entries, sh, disp, thr, true);
-    let head = w.drv.expect("driven");
+    let head = w.drv.clone().expect("driven");
     let mut steady: Vec<(u16, Option<Iv>)> = (head.mem.iter())
         .filter(|e| !(0x100..0x200).contains(&e.0) && !code.dev.contains(e.0 as usize))
         .map(|e| (e.0, Some(e.2)))
         .collect();
-    for st in w.fx.state.values() {
+    for st in w.state.values() {
         for (a, iv) in &mut steady {
             *iv = iv
                 .zip(st.mem.iter().find(|e| e.0 == *a))
@@ -2830,23 +2876,203 @@ fn exit(
     disp: &FxHashSet<u16>,
     thr: &Thresholds,
 ) -> Option<St> {
-    solve(code, vars, entries, sh, disp, thr, true).rets
+    solve(code, vars, entries, sh, disp, thr, true).rets.clone()
 }
 
-/// The fixpoint's work, with [`Work::rets`] where `collect`.
-fn solve<'a>(
-    code: &'a Code<'a>,
+/// What a fixpoint finds.
+#[derive(PartialEq)]
+pub(crate) struct Solved {
+    /// The state per start and context.
+    state: FxHashMap<Key, St>,
+    /// [`Work::ret`].
+    ret: FxHashMap<u16, Site>,
+    /// [`Work::drv`].
+    drv: Option<St>,
+    /// [`Work::rets`], where collected.
+    rets: Option<St>,
+    /// The carry classes its joins found to meet, each pair once, in the order first found.
+    meets: Vec<(u32, u32)>,
+}
+
+/// The fixpoints of one lift by all they are solved from: its rounds, and its restarts with
+/// other bytes held, solve many again.
+pub(crate) type Solves = Memo<Asked, Solved>;
+
+/// The fixpoints a lift keeps.
+pub(crate) const SOLVES: usize = 64;
+
+/// What the address sets of `code`'s stores tell a fixpoint: which of the bytes its states hold
+/// (the tracked ones and the seeded pointer pairs') each may write. A store to one constant
+/// address needs no set to tell.
+fn telling(code: &Code) -> Aimed {
+    let pairs = (code.seeds.values()).flat_map(|&(q, _)| [q as u16, q.wrapping_add(1) as u16]);
+    let seeded = code.seed.iter().flat_map(|s| s.mem.iter().map(|e| e.0));
+    let held: FxHashSet<u16> = (code.vecs.iter().copied())
+        .chain(pairs)
+        .chain(seeded)
+        .collect();
+    let constant = |&(pc, op, ai): &(u16, u8, usize)| {
+        let t = Template::of(op);
+        let b = operand_bytes(code.img, code.cells, pc, t.len);
+        let mut acc = Vec::new();
+        crate::analysis::absint(t.ops(), b, &mut TOP_ENV.clone(), &mut acc);
+        acc.get(ai)?.addr.value().map(|x| x as u16)
+    };
+    (code.aimed.iter())
+        .filter(|(k, to)| !constant(k).is_some_and(|x| to[..] == [x] || !held.contains(&x)))
+        .map(|(&k, to)| (k, to.iter().copied().filter(|a| held.contains(a)).collect()))
+        .collect()
+}
+
+/// All a fixpoint is solved from ([`work`]).
+#[derive(PartialEq)]
+pub(crate) struct Asked {
+    collect: bool,
+    flags: [bool; 2],
+    seed: Option<St>,
+    classes: FxHashMap<u32, u32>,
+    vecs: Vec<u16>,
+    /// The code cells, and [`Code`]'s `constant` and `dev`.
+    bits: [FixedBitSet; 3],
+    vars: FxHashMap<u16, Vec<(u8, Flow)>>,
+    disp: FxHashSet<u16>,
+    /// [`telling`].
+    aimed: Aimed,
+    seeds: Seeds,
+    mods: FxHashMap<u16, Vec<(u32, u32)>>,
+    clip: FxHashMap<u16, Vec<u16>>,
+    /// [`Code`]'s `bound` and `stored`.
+    bounds: [Vec<Option<Iv>>; 2],
+    ram: Vec<(u32, u32)>,
+    ran: crate::once::Ran,
+    steps: Option<crate::steps::Steps>,
+    entries: Vec<(u16, Env)>,
+    rets: Returns,
+    heads: FxHashSet<u16>,
+    brk_rets: FxHashSet<u16>,
+    thr: Thresholds,
+    devices: crate::dev::Devices,
+    img: Box<[u8; 0x10000]>,
+}
+
+impl Asked {
+    /// Each field of `code` and `sh` is taken or named as one a fixpoint does not depend on.
+    fn new(
+        code: &Code,
+        vars: &FxHashMap<u16, Vec<Var>>,
+        entries: &[Entry],
+        sh: &Shape,
+        disp: &FxHashSet<u16>,
+        thr: &Thresholds,
+        collect: bool,
+    ) -> Self {
+        let &Code {
+            img,
+            cells,
+            pull_clear,
+            ref vecs,
+            // Read of what a fixpoint found, never by one.
+            observed: _,
+            ran_stored: _,
+            free: _,
+            known: _,
+            ref constant,
+            ref clip,
+            ref bound,
+            ref stored,
+            ref mods,
+            aimed: _,
+            ref seeds,
+            ref ram,
+            ref dev,
+            devices,
+            ref classes,
+            // What the joins note, no input.
+            meets: _,
+            ran,
+            ref seed,
+            drive,
+            steps,
+            solves: _,
+        } = code;
+        let Shape {
+            rets,
+            heads,
+            brk_rets,
+            // Of the entries and variants alone.
+            roots: _,
+            ranks: _,
+            // Not read.
+            succs: _,
+            live: _,
+        } = sh;
+        Asked {
+            collect,
+            flags: [pull_clear, drive],
+            seed: seed.clone(),
+            classes: classes.clone(),
+            vecs: vecs.clone(),
+            bits: [cells, constant, dev].map(Clone::clone),
+            vars: (vars.iter())
+                .map(|(&pc, vs)| (pc, vs.iter().map(|v| (v.op, v.flow.clone())).collect()))
+                .collect(),
+            disp: disp.clone(),
+            aimed: telling(code),
+            seeds: seeds.clone(),
+            mods: mods.clone(),
+            clip: clip.clone(),
+            bounds: [bound.clone(), stored.clone()],
+            ram: ram.clone(),
+            ran: ran.clone(),
+            steps: steps.cloned(),
+            entries: entries.iter().map(|e| (e.pc, e.env())).collect(),
+            rets: rets.clone(),
+            heads: heads.clone(),
+            brk_rets: brk_rets.clone(),
+            thr: thr.clone(),
+            devices: devices.clone(),
+            img: Box::new(*img),
+        }
+    }
+}
+
+/// The fixpoint of [`work`], kept by [`Code::solves`]; its meets are added to `code`'s.
+fn solve(
+    code: &Code,
     vars: &FxHashMap<u16, Vec<Var>>,
     entries: &[Entry],
-    sh: &'a Shape,
+    sh: &Shape,
     disp: &FxHashSet<u16>,
-    thr: &'a Thresholds,
+    thr: &Thresholds,
     collect: bool,
-) -> Work<'a> {
+) -> Arc<Solved> {
+    let run = || work(code, vars, entries, sh, disp, thr, collect);
+    let got = match code.solves {
+        Some(m) => m.get(Asked::new(code, vars, entries, sh, disp, thr, collect), run),
+        None => Arc::new(run()),
+    };
+    code.meets.lock().extend(&got.meets);
+    got
+}
+
+/// Solves the fixpoint, with [`Work::rets`] where `collect`. An input it takes of an
+/// instruction variant other than its opcode and flow, or anew of anything else, belongs in
+/// [`Asked`].
+fn work(
+    code: &Code,
+    vars: &FxHashMap<u16, Vec<Var>>,
+    entries: &[Entry],
+    sh: &Shape,
+    disp: &FxHashSet<u16>,
+    thr: &Thresholds,
+    collect: bool,
+) -> Solved {
+    let met = std::mem::take(&mut *code.meets.lock());
     let (rets, heads, brk_rets) = (&sh.rets, &sh.heads, &sh.brk_rets);
     let mut w = Work {
         code,
-        fx: Fixpoint::new(Order::Fifo),
+        fx: Fixpoint::new(Order::Rpo),
+        ranks: &sh.ranks,
         heads,
         thr,
         ret: FxHashMap::default(),
@@ -2987,7 +3213,16 @@ fn solve<'a>(
             }
         }
     }
-    w
+    let mut meets = std::mem::replace(&mut *code.meets.lock(), met);
+    let mut seen = FxHashSet::default();
+    meets.retain(|m| seen.insert(*m));
+    Solved {
+        state: w.fx.state,
+        ret: w.ret,
+        drv: w.drv,
+        rets: w.rets,
+        meets,
+    }
 }
 
 /// The [`Arm`] of the computed transfer `f` at `pc` to its `k`th target, where its target
@@ -3249,19 +3484,21 @@ fn reach(
         classes: code.classes.clone(),
         seed: code.seed.clone(),
         steps: code.steps,
+        solves: code.solves,
         ..Code::new(code.img, code.cells, code.known, code.devices, code.ran)
     };
     let mut sh = p.sh;
     c.mods = mods(&c, p.vars, &FxHashMap::default(), &sh.live);
     let mut acc = Vec::new();
     let merged = loop {
-        let (state, _) = fixpoint(&c, p.vars, p.entries, sh, p.disp, p.thr);
+        let solved = fixpoint(&c, p.vars, p.entries, sh, p.disp, p.thr);
+        let state = &solved.state;
         if state.keys().any(|k| !sh.live.contains(k.0 as usize)) {
             sh = p.full;
             c.mods = mods(&c, p.vars, &FxHashMap::default(), &sh.live);
             continue;
         }
-        let merged = merge(&c, &state);
+        let merged = merge(&c, state);
         // Per byte the hull of the values stores write (every value for a store of unknown
         // address or value), none where no store writes it.
         let mut wrote: Vec<Option<Iv>> = vec![None; 0x10000];
@@ -3529,6 +3766,7 @@ fn code_of<'a>(
         ram: ram(given),
         dev,
         steps: given.steps,
+        solves: Some(given.inp.solves),
         ..Code::new(img, cells, &given.inp.known, given.inp.devices, given.ran)
     }
 }
@@ -3607,7 +3845,7 @@ pub fn analyze(
         let mut live = FixedBitSet::with_capacity(0x10000);
         live.extend(
             fixpoint(&blind, vars, entries, sh, disp, &thr)
-                .0
+                .state
                 .keys()
                 .map(|k| k.0 as usize),
         );
@@ -3634,16 +3872,17 @@ pub fn analyze(
     let mut seeded: Option<crate::dispatch::SeedReads> = None;
     loop {
         // Carry classes only unite, so the rounds end.
-        let (state, ret) = loop {
+        let solved = loop {
             code.meets.get_mut().clear();
             let r = fixpoint(&code, vars, entries, sh, disp, &thr);
-            transfers_meet(&code, vars, &r.0);
+            transfers_meet(&code, vars, &r.state);
             if !code.settle() {
                 break r;
             }
         };
+        let (state, ret) = (&solved.state, &solved.ret);
         let (roots, heads) = (&sh.roots, &sh.heads);
-        let merged = merge(&code, &state);
+        let merged = merge(&code, state);
         let succs = &sh.succs;
         let mut dec = FixedBitSet::with_capacity(0x10000);
         let mut fill = |vars: &mut FxHashMap<u16, Vec<Var>>, pc: u16, bs: [Option<Iv>; 2]| {
@@ -3690,7 +3929,7 @@ pub fn analyze(
         }
         let mut states: FxHashMap<u16, Vec<&St>> = FxHashMap::default();
         let mut cx: FxHashMap<u16, Vec<u32>> = FxHashMap::default();
-        for (&(pc, c), st) in &state {
+        for (&(pc, c), st) in state {
             states.entry(pc).or_default().push(st);
             cx.entry(pc).or_default().push(c);
         }
@@ -3927,7 +4166,7 @@ pub fn analyze(
             given.written,
         ));
         let (jumps, sels) =
-            crate::dispatch::jumps(&code, vars, &state, &sets, &objs, &stores, &cellvals);
+            crate::dispatch::jumps(&code, vars, state, &sets, &objs, &stores, &cellvals);
         return Analysis {
             exit,
             steady,
@@ -4050,5 +4289,70 @@ mod tests {
         concrete(Template::of(0x4a).ops(), [None; 2], &mut regs).unwrap();
         assert_eq!((regs[0], regs[di_pcode::reg::C]), (0x40, 1));
         assert!(concrete(Template::of(0xad).ops(), [Some(0), Some(0x30)], &mut regs).is_none());
+    }
+
+    /// A store's set counts only by the bytes the states hold, and not at all where the store
+    /// names one constant address; an indexed store's does, as does one through a code cell.
+    #[test]
+    fn a_fixpoint_is_asked_with_what_the_address_sets_tell_it() {
+        let mut img = [0u8; 0x10000];
+        let code_at = |img: &mut [u8; 0x10000], pc: usize, op: u8| {
+            img[pc..pc + 3].copy_from_slice(&[op, 0x00, 0x20]);
+        };
+        code_at(&mut img, 0x1000, 0x8d);
+        code_at(&mut img, 0x1003, 0x9d);
+        code_at(&mut img, 0x1006, 0x8d);
+        let mut cells = FixedBitSet::with_capacity(0x10000);
+        cells.insert(0x1007);
+        let (known, devices, ran) = Default::default();
+        let mut code = Code::new(&img, &cells, &known, &devices, &ran);
+        code.vecs = vec![0x2000, 0x2002];
+        code.seeds.insert((0x1100, 0x85), (0xff, vec![0x3000]));
+        let set = vec![0x00, 0x2000, 0x2001, 0x2002];
+        code.aimed = [
+            ((0x1000, 0x8d, 0), vec![0x2000]),
+            ((0x1003, 0x9d, 0), set.clone()),
+            ((0x1006, 0x8d, 0), set),
+        ]
+        .into_iter()
+        .collect();
+        let held = vec![0x00, 0x2000, 0x2002];
+        let want: Aimed = [((0x1003, 0x9d, 0), held.clone()), ((0x1006, 0x8d, 0), held)]
+            .into_iter()
+            .collect();
+        assert_eq!(telling(&code), want);
+        code.aimed.insert((0x1000, 0x8d, 0), vec![0x2002]);
+        assert_eq!(telling(&code).get(&(0x1000, 0x8d, 0)), Some(&vec![0x2002]));
+    }
+
+    /// A callee comes before its call's return site and a loop before what follows it.
+    #[test]
+    fn a_loop_and_a_callee_rank_before_what_follows_them() {
+        let var = |op, flow| {
+            let acc = Vec::new();
+            vec![Var { op, flow, acc }]
+        };
+        let vars: FxHashMap<u16, Vec<Var>> = [
+            (
+                1,
+                var(
+                    0x20,
+                    Flow::Jsr {
+                        t: Tg::At(9),
+                        ret: 4,
+                    },
+                ),
+            ),
+            (4, var(0xca, Flow::Next(5))),
+            (5, var(0xd0, Flow::Br { t: Tg::At(4), f: 7 })),
+            (7, var(0x60, Flow::Rts(Vec::new()))),
+            (9, var(0x60, Flow::Rts(vec![4, 99]))),
+        ]
+        .into_iter()
+        .collect();
+        let r = ranks(&[1, 50], &vars);
+        let mut order: Vec<u16> = r.keys().copied().collect();
+        order.sort_unstable_by_key(|pc| r[pc]);
+        assert_eq!(order, [1, 9, 4, 5, 7]);
     }
 }

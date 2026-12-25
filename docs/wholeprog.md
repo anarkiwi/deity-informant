@@ -962,6 +962,12 @@ and the code using it deopts or traps.
   of bytes like any tracked byte; a read's set is a function of them.
   Balance is refined while fewer returns are wild. The analysis runs at most twice per
   round, the second time with the seeds the first found, which it does not change.
+  States are taken in a reverse postorder of the control edges (`vsa::ranks`), a callee before
+  its call's return site, which decides only how often each is computed again.
+- A lift keeps its last `vsa::SOLVES` interval fixpoints (`memo::Memo`), across its rounds and
+  its restarts with other bytes held, and reuses one whose inputs (`vsa::Asked`) all equal
+  those asked, together with the carry classes its joins found to meet. A build with debug
+  assertions solves each reused fixpoint again and panics where the two differ.
 - Cell values (`dispatch::cell_values`) are a least fixpoint of byte-set unions. A store whose
   address is unknown only through its own operand cells may write those cells unknown values,
   which leave it unresolved and writing nowhere known, so the values it is resolved with would

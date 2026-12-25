@@ -1229,6 +1229,8 @@ pub struct Input<'a> {
     pub loaded: Option<(u32, u32)>,
     pub volatile: &'a [(u32, u32)],
     pub devices: &'a crate::dev::Devices,
+    /// The fixpoints the lift solved.
+    pub(crate) solves: &'a crate::vsa::Solves,
     /// The variables the host's init leaves, with their values per run.
     pub free: FxHashMap<u16, Vec<u8>>,
     /// The values of the variables in `free` the host's init's lift bounds.
@@ -1256,13 +1258,14 @@ pub struct Input<'a> {
 
 impl<'a> Input<'a> {
     /// The input of a lift of `entries` with `opts`.
-    pub fn new(
+    pub(crate) fn new(
         img: &'a [u8; 0x10000],
         entries: Vec<Entry>,
         facts: Facts,
         volatile: &'a [(u32, u32)],
         opts: &'a crate::Opts,
         bank: Option<&'a BankMap>,
+        solves: &'a crate::vsa::Solves,
     ) -> Self {
         let free: FxHashMap<u16, Vec<u8>> = opts.free.iter().cloned().collect();
         let known: FxHashMap<u16, Vec<u8>> = (opts.known.iter())
@@ -1288,6 +1291,7 @@ impl<'a> Input<'a> {
             loaded: opts.loaded,
             volatile,
             devices: &opts.devices,
+            solves,
             free,
             known,
             ran_at: (opts.ran_accesses.iter())
