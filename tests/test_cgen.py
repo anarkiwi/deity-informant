@@ -8465,3 +8465,54 @@ def test_a_copy_into_memory_stays():
     assert held == ["w0"] and _c(got).startswith(
         f"w0 = {WORD.replace('(uint16_t)R0[1]', '((uint16_t) R0[1])')}"
     )
+
+
+#: Three countdowns alike but for their counters, the first of which starts a loop that ends when
+#: none is left to run: the head of the loop is a call of the function they fold into.
+FOLDED_HEAD = (
+    """
+entry:  AND #$03
+        STA n
+        LDX #0
+top:
+"""
+    + "".join(f"""
+c{k}:     LDA f{k}
+        BEQ c{k + 1}
+        DEC f{k}
+        TXA
+        CLC
+        ADC d{k}
+        TAX
+        STX $C000
+        JMP out
+""" for k in range(3))
+    + """
+c3:     LDA n
+        BEQ out
+        DEC n
+        LDA #2
+        STA f0
+        STA f1
+        STA f2
+        JMP top
+out:    RTS
+n:      .byte 0
+f0:     .byte 1
+f1:     .byte 1
+f2:     .byte 1
+d0:     .byte 3
+d1:     .byte 5
+d2:     .byte 7
+end:
+"""
+)
+
+
+def test_a_loop_head_that_calls_an_instance_is_its_copys_entry(prefix, tmp_path):
+    """A loop that starts with a call of an instance function, which is no instruction's, has
+    the called copy's entry as its head, listed with the other copies'."""
+    c, _, info = check(prefix, tmp_path, FOLDED_HEAD, entry_calls(range(4), 2))
+    _, labels, _ = assemble(FOLDED_HEAD)
+    assert "for (;;)" in c and info["stats"]["instance_copies"] == 3
+    assert info["provenance"]["loops"] == [labels[k] for k in ("c0", "c1", "c2")]

@@ -450,7 +450,7 @@ steps in order, each deciding on the graph the earlier ones leave:
 | `functions` | `{C name: {"entry", "index", "calls", "copies", "pcs", "pieces", "file"}}`: the entry pc, whether it takes an instance index, `[site, target]` of each call and tail call of it (a tail call printed in place names the instruction taking the edge), the entries of the copies folded into it, the instructions (every copy's) its operations were emitted for, the C functions the cognitive-complexity reduction split it into (sections, tails, extracted blocks), and the unit defining it with `split` (else `None`) |
 | `gotos` | `[from, to]` per printed `goto`: the instruction taking the edge (a branch, or the `JMP` the lift threaded into it, or a branch the flag the edge into it decides; each branch of a short-circuit condition with an edge to the target) and where it lands (before instructions the target block translates to nothing) |
 | `reduced` | `[from, to]` per `goto` the structuring placed and the cognitive-complexity reduction (wayward-eagle) expressed without one: a call of a tail, or a return |
-| `loops` | the head of each printed loop |
+| `loops` | the head of each printed loop an instruction starts (an instance call's: its copies' entries) |
 | `conditions` | the branch addresses composed into each short-circuit condition |
 | `switches` | the dispatch, or the first compare of the chain, of each printed `switch` |
 | `cells` | the code bytes the lift treats as variables (*State* classifies them) |
