@@ -8384,6 +8384,25 @@ end:
     assert bool(re.search(r"\bv\d+\b", body)) == late
 
 
+#: A cell loaded, stored and only then branched on: by the flags of the value loaded.
+OVERWRITTEN = """
+entry:  LDY cell
+        STA cell
+        BEQ out
+        STA $C000
+out:    RTS
+cell:   .byte 0
+end:
+"""
+
+
+def test_a_branch_past_a_store_tests_the_value_loaded_before_it(prefix, tmp_path):
+    """A condition prints as a comparison of the value its branch tests, evaluated there: a
+    load of a cell stored between the comparison and the branch keeps its variable."""
+    c, _, _ = check(prefix, tmp_path, OVERWRITTEN, entry_calls([0, 3, 0, 5, 7]))
+    assert re.search(r"if \((v\d+) [!=]= 0\)", body_of(c, "entry"))
+
+
 def test_a_header_initialises_only_the_regions_the_c_names(prefix):
     """A region the ``.c`` never names (the pattern pointer's zero-page bytes, which the entry
     stores before it reads them) has an origin and a length in the header but no bytes; each

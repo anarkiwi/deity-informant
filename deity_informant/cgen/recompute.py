@@ -53,6 +53,12 @@ class Recompute:
         c, f = self.c, self.f
         return v in c.inline or (f.remat(v) and v not in c.names)
 
+    def _tested(self, term):
+        """The values terminator ``term`` reads: its operands and what its condition prints as
+        a comparison of (:meth:`printer.Func.lit_key`), the comparison itself held or not."""
+        keys = self.f.edge_keys(term) if term.name == "cf.cond_br" else ()
+        return [*term.args, *filter(None, (self.f.lit_value(k) for _, k, _ in keys))]
+
     def _points(self):
         """``{value: [(block, index)]}``: where each value's printing is evaluated, through
         the values printed inline into others."""
@@ -75,7 +81,7 @@ class Recompute:
                     continue
                 if not term and f.pure(o) and all(self._inline(r) for r in o.res):
                     continue
-                for a in o.args if term else f.reads(o):
+                for a in self._tested(o) if term else f.reads(o):
                     reach(a, (b, i), set())
         return out
 
