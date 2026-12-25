@@ -277,7 +277,9 @@ def main(argv=None):
         run = f"{name}/{mode}"
         try:
             results[run], *texts = one(name, psid, mode, clock, args.cprofile, scope)
-        except Exception as e:  # pylint: disable=broad-exception-caught
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as e:  # pylint: disable=broad-exception-caught
             results[run] = {"error": f"{type(e).__name__}: {e}"}
             tqdm.write(f"{run}: {results[run]['error']}")
             continue
