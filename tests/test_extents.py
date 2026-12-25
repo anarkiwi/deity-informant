@@ -2,6 +2,8 @@
 its end as the original does and making no store past it, each translation replayed against the
 original."""
 
+# pylint: disable=unbalanced-tuple-unpacking
+
 import re
 
 import pytest
@@ -147,13 +149,10 @@ def test_an_overrun_read_of_a_constant_table_reads_its_neighbour(prefix, tmp_pat
     assert replays(tmp_path, img, labels, c, info)
 
 
-def test_the_reference_is_the_original_under_the_trap_rule():
-    """Under the trap rule the reference applies no site, the extent sites the accepted ones;
-    under another rule it applies every site."""
+def test_the_accepted_overruns_are_the_extents():
+    """Of the overrun sites those of proven table extents are accepted."""
     info = {"overruns": [{"pc": 1, "extent": True}, {"pc": 2}]}
-    assert harness.rules(info, "trap") is None
     assert harness.accepted(info) == [{"pc": 1, "extent": True}]
-    assert harness.rules(info, "zero") == info["overruns"]
 
 
 def test_differing_addresses_compare_each_ones_accesses_in_order():

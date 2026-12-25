@@ -10,7 +10,7 @@ from collections import defaultdict
 from ..effects import propagate_writes
 from .regions import union
 
-CHECKS = ("@codechk", "@objchk", "@io_read")
+CHECKS = ("@codechk", "@io_read")
 
 
 def _summaries(functions):

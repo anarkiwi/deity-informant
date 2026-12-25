@@ -131,7 +131,7 @@ def _variables(info, image, paths, cells, spans, c_text):
 
 
 def _ranges(t):
-    """The ``[lo, hi]`` address ranges the guards of trap record ``t`` check (an object's)."""
+    """The ``[lo, hi]`` address ranges the guards of trap record ``t`` check."""
     return {
         tuple(g["addr"]) for g in t.get("guards", ()) if isinstance(g.get("addr"), (list, tuple))
     }

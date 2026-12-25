@@ -97,27 +97,16 @@ impl Class {
 
 /// What must agree between paired instructions besides their flow: opcode, which operand bytes
 /// are cells, decimal mode, index guard, `JSR` target, and per store whether it may hit
-/// constant code and the pointer windows it checks.
+/// constant code.
 #[derive(PartialEq, Eq, Hash)]
 struct Shape {
     op: u8,
     cells: [bool; 2],
     dec: bool,
     guard: Option<(u8, Iv)>,
-    /// The objects of the checks before the instruction ([`crate::objects::Objs::pre`]).
-    pre: Vec<u16>,
-    /// The checks after the instruction ([`crate::objects::Objs::post`]).
-    post: Vec<crate::objects::ObjChk>,
-    /// Per access the object the memory map checks it against ([`crate::objects::Objs::machine`]).
-    machine: Vec<Option<u16>>,
     call: Option<u16>,
-    stores: Vec<(bool, bool, Vec<ObjSig>)>,
+    stores: Vec<bool>,
 }
-
-/// An object check of a store ([`crate::objects::ObjChk`]) as copies share it: the pair at the
-/// store's own address less `0` or `1` (its low or high byte), else at the absolute address,
-/// the object and the flag it adds.
-type ObjSig = (Option<u32>, Option<u16>, u16, Option<u8>);
 
 /// The sides of branches a copy never takes, for [`find_sides`].
 pub struct Sides<'a> {
@@ -180,35 +169,13 @@ impl Cx<'_> {
             .iter()
             .enumerate()
             .filter(|(_, a)| a.store)
-            .map(|(i, a)| {
-                let objs = (self.g.objs.chk.get(&(pc, v.op, i)).into_iter().flatten())
-                    .map(|c| {
-                        let d = a.addr.value().map(|x| x.wrapping_sub(c.q as u32));
-                        match d.filter(|&d| d < 2) {
-                            Some(d) => (Some(d), None, c.obj, c.flag),
-                            None => (None, Some(c.q), c.obj, c.flag),
-                        }
-                    })
-                    .collect();
-                (
-                    self.g.nocode.contains(&(pc, v.op, i)),
-                    self.g.prot.chk.contains_key(&(pc, v.op, i)),
-                    objs,
-                )
-            })
+            .map(|(i, _)| self.g.nocode.contains(&(pc, v.op, i)))
             .collect();
         Some(Shape {
             op: v.op,
             cells: [t.len > 1 && b[0].is_none(), t.len > 2 && b[1].is_none()],
             dec: self.g.dec.contains(pc as usize),
             guard: self.g.guards.get(&pc).copied(),
-            pre: (self.g.objs.pre.get(&pc).into_iter().flatten())
-                .map(|c| c.obj)
-                .collect(),
-            post: self.g.objs.post.get(&pc).cloned().unwrap_or_default(),
-            machine: (0..v.acc.len())
-                .map(|i| self.g.objs.machine.get(&(pc, v.op, i)).map(|m| m.0))
-                .collect(),
             call,
             stores,
         })

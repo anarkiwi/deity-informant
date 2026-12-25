@@ -469,7 +469,7 @@ fn reaching(
             }
             let st = sets.merged.get(&q)?;
             for v in &vars[&q] {
-                if !crate::objects::writes(v.op, r) {
+                if !crate::analysis::writes(v.op, r) {
                     work.push(q);
                     continue;
                 }

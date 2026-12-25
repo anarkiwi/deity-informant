@@ -21,17 +21,18 @@ from wayward_eagle.c import text as c_text
 import wholeprog_progs as W
 import synthdev
 import cclones
+import cgenplay
 import cmetrics
 from testimages import MOS
 from test_pcode2mlir import OPS, UNARY, VALUES, op_function
 import test_polling as P
 import test_valuesets as VS
-import test_objects as TO
-import test_ptr_guards as PG
+import test_pointer_walks as TO
 from _common import locked, striped_ram
 from awhbitahl import provenance, trace
 from deity_informant import NATIVE, cgen, wholeprog
 from deity_informant.cgen import harness, mlir, printer, regions, structure
+from deity_informant.cgen.__main__ import main, write_states
 
 pytestmark = pytest.mark.skipif(
     not NATIVE or not shutil.which("gcc") or not shutil.which("clang-format"),
@@ -2149,12 +2150,11 @@ def starts(img, labels, entries, init=None, accs=None, **run):
 
 
 def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    tmp_path, c, h, img, labels, calls, sensitive=(), trap=None, overruns=None
+    tmp_path, c, h, img, labels, calls, sensitive=(), trap=None
 ):
     """Compile ``c``/``h`` (or ``{acc: h}``, the init call's value's) in ``tmp_path`` (made if
     missing) and replay ``calls`` ``[(name, a)]`` against the reference; with ``trap``
-    ``(n, k)`` exactly up to call ``n``, which traps with ``k``; with ``overruns`` against the
-    overrun-zero reference."""
+    ``(n, k)`` exactly up to call ``n``, which traps with ``k``."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     noarg = set(NOARG.findall(c))
     if isinstance(h, dict):
@@ -2171,7 +2171,6 @@ def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         [W.IO],
         sensitive,
         trap=trap,
-        overruns=overruns,
         noarg=noarg,
         status=status,
     )
@@ -2226,18 +2225,6 @@ def placed(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         runs.append((labels, c, h, info))
     assert len({c for _, c, _, _ in runs}) == 1
     return runs
-
-
-def trapped(prefix, tmp_path, src, calls, n, at, **kw):
-    """``(c, info, labels)`` of ``src`` translated and played with ``calls`` exactly up to
-    call ``n``, which traps at the memory map's check of the access at ``at``
-    ``(label, offset)``."""
-    img, labels, loaded = assemble(src)
-    c, h, info = translate(prefix, img, labels, loaded, **kw)
-    k = machine_guard(info, labels[at[0]] + at[1])
-    assert k is not None
-    play(tmp_path, c, h, img, labels, calls, trap=(n, k))
-    return c, info, labels
 
 
 def played(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -2313,15 +2300,13 @@ PTRS_WRITTEN = PTRS.replace(
 
 def test_pointer_reads_go_through_regions(prefix, tmp_path):
     # The pointer's bases are the words of its table: its walks to their zero markers read
-    # the span holding the strings unchecked; strings the entry writes are read plain, the
-    # memory map checking the pointer plus the index, no dispatch over every region.
+    # the span holding the strings, whether or not the entry writes them.
     c, h, info = check(prefix, tmp_path, PTRS, entry_calls([0, 1, 1, 0]))
-    assert not info["unknown_access"] and "rdC" not in c and "CGEN_IX(" in c
+    assert not info["unknown_access"] and not re.search(r"\brd\(", c)
     assert all(f"R{k}_ORG" in h for k in range(len(info["regions"])))
     (tmp_path / "w").mkdir()
     c, h, info = check(prefix, tmp_path / "w", PTRS_WRITTEN, entry_calls([0, 1, 1, 0]))
-    assert not info["unknown_access"] and not re.search(r"\b(?:rd|rdC\d+)\(", c)
-    assert any(g["def"] == "machine" for t in info["trap_info"].values() for g in t["guards"])
+    assert not info["traps"]
 
 
 def test_pointer_reads_are_kept_off_the_stack_and_io(prefix, tmp_path):
@@ -2334,13 +2319,11 @@ def test_pointer_reads_are_kept_off_the_stack_and_io(prefix, tmp_path):
 
 
 def test_pointer_from_split_tables_reads_one_span(prefix, tmp_path):
-    # A data byte indexes the pointer's split tables (the index unbounded: they are read inside
-    # their extent) and the offset grows by each record's length: every read is a plain read
-    # of the span holding the records, checked by the memory map, with no dispatch over the
-    # regions.
+    # A data byte indexes the pointer's split tables (the index unbounded) and the offset grows
+    # by each record's length: every read goes through the reader of the span holding the
+    # records, no dispatch over the regions.
     c, _, info = check(prefix, tmp_path, DATAPTR, entry_calls([0, 1, 2, 1, 0]))
-    assert not re.search(r"\b(?:rd|rdC\d+)\(", c) and not info["unknown_access"]
-    assert "CGEN_IX(C0," in c
+    assert not re.search(r"\brd\(", c) and not info["unknown_access"]
     labels = assemble(DATAPTR)[1]
     [(lo, hi)] = info["code_held"]
     assert lo <= labels["p0"] and labels["end"] <= hi
@@ -2348,12 +2331,12 @@ def test_pointer_from_split_tables_reads_one_span(prefix, tmp_path):
 
 def test_pointer_pair_reused_as_scratch(prefix, tmp_path):
     # The pair holds shifted data between its uses as a pointer: the read after it is set from
-    # the tables reads the table its value comes from, the read in `other` (whatever the pair
-    # last held) the span where it lands in the program and ``oob_rd`` elsewhere.
+    # the tables reads the table its value comes from, the read in `other` whatever the pair
+    # last held names.
     calls = [("entry", 3), ("other", 0), ("entry", 0x81), ("other", 0)]
     c, _, _ = check(prefix, tmp_path, SCRATCH, calls, entries=("entry", "other"))
     entry, other = c.split("void entry")[1].split("void other")[0], c.split("void other")[1]
-    assert not re.search(r"\brd\(|rdC0\(", entry) and "rdC0(" in other
+    assert not re.search(r"\brd\(|rdC0\(", entry) and re.search(r"\brd\(|rdC0\(", other)
 
 
 @pytest.mark.parametrize(
@@ -2362,48 +2345,26 @@ def test_pointer_pair_reused_as_scratch(prefix, tmp_path):
 def test_pointer_advanced_by_record_lengths(prefix, tmp_path, src):
     # Init points the pair at a state's records; the entry reads one and advances the pair by its
     # length (`ADC lo; BCC; INC hi`, or into a copy's operand cells), or steps it back with a
-    # borrow: the pair is the state's, so every read is a plain read of the state's data block,
-    # the memory map checking it there. Stepped back from the second state's start, read from
-    # its tables, it leaves the block and traps at that check. Never set from the image's
-    # zeros, it is no state's: its reads keep the span's reader, ``oob_rd`` below the program.
-    owned = src is not UNSET
-    c, info, labels = each_state(
-        prefix, tmp_path, src, (0,) if src is STEPBACK else (0, 1), 0, range(2)
-    )
-    assert not re.search(r"\brd\(", c) and ("rdC0(" in c) != owned
-    assert bool(machine_guards(info)) == owned and not info["unknown_access"]
-    if src is STEPBACK:
-        img, _, loaded = assemble(src)
-        c, _, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=range(2))
-        h = info["headers"]
-        k = machine_guard(info, labels["play"] + 2)
-        calls = [("init", 1)] + [("play", a) for a in range(4)] * 2
-        (tmp_path / "1").mkdir()
-        play(tmp_path / "1", c, h, img, labels, calls, trap=(1, k))
+    # borrow, past the start of the records into the tables before them. Every state replays,
+    # as does a pair never set from the image's zeros.
+    _, info, _ = each_state(prefix, tmp_path, src, (0, 1), 0, range(2))
+    assert not info["traps"]
 
 
 def test_end_marker_tested_before_its_pointer(prefix, tmp_path):
     """The pointer's high byte comes from a table whose zero marks the end of the order: the
     branch on it leaves only indices of nonzero bytes, and the restart index the marker's
-    entry gives names a nonzero byte, so at the order positions the entry reaches the pointer
-    never names zero page and its read is plain, checked by the memory map."""
-    c, _, _ = each_state(prefix, tmp_path, ORDER, (0,))
-    assert not re.search(r"\brd\(", c) and "rdC0(" not in c
+    entry gives names a nonzero byte: the read through the pointer needs no check."""
+    _, info, _ = each_state(prefix, tmp_path, ORDER, (0,))
+    assert not info["traps"]
 
 
 def test_end_marker_restart_past_the_order(prefix, tmp_path):
     """When a restart the entry reaches names another marker, the pointer the order's tables make
-    names zero page, outside the program: invalid input, whatever the tables hold. The calls
-    replay exactly until the pointer is made, which traps at the memory map's check of it
-    after the store completing it, as does the order position run on past the order's
-    tables."""
-    img, labels, loaded = assemble(ORDERBAD)
-    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
-    assert not re.search(r"\brd\(", c) and machine_guard(info, labels["play"] + 3) is not None
-    assert machine_guard(info, labels["ok"] + 13) is None
-    k = machine_guard(info, labels["ok"] + 5)
+    names zero page, outside the program: the read through it, and the order position run on
+    past the order's tables, read what the 6502 reads there."""
     calls = [("init", 0)] + [("play", k) for k in range(4)] * 2
-    play(tmp_path, c, h, img, labels, calls, trap=(3, k))
+    check(prefix, tmp_path, ORDERBAD, calls, accs=[0], **WITH_INIT)
 
 
 def test_init_exit_holds_its_constants_only():
@@ -2472,11 +2433,11 @@ def test_countdown_reloaded_with_zero_wraps(prefix, tmp_path):
     assert "0xC018" in body_of(c, "play")
 
 
-def test_cursor_past_its_table_keeps_its_guard(prefix, tmp_path):
-    """Reset at 17 over a 16-byte table, the position reaches the byte past it: the read keeps
-    its check, which traps on the reload reaching it."""
+def test_cursor_past_its_table_reads_the_byte_there(prefix, tmp_path):
+    """Reset at 17 over a 16-byte table, the position reaches the byte past it: the read is
+    of that byte."""
     calls = [("init", 0)] + [("play", 0)] * 60
-    trapped(prefix, tmp_path, COUNTPAST, calls, 1 + 3 * 17 - 1, ("play", 13), accs=[0], **WITH_INIT)
+    check(prefix, tmp_path, COUNTPAST, calls, accs=[0], **WITH_INIT)
 
 
 def test_countdown_reloaded_across_calls(prefix, tmp_path):
@@ -2503,17 +2464,14 @@ end:
 """
 
 
-def test_store_past_its_array_is_out_of_bounds(prefix, tmp_path):
-    # The push index grows without bound: the store writes the array its base lies in,
-    # checked by the memory map against it, never into the code after it.
+def test_store_past_its_array_into_the_program_traps(prefix, tmp_path):
+    """The push index grows without bound: the store writes its array, and the program's
+    counter after it as the 6502 does, and traps where it would change the program's code."""
     img, labels, loaded = assemble(PUSH)
     c, h, info = translate(prefix, img, labels, loaded)
-    play(tmp_path, c, h, img, labels, entry_calls([5, 6, 7]))
-    body = c.split("void entry")[1]
-    assert not re.search(r"\b(?:oob_wr|wr|codechk)\(", body)
-    assert machine_guard(info, labels["entry"] + 3) is not None
     [k] = [k for k, (org, n) in enumerate(info["regions"]) if org == labels["stack"]]
-    assert info["regions"][k][1] == 3 and re.search(rf"\bR{k}\[v\d+\] = a;", body)
+    assert info["regions"][k][1] == 3
+    play(tmp_path, c, h, img, labels, entry_calls([5, 6, 7, 8]), trap=(3, cgen.OOB_TRAP))
     assert cgen.lift(img, [(labels["entry"], "entry")], [W.IO], loaded=loaded)[0].bounded == {
         labels["entry"] + 3: (labels["stack"], labels["entry"])
     }
@@ -2537,13 +2495,11 @@ end:
 
 
 def test_checked_store_in_a_condition_is_a_statement(prefix, tmp_path):
-    # A store the memory map checks is an if/else statement, no expression: the branch holding
-    # it is not composed into the test before it as a comma expression.
-    img, labels, loaded = assemble(PUSHIF)
-    c, h, info = translate(prefix, img, labels, loaded)
-    play(tmp_path, c, h, img, labels, entry_calls([3, 0xFF, 0xFF, 2, 0xFF, 0]))
-    assert machine_guard(info, labels["entry"] + 6) is not None
-    assert "oob_wr(" not in c and not re.search(r", +if \(", c)
+    # A store through its writer is a statement, no expression: the branch holding it is not
+    # composed into the test before it as a comma expression.
+    calls = entry_calls([3, 0xFF, 0xFF, 2, 0xFF, 0])
+    c, _, _ = check(prefix, tmp_path, PUSHIF, calls)
+    assert "wr(" in body_of(c, "entry") and not re.search(r", +if \(", c)
 
 
 CALLRET = """
@@ -2613,26 +2569,18 @@ IOJUMP = CALLRET.replace(
 )
 
 
-@pytest.mark.parametrize("src,bounded", [(CALLRET, True), (IOJUMP, False)], ids=["stream", "io"])
-def test_pointer_loaded_from_data_and_its_stack(prefix, tmp_path, src, bounded):
+@pytest.mark.parametrize("src", [CALLRET, IOJUMP], ids=["stream", "io"])
+def test_pointer_loaded_from_data_and_its_stack(prefix, tmp_path, src):
     # A jump loads the data pointer from two data bytes, a call pushes it (advanced past the
-    # command) on a stack whose depth nothing bounds and a return pops it: the pointer's
-    # words, popped past the stack's bytes as the depth runs on, come from the state's data
-    # whatever they hold, so its reads are plain reads of the data block, the memory map
-    # checking them against it; the push is checked by the memory map against the stack's
-    # bytes. Loaded from I/O instead, it may point anywhere: the span's reader reads
-    # ``oob_rd`` outside the program.
+    # command) on a stack whose depth nothing bounds and a return pops it: read through the
+    # reader of the span holding the data, wherever it points. Loaded from I/O instead, it may
+    # point anywhere.
     img, labels, loaded = assemble(src)
     c, h, info = translate(prefix, img, labels, loaded, entries=("init", "play"), init=0)
-    assert not re.search(r"\brd\(", c) and ("rdC0(" in c) != bounded
-    assert machine_guard(info, labels["call"] + 8) is not None
-    assert not re.search(r"\b(?:oob_wr|wr)\(", c)
-    if bounded:
-        assert machine_guard(info, labels["play"] + 2) is not None
-        [(lo, hi)] = info["code_held"]
-        assert lo <= labels["stream"] and labels["end"] <= hi
-        calls = [("init", 0)] + [("play", 0)] * 12
-        play(tmp_path, c, h, img, labels, calls)
+    assert re.search(r"\brdC\d+\(", c)
+    [(lo, hi)] = info["code_held"]
+    assert lo <= labels["stream"] and labels["end"] <= hi
+    play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", 0)] * 12)
 
 
 VOICE = """
@@ -2703,18 +2651,15 @@ read:   LDY #$00
 
 @pytest.mark.parametrize("at", ["read", "p1"], ids=["code", "data"])
 def test_pointer_init_leaves_bounds_its_reads(at):
-    # The pair init leaves is a variable: pointing into the records' run of data bytes, the entry's
-    # reads through it are bounded to that run in the pass that bounds pointers into the
-    # program's data; pointing at an instruction, it is taken not to be read through, and the
-    # reads are bounded by what the entry stores. Either value is the state's, init's or its
-    # table's, so the reads hold to the state's data block (init's code, which the entry never
-    # runs, among it) on every valid run, the memory map checking them.
+    # The pair init leaves is a variable, pointing into the records' run of data bytes or at an
+    # instruction: the bound of the entry's reads through it holds the word init leaves and
+    # the words of the tables the entry stores from.
     src = LEFT.replace("lo(read)", f"lo({at})").replace("hi(read)", f"hi({at})")
     img, labels, loaded = assemble(src)
     p = init_lift(img, labels, loaded)
     read = labels["read"] + 2
-    assert p.reach[read][0] == labels["plo" if at == "p1" else "p0"]
-    assert p.proven[read][:2] == (loaded[0], loaded[1] - 1)
+    lo, hi = p.proven[read][:2]
+    assert lo <= min(labels[at], labels["p0"]) and max(labels[at], labels["p1"]) <= hi
 
 
 def test_zero_page_cleared_then_a_pointer_set_through_an_index(prefix, tmp_path):
@@ -2749,15 +2694,10 @@ def test_constant_table_bounds_an_index(prefix, tmp_path):
 
 def test_read_off_a_table_into_code(prefix, tmp_path):
     """An index run off its table reads the code after it, held; past the program's end it
-    would read RAM the program never held, invalid input: the read traps at the memory map's
-    check there, every call before it exact."""
-    img, labels, loaded = assemble(OOB)
-    c, h, info = translate(prefix, img, labels, loaded)
-    k = machine_guard(info, labels["entry"] + 3)
-    n = labels["end"] - labels["tab"]
-    play(tmp_path, c, h, img, labels, entry_calls([0], 64), trap=(n, k))
-    assert "C0[" in c
-    assert info["code_span"][0] == W.assemble(OOB)[1]["entry"]
+    reads the memory there."""
+    c, _, info = check(prefix, tmp_path, OOB, entry_calls([0], 64))
+    labels = assemble(OOB)[1]
+    assert "rdC0(" in c and info["code_span"][0] == labels["entry"]
     [(lo, hi)] = info["code_held"]
     assert lo < info["code_span"][1] and info["code_span"][0] < hi
 
@@ -3038,13 +2978,8 @@ def test_table_region_past_the_code_span(prefix, tmp_path):
 def test_pointer_stores_from_a_terminated_table_make_cells(prefix, tmp_path):
     c, _, info = check(prefix, tmp_path, RELOCATOR, entry_calls([0, 1, 1, 0, 1]))
     st = info["stats"]
-    # The stores through the pointers the table makes are checked by the memory map, whatever
-    # words the table holds.
-    rloop = assemble(RELOCATOR)[1]["rloop"]
-    machine = {machine_guard(info, rloop + 16), machine_guard(info, rloop + 21)}
-    assert None not in machine and "codechk" not in c
-    rest = {k: t for k, t in info["traps"].items() if k not in machine}
-    assert pointer_checks_only({**info, "traps": rest}, RELOCATOR)
+    # The stores through the pointers the table makes write its operands alone.
+    assert "codechk" not in c and pointer_checks_only(info, RELOCATOR)
     assert (st["code_guards"], st["cells"]) == (0, 4)
 
 
@@ -3272,7 +3207,7 @@ def regions_of(h):
 def test_unbounded_table_store_ends_with_the_program(prefix, tmp_path):
     """A split table at the end of the program stored at a data byte the code does not bound:
     its arrays end with the program, and a store past it traps (the loads at the byte are
-    checked by the memory map)."""
+    tested)."""
     img, labels, loaded = assemble(DATATAB)
     c, h, info = translate(prefix, img, labels, loaded)
     assert arrays_end(h) == labels["end"]
@@ -3329,34 +3264,30 @@ end:
 
 def test_guarded_store_and_the_loads_it_dominates_are_plain(prefix, tmp_path):
     """A store into a table ending the program past an index guard, and loads of the same
-    index and of the index plus one after it, address the region with no run test (the loads
-    checked by the memory map; the table no store reaches the object at its base), and an
-    index past the table traps."""
-    # The fourth call's load of the index plus one would read past the program.
-    c, info, labels = trapped(prefix, tmp_path, GUARDLD, entry_calls([0], 5), 3, ("entry", 17))
+    index, address the region with no run test; a load of the index plus one, which may read
+    past the program, is tested, and an index past the table traps."""
+    img, labels, loaded = assemble(GUARDLD)
+    c, h, info = translate(prefix, img, labels, loaded)
     body = body_of(c, "entry")
-    [t] = [k for k, key in info["traps"].items() if info["trap_info"][k]["kind"] == "index"]
-    assert info["traps"][t] == ("deopt", labels["entry"] + 7) and f"trap({t})" in body
+    [(t, trap)] = info["traps"].items()
+    assert trap == ("deopt", labels["entry"] + 7) and f"trap({t})" in body
+    play(tmp_path, c, h, img, labels, entry_calls([0], 5), trap=(4, t))
     assert "oob_wr(" not in body and re.search(r"\bR0\[5 \+ (v\d+)\] = \1;", body)
     [v] = re.findall(r"\bR0\[5 \+ (v\d+)\] = ", body)
     assert f"io_write(0xC000, table0[{v}]);" in body
-    assert f"#define table0_ORG 0x{labels['tlo']:04X}\n" in info["headers"][None]
-    assert "oob_rd(" not in body and "R0_LEN" not in body
+    assert f"#define table0_ORG 0x{labels['tlo']:04X}\n" in h
+    assert body.count("oob_rd(") == 1
 
 
 def test_load_the_guard_does_not_dominate_keeps_its_test(prefix, tmp_path):
-    """A load of the guarded index reached past the guarded store or around it is checked, by
-    the memory map, plain."""
+    """A load of the guarded index reached past the guarded store or around it is tested
+    against its region: past the program it reads the memory there."""
     src = GUARDLD.replace("        TYA\n", "        LSR A\n        BCC skip\n        TYA\n")
     src = src.replace("        LDA tlo,Y\n", "skip:   LDA tlo,Y\n")
-    img, labels, loaded = assemble(src)
-    c, h, info = translate(prefix, img, labels, loaded)
-    body = body_of(c, "entry")
-    kinds = sorted(info["trap_info"][k]["kind"] for k in info["traps"])
-    assert kinds == ["index", "objchk", "objchk"] and "oob_wr(" not in body
-    assert "oob_rd(" not in body
-    k = machine_guard(info, labels["entry"] + 20)
-    play(tmp_path, c, h, img, labels, [("entry", a) for a in (0, 1, 2, 3)], trap=(3, k))
+    calls = [("entry", a) for a in (0, 1, 2, 3)]
+    c, _, info = check(prefix, tmp_path, src, calls)
+    assert [t["kind"] for t in info["trap_info"].values()] == ["index"]
+    assert "oob_rd(" in body_of(c, "entry")
 
 
 def meta_keyed(info):
@@ -3535,14 +3466,10 @@ end:
 )
 
 
-def trap_guards(info, kind, define=None):
-    """``[(trap, guard)]`` of the guards of ``info``'s traps of ``kind`` (and ``def``
-    ``define``)."""
+def trap_guards(info, kind):
+    """``[(trap, guard)]`` of the guards of ``info``'s traps of ``kind``."""
     return [
-        (int(k), g)
-        for k, t in info["trap_info"].items()
-        for g in t["guards"]
-        if g["kind"] == kind and (define is None or g["def"] == define)
+        (int(k), g) for k, t in info["trap_info"].items() for g in t["guards"] if g["kind"] == kind
     ]
 
 
@@ -3738,13 +3665,9 @@ def test_code_traps_name_their_writers(prefix):
     ]
     assert all(g["writers"] == writers for g in ops["opcode"])
     assert all(tuple(g["addr"]) == (g["at"],) * 2 for g in ops["opcode"])
-    # The store's address is formed from the bytes the copy writes, the program's whatever
-    # they hold: the memory map keeps it in the bytes the host holds, so it checks the code
-    # there, and no stack.
+    # The store's address is formed from the bytes the copy writes: it checks the code.
     [code] = ops["codechk"]
-    [held] = [g for g in ops["objchk"] if g["at"] == pre + 2]
-    assert (code["at"], code["addr"]) == (pre + 2, held["addr"]) and held["addr"][0] == 0x1000
-    assert code["writers"] == [writers[1]] and "stack" not in ops
+    assert code["at"] == pre + 2 and code["writers"] == [writers[1]]
 
 
 def test_code_check_names_its_store(prefix):
@@ -3768,40 +3691,6 @@ def test_zone_trap_names_the_pages_a_pointer_store_may_not_reach(prefix):
     assert (zone["at"], tuple(zone["addr"]), zone["fn"]) == (store, (0, 0xFFFF), labels["play"])
     assert as_runs(zone["ok"]) == [(0, 0xFF), (0x200, 0xBFFF), (0xC100, 0xFFFF)]
     assert by["codechk"]["writers"] == [{"pc": store, "entry": "entries", "exact": False}]
-
-
-def test_window_trap_names_its_pair(prefix):
-    """The pair defined from a table traps after its high byte's store when its word lies
-    within a window of the stack or the I/O page. Its high byte is computed from the table's,
-    no copy of it, so the memory map does not bound it."""
-    src = PG.TABLE.replace("        LDA hitab,X\n", "        LDA hitab,X\n        ORA #$00\n")
-    labels, info = trap_meta(prefix, src + "end:\n")
-    k, t, g = only_guard(info)
-    store = labels["entry"] + 14
-    assert info["traps"][k] == ("deopt", store + 2) and t["kind"] == "window"
-    assert (g["at"], g["pair"], tuple(g["addr"])) == (store, PG.PTR, (PG.PTR + 1,) * 2)
-    assert as_runs(g["ok"]) == [(0x200, 0xBEFF), (0xC100, 0xFFFF)]
-
-
-def test_entry_window_trap_is_at_the_entry(prefix):
-    """A pair left by another entry is checked at the entry using it: the guard is at that
-    entry, and the entry's guards on registers its C entry passes as constants are left out."""
-    labels, info = trap_meta(prefix, PG.ZP_PERSIST + "end:\n", ("init", "entry"))
-    [t] = [t for t in info["trap_info"].values() if t["pc"] == labels["entry"]]
-    [g] = t["guards"]
-    assert t["kind"] == "window" and t["kinds"] == ["window"]
-    assert (g["at"], g["fn"], g["pair"], g["addr"]) == (labels["entry"],) * 2 + (PG.PTR, None)
-
-
-def test_object_check_names_its_pair_and_object(prefix):
-    """Records read through a pair advanced by I/O past its object trap at the load checking
-    the pointer is inside it."""
-    labels, info = trap_meta(prefix, TO.FAR, ("init", "play"), init=0, accs=range(4))
-    [t] = [t for t in info["trap_info"].values() if t["kind"] == "objchk"]
-    [g] = t["guards"]
-    load = labels["play"] + 2
-    assert (t["pc"], g["at"], g["fn"]) == (load, load, labels["play"])
-    assert (g["pair"], g["obj"], g["def"]) == (0xFB, 0, "load")
 
 
 def test_jam_trap_of_an_instance_names_its_copies(prefix):
@@ -4044,8 +3933,7 @@ end:
 
 def test_loop_exits_through_copies_break_to_their_follow(prefix, tmp_path):
     """A loop's two exits to one follow, each copying another value of a register into it,
-    join at the follow, which runs once: no goto. (The memory map's check of the table read,
-    whose index the entry's argument starts, is the loop's third exit.)"""
+    join at the follow, which runs once: no goto."""
     c, _, info = check(prefix, tmp_path, TWOEXITS, entry_calls([0, 2, 4, 1]))
     assert info["structure"]["gotos"] == 0 and c.count("io_write(0xC000,") == 1
 
@@ -4138,18 +4026,14 @@ def test_untaken_path_and_data_invariance(prefix, tmp_path):
 
 
 def test_relocation_invariance(prefix, tmp_path):
-    """The ``.c`` is the same at either origin, the ``.h`` not; an even ``A`` replays exactly,
-    an odd one makes a pointer of two words' halves (invalid input) and traps at the memory
-    map's check of the read through it."""
+    """The ``.c`` is the same at either origin, the ``.h`` not; an odd ``A`` makes a pointer of
+    two words' halves, whose read replays too."""
     outs = []
     for org in (0x1000, 0x2345):
         img, labels, loaded = assemble(RELOC, org)
-        c, h, info = translate(prefix, img, labels, loaded)
-        k = machine_guard(info, labels["deref"])
-        assert k is not None
-        play(tmp_path, c, h, img, labels, entry_calls([0, 2, 2, 0], 2))
-        for a in (1, 3):
-            play(tmp_path, c, h, img, labels, entry_calls([0, 2, a]), trap=(2, k))
+        c, h, _ = translate(prefix, img, labels, loaded)
+        for calls in (entry_calls([0, 2, 2, 0], 2), entry_calls([0, 2, 1, 3])):
+            play(tmp_path, c, h, img, labels, calls)
         outs.append((c, h))
     assert outs[0][0] == outs[1][0] and outs[0][1] != outs[1][1]
     assert not re.search(r"0x1[0-9A-F]{3}\b|0x23[0-9A-F]{2}\b", outs[0][0])
@@ -4304,8 +4188,6 @@ def test_op_semantics(prefix, tmp_path, name):
 
 def test_cli_writes_c_and_header(prefix, tmp_path):
     # pylint: disable=import-outside-toplevel
-    from deity_informant.cgen.__main__ import main
-
     img, labels = W.assemble(W.JUMPTAB)
     pc = labels["entry"]
     facts = trace.collect(img, lambda s: [s.call(pc, a) for a in range(4)])
@@ -5531,16 +5413,12 @@ def test_bytes_init_leaves_constant_are_held_where_read(prefix, tmp_path, indexe
 def test_init_relocating_by_the_value_leaves_pointer_cells(prefix, tmp_path):
     """Init computing an operand from ``A`` writes both its bytes: the low byte's value
     differs between values of ``A``, so the operand is a variable the other entry reads
-    through as a pointer, its high byte too though init leaves it one value. Its words are
-    init's, the state's: its read is a plain read of the state's data block, the memory map
-    checking it there; the flag init leaves one value for every ``A`` is a constant."""
+    through as a pointer, its high byte too though init leaves it one value; the flag init
+    leaves one value for every ``A`` is a constant."""
     c, info, labels = each_state(prefix, tmp_path, INITA, range(4))
     assert {labels["o0"] + 1, labels["o0"] + 2} <= set(info["provenance"]["cells"])
     assert info["fixed"] == [labels["flag"]]
-    body = body_of(c, "play")
-    assert re.search(r"S_\w+ \| \(\(uint16_t\)S_\w+ << 8\)", body)
-    assert "rdC" not in body and machine_guard(info, labels["o0"]) is not None
-    assert re.search(r"io_write\(0xC001, K_\w+\)", body)
+    assert re.search(r"io_write\(0xC001, K_\w+\)", body_of(c, "play"))
 
 
 #: A loop exchanging ``A`` and ``X`` each pass, ``X`` taking ``A`` plus one: block arguments
@@ -5981,8 +5859,7 @@ def test_relocated_operands_point_into_the_data(prefix, tmp_path, plain):
     """Init relocating the entry's operands from the state's header words plus the state's base,
     through a table of patch sites, leaves them one value for every ``A``: constants, the other
     entry's accesses direct. An operand the entry also advances stays a pointer variable, the
-    state's: its reads are plain reads of the state's data block, checked there by the memory
-    map, and it traps there once it runs past the data; the other operand is a constant."""
+    state's, read through once it runs past the data too; the other operand is a constant."""
     src = (
         SWPREL.replace("        STA $C001\n", "        STA $C001\n        INC o1+1\n")
         if plain
@@ -5990,16 +5867,12 @@ def test_relocated_operands_point_into_the_data(prefix, tmp_path, plain):
     )
     img, labels, loaded = assemble(src)
     c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0)
-    calls = [("init", 0)] + [("play", k) for k in range(4)]
-    k = machine_guard(info, labels["o1"])
-    assert (k is not None) == plain
-    play(tmp_path, c, h, img, labels, calls, trap=(3, k) if plain else None)
+    play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", k) for k in range(4)])
     ops = {labels[o] + k for o in ("o0", "o1") for k in (1, 2)}
     assert set(info["fixed"]) & ops == ops - (
         {labels["o1"] + 1, labels["o1"] + 2} if plain else set()
     )
-    body = body_of(c, "play")
-    assert not re.search(r"\b(?:rd|rdC\d+)\(", body) and re.search(OPERAND_K, body)
+    assert re.search(OPERAND_K, body_of(c, "play"))
 
 
 @pytest.mark.parametrize("bounded", [True, False])
@@ -6007,17 +5880,12 @@ def test_index_bound_through_a_call_keeps_a_read_inside(prefix, tmp_path, bounde
     """A data byte stored as a pattern number only below $80 (the branch on the flags the
     callee's load left) indexes a table whose first 128 bytes lie in the image: the read is
     proved inside and reads it unchecked. Stored whatever its sign, the index may reach past
-    the image: the read is plain, checked by the memory map, and the pattern $FF, past the
-    program, traps there, every call before it exact."""
+    the image: the read is the span's reader's, and the pattern $FF reads past the program."""
     src = PATNUM if bounded else PATNUM.replace("        BMI keep\n", "")
-    img, labels, loaded = assemble(src)
-    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
-    body = body_of(c, "play")
-    assert not re.search(r"\b(?:oob_rd|rdC\d+)\(", body)
-    k = machine_guard(info, labels["keep"] + 3)
-    assert (k is None) == bounded
-    trap = None if bounded else (1 + 7, k)
-    play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", k) for k in range(8)], trap=trap)
+    calls = [("init", 0)] + [("play", k) for k in range(8)]
+    c, _, info = check(prefix, tmp_path, src, calls, accs=[0], **WITH_INIT)
+    assert bool(re.search(r"\b(?:oob_rd|rdC\d+)\(", body_of(c, "play"))) != bounded
+    assert not info["traps"]
 
 
 SIGNIDX = (
@@ -6061,22 +5929,13 @@ def test_flag_narrows_every_register_holding_its_value(prefix, tmp_path, test):
 
 def test_regions_stop_at_the_loaded_image(prefix, tmp_path):
     """A table read with any index reaches past the image: its region ends with the image,
-    and a read past it is invalid input, the memory map's check trapping it. A byte past the
-    image a store writes is held, and ``oob_rd`` reads it as stored; the byte past it is
-    again invalid input."""
-    img, labels, loaded = assemble(PAST)
-    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
-    play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", a) for a in range(4)])
-    assert "oob_rd(" not in body_of(c, "play") and machine_guard(info, labels["play"] + 1)
-    assert re.search(r"#define R\d+_LEN 4\b", h)
+    and a read past it is ``oob_rd``'s, of a byte a store writes there as stored."""
+    calls = [("init", 0)] + [("play", a) for a in range(8)]
+    c, h, _ = check(prefix, tmp_path, PAST, calls, accs=[0], **WITH_INIT)
+    assert "oob_rd(" in body_of(c, "play") and re.search(r"#define R\d+_LEN 4\b", h)
     src = PAST.replace("init:   RTS", "init:   LDA #$07\n        STA end+2\n        RTS")
-    img, labels, loaded = assemble(src)
-    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
     (tmp_path / "w").mkdir()
-    calls = [("init", 0)] + [("play", a) for a in (0, 6, 7)]
-    play(
-        tmp_path / "w", c, h, img, labels, calls, trap=(3, machine_guard(info, labels["play"] + 1))
-    )
+    c, h, _ = check(prefix, tmp_path / "w", src, calls, accs=[0], **WITH_INIT)
     assert "oob_rd(" in body_of(c, "play") and re.search(r"#define R\d+_LEN 1\b", h)
 
 
@@ -6127,8 +5986,6 @@ def test_program_lifted_from_init_state_matches_the_reference():
 
 def test_cli_replays_the_given_prologue(prefix, tmp_path):
     # pylint: disable=import-outside-toplevel
-    from deity_informant.cgen.__main__ import main, write_states
-
     img, labels, loaded = assemble(INITREL)
     (tmp_path / "prog.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
     states = provenance.starts(img, labels["init"], [W.IO])
@@ -6938,9 +6795,7 @@ def test_size_attribution(prefix, tmp_path):
     per = csize.attribute(tmp_path / "t.c", so, info, image, loaded[0], tmp_path / "t.h")
     entry = per["entry"]
     assert entry["text"] == sum(entry.get(o, 0) for o in csize.ORIGINS) > 0
-    # The read of the strings the entry writes is plain, the memory map's check its trap path.
-    assert 0 < entry["original"] <= labels["ptrs"] - labels["entry"] and entry.get("trap", 0) > 0
-    assert not entry.get("dispatch", 0)
+    assert 0 < entry["original"] <= labels["ptrs"] - labels["entry"]
     table = csize.report(per)
     assert table.splitlines()[-1].startswith("| total |")
     args = [str(tmp_path / "t.c"), str(so), "--info", str(tmp_path / "info.json")]
@@ -7149,16 +7004,12 @@ end:
 """
 
 
-def test_null_voice_pointer_into_unpacked_records_is_bounded(prefix, tmp_path):
-    """The words init leaves in a pointer pair over its states bound the entry's reads through it
-    to the records it unpacked past the image, the null of an idle voice's state taken not to
-    be read through: the read reaches no code, and the immediate the entry patches is a scalar."""
-    img, labels, loaded = assemble(UNPACK)
-    p = init_lift(img, labels, loaded, range(2))
-    lo, hi = p.reach[labels["read"]][:2]
-    assert labels["vlo"] <= lo < labels["end"] and 0x3007 <= hi < 0x3100
-    c, info, _ = each_state(prefix, tmp_path, UNPACK, (0, 1))
-    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in c
+def test_null_voice_pointer_into_unpacked_records(prefix, tmp_path):
+    """The entry reads the records init unpacked past the image through a pointer pair, null in
+    an idle voice's state: both states replay, and the immediate the entry patches is a
+    scalar."""
+    _, info, _ = each_state(prefix, tmp_path, UNPACK, (0, 1))
+    assert info["state"]["cells"]["scalars"] == 1
 
 
 #: The entry forming its pointer from a table of offsets plus the origin init leaves (a
@@ -7194,17 +7045,16 @@ end:
 
 def test_offsets_plus_init_origin_point_into_its_run(prefix, tmp_path):
     """A pair stored from the two parts of a table byte plus the origin init leaves (added
-    with carry) points into the run of data bytes the origin points into: the read reaches
-    no code, so the patched immediate is a scalar. The origin is one value for every ``A``,
-    a constant. The read stays in that run's part of the state's data block, the records."""
+    with carry) points into the run of data bytes the origin points into; the patched
+    immediate is a scalar. The origin is one value for every ``A``,
+    a constant."""
     img, labels, loaded = assemble(ORIGIN)
     p = init_lift(img, labels, loaded)
     lo, hi = p.reach[labels["read"]][:2]
     assert labels["offlo"] <= lo and hi < labels["end"] + 0x100
-    assert p.proven[labels["read"]][:2] == (labels["recs"], labels["end"] - 1)
     assert p.fixed.tolist() == [0xFD, 0xFE]
-    c, info, _ = each_state(prefix, tmp_path, ORIGIN, (0,))
-    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in c
+    _, info, _ = each_state(prefix, tmp_path, ORIGIN, (0,))
+    assert info["state"]["cells"]["scalars"] == 1
 
 
 #: :data:`INITREL` then adding ``A``'s low bit to the operands' low bytes.
@@ -7221,15 +7071,14 @@ INITBIT = INITREL.replace(
 def test_bounded_store_leaves_cells_to_promotion(prefix, tmp_path):
     """A store through an operand init relocated into a run of data bytes touches that run,
     not every byte: the operand cells the entry reads at their addresses (the low bytes,
-    which differ between values of ``A``) are scalars, whether or not init probes, and no
-    access finds them by address (``cgen_var``)."""
+    which differ between values of ``A``) are scalars, whether or not init probes."""
     for probe in (False, True):
         src = probed(INITBIT) if probe else INITBIT
-        c, info, labels = each_state(prefix, tmp_path / str(probe), src, (0, 1, 5))
+        _, info, labels = each_state(prefix, tmp_path / str(probe), src, (0, 1, 5))
         cells = info["state"]["cells"]
         assert {labels["o0"] + 1, labels["o1"] + 1}.isdisjoint(info["fixed"])
-        assert "unknown" not in cells["bytes"] and "cgen_var" not in c
-        assert cells["scalars"] >= 2 and not DISPATCH.search(c)
+        assert "unknown" not in cells["bytes"]
+        assert cells["scalars"] >= 2
 
 
 #: A pointer whose high byte is the argument reads, and writes, the immediate the entry patches.
@@ -7249,6 +7098,32 @@ lv:     LDA #$07
         RTS
 end:
 """
+
+
+def test_unbounded_lists_the_pointer_accesses_no_address_set_bounds(prefix):
+    """``info["unbounded"]`` holds each pointer access no address set bounds, by instruction
+    start; a program whose accesses have exact addresses has none."""
+    img, labels, loaded = assemble(VARPTR)
+    _, _, info = translate(prefix, img, labels, loaded)
+    assert info["unbounded"] == [(labels["entry"] + 8, "no set")]
+    img, labels, loaded = assemble(
+        "entry: LDX #2\n LDA tab,X\n STA $C010\n RTS\ntab: .byte 1,2,3\nend:\n"
+    )
+    assert translate(prefix, img, labels, loaded)[2]["unbounded"] == []
+
+
+def test_command_lines_translate_and_replay(prefix, tmp_path):
+    """``python -m deity_informant.cgen`` writes the ``.c`` the library gives, and
+    ``tools/cgenplay.py`` replays it."""
+    img, labels, loaded = assemble(TABLES)
+    assert prefix is not None
+    (tmp_path / "p.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
+    args = [str(tmp_path / "p.bin"), "--org", hex(loaded[0]), "--volatile", "0xC000-0xC100"]
+    args += ["--entry", f"{labels['entry']}:entry"]
+    main([*args, "-o", str(tmp_path / "p.c")])
+    assert "void entry(" in (tmp_path / "p.c").read_text()
+    calls = ",".join(f"entry:{a}" for a in range(4))
+    assert cgenplay.main([*args, "--calls", calls, "-o", str(tmp_path / "play")]) == 0
 
 
 def test_unbounded_pointer_finds_the_promoted_cell(prefix, tmp_path):
@@ -7296,16 +7171,11 @@ lv:     LDA #$00
 
 
 def test_read_past_the_assumed_hull_reads_the_promoted_cell(prefix, tmp_path):
-    """The word init leaves pointing at code is the state's: the entry's reads are bounded to the
-    state's data block and the patched immediate is a scalar no read finds by address. A read
-    through it anyway would take the code for the state's data: it traps at the memory map's
-    check, the calls before it exact."""
-    img, labels, loaded = assemble(STRAY)
-    c, h, info = translate(prefix, img, labels, loaded, entries=("init", "play"), init=0)
-    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" not in c
-    k = machine_guard(info, labels["read"] + 7)
+    """The word init leaves points at the immediate the entry patches, a promoted cell: the
+    span's reader the entry's reads go through finds its variable (``cgen_var``)."""
     calls = [("init", 0), ("play", 0), ("play", 0), ("play", 1), ("play", 0), ("play", 3)]
-    play(tmp_path, c, h, img, labels, calls, trap=(1, k))
+    c, _, info = check(prefix, tmp_path, STRAY, calls, **WITH_INIT)
+    assert info["state"]["cells"]["scalars"] == 1 and "cgen_var" in c
 
 
 #: An index kept in a compare's operand, which init and the entry patch with bytes they bound.
@@ -7375,6 +7245,45 @@ def test_strided_records_reached_from_two_elements_divide_alike(prefix, tmp_path
     assert not re.search(r"/ [01]\b", c) and len(re.findall(r"/ 7\b", c)) >= 2
 
 
+#: Bytes among the code a loop steps through by 7 and another one by one.
+SPACED = """
+entry:  LDX #0
+one:    LDA cells,X
+        CLC
+        ADC #3
+        STA cells,X
+        STA $C000,X
+        TXA
+        CLC
+        ADC #7
+        TAX
+        CPX #14
+        BNE one
+        LDX #15
+        JMP all
+cells:  .byte 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16
+all:    INC cells,X
+        DEX
+        BPL all
+        RTS
+end:
+"""
+
+
+@pytest.mark.parametrize("called", [False, True])
+def test_a_step_over_several_elements_reaches_each_one_it_names(prefix, tmp_path, called):
+    """An index stepping by 7, in a loop or over a routine's calls, through an array of single
+    bytes reads its elements 0 and 7, not its first two."""
+    src = SPACED
+    if called:
+        steps = ("TXA", "CLC", "ADC #7", "TAX", "CPX #14", "BNE one")
+        loop = "".join(f"        {s}\n" for s in steps)
+        calls = "        JSR one\n        LDX #7\n        JSR one\n        JMP on\n"
+        src = src.replace(loop, "        RTS\non:").replace("one:", calls + "one:", 1)
+    c, _, _ = check(prefix, tmp_path, src, entry_calls([0], 6))
+    assert re.search(r"V0_f00\[", c)
+
+
 def test_strided_records_aliased_by_an_interval_stay_memory(prefix, tmp_path):
     # A load at $3000 plus the entry's A may reach any record byte at $3000: those stay bytes
     # of a region, the records at $3140 no other access reaches are fields.
@@ -7386,30 +7295,12 @@ def test_strided_records_aliased_by_an_interval_stay_memory(prefix, tmp_path):
 
 def test_record_walk_store_is_c_state(prefix, tmp_path):
     """The store patched from a record walk's selectors writes its three words: its operand
-    is C state, with no check against code and no dispatch, the memory map checking it."""
+    is C state, with no check against code."""
     c, _, info = check(prefix, tmp_path, VS.WALK, entry_calls(range(4), 2))
-    body = body_of(c, "entry")
-    assert "codechk" not in c and "rd(" not in body and "wr(" not in body
+    assert "codechk" not in c
     img, labels, _ = assemble(VS.WALK)
-    # The words the walk's selectors copy, whatever they hold, the memory map bounds alone.
-    guards = [g for t in info["trap_info"].values() for g in t["guards"]]
-    assert machine_guard(info, labels["dst"]) is not None
-    assert all(g["def"] == "machine" for g in guards)
     assert info["ptr_sets"][labels["loop"]] == sorted([labels["r0"], labels["r1"]])
     assert img[labels["dst"]] == 0x8D
-
-
-def test_records_read_their_object_unchecked(prefix, tmp_path):
-    """The pointer init leaves per argument in one of the streams reads its fields unchecked
-    from one array: one test of the pointer against its object, whose bounds the ``.h``
-    names, and the streams' addresses in no literal of the ``.c``."""
-    c, h, labels = walked_plain(prefix, tmp_path, TO.STREAM, 120)
-    body = body_of(c, "play")
-    assert body.count("CGEN_IX(") == 4 and not re.search(r"_LEN\b|\boob_", body)
-    assert body.count("CGEN_OBJ0_ORG") == 1
-    assert all("#define CGEN_OBJ0_ORG" in t for t in h.values())
-    words = {labels[f"s{i}"] for i in range(4)} | {labels["play"]}
-    assert not {int(x, 16) for x in re.findall(r"0x([0-9A-F]{3,4})\b", c)} & words
 
 
 def walk_c(prefix, src, accs=range(4)):
@@ -7420,93 +7311,74 @@ def walk_c(prefix, src, accs=range(4)):
     return c, info["headers"], img, labels
 
 
-def walked_plain(prefix, tmp_path, src, plays):
-    """``(c, {acc: h}, labels)`` of :func:`walk_c` of ``src``, its ``.c`` reading the walk
-    plain (no bounds-checked reader, a ``CGEN_IX`` read in the entry), each state replayed for
-    ``calls`` calls."""
+def walked(prefix, tmp_path, src, plays):
+    """``(c, {acc: h}, labels)`` of :func:`walk_c` of ``src``, each state replayed for ``plays``
+    calls, the ``.c`` naming no address of the program."""
     c, h, img, labels = walk_c(prefix, src)
-    assert "rdC" not in c and "CGEN_IX(" in body_of(c, "play")
     for acc in range(4):
-        play(tmp_path, c, h, img, labels, [("init", acc)] + [("play", 0)] * plays)
+        play(tmp_path, c, h, img, labels, [("init", acc)] + [("play", acc)] * plays)
+    data = {a for n, a in labels.items() if re.fullmatch(r"[rs]\d+|flat|play", n)}
+    assert not {int(x, 16) for x in re.findall(r"0x([0-9A-F]{3,4})\b", c)} & data
     return c, h, labels
 
 
-def test_walks_read_their_runs_unchecked(prefix, tmp_path):
-    """A walk to a sign-bit marker from the pointer init leaves per argument reads plain:
-    no bounds-checked reader, and every argument replays."""
-    walked_plain(prefix, tmp_path, TO.SIGN, 20)
+@pytest.mark.parametrize("src", ["STREAM", "FAR", "SIGN", "WRITTEN", "UNTESTED", "SET"])
+def test_record_walks_replay(prefix, tmp_path, src):
+    """A pointer init leaves per argument, or the entry sets, into records it walks by their
+    lengths or to a marker: every argument replays."""
+    walked(prefix, tmp_path, getattr(TO, src), 120)
 
 
-def test_walk_anchor_checks_pointer_plus_y(prefix, tmp_path):
-    """A walk from a pointer the entry sets reads plain after one test of the pointer plus ``Y``
-    against its object, whose bounds the ``.h`` names."""
-    c, h, img, labels = walk_c(prefix, TO.SET)
-    body = body_of(c, "play")
-    assert "rdC" not in body and "CGEN_OBJ0_ORG" in body
-    assert all("#define CGEN_OBJ0_LIM" in t for t in h.values())
+def test_a_walk_with_no_marker_traps_at_the_code_past_its_run(prefix, tmp_path):
+    """A walk past a run with no marker reads the entry's code after it, bytes the ``.h`` holds
+    none of: it traps there, the other runs replaying."""
+    c, h, img, labels = walk_c(prefix, TO.OPEN)
     for acc in range(4):
-        play(tmp_path, c, h, img, labels, [("init", acc)] + [("play", acc)] * 20)
+        trap = (1, cgen.OOB_TRAP) if acc == 3 else None
+        calls = [("init", acc)] + [("play", 0)] * 20
+        play(tmp_path, c, h, img, labels, calls, trap=trap)
 
 
 def test_seeded_walks_c_is_the_same_across_runs(prefix, tmp_path):
-    """Runs that differ only in where their zero markers fall translate to the same ``.c``:
-    their bounds are the ``.h``'s; each replays every argument."""
+    """Runs that differ only in where their zero markers fall translate to the same ``.c``;
+    each replays every argument."""
     out = []
     for i, lens in enumerate(([5, 9, 3, 12], [2, 13, 7, 4])):
         src = TO.walk_src(TO.runs(0, lens), test="BEQ done")
-        c, h, img, labels = walk_c(prefix, src)
-        assert "rdC" not in c
         (tmp_path / str(i)).mkdir()
-        for acc in range(4):
-            calls = [("init", acc)] + [("play", 0)] * 20
-            play(tmp_path / str(i), c, h, img, labels, calls)
-        out.append((c, h))
+        out.append(walked(prefix, tmp_path / str(i), src, 20)[:2])
     assert out[0][0] == out[1][0] and out[0][1] != out[1][1]
 
 
 @pytest.mark.parametrize("src", [TO.CURSOR, TO.COUNTED], ids=["plain", "counted"])
-def test_cursors_read_plain(prefix, tmp_path, src):
-    """Cursors the entry keeps between calls, reset at their data's markers, read the records and
-    segments with no bounds-checked reader: the states the entry reaches from each of init's runs
-    bound them; every argument replays past many resets."""
-    walked_plain(prefix, tmp_path, src, 150)
+def test_cursors_replay(prefix, tmp_path, src):
+    """Cursors the entry keeps between calls, reset at their data's markers: every argument
+    replays past many resets, the regions the cursors read named in the ``.h``."""
+    _, h, _ = walked(prefix, tmp_path, src, 150)
+    assert all(re.search(r"#define R\d+_ORG", t) for t in h.values())
 
 
-def test_cursor_stepped_by_a_modelled_read_reads_plain(prefix, tmp_path):
-    """A cursor stepped by an I/O read the model answers with 0 or 1 reads plain; the same
-    read answering any byte reads plain too, the memory map checking it."""
+def test_cursor_stepped_by_a_modelled_read_replays(prefix, tmp_path):
+    """A cursor stepped by an I/O read replays, whether the model answers the read with 0 or 1
+    or it may answer any byte."""
     img, labels, loaded = assemble(TO.POLLED)
     img[0xC003] = 1
     ents, states, name = starts(img, labels, ("init", "play"), 0, range(4))
     kw = {"loaded": loaded, "header": "t.h", "prefix": prefix, "states": states, "prologue": name}
-    c, _, info = cgen.translate(img, ents, [W.IO], devices=TO.STEP, **kw)
-    h = info["headers"]
-    assert "rdC" not in c
-    for acc in range(4):
-        play(tmp_path, c, h, img, labels, [("init", acc)] + [("play", 0)] * 150)
-    assert "rdC" not in cgen.translate(img, ents, [W.IO], devices=None, **kw)[0]
+    for i, model in enumerate((TO.STEP, None)):
+        c, _, info = cgen.translate(img, ents, [W.IO], devices=model, **kw)
+        for acc in range(4):
+            calls = [("init", acc)] + [("play", 0)] * 150
+            play(tmp_path / str(i), c, info["headers"], img, labels, calls)
 
 
-def test_cursor_a_store_may_write_keeps_its_check(prefix, tmp_path):
-    """A cursor another entry's store of unknown address may write bounds nothing, but the
-    record pointer's words, which the entry stores just before its load, lie in the program: the
-    load reads plain, the memory map checking the pointer plus the cursor, and the program
-    replays."""
+def test_cursor_a_store_may_write_replays(prefix, tmp_path):
+    """A cursor another entry's store of unknown address may write replays."""
     img, labels, loaded = assemble(TO.POKED)
     c, _, info = translate(
         prefix, img, labels, loaded, entries=("init", "play", "poke"), init=0, accs=range(4)
     )
-    assert "rdC" not in body_of(c, "play") and "CGEN_OBJ" in body_of(c, "play")
     play(tmp_path, c, info["headers"], img, labels, [("init", 1)] + [("play", 0), ("poke", 0)] * 40)
-
-
-def test_cursor_bounds_are_the_headers(prefix):
-    """The bounds the reachable states give the cursors' loads are the ``.h``'s: the regions
-    they read are named there, and no record or segment address is a literal of the ``.c``."""
-    c, h, _, labels = walk_c(prefix, TO.CURSOR)
-    assert "rdC" not in c and all(re.search(r"#define R\d+_ORG", t) for t in h.values())
-    begins = {labels[f"r{i}"] for i in range(4)} | {labels["flat"]}
-    assert not {int(x, 16) for x in re.findall(r"0x([0-9A-F]{3,4})\b", c)} & begins
 
 
 INDX = """
@@ -7543,15 +7415,13 @@ end:
 """
 
 
-def test_indexed_pointers_init_fills_are_plain(prefix, tmp_path):
+def test_indexed_pointers_init_fills_replay(prefix, tmp_path):
     """``(zp,X)`` pointers init fills per argument, which the entry never stores, read and write
-    their words: no dispatch, no bounds-checked reader and no code check."""
+    their words."""
     img, labels, loaded = assemble(INDX)
     c, h, _ = translate(
         prefix, img, labels, loaded, entries=("init", "play"), init=0, accs=range(4)
     )
-    body = body_of(c, "play")
-    assert not any(f in body for f in ("rdC", "rd(", "wr(", "codechk"))
     for acc in range(4):
         play(tmp_path, c, h, img, labels, [("init", acc)] + [("play", 0)] * 20)
 
@@ -7645,13 +7515,6 @@ def test_unknown_write_of_unheld_byte_reads_back(prefix, tmp_path):
     pages = [p for p in range(0x02, 0xC0) if not lo >> 8 <= p <= hi >> 8][::3]
     assert len(pages) > 32
     play(tmp_path, c, h, img, labels, entry_calls(pages, 2))
-
-
-def test_store_past_its_array_into_the_program_traps(prefix, tmp_path):
-    """A store past its array into the program traps where the 6502 would change the
-    program: the memory map holds the store to the array its base lies in, so the store
-    past it is invalid input, trapped at its check."""
-    trapped(prefix, tmp_path, PUSH, entry_calls([5, 6, 7, 8]), 3, ("entry", 3))
 
 
 @pytest.mark.parametrize("src", ["PUSH", "UNHELD_RMW", "ZPPTR", "STRAY", "CALLRET"])
@@ -7755,25 +7618,14 @@ pl:     JSR voice
 
 @pytest.mark.parametrize("src", ["INDXREC", "INDXREC_SITES"])
 def test_zero_page_pairs_init_leaves_index_their_records(prefix, tmp_path, src):
-    """``(zp,X)`` through pairs init leaves, each pointing at its own record: the address is
-    the record's for each ``X`` (a loop's progression, or the values the lift finds ``X``
-    holding), so the access indexes the records by ``X`` or the element, no 16-bit address
-    subscript; the pairs are then never read, so no zero-page byte is held
-    and init stores none of them; the ``.c`` is the same wherever the program lies."""
+    """``(zp,X)`` through pairs init leaves, each pointing at its own record: the records
+    replay and the ``.c`` is the same wherever the program lies."""
     outs = []
     for org in (0x1000, 0x2345):
         img, labels, loaded = assemble(globals()[src], org)
-        c, h, info = translate(
+        c, h, _ = translate(
             prefix, img, labels, loaded, entries=("init", "play"), init=0, accs=range(2)
         )
-        assert not [
-            r
-            for r in info["regions"]
-            if r[0] < 0x100 and re.search(rf"\bR{info['regions'].index(r)}\b", c)
-        ]
-        lifted = c[c.index("CGEN_STORAGE") :]
-        assert not re.search(r"_ORG\)?\]", lifted)
-        assert re.search(r"\b(?:R\d+|V\d+_f00)\[v\d+\] = ", lifted)
         (tmp_path / str(org)).mkdir()
         play(tmp_path / str(org), c, h, img, labels, [("init", 0)] + [("play", 0)] * 8)
         outs.append(c)
@@ -7944,50 +7796,26 @@ def machine_src(mode, p2="6, 7, 8, 9, 0", hi2="hi(p2)", lo2="lo(p2)", hi="phi"):
     return MACHINE.format(set=MODES[mode].format(hi=hi), p2=p2, lo2=lo2, hi2=hi2)
 
 
-def machine_guards(info):
-    """The traps of the memory map's checks, ascending."""
-    return sorted({k for k, _ in trap_guards(info, "objchk", "machine")})
-
-
-def machine_guard(info, pc):
-    """The trap of the memory map's check of the access at ``pc``, or None."""
-    ks = [k for k, g in trap_guards(info, "objchk", "machine") if g["at"] == pc]
-    assert len(ks) <= 1
-    return ks[0] if ks else None
-
-
 @pytest.mark.parametrize("mode", [*MODES, "zpx"])
-def test_machine_model_bounds_every_mode(prefix, tmp_path, mode):
+def test_pointer_from_a_table_reads_past_its_data(prefix, tmp_path, mode):
     """A read whose bases (a pointer table's words, through a zero-page pair with ``Y``, a pair
-    read ``(zp,X)``, or self-modified operand cells) lie in the program reads it with
-    no bounds-checked reader, its address checked first (``objchk``, ``def`` "machine"):
-    leaving the program would read I/O, ROM or RAM it never held. Every pattern replays;
-    without the last pattern's terminator the cursor runs off the program and the C traps at
-    that check, the calls before it exact."""
-    c, info, labels = played(prefix, tmp_path, machine_src(mode), 40)
-    body = body_of(c, "play")
-    assert not re.search(r"\b(?:rd|oob_rd|rdC\d+)\(", body) and "CGEN_OBJ" in body
-    k = machine_guard(info, labels["rd"])
-    assert k is not None and info["trap_info"][k]["implied_by"] is None
+    read ``(zp,X)``, or self-modified operand cells) lie in the program replays every pattern;
+    without the last pattern's terminator the cursor runs off the program and reads the
+    memory there."""
     calls = [("init", 0)] + [("play", 0)] * 40
-    # ``(zp,X)``: past its records the stream's next high byte is a record's byte, naming a
-    # page outside the program.
-    n = 1 + 4 if mode == "zpx" else 1 + 4 + 3 + 4
-    src = machine_src(mode, p2="6, 7, 8, 9")
-    trapped(prefix, tmp_path, src, calls, n, ("rd", 0), **WITH_INIT)
+    for i, p2 in enumerate(("6, 7, 8, 9, 0", "6, 7, 8, 9")):
+        img, labels, loaded = assemble(machine_src(mode, p2=p2))
+        img[labels["end"] : labels["end"] + 0x400] = b"\x05" * 0x400
+        c, h, _ = translate(prefix, img, labels, loaded, **WITH_INIT)
+        play(tmp_path / str(i), c, h, img, labels, calls)
 
 
 @pytest.mark.parametrize("mode", list(MODES))
-def test_machine_model_is_independent_of_the_data(prefix, tmp_path, mode):
-    """Data reaches only the .h: whatever words the pointer table holds, the read through
-    the pointer they make is checked by the memory map, the .c the same. A word naming bytes
-    outside the program (RAM it never loaded) is invalid input: the calls
-    replay exactly up to the read through it, which traps at that check."""
-    img, labels, loaded = assemble(machine_src(mode))
-    c = translate(prefix, img, labels, loaded, ("init", "play"), init=0)[0]
+def test_pointer_words_outside_the_program(prefix, tmp_path, mode):
+    """A pointer table's word naming bytes outside the program (RAM it never loaded) reads
+    the memory there."""
     src = machine_src(mode, lo2="$00", hi2="$40")
-    calls = [("init", 0)] + [("play", 0)] * 20
-    assert trapped(prefix, tmp_path, src, calls, 1 + 4 + 3, ("rd", 0), **WITH_INIT)[0] == c
+    check(prefix, tmp_path, src, [("init", 0)] + [("play", 0)] * 20, **WITH_INIT)
 
 
 @pytest.mark.parametrize(
@@ -7998,12 +7826,10 @@ def test_machine_model_is_independent_of_the_data(prefix, tmp_path, mode):
     ],
     ids=["unknown", "constant"],
 )
-def test_machine_model_leaves_bases_outside_the_program_checked(prefix, tmp_path, src):
+def test_pointer_bases_outside_the_program(prefix, tmp_path, src):
     """A pointer whose high byte is unknown (read from I/O) or a constant of the code naming
-    an I/O page keeps its bounds-checked or device read, no check of the memory map's; the
-    program replays."""
-    c, info, labels = played(prefix, tmp_path, src, 20)
-    assert machine_guard(info, labels["rd"]) is None
+    an I/O page keeps its bounds-checked or device read; the program replays."""
+    c, _, _ = played(prefix, tmp_path, src, 20)
     assert re.search(r"\b(?:rd|rdC\d+|io_read)\(", body_of(c, "play"))
 
 
@@ -8063,20 +7889,15 @@ end:
 )
 def test_cell_from_data_before_its_first_read(prefix, tmp_path, init, aim):
     """An operand cell holding a pattern pointer, stored from the data's tables before any
-    read of it: by the entry's first call, which init's exit sends down the path storing it, or
-    by init. Its image bytes never reach the read, so the pointer is the state's and its read
-    a plain read checked into the data block (``objchk``, ``def`` "machine"), with no cell
-    found by address. A data pointer aimed into the entry's code traps at that check."""
+    read of it, by the entry's first call or by init, replays; a data pointer aimed into the
+    entry's code reads the code."""
     img, labels, loaded = assemble(CELLHEAD.format(init=init))
     if aim:
         img[labels["ptlo"] + 1] = labels[aim] & 0xFF
         img[labels["pthi"] + 1] = labels[aim] >> 8
     c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0)
-    assert not re.search(r"\b(?:rd|oob_rd|rdC\d+|cgen_var)\(", body_of(c, "play"))
-    k = machine_guard(info, labels["rd"])
-    assert k is not None
-    calls = [("init", 0)] + [("play", 0)] * 40
-    play(tmp_path, c, h, img, labels, calls, trap=(1 + 4, k) if aim else None)
+    assert not info["traps"]
+    play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", 0)] * 40)
 
 
 CELLSUM = """
@@ -8111,14 +7932,10 @@ end:
 """
 
 
-def test_operand_cell_pointer_checked_at_its_definition(prefix, tmp_path):
-    """A data pointer the entry stores into an access's operand cells is checked once, after the
-    store completing it, with the ``Y`` the access adds (``objchk``, ``def`` "machine"): the
-    read through it is plain."""
-    c, info, labels = played(prefix, tmp_path, CELLSUM, 8)
-    assert not re.search(r"\b(?:rd|oob_rd|rdC\d+|cgen_var)\(", body_of(c, "play"))
-    assert machine_guard(info, labels["rd"]) is None
-    assert machine_guard(info, labels["rd"] - 5) is not None
+def test_operand_cell_pointer_summed_from_data(prefix, tmp_path):
+    """A data pointer the entry sums into an access's operand cells reads its records."""
+    _, info, _ = played(prefix, tmp_path, CELLSUM, 8)
+    assert not info["traps"]
 
 
 JUMPS = """
@@ -8150,18 +7967,12 @@ end:
 """
 
 
-def test_machine_model_bounds_a_jump_tables_command_stream(prefix, tmp_path):
-    """A ``JMP (ind)`` through a vector stored from a table a command stream indexes: the
-    stream's read, its cursor unbounded, reads the program checked by the memory map; the
-    table's index guard keeps the jump inside its table. Without its 0 terminator the
-    stream runs off the program and the C traps at the stream read's check."""
-    c, info, labels = played(prefix, tmp_path, JUMPS.format(cmds="1, 2, 1, 1, 2, 0"), 24)
-    assert machine_guard(info, labels["play"] + 3) is not None
-    assert not re.search(r"\b(?:rd|oob_rd|rdC\d+)\(", body_of(c, "play"))
+@pytest.mark.parametrize("cmds", ["1, 2, 1, 1, 2, 0", "1, 2, 1, 1, 2"], ids=["ended", "open"])
+def test_jump_tables_command_stream(prefix, tmp_path, cmds):
+    """A ``JMP (ind)`` through a vector stored from a table a command stream indexes; without
+    its 0 terminator the stream runs off the program and reads the memory there."""
     calls = [("init", 0)] + [("play", 0)] * 24
-    trapped(
-        prefix, tmp_path, JUMPS.format(cmds="1, 2, 1, 1, 2"), calls, 1 + 5, ("play", 3), **WITH_INIT
-    )
+    check(prefix, tmp_path, JUMPS.format(cmds=cmds), calls, **WITH_INIT)
 
 
 ZPWRAP = """
@@ -8180,13 +7991,12 @@ end:
 
 def test_zero_page_index_wraps_inside_zero_page(prefix, tmp_path):
     """``zp,X`` wraps inside zero page for every ``X``: its base is no byte of the program, its
-    address never leaves zero page, so the memory map adds no check and the read is plain
-    past many wraps."""
+    address never leaves zero page, so the read is plain past many wraps."""
     img, labels, loaded = assemble(ZPWRAP)
     for a in range(0x100):
         img[a] = a ^ 0x5A
     c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0)
-    assert machine_guard(info, labels["play"] + 2) is None
+    assert not info["traps"]
     assert not re.search(r"\b(?:rd|oob_rd|rdC\d+)\(", body_of(c, "play"))
     play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", 0)] * 600)
 
@@ -8233,27 +8043,15 @@ end:
 
 
 @pytest.mark.parametrize("aim", [None, "play"])
-def test_pointer_from_state_data_stays_in_the_data_block(prefix, tmp_path, aim):
+def test_pointer_from_state_data(prefix, tmp_path, aim):
     """A pattern pointer formed from the program's data (a table's offset plus a base word the
-    program holds) stays in the data block, the program's data bytes, none of its code or
-    cells: reaching the code, the program would read its own instructions as data. Its
-    reads are plain reads of the data, checked against the block first (``objchk``, ``def``
-    "machine"), with no cell found by address and no code held; init's code, which the entry
-    never runs, is bytes the entry may read. A data pointer aimed into the entry's code traps at
-    that check."""
+    program holds) reads the program's data; aimed into the entry's code, it reads the code."""
     img, labels, loaded = assemble(DATABLOCK)
     if aim:
         off = (labels[aim] - labels["pats"]) & 0xFFFF
         img[labels["ordlo"] + 1], img[labels["ordhi"] + 1] = off & 0xFF, off >> 8
-    c, h, info = translate(prefix, img, labels, loaded, ("init", "play"), init=0)
-    body = body_of(c, "play")
-    assert not re.search(r"\b(?:rd|oob_rd|rdC\d+|cgen_var)\(", body)
-    assert all(labels["cur"] <= lo and hi <= labels["end"] for lo, hi in info["code_held"])
-    k = machine_guard(info, labels["rd"])
-    [ok] = [g["ok"] for g in info["trap_info"][k]["guards"]]
-    assert ok == [(labels["init"], labels["play"] - 1), (labels["cur"], labels["end"] - 1)]
-    calls = [("init", 0)] + [("play", 0)] * 200
-    play(tmp_path, c, h, img, labels, calls, trap=(1, k) if aim else None)
+    c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0)
+    play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", 0)] * 200)
 
 
 #: Stores through a pointer to registers of three voices; a routine that plays data reads through
@@ -8415,16 +8213,15 @@ def test_a_branch_past_a_store_tests_the_value_loaded_before_it(prefix, tmp_path
 
 
 def test_a_header_initialises_only_the_regions_the_c_names(prefix):
-    """A region the ``.c`` never names (the pattern pointer's zero-page bytes, which the entry
-    stores before it reads them) has an origin and a length in the header but no bytes; each
-    region with bytes is one the ``.c`` holds."""
-    img, labels, loaded = assemble(DATABLOCK)
-    c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, acc=0)
-    orgs = {int(org, 16): r for r, org in re.findall(r"#define (R\d+)_ORG 0x(\w+)", h)}
-    zp = orgs[0xFB]
-    assert not re.search(rf"\b{zp}\b", c) and f"{zp}_INIT" not in h
-    held = re.search(r"#define CGEN_REGIONS (.*)", h)[1].split(", ")
-    assert set(re.findall(r"#define (R\d+)_INIT", h)) <= set(held)
+    """A region the ``.c`` never names has an origin and a length in the header but no bytes;
+    each region with bytes is one the ``.c`` holds."""
+    img, labels, loaded = assemble(DATAPTR)
+    c, h, _ = translate(prefix, img, labels, loaded)
+    unnamed = {r for r in regions_of(h) if not re.search(rf"\b{r}\b", c)}
+    inits = set(re.findall(r"#define (R\d+)_INIT", h))
+    assert unnamed and inits and not unnamed & inits
+    held = re.search(r"#define CGEN_REGIONS (.*)", h)
+    assert held is None or inits <= set(held[1].split(", "))
 
 
 def test_flags_read_before_written_at_entry_come_from_the_host(prefix, tmp_path):

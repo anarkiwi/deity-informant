@@ -4,6 +4,7 @@ provenance back as marker records in text order and, on request, ``#line`` direc
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from pycparser import c_ast
@@ -18,6 +19,11 @@ LINES_STYLE = (
     "{BasedOnStyle: LLVM, MaxEmptyLinesToKeep: 0, RemoveParentheses: MultipleParentheses,"
     " ColumnLimit: 0}"
 )
+#: The columns C text is laid out in.
+COLUMNS = 80
+#: A macro of literals alone, and what stands for one while the text around it is laid out.
+LITERALS = re.compile(r"^(#define \w+) (0x[0-9A-F]+(?:, 0x[0-9A-F]+)+)$", re.M)
+HELD = re.compile(r"^#define \w+(?: |\s*\\\n\s*)CGEN_HELD$", re.M)
 #: Records whose construct ends with its node, the enclosing record resuming after it.
 WRAPPED = ("check", "arm")
 
@@ -74,6 +80,29 @@ def const(v, uns=False):
 def hexes(vals, width=2):
     """``vals`` as the hex literals of an initializer list macro, ``width`` digits at least."""
     return ", ".join(f"0x{v:0{width}X}" for v in vals)
+
+
+def _wrapped(m):
+    """The macro line ``m`` (:data:`LITERALS`) as clang-format lays it out in 80 columns."""
+    if len(m[0]) <= COLUMNS:
+        return m[0]
+    rows, row, items = [m[1]], " ", m[2].split(", ")
+    for i, x in enumerate(items):
+        last = i == len(items) - 1
+        # A row but the last ends in a comma, a space and a backslash.
+        if row.strip() and len(row) + 1 + len(x) + (0 if last else 3) > COLUMNS:
+            rows.append(row)
+            row = "     "
+        row += f" {x}" if last else f" {x},"
+    return "".join(f"{r:<{COLUMNS - 1}}\\\n" for r in rows) + row
+
+
+def format_h(source):
+    """Header text ``source`` as :func:`format_c` lays it out, its macros of literals alone
+    (the bytes of a table, slow to lay out as C) laid out directly."""
+    held = [_wrapped(m) for m in LITERALS.finditer(source)]
+    rest = iter(held)
+    return HELD.sub(lambda _: next(rest), format_c(LITERALS.sub(r"\1 CGEN_HELD", source)))
 
 
 def ident(name):

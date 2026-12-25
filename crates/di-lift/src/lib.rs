@@ -10,7 +10,6 @@ pub mod analysis;
 pub mod bank;
 pub mod carry;
 mod certified;
-pub mod cover;
 pub mod dev;
 pub mod dispatch;
 pub mod emit;
@@ -21,19 +20,14 @@ pub mod ir;
 pub mod jit;
 pub mod known;
 pub mod lanes;
-pub mod objects;
 pub mod once;
 pub mod opt;
 pub mod par;
-pub mod pdefs;
 pub mod prof;
-pub mod ptr;
 pub mod scev;
 pub mod vsa;
-pub mod walks;
 pub mod why;
 pub mod wide;
-pub mod word;
 
 pub use analysis::{Entry, Facts};
 pub use bank::{Back, BankMap, Banked};
@@ -55,10 +49,10 @@ pub struct Opts {
     /// Count cycles: `CY`, cycle-budget checks, volatile accesses at their cycle.
     pub cycles: bool,
     /// The SP every entry is called at (after its return address), as a calling convention
-    /// rather than an observation: outermost plans are specialized to it, pointer windows keep
-    /// pointers out of the volatile pages too, and while the stack is private only a store
-    /// that may hit the stack bytes the program can hold is checked, against those bytes
-    /// (*Stack extent*).
+    /// rather than an observation: outermost plans are specialized to it, pointer stores
+    /// are checked to stay out of the volatile pages too, and while the stack is private only
+    /// a store that may hit the stack bytes the program can hold is checked, against those
+    /// bytes (*Stack extent*).
     pub entry_sp: Option<u8>,
     /// The volatile addresses whose reads have effects (none: every volatile address): a
     /// throw-away read that may reach none of them is not made.
@@ -90,8 +84,8 @@ pub struct Opts {
     /// What the volatile addresses answer ([`dev`]).
     pub devices: dev::Devices,
     /// Runs `[lo, hi)` of bytes past the program the host holds as data besides those the
-    /// lift's stores write (another lift's stores, a host's init's): a pointer object's loads
-    /// may read them ([`objects`]).
+    /// lift's stores write (another lift's stores, a host's init's): its
+    /// data block holds them ([`certified`]).
     pub holds: Vec<(u32, u32)>,
     /// The host checks the entries' declared `A`, `X` and `Y` values before each call: the
     /// analysis takes them, and no entry guard tests them.
@@ -104,13 +98,9 @@ pub struct Opts {
     /// these bytes whatever the data (`Program::exit` of its lift): each entry starts from the
     /// driver head ([`vsa`]).
     pub driven: Option<Vec<(u16, Vec<u8>)>>,
-    /// The entries are lifted from start states, apart from the prologue that left them: their
-    /// pointers from a state's data stay in its data block ([`objects`]).
+    /// The entries are lifted from start states, apart from the prologue that left them: the
+    /// accesses that stay in the data block are plain accesses into it ([`certified`]).
     pub started: bool,
-    /// An access the memory map bounds ([`objects::Objs::machine`]) whose address lies outside
-    /// its object reads 0 (a load) or does nothing (a store) instead of deopting: each keeps
-    /// its own check, and no check at a pointer's definition stands for it (*Machine model*).
-    pub overrun_zero: bool,
     /// The instruction starts the run facts show ran: any other is lifted as none, a path
     /// to it a deopt ([`why::Kind::Unrun`]); none: every reached instruction is lifted.
     pub ran: Option<Vec<u16>>,
@@ -182,7 +172,6 @@ impl Default for Opts {
             known: Vec::new(),
             driven: None,
             started: false,
-            overrun_zero: false,
             ran: None,
             ran_edges: Vec::new(),
             unreachable: Vec::new(),
@@ -228,12 +217,12 @@ fn ind_ptr(img: &[u8; 0x10000], g: &analysis::Graph, pc: u16) -> (Iv, bool) {
 }
 
 /// Marks the accesses a static lift keeps out of the zones (page 1 and the volatile pages):
-/// those through a pointer (a zero-page pair no window keeps, or operand cells) that may
+/// those through a pointer (a zero-page pair or operand cells) that may
 /// reach a zone. Each is checked before its instruction (when every such access of the
 /// instruction can be), unless its operand names only pages outside the zones (`zfree`).
 /// A pointer whose high byte some store sets to a zone's page means the device or stack.
 fn zone_checks(g: &mut analysis::Graph, free: &FxHashMap<u16, Vec<u8>>) {
-    let (win, zones, cells, addr_sets) = (&g.prot.win, &g.zones, &g.cells, &g.addr_sets);
+    let (zones, cells, addr_sets) = (&g.zones, &g.cells, &g.addr_sets);
     let mut meant = FixedBitSet::with_capacity(0x10000);
     for a in g.vars.iter().filter(|(_, vs)| !is_stack_op(vs[0].op)) {
         for ac in a.1.iter().flat_map(|v| &v.acc).filter(|ac| ac.store) {
@@ -275,11 +264,11 @@ fn zone_checks(g: &mut analysis::Graph, free: &FxHashMap<u16, Vec<u8>>) {
                 a.addr.hi - a.addr.lo >= 0x1ff
                     && (a.ptr.is_some() || operand)
                     && high(a)
-                    && !a.windowed(win)
+                    && !a.zone
                     && zones.iter().any(|&(lo, hi)| a.addr.meets(lo, hi))
             };
             // An indexed access may cross a page.
-            let step = u32::from(ptr::index_regs(v.op) != 0);
+            let step = u32::from(analysis::indexed(v.op));
             let clear = |p: u32| (p..=p + step).all(|q| !in_zone(q & 0xff));
             // An address set no page of which, nor the page before (its throw-away read's),
             // is a zone's.
@@ -356,22 +345,13 @@ fn byte_bounds(g: &analysis::Graph, free: &FxHashMap<u16, Vec<u8>>) -> Vec<Optio
 /// and cannot be checked at its instruction boundary, or jumps through a fixed page-1 pointer.
 fn unchecked(img: &[u8; 0x10000], g: &analysis::Graph, pc: u16, v: &analysis::Var) -> bool {
     let mut acc = v.acc.iter().enumerate();
-    acc.any(|(i, a)| page1_access(g, v, i, a, false)) || page1_ind(img, g, pc, v, false).is_some()
+    acc.any(|(i, a)| page1_access(v, i, a, false)) || page1_ind(img, g, pc, v, false).is_some()
 }
 
 /// Whether access `i` (`a`) of variant `v`, not a push or pull, may reach page 1 and is
 /// `seen` there or cannot be checked at its instruction boundary.
-fn page1_access(
-    g: &analysis::Graph,
-    v: &analysis::Var,
-    i: usize,
-    a: &analysis::Access,
-    seen: bool,
-) -> bool {
-    !is_stack_op(v.op)
-        && !a.dummy
-        && a.page1(&g.prot.win)
-        && (seen || page1_check(v.op, i) == Check::No)
+fn page1_access(v: &analysis::Var, i: usize, a: &analysis::Access, seen: bool) -> bool {
+    !is_stack_op(v.op) && !a.dummy && a.page1() && (seen || page1_check(v.op, i) == Check::No)
 }
 
 /// The pointer interval of variant `v` at `pc` when it jumps through a pointer that may be in
@@ -400,7 +380,7 @@ fn unguarded<'a>(
         g.vars[&pc].iter().zip(&node.arms).flat_map(move |(v, a)| {
             let hit = seen.contains_key(&pc);
             let acc =
-                (a.acc.iter().enumerate()).filter(move |&(i, ac)| page1_access(g, v, i, ac, hit));
+                (a.acc.iter().enumerate()).filter(move |&(i, ac)| page1_access(v, i, ac, hit));
             acc.map(move |(i, ac)| p.narrowed(seen, pc, v.op, i, ac.addr).unwrap_or(ac.addr))
                 .chain(page1_ind(img, g, pc, v, hit))
                 .map(move |iv| (iv, h))
@@ -687,12 +667,12 @@ impl Uf {
     }
 }
 
-/// The accesses `(pc, store, runs)` of `g` into the data block ([`objects::Objs::data`]):
+/// The accesses `(pc, store, runs)` of `g` into the data block ([`analysis::Graph::data`]):
 /// per instruction start and kind the runs its accesses lie in, ascending.
 fn data_accesses(g: &analysis::Graph) -> Vec<ir::AddrSet> {
     let mut m: std::collections::BTreeMap<(u16, bool), std::collections::BTreeSet<(u32, u32)>> =
         Default::default();
-    for (k, rs) in &g.objs.data {
+    for (k, rs) in &g.data {
         m.entry((k.0, g.vars.access(*k).is_some_and(|a| a.store)))
             .or_default()
             .extend(rs);
@@ -731,40 +711,6 @@ pub fn inclusive_runs(vs: impl IntoIterator<Item = u32>) -> Vec<(u32, u32)> {
     let mut v = runs(vs);
     v.iter_mut().for_each(|r| r.1 -= 1);
     v
-}
-
-/// The runs `[lo, hi)` of object `j` of `objs` (`whole` when it has no parts) and its
-/// stride.
-fn obj_runs(objs: &objects::Objs, j: u16, whole: (u32, u32)) -> (Vec<(u32, u32)>, u32) {
-    let s = objs.stride.get(&j).copied().unwrap_or(1);
-    (objs.parts.get(&j).cloned().unwrap_or(vec![whole]), s)
-}
-
-/// The memory map's accesses of `g` at the planned `starts` (ascending) per instruction start
-/// ([`ir::Program::overruns`]).
-fn overruns(g: &analysis::Graph, starts: &[u16]) -> Vec<ir::Overrun> {
-    type Runs = (Vec<(u32, u32, u32)>, Iv);
-    let mut by: std::collections::BTreeMap<u16, Runs> = Default::default();
-    for (key, &(obj, run)) in
-        (g.objs.machine.iter()).filter(|e| starts.binary_search(&e.0 .0).is_ok())
-    {
-        let (rs, s) = obj_runs(&g.objs, obj, (run.lo, run.hi + 1));
-        let full = Iv { lo: 0, hi: 0xffff };
-        let t = (g.objs.taken.get(key).copied())
-            .filter(|t| t.hi <= 0xffff)
-            .unwrap_or(full);
-        let e = by.entry(key.0).or_insert((Vec::new(), t));
-        e.0.extend(rs.into_iter().map(|(lo, hi)| (lo, hi, s)));
-        e.1 = vsa::hull(e.1, t);
-    }
-    (by.into_iter())
-        .map(|(pc, (rs, t))| {
-            let rs = sorted_set(rs);
-            let ok = merged(rs.iter().map(|r| (r.0, r.1)));
-            let ok = ok.into_iter().map(|r| (r.0, r.1 - 1)).collect();
-            (pc, ok, (t.lo, t.hi))
-        })
-        .collect()
 }
 
 /// Pointer-load hulls by `(pc, opcode, access index)` as sorted [`ir::Reach`]es.
@@ -904,135 +850,30 @@ impl<'a> Cx<'a> {
         self.opts.fold && !self.opts.cycles && self.inp.facts.starts.is_empty()
     }
 
-    /// Per byte of `xs`, the driver loop starts where it may hold what init left it
-    /// ([`vsa::unread`]).
-    fn unread(
-        &self,
-        g: &analysis::Graph,
-        matched: bool,
-        zeroed: &FixedBitSet,
-        xs: &[u16],
-    ) -> FxHashMap<u16, FixedBitSet> {
-        let mut written = g.written.clone();
-        written.union_with(&self.held);
-        let (none, ran) = (FixedBitSet::new(), once::Ran::default());
-        let given = vsa::Given {
-            drive: self.opts.driven.as_deref(),
-            ..self.inp.given(&none, &written, &g.aimed, &ran, zeroed)
-        };
-        vsa::unread(&g.img, &g.cells, &g.vars, matched, &g.disp, &given, xs)
-    }
-
     /// Bounds the accesses of `g` by the addresses the run facts give them ([`certified`]).
     fn bind(&self, g: &mut analysis::Graph, runs: &Runs) {
         let (o, volatile) = (self.opts, self.inp.volatile);
-        let held = objects::held(o.loaded, &g.written, &o.holds, volatile).filter(|_| o.started);
-        let block = held.map_or(Vec::new(), |(lo, hi)| {
-            objects::data_block(g, Iv { lo, hi: hi - 1 })
+        let held = certified::held(o.loaded, &g.written, &o.holds, volatile);
+        let block = (held.filter(|_| o.started)).map_or(Vec::new(), |(lo, hi)| {
+            certified::data_block(g, Iv { lo, hi: hi - 1 })
         });
         let shared = addr_bits(runs.mixed.iter().flatten().flatten().copied());
-        g.objs = certified::bind(g, &runs.executed, &runs.ran, &shared, o, &block);
-        g.zones = ptr::zones(volatile);
-        zone_checks(g, &self.inp.free);
+        certified::bind(g, &runs.executed, &runs.ran, &shared, o, &block);
     }
 
-    /// Places the pointer objects of `g` and narrows its accesses to them; or, under
-    /// [`Opts::overrun_zero`], the loads beyond `zeroed` that may read 0 outside their objects,
-    /// which the analysis must take first.
-    fn place(
-        &self,
-        g: &mut analysis::Graph,
-        matched: bool,
-        zeroed: &FixedBitSet,
-        runs: Option<&Runs>,
-    ) -> Option<Vec<usize>> {
-        let (o, volatile, free) = (self.opts, self.inp.volatile, &self.inp.free);
-        let static_sp = o.entry_sp.is_some();
-        let certified = static_sp && self.inp.bank.is_none() && !o.ran_accesses.is_empty();
+    /// Bounds the accesses of `g` by the run facts, where `runs` holds them of a lift with a
+    /// declared entry SP over flat memory, and checks what may reach a volatile page.
+    fn place(&self, g: &mut analysis::Graph, runs: Option<&Runs>) {
+        if self.opts.entry_sp.is_none() {
+            return;
+        }
+        let certified = self.inp.bank.is_none() && !self.opts.ran_accesses.is_empty();
         if let Some(runs) = runs.filter(|_| certified) {
             self.bind(g, runs);
-            return None;
         }
-        // Declared entry SP: the windows also keep pointers out of the volatile pages.
-        let zones = match static_sp {
-            true => ptr::zones(volatile),
-            false => vec![ptr::PAGE1],
-        };
-        let seeds = match static_sp && !g.runs.is_empty() {
-            true => {
-                let mut known = self.held.clone();
-                if let Some((lo, hi)) = o.loaded {
-                    known.insert_range(lo as usize..(hi as usize).min(0x10000));
-                }
-                objects::seeds(g, free, &known, volatile, self.inp.bank)
-            }
-            false => Default::default(),
-        };
-        objects::seat(g, &seeds);
-        let hr = objects::held(o.loaded, &g.written, &o.holds, volatile);
-        let unread = |xs: &[u16]| self.unread(g, matched, zeroed, xs);
-        let ask = objects::Ask {
-            roots: &self.roots,
-            volatile,
-            bank: self.inp.bank,
-            held: hr,
-            seeds: &seeds,
-            free,
-            init: &self.held,
-            machine: (static_sp && !o.once && self.inp.bank.is_none()).then_some(o.started),
-            unread: &unread,
-            zero: o.overrun_zero,
-        };
-        let (objs, proven) = objects::objects(g, &ask);
-        if o.overrun_zero {
-            let more = zero_loads(g, &objs, zeroed);
-            if !more.is_empty() {
-                return Some(more);
-            }
-        }
-        for (key, h) in proven {
-            vsa::prove(&mut g.proven, key, h);
-        }
-        // An access checked into its run touches it alone.
-        let kept = (objs.machine.iter()).map(|(k, m)| (k, &m.1));
-        for (&key, &run) in kept.chain(&objs.covered) {
-            vsa::narrow_access(&mut g.vars, key, run);
-        }
-        // An access into the data block touches its runs alone; a store there writes no code.
-        for (&key, rs) in &objs.data {
-            let hull = Iv {
-                lo: rs[0].0,
-                hi: rs[rs.len() - 1].1 - 1,
-            };
-            if vsa::narrow_access(&mut g.vars, key, hull) {
-                g.nocode.insert(key);
-            }
-        }
-        g.objs = objs;
-        g.prot = ptr::protect(
-            g,
-            &self.inp.facts,
-            volatile,
-            &zones,
-            &self.roots,
-            self.inp.bank,
-        );
-        g.zones = zones;
-        if static_sp {
-            zone_checks(g, free);
-        }
-        None
+        g.zones = analysis::zones(self.inp.volatile);
+        zone_checks(g, &self.inp.free);
     }
-}
-
-/// The instruction starts of the loads the memory map bounds, beyond `zeroed`, that read 0
-/// outside their objects.
-fn zero_loads(g: &analysis::Graph, objs: &objects::Objs, zeroed: &FixedBitSet) -> Vec<usize> {
-    (objs.machine.iter())
-        .filter(|(k, _)| !zeroed.contains(k.0 as usize))
-        .filter(|(k, _)| g.vars.access(**k).is_some_and(|a| !a.store))
-        .map(|(k, _)| k.0 as usize)
-        .collect()
 }
 
 /// What the run facts ([`Opts::ran`]) give beyond the instructions that ran: an instruction of
@@ -1321,10 +1162,9 @@ impl Layout {
     fn ret_guard(&self) -> FixedBitSet {
         let mut stores = FixedBitSet::with_capacity(self.plans.len());
         if !self.private {
-            let win = &self.g.prot.win;
             stores.extend((self.plans.iter().enumerate()).filter_map(|(i, p)| {
                 let mut vs = self.vars(p);
-                vs.any(|(pc, v)| self.page1(pc, v, |a| a.page1(win)).1)
+                vs.any(|(pc, v)| self.page1(pc, v, |a| a.page1()).1)
                     .then_some(i)
             }));
         }
@@ -1335,12 +1175,11 @@ impl Layout {
 
     /// Stack bytes below SP are not in memory while the stack is private and a deopt cannot
     /// restore those of returned frames, so pushes also store where a load, whatever the
-    /// facts saw and the pointer windows assume, may reach page 1: a read of them is then
-    /// exact. A static lift (declared entry SP) relies on its windows and zone checks.
+    /// facts saw, may reach page 1: a read of them is then
+    /// exact. A static lift (declared entry SP) relies on its zone checks.
     fn shadow(&self, entry_sp: Option<u8>) -> bool {
-        let win = &self.g.prot.win;
         let page1 = |a: &analysis::Access| match entry_sp {
-            Some(_) => a.page1(win),
+            Some(_) => a.page1(),
             None => a.addr.page1(),
         };
         self.private
@@ -1430,8 +1269,7 @@ fn reachable(callees: &[Vec<u32>]) -> Vec<FixedBitSet> {
 }
 
 /// Analyses and plans the program, again without the facts' stack heights when they leave
-/// the stack in memory; under [`Opts::overrun_zero`], again for as long as the analysis
-/// takes more loads to read 0 outside their objects.
+/// the stack in memory.
 /// With `hold`, None where a store of the program may write a byte it holds
 /// ([`analysis::Hold::settle`]): the lift is to start again from what it holds then.
 fn layout(
@@ -1441,14 +1279,13 @@ fn layout(
 ) -> Option<Layout> {
     let o = cx.opts;
     let mut matched = true;
-    let mut zeroed = FixedBitSet::with_capacity(0x10000);
     loop {
         let reach = o.entry_sp.map(|_| vsa::Wanted {
             held: &cx.held,
             driven: o.driven.as_deref(),
         });
         let executed = runs.as_deref().map(|r| &r.executed);
-        let mut g = discover(&cx.inp, matched, reach, &zeroed, executed);
+        let mut g = discover(&cx.inp, matched, reach, executed);
         if let Some(r) = runs.as_deref_mut() {
             // The class copies are the cut graph's, to a fixpoint.
             let folds = cx.fold() && cx.inp.bank.is_none();
@@ -1458,10 +1295,7 @@ fn layout(
             r.apply(&mut g, o);
         }
         let runs_ref = runs.as_deref();
-        if let Some(more) = cx.place(&mut g, matched, &zeroed, runs_ref) {
-            zeroed.extend(more);
-            continue;
-        }
+        cx.place(&mut g, runs_ref);
         if hold.as_deref_mut().is_some_and(|h| h.settle(&g)) {
             return None;
         }
@@ -1580,7 +1414,6 @@ fn lift_holding(
     let mut constant = constcode.clone();
     constant.extend(g.tables.iter().map(|&a| a as usize));
     let sh = emit::Shared {
-        zero: opts.overrun_zero,
         guarded: opts.guarded.iter().copied().collect(),
         stack: (opts.entry_sp)
             .filter(|_| private)
@@ -1724,7 +1557,6 @@ fn export(cx: &Cx, l: &Layout, starts: Vec<u16>, planned: &FixedBitSet) -> Progr
         .flat_map(|(&pc, vs)| vs.iter().flat_map(|v| &v.acc).map(move |a| (pc, a)))
         .filter(|(_, a)| a.store && !a.dummy);
     Program {
-        overruns: overruns(g, &starts),
         entries: (cx.roots.iter().enumerate())
             .map(|(i, &pc)| (pc, i as u32))
             .collect(),
@@ -1745,13 +1577,6 @@ fn export(cx: &Cx, l: &Layout, starts: Vec<u16>, planned: &FixedBitSet) -> Progr
         ),
         proven: reaches(&g.proven),
         bases: reaches(&g.bases),
-        machine: sorted_set(
-            (g.objs.machine.keys().map(|k| k.0)).filter(|p| !g.guarded.contains(p)),
-        ),
-        objects: g.objs.objects.clone(),
-        pdefs: pdefs::defs(g, &cx.roots),
-        parts: sorted(g.objs.parts.iter().map(|(&j, r)| (j, r.clone()))),
-        slack: sorted(g.objs.slack.iter().map(|(&j, &e)| (j, e))),
         bounded: sorted_set(g.bounded.iter().map(|(k, r)| (k.0, r.0, r.1))),
         regs: sorted(g.regs.iter().map(|(&pc, r)| (pc, *r))),
         ptr_sets: sorted(

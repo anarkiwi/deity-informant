@@ -37,7 +37,6 @@ __all__ = [
     "fresh",
     "parse_calls",
     "replay",
-    "rules",
     "translate_and_replay",
 ]
 
@@ -192,33 +191,27 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     sensitive=(),
     progress=False,
     trap=None,
-    overruns=None,
     noarg=(),
     status=(),
 ):
     """Make ``calls`` ``[(name, a)]`` of the library on its own memory and the reference at
     ``pcs[name]`` from ``image``; AssertionError at the first call whose log differs. With
-    ``trap`` ``(n, k)`` call ``n`` traps with ``k`` and the replay ends there; with
-    ``overruns`` (``info["overruns"]``) the reference is :class:`Overruns`; the entries
+    ``trap`` ``(n, k)`` call ``n`` traps with ``k`` and the replay ends there; the entries
     ``noarg`` take no argument in C (a replayed init), the reference's ``A`` still ``a``, and
     those of ``status`` (``info["status"]``) the status byte too, :data:`ENTRY_P`."""
     logs = _bind(lib, image, sensitive)
     fns = {name: ctypes.cast(getattr(lib, name), ctypes.c_void_p) for name in pcs}
     ref = bytearray(image)
-    zero = None if overruns is None else Overruns(image, overruns, volatile)
     keep = set(sensitive)
     for n, (name, a) in enumerate(tqdm(calls, disable=not progress, desc="calls", unit="call")):
         k, got = _made(lib, fns, logs, (name, a), noarg, status)
         if trap is not None and n == trap[0]:
             assert k == trap[1], (n, name, "trap", k, "want", trap[1])
             return n
-        if zero is None:
-            r = wholeprog.reference_call(
-                ref, pcs[name], a=a, reg=entry_regs(a), volatile=volatile, log=True
-            )
-            log = [(addr, v, w) for addr, v, _c, w in r["log"]]
-        else:
-            log = zero.call(pcs[name], a)
+        r = wholeprog.reference_call(
+            ref, pcs[name], a=a, reg=entry_regs(a), volatile=volatile, log=True
+        )
+        log = [(addr, v, w) for addr, v, _c, w in r["log"]]
         want = _wanted(log, keep)
         assert k < 0, (n, name, "trap", k)
         i = next((i for i, (g, w) in enumerate(zip(got, want)) if g != w), None)
@@ -344,13 +337,6 @@ class Replayed:  # pylint: disable=too-many-instance-attributes
     attributed: Attributed | None = None
 
 
-def rules(info, overrun):
-    """The overrun sites of ``info`` the reference applies: every one under the zero rule;
-    None under the trap rule, whose reference is the original (:func:`attribute` traces
-    its differences to the proven table extents' sites)."""
-    return info["overruns"] if overrun != "trap" else None
-
-
 def accepted(info):
     """The overrun sites of the proven table extents (``extent``) in ``info["overruns"]``: a
     store past a proven end is none (a read past it reads the table's overrun entries, as the
@@ -368,7 +354,6 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     init=None,
     sensitive=(),
     loaded=None,
-    overrun="trap",
     states=(),
     proof=None,
     devices=None,
@@ -381,8 +366,8 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     replayed, not translated, from ``states`` (awhbitahl's ``provenance.State`` it leaves, which
     the caller computes); ``proof`` is the other entries' run facts from them (awhbitahl's
     ``facts.Facts``, which the caller certifies), as :func:`translate` takes them; ``devices``
-    is the device model, as :func:`translate` takes it. Under the
-    trap rule a translation with proven table extents' overrun sites (:func:`accepted`) is
+    is the device model, as :func:`translate` takes it. A
+    translation with proven table extents' overrun sites (:func:`accepted`) is
     replayed against the original, each difference attributed to them (:func:`attribute`)."""
     out = Path(out)
     pcs = {name: pc for pc, name in entries}
@@ -402,7 +387,6 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
         header=out.with_suffix(".h").name,
         states=states,
         prologue=init,
-        overrun=overrun,
         proof=proof,
         devices=devices,
     )
@@ -410,7 +394,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     out.with_suffix(".c").write_text(c, encoding="utf-8")
     out.with_suffix(".h").write_text(h, encoding="utf-8")
     lib = build(out.with_suffix(".c"), out.with_suffix(".so"))
-    sites = accepted(info) if overrun == "trap" else []
+    sites = accepted(info)
     if sites:
         got = attribute(
             lib,
@@ -433,7 +417,6 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
         volatile,
         sensitive,
         progress,
-        overruns=rules(info, overrun),
         noarg={init} if init else set(),
         status=info["status"],
     )

@@ -44,7 +44,6 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
 | `proof` | the certified run facts of every start state (`awhbitahl.facts.Facts`; default none) ([certified](certified.md)) |
 | `synthetic` | play's synthetic facts (`awhbitahl.synth.Synthesized`; default none): joined to `proof` for the code's paths only, its unreachable sides folded ([certified](certified.md)) |
-| `overrun` | `"trap"` (the default) or `"zero"`: an access the memory map bounds outside its object traps, or reads 0 and stores nothing (*Memory*; CLI `--overrun`) |
 | `live` | `[(lo, hi)]` bytes the caller reads between calls: their stores are kept though no entry reads them back (*Live bytes*; default none; not with `proof`; CLI `--live LO-HI`) |
 
 `info` holds the stage times (`lift`, and of it `lift.tables` the table layout, `lift.synthetic`
@@ -53,15 +52,16 @@ along the proof's runs, one along the joined paths, and one more where a store o
 runs make is lowered as unrun; `mlir`, `layout`,
 `structure`, `print`), the native lift's
 phase times (`phase_times`: `{phase: seconds}` for `discover`, `vsa`, `inst.find`, `plan`,
-`objects`, `emit`, `opt` and others, each summed over its runs and threads and including
+`emit`, `opt` and others, each summed over its runs and threads and including
 the phases it runs, as `discover` holds `vsa`), how many arithmetic idioms were read as
 one operation (`idioms`: `{"add", "sub", "shl", "shr", "store"}`, [arithmetic](arithmetic.md)),
 the regions
 `[(origin, length)]`, the code span, the traps in the `.c` (`{k: ("deopt", pc)}` or `("ind", pc,
 ...)` for a computed jump with no target) and what each stands for (`trap_info`, *Trap
 metadata*), the traps the runtime's access helpers may take (`runtime_traps`: `{OOB_TRAP:
-"unheld"}`, a byte no array holds that would not keep its value), the memory map's accesses
-(`overruns`, *Memory*), the computed jumps resolved from the code (`jumps`),
+"unheld"}`, a byte no array holds that would not keep its value), the accesses past their
+table's extent (`overruns`, *Table extents*), the pointer accesses no address set bounds
+(`unbounded`, *Memory*), the computed jumps resolved from the code (`jumps`),
 per `(zp),Y` access the words its pointer may hold where the lift finds a set of them
 (`ptr_sets`, `{pc: [word]}`, every lift's), the fact edges used, the lift's `stats`, whether
 some access has an unknown address and the
@@ -304,8 +304,8 @@ in no array.
 
 The runs of bytes the runs stored are data the host holds (`holds`, `Program.written`): the
 entries' reads of them past the image are regions. The entries start from given states
-(wholeprog `started`): a pointer from a state's data stays in its data block (*Machine
-model*). The prologue of the `.c` replays, in order, the state's volatile writes and its reads of the
+(wholeprog `started`): the accesses the run facts keep in its data block are plain
+accesses into it (*Certified facts*). The prologue of the `.c` replays, in order, the state's volatile writes and its reads of the
 `sensitive_reads` addresses, whose reads have effects (the `.h`'s `CGEN_IO_INIT` statements;
 `CGEN_IO_N`, `CGEN_IO_AT`, `CGEN_IO_VAL`, `CGEN_IO_W` 1 for a write, 0 for a read), and
 nothing else: a poll with no
@@ -596,16 +596,12 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   is kept across contexts (another function's intervals, a call's result, the constant a load
   reads) is found in no context, whichever context asks for it. A load
   the lift proves inside a hull (`Program.proven`) touches that hull alone. An access into
-  the state's data block (`Program.data`, [wholeprog](wholeprog.md#static-proofs), *Machine
-  model*) touches the block's runs alone, each a region whatever the lift read of it, and
+  the state's data block (`Program.data`, [wholeprog](wholeprog.md#static-proofs), *Certified
+  accesses*) touches the block's runs alone, each a region whatever the lift read of it, and
   reaches them through the region holding its address; where they are several, through the
   block's one array over its hull (`Bb[Bb_IX(a)]`, *Data objects*: the regions and held spans in it are
   its slices; its other bytes are padding, zero, `info["blocks"][b]["padding"]`, which no
-  valid run reads), after the memory map's check against the runs (`cgen_outj(p, k)`:
-  whether `p` lies outside every run of the `.h`'s `CGEN_OBJj_LO` and `CGEN_OBJj_LIM` with
-  `k` bytes past it, the slack of a check at a pointer's definition). A load the check
-  guards makes it itself (`Bbcj(base, y, k)`), leaving by the check's trap `k`, whose
-  metadata stays the check's. `sensitive_reads` also goes to the lift, which makes no
+  valid run reads). `sensitive_reads` also goes to the lift, which makes no
   throw-away read that cannot reach one of them.
   An unknown access may touch every byte of `loaded`, so then every non-code byte of it is in a
   region. An access of an instance whose copies' addresses are each narrower than a bounded
@@ -617,15 +613,14 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   in the image lie in one region or held span (all its bytes when none is), every one held,
   tests its address against it and reads `oob_rd` outside (`(uint16_t)(a - R2_ORG) < R2_LEN ?
   ... : oob_rd(a)`); from a constant base plus a byte inside one held span, through the span's
-  bounds-checked reader `rdCj(base, index)`. One the lift proves (`Program.proven`: the bounds
-  of the bytes its index comes from, or the program the memory map holds it to,
-  [wholeprog](wholeprog.md#static-proofs), *Machine model*) inside one region or held span
+  bounds-checked reader `rdCj(base, index)`. One the lift proves (`Program.proven`,
+  [wholeprog](wholeprog.md#static-proofs), *Pointer reach*, *Certified accesses*) inside one region or held span
   indexes it unchecked.
   Every byte a store with an address set may write (`Program.written`: a block copy's
   destinations past the image) is in a region, which pointer reads find through `rd` or a
   held span; the stack page
-  is accessed only by a load that may read it, since pointer accesses are kept out of page 1
-  ([wholeprog](wholeprog.md#static-proofs), *Pointer windows*).
+  is accessed only by a load that may read it, since a store through a pointer is kept out of
+  page 1 ([wholeprog](wholeprog.md#static-proofs), *Zones*).
 - An access through a pointer with an address set (`Program.addr_sets`: a block copy's
   loads and stores) that lies in the regions and held spans indexes them directly, testing
   only those it spans (the last untested); a 16-bit base plus a byte index is the base's
@@ -670,9 +665,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   constant offset below 256, else 0): `noinline`, it reads `Cj` where the address lies in it,
   else `oob_rd`, so a pointer below the program (zero page, a pointer still 0) or walked past
   it reads what the 6502 would. Where the hull the
-  lift proves on every run (`Program.proven`: no table taken to be read inside its extent,
-  a pointer object's check keeping its pointer in bounds, or the pointer and cursor states
-  the entries reach from init's runs) lies inside `loaded` and the
+  lift proves on every run (`Program.proven`: no table taken to be read inside its extent) lies inside `loaded` and the
   bytes past it a block copy writes, the span is that hull and the
   load indexes it unchecked: `CGEN_IX(Cj, base - Cj_ORG, y)`. Not taken when the
   hull meets a volatile range inside `loaded`, or holds no data byte of it; then `rd`.
@@ -763,47 +756,9 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   and `leaf`: a host compiles it apart from the `.c`, and it calls back into nothing there.
   A store the lift found may hit constant code or a table it read is followed by `codechk`,
   which traps when a constant byte of a span would change.
-- A pointer object's check ([wholeprog](wholeprog.md#static-proofs), *Pointer objects*:
-  after a store defining a `(zp),Y` pair, before a load an entry reaches first) is the test
-  `(uint16_t)(p - CGEN_OBJj_ORG) > CGEN_OBJj_LIM` of the pair's pointer `p` before its trap:
-  the `.h` names object `j`'s first byte and the last less it, as the data decide them, so
-  the `.c` holds no pointer init leaves and no bound. The entries' lift takes the bytes past
-  the program init writes as held (`holds`), as the spans hold them. A walk's check
-  (*Walks*, after the instruction setting `Y`) tests `p + y` alike; a load through
-  a pair init leaves that the entries never store (*Seeds*) reads its words with no test.
-- An access whose bases lie in the program (an operand, a pointer's or operand cells'
-  provenance; [wholeprog](wholeprog.md#static-proofs), *Machine model*) reaches the array
-  holding it unchecked, after `objchk` of its address where its interval may leave the
-  program (`def` `"machine"`, always for an address the program's bytes form: the check's
-  bounds are the `.h`'s, so the `.c` is the same whatever the state data holds); the lift's
-  proven hull decides it (`Program.proven`), cgen reads it. The machine's memory map is fixed: outside the program the access would take I/O,
-  ROM or RAM the program never loaded for its own, and the entries after init are a closed program
-  that works, so a valid run stays inside and the trap stops invalid input. Bases unknown,
-  or reaching I/O (a device read through a pointer) or unloaded RAM, keep the bounds-checked
-  reader.
-- With `overrun="zero"` such an access never traps: where its address lies outside the runs
-  of its object it reads 0 (a load) or does nothing (a store), per byte, and the other
-  checks of the access (zone, stack, window, code) test it only where it is made. Each access
-  keeps its own check: none at a pointer's definition or over a window stands for it. The
-  lift emits it as one access flagged with its object (`ir::mem::ZERO`,
-  `Opts::overrun_zero`), which its optimizer neither forwards into nor fuses, and the MLIR as
-  the `memref` access with a `zero` attribute (a volatile one as a branch on its `objchk`
-  around it); its analysis takes such a load's values as its bytes' and 0, none a table's
-  byte (`vsa::Code::zeroed`), so nothing past the access assumes its address inside the object.
-  The C calls one `noinline` helper per object and per array, reader or writer the access
-  would print as, taking that access's operands: `R3_obj0(i)` for `R3[i]`, `C1_ix_obj2(b, y)`
-  for `CGEN_IX(C1, b, y)`, `B0r_obj1(p, y)` for `B0r(p, y)`, `rd_obj0(a)` for `rd(a)`, an
-  element's writer `R3_obj0_wr(i, v)` (an access printing otherwise takes its address, through
-  `rd`/`wr`). Its test is the object's `.h` bounds
-  (`CGEN_OBJj_ORG`/`_LIM`,
-  `cgen_outj`), with no branch or trap in the caller. `info["overruns"]` lists, by
-  instruction start ascending (every copy's in an instance function), `{"pc", "ok", "addr"}`:
-  the inclusive runs of the object its accesses are checked against and the hull of the
-  addresses they may take (an access's pointer fetch, the zero-page pair of `(zp),Y` or
-  `(zp,X)`, is no data access and is never skipped); in trap mode the same sites trap.
-  `info["unbounded"]` lists `[pc, why, object]` for each pointer or memory-map access no address
-  set bounds (`Program.unbounded`): `"checked"` where the memory map checks it, else `"no set"`,
-  with the index of the object serving it or None.
+- `info["unbounded"]` lists `(pc, "no set")` for each pointer access no address set bounds
+  (`Program.addr_sets`, `Program.data`): it reads through a bounds-checked reader and writes
+  through `wr`, each exact.
 
 Address constants print relative to the region holding them, or to the code span or loaded image when the program holds them (any other, a device's or a vector's, prints as it is)
 (`R2_ORG + 0x10`, `CODE_ORG + 0x21`, `IMG_ORG + ...`): a constant reaching an access address
@@ -847,8 +802,7 @@ at an access that is none of its recorded sites is an error. The `.c` reads a bl
 `Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the part holding `a` by
 `CGEN_Bb_LO` and places it by `CGEN_Bb_POS`. Without the facts, or where the `.c` has a helper
 that finds an array by an address alone (`rd`, `wr`, `oob_*`, `cgen_var`, `codechk`), a block
-is whole and `Bb_IX(a)` is the address less `Bb_ORG`. The object checks (`CGEN_OBJj_*`) keep
-the union's bounds: a check's window is not what one state reads.
+is whole and `Bb_IX(a)` is the address less `Bb_ORG`.
 
 With run facts, each reader site of a block reads its own object, numbered by site in code
 order (`Ob_j[(uint16_t)(p - Ob_j_ORG)]`), whatever packing saves: each state's header gives
@@ -877,8 +831,7 @@ takes is a deopt (`wholeprog.lift`'s `ran` and `ran_edges`), its bytes constant 
 copies of one routine fold where the code's shapes of the cut discovery match. The joins
 come from the cut discovery; with `synthetic`, the runs are the song set's joined with the
 synthetic ones, and the sides they find unreachable fold. The facts bound every data access and give it the cells it
-touches ([certified](certified.md#consumers)), so none has a static pointer check
-(`objchk`, `window`, `zone`), and size the header (extents, lengths, packing, placement).
+touches ([certified](certified.md#consumers)), so none has a zone check, and size the header (extents, lengths, packing, placement).
 
 A byte the certified runs store is never held constant, whatever one value every start
 state leaves it (`ran_accesses`' stores, `analysis::Hold`): play's entry sees any state of
@@ -997,9 +950,7 @@ past the cell end at another byte than the cell's other values (`LDA #imm` and `
 leaves the cell's values unknown. Other traps: a deopt the lift keeps (an index past
 its table's extent or a store's past `loaded`, an opcode cell some store writes with unknown values holding a value
 outside its set, a store whose address is unknown into constant code or a table that
-changes it, a store that may hit the stack, a guard it could not prove). With
-`overrun="zero"` an access the memory map bounds traps nowhere (*Memory*); every other guard
-traps as before.
+changes it, a store that may hit the stack, a guard it could not prove).
 
 The stack is the calling convention's: every entry starts at `SP = $FD`, so the stack bytes
 the program can hold are known (*Stack extent*). A pointer access is not checked against
@@ -1020,7 +971,7 @@ that read keeps (`PHP; PLA; AND #$08` packs `D`), and a byte pulled into the sta
 the lift's deopts (and the defaults of the switches) the trap is reached by, as the lift
 emitted them (`crate::why`: the emitter tags each deopt and `BRANCHIND` with the guards it
 leaves by, and the tags survive optimization; one trap may stand for several guards, as a
-store's code check and the pointer checks of its instruction share one exit):
+store's zone and stack checks share one exit):
 
 | key | value |
 |---|---|
@@ -1031,8 +982,8 @@ store's code check and the pointer checks of its instruction share one exit):
 | `implied_by` | the union of the guards' `implied_by` when every guard is implied, else `None` |
 
 `info["trap_kinds"]` counts those guards by kind, `{kind: n}` (a kind with none is absent): what a
-consumer budgets, so that a data access that regains a static check (`objchk`, `opcode`,
-`codechk`, `window`, `zone`) shows.
+consumer budgets, so that a data access that regains a static check (`opcode`, `codechk`,
+`zone`) shows.
 
 A guard has `kind`, `at` (the instruction it guards; in an instance function the start its
 node is keyed by, `copies` each copy's), `fn`, `reg` (`"a"`, `"x"`, `"y"`, `"sp"`, a flag) and
@@ -1046,7 +997,6 @@ cell, the pointer or the address), and as the kind has them:
 | `index` | an index past its table's extent: `tables`, each `{of, base, end, by, store}`, `of` `"jump"` (a transfer's target words), `"branch"` (branch offsets), `"cell"` (values a store at `store` writes into a code cell), `"data"` (a pointer's seed words or other values) or `"store"` (a store's run inside `loaded`), the column at `base` ending at `end` (exclusive) at `by` `"object"` (the next object the code accesses), `"code"` (an instruction byte), `"loaded"` (the end of `loaded`), `"target"` (a target of the transfer), `"column"` (a byte another column reads) or `"wrap"` |
 | `opcode` | an opcode cell holding a value outside its variants (`ok`) |
 | `codechk` | a store (`addr` its interval) changing constant code |
-| `window`, `objchk` | a pointer pair's (`pair`) word in a zone's window; outside object `obj`, checked at an entry, a defining load, after a defining store or after a walk, or before a load the memory map bounds (`def`: `entry`, `load`, `store`, `walk`, `machine`; none of `machine` with `overrun="zero"`, *Memory*) |
 | `stack`, `zone` | an access (`addr`) reaching page 1 outside the bytes it may, or a pointer store reaching a zone |
 | `return`, `txs`, `decimal`, `sp`, `bank` | a callee returning elsewhere than its call pushed; a `TXS` off the saved height; a pulled status setting `D`; SP or the bank configuration at no planned node |
 | `transfer`, `ind` | a computed transfer to an address its table lacks; an unresolved transfer's switch default (`targets` the table's, `resolved` whether the code resolves it) |
@@ -1075,10 +1025,8 @@ the function cut runs them, so `info["emission"]` counts what the `.c` holds (`c
 | key | value |
 |---|---|
 | `copies` | `{pc: n}`: the times each original instruction is printed, `n` at least 1 (below) |
-| `checks` | one per printed check, in that order: `kind`, `at` (the access or guard's instruction), `defs` (the ids of the pointer definitions it checks) and `trap` (the `k` its failure takes, else `None`) |
+| `checks` | one per printed check, in that order: `kind`, `at` (the access or guard's instruction) and `trap` (the `k` its failure takes, else `None`) |
 | `traps` | `{k: n}`: the printed `trap(k)` calls |
-| `defs` | the pointer definitions by id: `[loc, at, byte, by, lift]` ([wholeprog](wholeprog.md#static-proofs), *Pointer definitions*; `lift` 0 the entries', 1 init's) |
-| `unproven` | `{entry: [id]}`: the definitions of the checks the entry's code reaches |
 
 An operation is printed once per visit of the blocks printing it: a block the structuring
 prints in two places (a shared tail, a tail call printed in place) prints its operations
@@ -1089,19 +1037,12 @@ is its first part's) are one emission;
 `copies[pc]` sums, over its lift nodes and call chains, the most visits printing one of them.
 An instance function's operation is printed for each copy's instruction.
 
-The checks are the `objchk` tests (`cgen_outj` too, a checked read `Bbcj` one check), the
-overrun-zero helpers' calls (`overrun`), `codechk`, the bounds-checked readers'
-calls (`rdCj`), the tests of a bounded access before its `oob_*` arm, `rd`/`wr` and `oob_*`
-calls, and the `index`, `window`, `zone` and `stack` guards a deopt tests with no call (one per
-printed `trap(k)`). A check's definitions: an `objchk` guard's after its defining store or
-walk anchor, else those reaching the guarded instruction (of its pair where it names one); an
-`index` guard's of its register; any other check's those its access's instruction reads.
+The checks are `codechk`, the bounds-checked readers' calls (`rdCj`), the tests of a bounded
+access before its `oob_*` arm, `rd`/`wr` and `oob_*` calls, and the `index`, `zone` and
+`stack` guards a deopt tests with no call (one per printed `trap(k)`).
 
 `cost.sites(emission)` lists the cost sites: `E1` for each printed copy of an instruction past
-its first, `E2` for each check (in that order) all of whose definitions an earlier check
-already checks (`cost.redundant`: their indices), and for each printed `trap(k)` past the checks leading to it. A definition
-needs one check (one per definition is the least the code can need, the minimum
-`unproven` counts), covering every access through it, `p + y` with `y` a byte.
+its first, and `E2` for each printed `trap(k)` past the checks leading to it.
 
 With `lines`, the printer puts `#line N "file"` before each line it prints, naming the record
 in force, and around each check, the enclosing record resuming after it; the lines are laid
@@ -1112,7 +1053,7 @@ out with no column limit, so each line keeps its directive:
 | `6502` | the instruction's address | an original instruction's statements and conditions |
 | `check` | the check's index in `checks` plus 1 | a check and its failure arm |
 | `trap` | `k` plus 1 | `trap(k)` |
-| `access` | 1 | the access helpers (`rd`, `wr`, `oob_*`, `rdCj`, `rdBj`, `cgen_outj`, `codechk`, `cgen_var`) |
+| `access` | 1 | the access helpers (`rd`, `wr`, `oob_*`, `rdCj`, `rdBj`, `codechk`, `cgen_var`) |
 | `copy` | 1 | block arguments' copies, results left in `rv*`, structuring selectors |
 | `frame` | 1 | function heads and closing braces |
 | `runtime` | 1 | the prologue, init's replay and whatever follows the `.c` (the host's) |
@@ -1152,7 +1093,7 @@ a fresh image, each state's header packing only the block bytes its run facts re
 
 `deity_informant.cgen.harness` does the same for any image: `build` compiles a translation
 with the harness, `replay` makes `[(name, a)]` calls of the library and of the reference
-(`Overruns`: the reference under the zero overrun rule) and stops at the first that
+(`Overruns`: the reference where a store past its table's extent does nothing) and stops at the first that
 differs, and `translate_and_replay` translates, writes, builds and replays (its init called
 once, first, for the one value of `A` its calls give, from the start states the caller gives,
 with the run facts the caller certifies: the harness produces no facts). `tools/cgenplay.py` is its command line

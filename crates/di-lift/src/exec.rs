@@ -77,7 +77,6 @@ pub struct Exec {
     kept: Vec<(u16, u8, u8)>,
     pub(crate) constcode: FixedBitSet,
     pub(crate) img: Box<[u8]>,
-    pub(crate) objects: Vec<(u16, u16, Vec<u16>)>,
     elide_ret: bool,
     cycles: bool,
     /// Per function: first value-file index and count of its stack slots, and which slots
@@ -207,7 +206,6 @@ impl Exec {
             kept: p.kept.clone(),
             constcode: FixedBitSet::with_capacity(0x10000),
             img: vec![0u8; 0x10000].into_boxed_slice(),
-            objects: p.objects.clone(),
             elide_ret: p.elide_ret,
             cycles: p.cycles,
             slots,
@@ -396,16 +394,6 @@ fn depths(fs: &[Function], cps: &[FixedBitSet]) -> Vec<Vec<(u32, u32)>> {
 }
 
 impl Exec {
-    /// `objchk(p, j)`: whether pointer `p` lies outside object `j`.
-    pub(crate) fn outside(&self, j: usize, p: u32) -> bool {
-        let (lo, hi, _) = self.objects[j];
-        p.wrapping_sub(lo as u32) & 0xffff > (hi - lo) as u32
-    }
-    /// Whether an access with flags `aux` at address `a` reads 0 or stores nothing
-    /// ([`mem::ZERO`]).
-    pub(crate) fn skipped(&self, aux: u32, a: u32) -> bool {
-        aux & mem::ZERO != 0 && self.outside(mem::obj(aux) as usize, a)
-    }
     /// The native code, compiled on first use (`None` with cycles, which it does not
     /// cover, or when compilation fails).
     pub fn jit(&self) -> Option<&Jit> {
@@ -604,11 +592,6 @@ impl<'a> Runner<'a> {
                     Opc::Copy | Opc::IntZext => {
                         f[o.out as usize] = get(f, o.a) & mask(o.osz as u32)
                     }
-                    Opc::Load | Opc::Store if x.skipped(o.aux, get(f, o.a)) => {
-                        if o.opc == Opc::Load && o.osz != 0 {
-                            f[o.out as usize] = 0;
-                        }
-                    }
                     Opc::Load => {
                         if o.osz == 0 && get(f, o.b) == 0 {
                             continue;
@@ -669,10 +652,6 @@ impl<'a> Runner<'a> {
                     Opc::CallOther => {
                         if o.aux == other::DEOPT {
                             break (get(f, o.a) as u16, Stop::Deopt);
-                        }
-                        if o.aux == other::OBJCHK {
-                            f[o.out as usize] = x.outside(get(f, o.b) as usize, get(f, o.a)) as u32;
-                            continue;
                         }
                         let a = get(f, o.a) as usize;
                         let hit = x.constcode.contains(a) && x.img[a] as u32 != get(f, o.b);

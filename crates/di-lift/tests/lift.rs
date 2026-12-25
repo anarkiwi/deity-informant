@@ -1538,13 +1538,10 @@ fn bare(img: &[u8; 0x10000], pcs: &[u16], opts: Opts) -> Program {
 }
 
 /// A pointer the entry sets from I/O into the middle of a page of records and advances with
-/// `INC; BNE; INC` reads its three fields unchecked: checks after its definition (the pair's two
-/// stores) and after the advance (the pointer plus the zero flag times 256, so the low byte's
-/// wrap is no transient leaving the object) keep it in the records, past whose end its fields
-/// read the code that follows. Run off them by a count from I/O, the advance's check deopts;
-/// both engines match the reference.
+/// `INC; BNE; INC` reads its three fields as the reference does: within the records, and, run
+/// off them by a count from I/O, the bytes that follow. Both engines match it with no deopt.
 #[test]
-fn pointer_objects_check_their_definitions() {
+fn an_advanced_pointer_reads_past_its_records() {
     let walk = |count: &[u8]| -> Vec<u8> {
         let mut p = vec![
             0xad, 0x00, 0xc0, 0x29, 0x3f, 0x09, 0x80, 0x85, 0xfb, 0xa9, 0x11, 0x85, 0xfc,
@@ -1558,10 +1555,7 @@ fn pointer_objects_check_their_definitions() {
         p
     };
     let data: Vec<u8> = (0..0x80u32).map(|i| (i * 7) as u8).collect();
-    for (count, deopts) in [
-        (&[0xa2u8, 0x04][..], false),
-        (&[0xae, 0x04, 0xc0][..], true),
-    ] {
+    for count in [&[0xa2u8, 0x04][..], &[0xae, 0x04, 0xc0]] {
         let prog = walk(count);
         let img = image(&[
             (0x1150, &prog),
@@ -1574,22 +1568,13 @@ fn pointer_objects_check_their_definitions() {
             ..Opts::default()
         };
         let p = bare(&img, &[0x1150, 0x1200], opts);
-        assert_eq!(p.objects.len(), 1, "{count:x?}");
-        assert_eq!((p.objects[0].0, p.objects[0].1), (0x1180, 0x1200));
-        assert_eq!(p.objects[0].2.len(), 3);
-        assert_eq!(p.stats.obj_guards, 2);
-        for &pc in &p.objects[0].2 {
-            let h = p.proven.iter().find(|r| r.0 == pc).unwrap();
-            assert!(h.1 >= 0x1180 && h.2 <= 0x1202, "{h:x?}");
-        }
         let n = diff_at(&img, &p, &calls(64, |_| 0), IO, 1_000_000, 0xff);
-        assert_eq!(n > 0, deopts, "{count:x?}");
+        assert_eq!(n, 0, "{count:x?}");
     }
 }
 
 /// A pointer set from I/O to one of four runs of records by a table of their starts, walked
-/// from its start to a sign-bit marker: from the table's words the walk's load reads proven
-/// inside the runs with no check; both engines match the reference.
+/// from its start to a sign-bit marker: both engines match the reference with no deopt.
 #[test]
 fn walks_read_to_their_marker() {
     let code = [
@@ -1608,9 +1593,6 @@ fn walks_read_to_their_marker() {
         ..Opts::default()
     };
     let p = bare(&img, &[0x1150], opts);
-    let h = p.proven.iter().find(|r| r.0 == 0x1162).unwrap();
-    assert!(h.1 >= 0x1188 && h.2 < 0x11a8, "{h:x?}");
-    assert_eq!(p.stats.obj_guards, 0);
     assert_eq!(diff_at(&img, &p, &calls(32, |_| 0), IO, 1_000_000, 0xff), 0);
 }
 
@@ -1701,11 +1683,9 @@ const CURSOR: [u8; 161] = [
     0x01, 0x00, 0x00, 0x00, 0x00, 0x09, 0x03, 0x00, 0x01, 0x01, 0x01,
 ];
 
-/// The cursors' loads read inside the run of data after the code (`$106D` up) that holds
-/// their bases, checked before each: the memory map is fixed, so a valid run reads there; both
-/// engines match the reference past many resets.
+/// The cursors' loads read their records and segments as the reference does, past many resets.
 #[test]
-fn cursor_loads_read_their_bases_run() {
+fn cursor_loads_read_their_records() {
     let img = image(&[(0x1022, &CURSOR)]);
     let opts = Opts {
         entry_sp: Some(0xfd),
@@ -1713,8 +1693,6 @@ fn cursor_loads_read_their_bases_run() {
         ..Opts::default()
     };
     let p = bare(&img, &[0x1022], opts);
-    let within = |pc: u16| (p.proven.iter()).any(|r| r.0 == pc && r.1 >= 0x106d && r.2 < 0x10c3);
-    assert!(within(0x104e) && within(0x1027));
     assert_eq!(
         diff_at(&img, &p, &calls(300, |_| 0), IO, 1_000_000, 0xff),
         0

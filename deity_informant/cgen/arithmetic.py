@@ -376,7 +376,7 @@ def _overwritten(f):
     for blk in f.blocks:
         last, keep = {}, []
         for op in blk.ops:
-            if op.name == "memref.store" and id(op) not in f.skipped:
+            if op.name == "memref.store":
                 key = tuple(op.args[1:])
                 if key in last and not _volatile(f, op):
                     keep.remove(last[key])

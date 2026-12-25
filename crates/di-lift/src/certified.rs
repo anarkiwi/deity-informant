@@ -1,15 +1,12 @@
 //! The accesses of a lift along certified runs, bounded by the addresses the runs take.
 //!
 //! The facts hold every address an instruction reaches on any run ([`crate::Opts::ran_accesses`]),
-//! so they decide what the static pointer model ([`crate::objects`], [`crate::ptr`]) otherwise
-//! guards: an access touches its addresses alone, needs no check of its pointer, writes no
+//! so they decide each access: it touches its addresses alone, needs no check, writes no
 //! constant code where none of them is, and lies in the data block where all of them do. A copy
 //! that never ran where another of its class did traps before its access, so it needs no check
 //! either.
 
-use crate::analysis::{is_stack_op, Graph, Iv, Var, Vars};
-use crate::objects::Objs;
-use crate::ptr::StoreKey;
+use crate::analysis::{is_stack_op, AccessKey, Graph, Iv, Var, Vars};
 use crate::Opts;
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -35,7 +32,7 @@ pub(crate) fn aim(
     stores: &mut [crate::dispatch::Store],
     vars: &FxHashMap<u16, Vec<Var>>,
     ran: &FxHashMap<(u16, bool), Vec<u16>>,
-) -> FxHashSet<StoreKey> {
+) -> FxHashSet<AccessKey> {
     let mut given = FxHashSet::default();
     for st in stores {
         let Some((v, at)) = vars.var(st.pc, st.op).zip(ran.get(&(st.pc, true))) else {
@@ -61,14 +58,13 @@ pub(crate) fn bind(
     shared: &FixedBitSet,
     opts: &Opts,
     block: &[(u32, u32)],
-) -> Objs {
+) {
     let ran: FxHashMap<(u16, bool), &[u16]> = (opts.ran_accesses.iter())
         .map(|(pc, store, at)| ((*pc, *store), &at[..]))
         .collect();
     let in_block = |x: u16| (block.iter()).any(|&(lo, hi)| (lo..hi).contains(&(x as u32)));
-    let mut out = Objs::default();
-    let mut bound: Vec<(StoreKey, bool, BTreeSet<u16>)> = Vec::new();
-    let mut idle: Vec<(StoreKey, bool)> = Vec::new();
+    let mut bound: Vec<(AccessKey, bool, BTreeSet<u16>)> = Vec::new();
+    let mut idle: Vec<(AccessKey, bool)> = Vec::new();
     for (&pc, vs) in (g.vars.iter()).filter(|e| executed.contains(*e.0 as usize)) {
         for v in vs.iter().filter(|v| !is_stack_op(v.op)) {
             for (i, a) in v.acc.iter().enumerate().filter(|(_, a)| !a.dummy) {
@@ -112,7 +108,7 @@ pub(crate) fn bind(
         let fixed = g.ptr_sets.get(&pc).is_some_and(|w| w.len() == 1);
         if !fixed && at.iter().all(|&x| in_block(x)) {
             let whole = (block.iter()).any(|r| r.0 <= hull.lo && hull.hi < r.1);
-            out.data.insert(
+            g.data.insert(
                 key,
                 match whole {
                     true => vec![(hull.lo, hull.hi + 1)],
@@ -125,7 +121,6 @@ pub(crate) fn bind(
         }
         g.addr_sets.insert((pc, store), at);
     }
-    out
 }
 
 /// Whether an operand byte of the instruction `op` at `pc` is a cell of `g`.
@@ -138,4 +133,85 @@ fn patched(g: &Graph, pc: u16, op: u8) -> bool {
 fn constant(g: &Graph, x: u16) -> bool {
     g.code.contains(x as usize) && !g.cells.contains(x as usize) && !g.rom_code.contains(x as usize)
         || g.tables.contains(&x)
+}
+
+/// The bytes `[lo, hi)` the host holds of a program `loaded`: it, and the bytes past it below
+/// the volatile ranges that the lift's stores (`written`) or the host (`holds`) write.
+pub fn held(
+    loaded: Option<(u32, u32)>,
+    written: &FixedBitSet,
+    holds: &[(u32, u32)],
+    volatile: &[(u32, u32)],
+) -> Option<(u32, u32)> {
+    let (lo, hi) = loaded?;
+    let below = (volatile.iter().map(|v| v.0))
+        .filter(|&a| a >= hi)
+        .min()
+        .unwrap_or(0x10000);
+    let past = (written.ones().map(|a| (a as u32, a as u32 + 1)))
+        .chain(holds.iter().copied())
+        .filter(|&(a, b)| a >= hi && b <= below)
+        .map(|r| r.1);
+    Some((lo, past.fold(hi, u32::max)))
+}
+
+/// The data block of entries lifted from start states: the runs `[lo, hi)` of data bytes of the
+/// held bytes `run`, none an instruction's, a cell, or a variable among the code (a byte a store
+/// writes between its first instruction and its last).
+pub(crate) fn data_block(g: &Graph, run: Iv) -> Vec<(u32, u32)> {
+    let mut code = g.cells.clone();
+    code.grow(0x10000);
+    code.union_with(&g.code);
+    for (&pc, vs) in &g.vars {
+        let n = vs
+            .iter()
+            .map(|v| di_pcode::Template::of(v.op).len)
+            .max()
+            .unwrap_or(1);
+        code.insert_range(pc as usize..(pc as usize + n as usize).min(0x10000));
+    }
+    let span = code.minimum().zip(code.maximum());
+    let mut state = g.written.clone();
+    state.grow(0x10000);
+    for a in g.vars.values().flatten().flat_map(|v| &v.acc) {
+        if let Some(x) = a.addr.value().filter(|_| a.store && !a.dummy) {
+            state.insert(x as usize);
+        }
+    }
+    crate::runs(
+        (g.runs.iter())
+            .flat_map(|&(a, b)| a.max(run.lo)..b.min(run.hi + 1))
+            .filter(|&x| {
+                let inside = span.is_some_and(|(lo, hi)| lo <= x as usize && x as usize <= hi);
+                !code.contains(x as usize) && !(inside && state.contains(x as usize))
+            }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_bytes_end_below_the_volatile_ranges() {
+        let mut w = FixedBitSet::with_capacity(0x10000);
+        w.insert_range(0x3000..0x3100);
+        w.insert_range(0xd500..0xd600);
+        let io = [(0xd000, 0xd020)];
+        assert_eq!(
+            held(Some((0x1000, 0x2000)), &w, &[], &io),
+            Some((0x1000, 0x3100))
+        );
+        let more = [(0x3100, 0x3180), (0xe000, 0xe100)];
+        assert_eq!(
+            held(Some((0x1000, 0x2000)), &w, &more, &io),
+            Some((0x1000, 0x3180))
+        );
+        let below = FixedBitSet::with_capacity(0x10000);
+        assert_eq!(
+            held(Some((0x1000, 0x2000)), &below, &[], &io),
+            Some((0x1000, 0x2000))
+        );
+        assert_eq!(held(None, &w, &more, &io), None);
+    }
 }

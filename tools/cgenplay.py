@@ -1,7 +1,7 @@
 """Translate a program with ``deity_informant.cgen`` and run the C against the reference.
 
 ``python tools/cgenplay.py FILE --org ORG --entry PC:NAME ... --volatile LO-HI
-[--calls NAME:A*N,...] [--overrun zero|last] [--proof] [-o DIR]``: the command line of
+[--calls NAME:A*N,...] [--proof] [-o DIR]``: the command line of
 :func:`deity_informant.cgen.harness.translate_and_replay`, with the ``.c``'s metrics
 (``tools/cmetrics.py``) and the translation's timings. The init's start states
 (awhbitahl's ``provenance.starts``) and, with ``--proof``, the other entries' certified run facts
@@ -62,7 +62,6 @@ def main(argv=None):
         "--length", type=int, help="with --proof, facts of this many calls only (length mode)"
     )
     ap.add_argument("-o", "--out", default=".", help="directory for the .c, .h and library")
-    ap.add_argument("--overrun", choices=("trap", "zero"), default="trap", help="cgen overrun")
     ap.add_argument(
         "--proof", action="store_true", help="certify the entries' run facts and lift with them"
     )
@@ -87,7 +86,6 @@ def main(argv=None):
             init=args.init,
             sensitive=args.sensitive,
             loaded=args.loaded or (args.org, args.org + len(body)),
-            overrun=args.overrun,
             states=states,
             proof=proof,
         )

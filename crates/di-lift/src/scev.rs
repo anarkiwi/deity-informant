@@ -833,7 +833,7 @@ impl<'a> Loops<'a> {
         };
         let writes = |pc: u16| {
             let f = flag as usize;
-            vars[&pc].iter().any(|v| crate::objects::writes(v.op, f))
+            vars[&pc].iter().any(|v| crate::analysis::writes(v.op, f))
         };
         let mut set = s;
         loop {

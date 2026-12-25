@@ -54,7 +54,7 @@ SIGNED = {"arith.shrsi": ">>", "arith.divsi": "/", "arith.remsi": "%"}
 MINMAX = {"arith.maxui": 8, "arith.minui": 6, "arith.maxsi": 4, "arith.minsi": 2}
 INT16 = (-0x8000, 0x7FFF)
 #: The lift's checks: calls computing a value with no effect.
-CHECKS = ("@codechk", "@objchk")
+CHECKS = ("@codechk",)
 
 
 @dataclass(frozen=True)
@@ -385,6 +385,33 @@ def enum_names(cell, vals):
     return {v: f"{cell}_{name(v, *op)}" for v, op in zip(vals, ops)}
 
 
+class Found:
+    """What the functions of a module cached of their intervals while one was assumed."""
+
+    def __init__(self):
+        self.made = None
+
+    def keep(self, cache, key, val):
+        """``val``, kept in ``cache`` at ``key``; under an assumption, until it fails."""
+        cache[key] = val
+        if self.made is not None:
+            self.made.append((cache, key))
+        return val
+
+    def assuming(self, held):
+        """Whether ``held()`` finds an assumed interval true; where not, everything kept while
+        finding out is dropped, as it may rest on the assumption."""
+        outer, self.made = self.made, []
+        ok = held()
+        made, self.made = self.made, outer
+        if not ok:
+            for cache, key in made:
+                cache.pop(key, None)
+        elif outer is not None:
+            outer += made
+        return ok
+
+
 class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     """One ``func.func`` of the optimized module: its values, their ranges and uses."""
 
@@ -395,18 +422,11 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         self.block_of = {b.name: b for b in self.blocks}
         self.defs, self.types, self.uses, self.where = {}, {}, {}, {}
         self.users, self.dropped, self.globals = {}, set(), set()
+        self.found = Found() if mod is None else mod.found
         self.ivs = self.ivs0 = {}
         self.unread = set()
         #: The loads printed as their base and index (a block's checked read).
         self.split_reads = set()
-        #: Per access reading 0 or storing nothing outside its object (the lift's ``zero``
-        #: attribute: an access the memory map bounds, ``overrun="zero"``), the object.
-        self.skipped = {
-            id(o): o.int_prop("zero")
-            for b in self.blocks
-            for o in b.ops
-            if o.name in ("memref.load", "memref.store") and o.prop("zero") is not None
-        }
         self.addr_edges, self.arg_src, self.arg_block, self.dead = set(), {}, {}, set()
         self.flags = set()
         self.kparam, self.kvals, self.ktabs, self.kmemo, self.kiv = None, None, {}, {}, {}
@@ -1085,7 +1105,6 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
                 self.mod.mem.hull(*self.iv(a)) if pts is None else self.mod.mem.hull_at(pts)
             )
             r = meet(r, self.mod.loaded_iv(self, o) or r)
-            r = (0, r[1]) if id(o) in self.skipped else r
         elif o.name == "func.call":
             r = self.mod.result_iv(o.prop("callee")[1:], o.res.index(v)) or full
         elif o.name == "memref.load":
@@ -1168,8 +1187,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
                 r = (a[0] << b[0], a[1] << b[0]) if a[1] << b[0] <= top else full
         else:
             r = full
-        self.ivs[v] = r
-        return r
+        return self.found.keep(self.ivs, v, r)
 
     def points(self, v):
         """The values ``v`` takes, ascending, when they are at most :data:`POINTS` that its
@@ -1215,14 +1233,12 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         if exact is not None:
             return exact
         self.ivs[v] = first
-        before = set(self.ivs)
-        for o, i, _ in back:
-            lo, hi = self.iv(o.args[i])
-            if lo < first[0] or hi > first[1]:
-                for k in set(self.ivs) - before:
-                    del self.ivs[k]
-                return full
-        return first
+
+        def held():
+            ivs = (self.iv(o.args[i]) for o, i, _ in back)
+            return all(first[0] <= lo and hi <= first[1] for lo, hi in ivs)
+
+        return first if self.found.assuming(held) else full
 
     def param_iv(self, v, full):
         """The hull of the arguments a lifted function's call sites pass for parameter
@@ -1352,25 +1368,29 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         ]
         return e
 
-    def plus(self, e, k):
-        """``e + k`` (bytes) for an element block argument ``e``, at the start of its block."""
-        if not k:
-            return e
-        blk, new = self.arg_block[e], {}
-        c = self.kop(
-            new,
-            "arith.constant",
-            [],
-            "i8",
-            None,
-            f"value = {k & 0xFF} : i8",
-            prefix=f"%ec{len(self.defs)}.",
-        )
-        self.prepend(new)
-        res = f"%ep{len(self.defs)}"
-        self.insert_first(blk, [Op("arith.addi", [res], [e, c], "", [], (("i8", "i8"), ("i8",)))])
-        self.types[res] = "i8"
-        return res
+    def plus(self, e, k, times=1):
+        """``e * times + k`` (bytes) for an element block argument ``e``, at the start of its
+        block."""
+        blk, new = self.arg_block[e], []
+        for name, c in (("arith.muli", times), ("arith.addi", k)):
+            if c == (name == "arith.muli"):
+                continue
+            pre, val = {}, f"value = {c & 0xFF} : i8"
+            c = self.kop(pre, "arith.constant", [], "i8", None, val, prefix=f"%ec{len(self.defs)}.")
+            self.prepend(pre)
+            res = f"%ep{len(self.defs)}"
+            new.append(Op(name, [res], [e, c], "", [], (("i8", "i8"), ("i8",))))
+            self.types[res], e = "i8", res
+        self.insert_first(blk, new)
+        return e
+
+    def spaced(self, v, first, gap):
+        """The element number of a field a block argument ``v`` steps through (:meth:`stepped`),
+        ``first`` at its first value and ``gap`` more at each next."""
+        vals, step, _ = self.stepped(v)
+        if gap == step:
+            return self.plus(v, first - int(vals[0]))
+        return self.plus(self.element(v), first, gap)
 
     def pass_arg(self, o, case, val):
         """Append ``val`` to the operands terminator ``o`` passes on its edge ``case``,
@@ -1457,9 +1477,10 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             return None
         return addrs, w, base, min(steps)
 
-    def divided(self, o, w, base, k, first):
-        """The element number ``first + (w - base) / k`` (:meth:`strided_access`), computed
-        just before access ``o``."""
+    def divided(self, o, w, base, k, first, gap):  # pylint: disable=too-many-arguments
+        """The element number ``first + (w - base) / k * gap`` (:meth:`strided_access`),
+        computed just before access ``o``; ``gap`` divides ``k`` (:func:`_gap`)."""
+        k //= gap
         new, pre = {}, f"%dc{len(self.defs)}."
         consts = [
             self.kop(new, "arith.constant", [], "i8", None, f"value = {x} : i8", prefix=pre)
@@ -1473,7 +1494,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             ("arith.divui", consts[1], k),
             ("arith.addi", consts[2], first),
         ):
-            if name == "arith.divui" or used:
+            if used != (name == "arith.divui"):
                 res = f"%dv{len(self.defs)}.{len(made)}"
                 y = Op(name, [res], [x, c], "", [], (("i8", "i8"), ("i8",)), parent=blk, pc=o.pc)
                 made.append(y)
@@ -1498,11 +1519,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         d = self.defs.get(v)
         if known and d is not None and d.name == "memref.load" and d.args[-2] in self.globals:
             a = np.asarray(self.evaluate(self.address(d), env, memo, known), dtype=np.int64)
-            j = self.skipped.get(id(d))
-            got = [
-                self.mod.known(self.name, x) if j is None or self.mod.inside(j, x) else 0
-                for x in (int(x) & 0xFFFF for x in a.ravel())
-            ]
+            got = [self.mod.known(self.name, int(x) & 0xFFFF) for x in a.ravel()]
             if None in got:
                 raise Unknown(v)
             memo[v] = r = np.array(got, dtype=np.int64).reshape(a.shape)
@@ -1673,7 +1690,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
     def proven_iv(self, o):
         """The interval of load or store ``o``'s address met with the hull the lift proves of
         its instruction (every copy's: the bounds of the bytes its index comes from, or the
-        bytes the memory map checks it into), or None."""
+        addresses the certified runs take), or None."""
         lo, hi = self.addr_iv(o)
         direct = o.name in ("memref.load", "memref.store")
         h = self.mod.reach_of(self, o, "proven") if direct else None
@@ -1715,7 +1732,8 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             return None
         if id(o) not in self.knowns:
             lo, hi = self.iv0(self.address(o))
-            self.knowns[id(o)] = self.mod.known(self.name, lo) if lo == hi else None
+            k = self.mod.known(self.name, lo) if lo == hi else None
+            self.found.keep(self.knowns, id(o), k)
         return self.knowns[id(o)]
 
     def exact(self, o):
@@ -2166,15 +2184,25 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         return not self.pure(o) or any(self.uses.get(r) for r in o.res)
 
 
+def _gap(els, v):
+    """The spacing of the elements ``els`` an index ``v`` steps through in order (``("div", w,
+    base, k)`` an offset divided by ``k``, a multiple of it), else None."""
+    gaps = set(np.diff(els).tolist())
+    gap = gaps.pop() if len(gaps) == 1 else 0
+    return gap if gap > 0 and not (isinstance(v, tuple) and v[3] % gap) else None
+
+
 def _expressible(decided, found, why):
     """darc-cyty's cells ``decided`` less those the lift cannot reach as variables: a byte some
     other access touches (``why``), or one an access of ``found`` (``(func, op, addresses,
-    _)``) reaches at addresses of no one scalar or field; a field goes whole."""
+    index)``) reaches at addresses of no one scalar or field, or at elements its index gives no
+    even spacing of (:func:`_gap`); a field goes whole."""
     bad = set(np.flatnonzero(why).tolist())
     st = decided
     while True:
-        for _, _, one, _ in found:
-            if len(set(one)) == 1 or st.field_of(one) is not None:
+        for _, _, one, v in found:
+            place = None if len(set(one)) == 1 else st.field_of(one)
+            if len(set(one)) == 1 or place and (v is None or _gap(place[2], v)):
                 continue
             if any(a in st.at for a in one):
                 bad.update(one)
@@ -2270,7 +2298,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         self.body, self.head_text, self.labels = None, "", {}
         self.prov = {"gotos": [], "reduced": [], "loops": [], "conditions": [], "switches": []}
         self.edges = {}
-        self._fused = None
         #: The operations the statement being printed prints, and the block visit it is in.
         self.printing, self.visit = None, (None, 0)
         #: The branch whose condition is being printed (its node's last operation).
@@ -2319,22 +2346,17 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             if self.uses[v] == 1:
                 work.append(v)
 
-        fused = self.fusion()
+        self.split_loads()
         for v, adj in self.item_refs(self.body, ()):
             use(v, ("adj" if adj else "far",))
         for b in self.owned_blocks():
             for o in b.ops[:-1]:
-                if id(o) in fused and o.name == "func.call":
-                    continue
                 if id(o) not in self.f.dropped and self.f.printed(o) and not self.f.pure(o):
                     for a in self.f.reads(o):
                         use(a, o)
         while work:
             d = self.f.defs.get(work.pop())
             if d is None or id(d) in seen or not self.f.pure(d) or id(d) in self.f.dropped:
-                continue
-            # A check its load makes reads nothing of its own (:meth:`fusion`).
-            if id(d) in fused and d.name == "func.call":
                 continue
             if self.f.where[id(d)][0].name not in self.owned:
                 continue
@@ -2870,10 +2892,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         how = self.target(o)
         if id(o) in self.f.aware and self.mod.var_at and how[0] != "checked":
             how = ("any",)
-        e = self.read(o, how)
-        if id(o) not in self.f.skipped:
-            return e
-        return E(self.zeroed(o, "rd", e.node), 0, 255, False, True, e.refs)
+        return self.read(o, how)
 
     def read(self, o, how):
         """The C expression of memory load ``o`` reaching memory as ``how`` has it
@@ -2881,9 +2900,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if how[0] in ("region", "held"):
             return self.mem_ref(o, how[-1], how[0] == "held")
         if how[0] == "barray":
-            # The block's reader, checking the address first where a check guarding the load
-            # folds into it.
-            fused = self.fusion().get(id(o))
             self.mod.mem.blocks_used.add(how[1])
             bi = self.f.base_index(o)
             if bi is not None:
@@ -2892,7 +2908,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 at, idx = self.f.address(o), lit(0, 8)
             p = self.addr(at)
             refs = p.refs | idx.refs
-            j = self.mod.object_of(how[1], self.f, o) if fused is None else None
+            j = self.mod.object_of(how[1], self.f, o)
             if j is not None:
                 at = p.node if bi is None else cn.binop("+", p.node, idx.node)
                 name = f"O{how[1]}_{j}"
@@ -2901,13 +2917,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                     return E(self.placed_read(o, bi, idx, name), 0, 255, False, True, refs)
                 off = cn.cast("uint16_t", cn.binop("-", at, cn.ident(f"{name}_ORG")))
                 return E(cn.index(name, off), 0, 255, False, True, refs)
-            if fused is None:
-                self.mod.block_readers.add(how[1])
-                return E(cn.call(f"B{how[1]}r", p.node, idx.node), 0, 255, False, True, refs)
-            self.mod.traps.add(fused[1])
-            name = self.mod.checked_fn(f"B{how[1]}", fused[0])
-            node = cn.call(name, p.node, idx.node, cn.const(fused[1]))
-            return E(self.check("objchk", o, node, fused[1]), 0, 255, False, True, refs)
+            self.mod.block_readers.add(how[1])
+            return E(cn.call(f"B{how[1]}r", p.node, idx.node), 0, 255, False, True, refs)
         a = self.addr(self.f.address(o))
         if how[0] == "checked":
             return self.checked(o, how[2], a)
@@ -2930,12 +2941,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return E(node, 0, 255, False, True, a.refs)
         if how[0] == "block":
             name = self.mod.block_fn("rd", how[1], how[2])
-            fused = self.fusion().get(id(o))
-            if fused is not None:
-                self.mod.traps.add(fused[1])
-                name = self.mod.checked_fn(name, fused[0])
-                node = self.check("objchk", o, cn.call(name, a.node, cn.const(fused[1])), fused[1])
-                return E(node, 0, 255, False, True, a.refs)
             return E(cn.call(name, a.node), 0, 255, False, True, a.refs)
         fn = "oob_rd" if how[0] == "code" else "rd"
         self.mod.helpers.add(fn)
@@ -2944,45 +2949,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         node = self.check("oob" if how[0] == "code" else "rd", o, cn.call(fn, a.node))
         return E(node, 0, 255, False, True, a.refs)
 
-    def fusion(self):
-        """``{id(op): ...}`` of the object checks a load through the data block's reader
-        makes itself: the check's (the load) and the load's (``(j, k)``: the object, and the
-        trap the check leaves by). A check of the address a load in the block it guards
-        reads, its other edge a trap, is the load's own (:meth:`Module.checked_fn`)."""
-        if self._fused is not None:
-            return self._fused
-        f, out = self.f, {}
-        for b in f.blocks:
-            term = b.ops[-1] if b.ops else None
-            if term is None or term.name != "cf.cond_br":
-                continue
-            succ = [f.block_of.get(x) for x in term.succs[:2]]
-            traps = [
-                x is not None
-                and bool(x.ops)
-                and x.ops[0].name == "func.call"
-                and x.ops[0].prop("callee") == "@trap"
-                for x in succ
-            ]
-            if traps.count(True) != 1 or None in succ:
-                continue
-            k = f.const_of(succ[traps.index(True)].ops[0].args[0])
-            cont = succ[traps.index(False)]
-            # The checks the condition is computed from through arithmetic.
-            parts, todo = [], [term.args[0]]
-            while todo:
-                d = f.defs.get(todo.pop())
-                if d is not None and d.name.startswith("arith."):
-                    todo += d.args
-                elif d is not None:
-                    parts.append(d)
-            for c in parts:
-                x = self.fused_load(c, cont) if k is not None else None
-                if x is None or id(x) in out:
-                    continue
-                j = f.defs[c.args[1]].int_prop("value")
-                out[id(c)], out[id(x)] = x, (j, k)
-        # Loads printed as a base indexed by a byte read the base and the index.
+    def split_loads(self):
+        """Marks the loads printed as a base indexed by a byte, which read the base and the
+        index (``split_reads``)."""
+        f = self.f
         aware = self.mod.var_at and f.aware
         for x in (x for b in f.blocks for x in b.ops if x.name == "memref.load"):
             how = self.target(x)[0]
@@ -2990,51 +2960,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             if how == "barray" or sure:
                 f.split_reads.add(id(x))
 
-        self._fused = out
-        return out
-
-    def fused_load(self, c, cont):
-        """The load of block ``cont`` through a data block's reader or array whose address
-        object check ``c`` tests (not a check after a pointer's definition), else None."""
-        f = self.f
-        if c.name != "func.call" or c.prop("callee") != "@objchk":
-            return None
-        x = next(
-            (x for x in cont.ops if x.name == "memref.load" and f.address(x) == c.args[0]), None
-        )
-        how = None if x is None or id(x) in f.skipped else self.target(x)[0]
-        if how not in ("block", "barray"):
-            return None
-        if how == "barray":
-            f.split_reads.add(id(x))
-        return x
-
-    def objchk(self, o):
-        """The test ``objchk(p, j)`` of call ``o``: whether pointer ``p`` lies outside object
-        ``j``, whose bounds the ``.h`` names; none where the load it guards makes it
-        (:meth:`fusion`)."""
-        if id(o) in self.fusion():
-            return lit(0, 1)
-        p, j = self.ex(o.args[0]), self.f.defs[o.args[1]].int_prop("value")
-        node = self.check("objchk", o, self.mod.outside(j, p), self.trap_after(o))
-        return E(node, 0, 1, **join(p))
-
     def check(self, kind, o, node, trap=None):
         """Expression ``node`` marked as a check of access (or guard) ``o`` (*Translation
         cost*), ``trap`` the ``k`` its failure takes."""
         return cn.marked(node, self.mod.marks.add(("check", kind, o, self.f.name, trap)))
-
-    def zeroed(self, o, kind, node, v=None):
-        """The call standing for access ``o`` (``kind`` ``rd``, or ``wr`` storing ``v``) that
-        reads 0 or stores nothing outside its object, where the access prints as ``node``: its
-        object's helper taking the operands of the element or the reader's or writer's call
-        (:func:`_zero_shape`), else ``rd``'s or ``wr``'s of its address."""
-        j, shape = self.f.skipped[id(o)], _zero_shape(node)
-        if shape is None:
-            self.mod.helpers.add(kind)
-            shape = _zero_shape(cn.call(kind, self.addr(self.f.address(o)).node))
-        name = self.mod.zero_fn(kind, j, shape)
-        return self.check("overrun", o, cn.call(name, *shape[1], *([v] if v is not None else [])))
 
     def arm(self, node):
         """Expression ``node`` marked as the failure arm of the check last marked."""
@@ -3108,8 +3037,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return self.load(o)
         if name == "arith.kfam":
             return self.kfam(o)
-        if name == "func.call" and o.prop("callee") == "@objchk":
-            return self.objchk(o)
         if name == "func.call":
             a, v = self.addr(o.args[0]), self.ex(o.args[1])
             self.mod.helpers.add("codechk")
@@ -3444,13 +3371,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             self.mod.helpers.add("cgen_var")
         got = []
         self.write(o, how, val, v, got)
-        if id(o) not in self.f.skipped:
-            out += got + self.mirrors(o, how, got)
-            return
-        st = got[-1]
-        access = st.lvalue if isinstance(st, c_ast.Assignment) else None
-        access = _call(st, st.args.exprs[:-1]) if isinstance(st, c_ast.FuncCall) else access
-        out.append(self.zeroed(o, "wr", access, v))
+        out += got + self.mirrors(o, how, got)
 
     def mirrors(self, o, how, made):
         """The redundant assigns of store ``o`` of a promoted cell (``var``, :meth:`target`;
@@ -3855,7 +3776,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         c, n = self.cond(f, it[2], fx), self.cond(~f, it[2], fx)
         self.term = None
         if c.lo == c.hi and not fx:
-            # A condition of one value (a check its load makes, :meth:`fusion`): its branch.
+            # A condition of one value: its branch.
             return [*(then if c.lo else els), *tail]
         if not then and not els:
             return [cn.void(c.node), *tail]
@@ -4609,36 +4530,6 @@ def fold(defs):
     return keep, name
 
 
-def _outside(j, off, k):
-    """Whether offset ``off`` into object ``j`` lies outside it, or ``k`` bytes past it do."""
-    lim = cn.ident(f"CGEN_OBJ{j}_LIM")
-    past = cn.binop(">", off, lim)
-    if isinstance(k, int) and not k:
-        return past
-    k = cn.const(k) if isinstance(k, int) else k
-    return cn.binop("||", past, cn.binop("<", cn.binop("-", lim, off), k))
-
-
-def _count(array, ctype, body):
-    """``for (ctype i = 0; i < sizeof array / sizeof *array; ++i) { body }``."""
-    n = cn.binop(
-        "/",
-        c_ast.UnaryOp("sizeof", cn.ident(array)),
-        c_ast.UnaryOp("sizeof", c_ast.UnaryOp("*", cn.ident(array))),
-    )
-    init = c_ast.DeclList([cn.decl("i", ctype, cn.const(0))])
-    return c_ast.For(
-        init, cn.binop("<", cn.ident("i"), n), c_ast.UnaryOp("++", cn.ident("i")), cs.braced(body)
-    )
-
-
-#: The arrays an element of which an access prints as.
-_ARRAY = re.compile(r"(?:[RCB]|table|array)\d+")
-#: The readers and writers whose address is their one operand, or the sum of their two (a
-#: base and a byte).
-_SUMMED = re.compile(r"(oob_)?(rd|wr)(B\d+|C\d+)?|B\d+r")
-
-
 def indexed_base(f, o):
     """The constant base of access ``o`` of function ``f`` where it is indexed: a load or
     store at a 16-bit address that is a constant plus a byte the code computes; else None."""
@@ -4669,39 +4560,6 @@ def span_of(mem, k):
         lo, hi = mem.held[k[1]]
         return lo, hi - lo
     return mem.regions[k]
-
-
-def _zero_shape(node):
-    """``(name, operands, params, address, access)`` of access expression ``node``: an
-    array's element ``N[i]`` (a block's by its address), ``CGEN_IX(N, b, y)``, or the call of a
-    reader or writer of :data:`_SUMMED`: its operands, the parameters standing for them, and the
-    address and the access over those; None for another."""
-    if isinstance(node, c_ast.ArrayRef) and _ARRAY.fullmatch(getattr(node.name, "name", "")):
-        n, i, sub = node.name.name, cn.ident("i"), node.subscript
-        if isinstance(sub, c_ast.FuncCall) and sub.name.name == f"{n}_IX":
-            a = cn.ident("a")
-            return n, list(sub.args.exprs), [("a", "uint16_t")], a, _element(n, a)
-        addr = cn.binop("+", cn.ident(f"{n}_ORG"), i)
-        return n, [node.subscript], [("i", "uint16_t")], addr, cn.index(n, i)
-    if not isinstance(node, c_ast.FuncCall):
-        return None
-    f, xs = node.name.name, list(node.args.exprs) if node.args else []
-    if f == "CGEN_IX":
-        n, (b, y) = xs[0].name, (cn.ident(x) for x in "by")
-        addr = cn.binop("+", cn.binop("+", cn.ident(f"{n}_ORG"), b), y)
-        params = [("b", "uint16_t"), ("y", "uint8_t")]
-        return f"{n}_ix", xs[1:], params, addr, cn.call(f, cn.ident(n), b, y)
-    if not _SUMMED.fullmatch(f) or len(xs) not in (1, 2):
-        return None
-    params = [("a", "uint16_t")] if len(xs) == 1 else [("p", "uint16_t"), ("y", "uint8_t")]
-    ids = [cn.ident(x) for x, _ in params]
-    addr = ids[0] if len(ids) == 1 else cn.binop("+", *ids)
-    return f, xs, params, addr, cn.call(f, *ids)
-
-
-def _call(node, args):
-    """Call ``node`` with operands ``args``."""
-    return c_ast.FuncCall(node.name, c_ast.ExprList(list(args)))
 
 
 def _element(name, a):
@@ -4782,6 +4640,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def __init__(self, top, mem):
         self.results_ivs = {}
+        self.found = Found()
         self.mem, self.used, self.helpers, self.regions_used = mem, set(), set(), set()
         self.addr_sets, self.data, self.spans_used = {}, {}, set()
         #: The readers and writers of data blocks of several regions, by kind and places.
@@ -4815,13 +4674,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.init_stored, self.free = np.zeros(0x10000, dtype=bool), None
         self.word_lows = {}
         self.reach, self.proven, self.checked, self.konsts = {}, {}, set(), {}
-        #: The pointer objects ``[(lo, hi)]`` the lift checks, and those the ``.c`` names.
-        self.ptr_objects, self.objs_used, self.ptr_parts = [], set(), {}
-        #: Per object of a pointer's check after its definition, ``(block, lo, k)``.
-        self.ptr_slack = {}
-        #: The block readers checking their address into an object (:meth:`checked_fn`).
-        self.checked_fns = set()
-        #: The block arrays read through their unchecked reader ``Bbr(base, index)``.
+        #: The block arrays read through their reader ``Bbr(base, index)``.
         self.block_readers = set()
         #: The block arrays an access writes by address (``Bb[Bb_IX(a)]``).
         self.block_writes = set()
@@ -4831,9 +4684,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.objects_read = set()
         #: Print each block object's reads as its ``Ob_j_AT(X, K)`` (``translate(placed=)``).
         self.placing = False
-        #: Per access helper reading 0 or storing nothing outside an object (:meth:`zero_fn`),
-        #: its name.
-        self.zero_fns = {}
         #: The table extents of the run facts (:mod:`darc_cyty.extents`); per object
         #: origin its length with its overrun entries, and its ordinary entries' where it has
         #: overrun entries; per ``(pc, store)`` printed in an extent object, where it overruns
@@ -5293,8 +5143,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def block(self, f, o):
         """The runs ``[(lo, hi)]`` (``hi`` exclusive) of the data block access ``o`` of function
-        ``f`` may reach (a pointer from the program's data the memory map checks into it: its
-        runs inside the interval of its address), else None."""
+        ``f`` may reach (one the certified runs keep in it: its runs inside the
+        interval of its address), else None."""
         if o.name not in ("memref.load", "memref.store"):
             return None
         data, store = self.fx(f.name).data, is_write(o)
@@ -5490,10 +5340,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
             d = f.defs.get(o.args[j])
             out.append(r if r or d is not None and d.name == "ub.poison" else f.iv0(o.args[j]))
         out = [r for r in out if r is not None]
-        self.results_ivs[key] = r = (
-            (min(lo for lo, _ in out), max(hi for _, hi in out)) if out else None
-        )
-        return r
+        r = (min(lo for lo, _ in out), max(hi for _, hi in out)) if out else None
+        return self.found.keep(self.results_ivs, key, r)
 
     def run_of(self, f, o):
         """The run ``(lo, hi)`` (inclusive) of data bytes store ``o`` of function ``f`` writes
@@ -5663,13 +5511,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     f.dropped.add(id(o))
                 continue
             s, d, els = place
-            key = (f.name, v, int(els[0])) if v is not None else (f.name, tuple(els.tolist()))
+            first, gap = int(els[0]), None if v is None else _gap(els, v)
+            key = (f.name, tuple(els.tolist())) if v is None else (f.name, v, first, gap)
             if isinstance(v, tuple):
-                e = f.divided(o, *v[1:], int(els[0]))
+                e = f.divided(o, *v[1:], first, gap)
             elif key in made:
                 e = made[key]
             elif v is not None:
-                e = f.plus(f.element(v), int(els[0]))
+                e = f.spaced(v, first, gap)
             elif (els == f.kvals).all():
                 e = f.kparam
             else:
@@ -5969,9 +5818,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def searched(self):
         """The block arrays an access finds bytes of by address (``Bb_IX``): read through
-        their reader or a checked one, or written."""
-        checked = {int(n[1:]) for n, _ in self.checked_fns if re.fullmatch(r"B\d+", n)}
-        return self.block_readers | self.block_writes | checked
+        their reader, or written."""
+        return self.block_readers | self.block_writes
 
     def one_run_blocks(self):
         """The block arrays the ``.c`` uses that no load's data block of several runs lies in:
@@ -6020,90 +5868,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.block_fns[key] = f"{kind}B{sum(k[0] == kind for k in self.block_fns)}"
         return self.block_fns[key]
 
-    def outside(self, j, p):
-        """The test of address ``p`` (an expression) lying outside object ``j``; of a slack
-        object (``ptr_slack``), of ``p`` plus ``lo`` outside its block with ``k`` bytes past it."""
-        j, lo, k = self.ptr_slack.get(j, (j, 0, 0))
-        self.objs_used.add(j)
-        at = cn.cast("uint16_t", cn.binop("+", p.node, cn.const(lo))) if lo else p.node
-        if j in self.ptr_parts:
-            return cn.call(f"cgen_out{j}", at, cn.const(k))
-        return _outside(j, cn.cast("uint16_t", cn.binop("-", at, cn.ident(f"CGEN_OBJ{j}_ORG"))), k)
-
-    def checked_fn(self, name, j):
-        """The name of block reader ``name``'s (or block array's) variant checking its address
-        into object ``j`` first, leaving by the trap its caller passes."""
-        self.checked_fns.add((name, j))
-        self.objs_used.add(self.ptr_slack.get(j, (j,))[0])
-        return f"{name}c{j}"
-
-    def inside(self, j, a):
-        """Whether address ``a`` lies in object ``j`` (one of its runs)."""
-        lo, hi = self.ptr_objects[j][:2]
-        runs = self.ptr_parts.get(j, [(lo, hi + 1)])
-        return any(x <= a < y for x, y in runs)
-
-    def zero_fn(self, kind, j, shape):
-        """The name of the ``kind`` (``rd``, ``wr``) helper of an access of ``shape``
-        (:func:`_zero_shape`) that reads 0 or stores nothing outside object ``j`` (the bounds
-        the ``.h``'s): one per object and array, reader or writer, named after it, an
-        element's writer ``_wr``."""
-        self.objs_used.add(j)
-        base, _, params, addr, access = shape
-        call = isinstance(access, c_ast.FuncCall) and access.name.name != "CGEN_IX"
-        name = f"{base}_obj{j}" + ("_wr" if kind == "wr" and not call else "")
-        self.zero_fns[name] = (kind, j, params, addr, access, call)
-        return name
-
-    def zero_c(self):
-        """The definitions of the helpers :meth:`zero_fn` names: the access when its address
-        lies in the object, else 0 or nothing."""
-        out, v = [], cn.ident("v")
-        for name, (kind, j, params, addr, access, call) in sorted(self.zero_fns.items()):
-            test = self.outside(j, E(addr, 0, 0xFFFF))
-            if kind == "rd":
-                head = cn.function(name, "uint8_t", params, ("static",), ("noinline",))
-                body = [cn.when(test, [cn.ret(cn.const(0))]), cn.ret(access)]
-            else:
-                st = _call(access, [*access.args.exprs, v]) if call else cn.assign(access, v)
-                head = cn.function(
-                    name, "void", [*params, ("v", "uint8_t")], ("static",), ("noinline",)
-                )
-                body = [cn.when(test, [cn.ret()]), st]
-            out.append(cn.define(head, body))
-        return out
-
     def block_c(self):  # pylint: disable=too-many-locals
-        """The definitions of the data blocks' readers and writers (:meth:`block_fn`) and of
-        the tests of a pointer outside an object of several runs (the ``.h``'s
-        ``CGEN_OBJj_OUT``)."""
+        """The definitions of the data blocks' readers and writers (:meth:`block_fn`)."""
         out, noinline = [], ("noinline",)
-        for j in sorted(self.objs_used & set(self.ptr_parts)):
-            lo, lim = f"cgen_lo{j}", f"cgen_lim{j}"
-            out += [
-                cn.decl(lo, "const uint16_t", cn.inits(f"CGEN_OBJ{j}_LO"), ("static",), dim=True),
-                cn.decl(lim, "const uint16_t", cn.inits(f"CGEN_OBJ{j}_LIM"), ("static",), dim=True),
-            ]
-            el = cn.index(lim, cn.ident("i"))
-            hit = cn.binop(
-                "&&",
-                cn.binop("<=", cn.ident("d"), el),
-                cn.binop(
-                    "<=", cn.ident("k"), cn.cast("uint16_t", cn.binop("-", el, cn.ident("d")))
-                ),
-            )
-            body = [
-                cn.decl("d", "uint16_t", cn.binop("-", cn.ident("p"), cn.index(lo, cn.ident("i")))),
-                cn.when(hit, [cn.ret(cn.const(0))]),
-            ]
-            head = cn.function(
-                f"cgen_out{j}",
-                "uint8_t",
-                [("p", "uint16_t"), ("k", "uint8_t")],
-                ("static",),
-                noinline,
-            )
-            out.append(cn.define(head, [_count(lo, "uint16_t", body), cn.ret(cn.const(1))]))
         for (kind, regs, spans), name in sorted(self.block_fns.items(), key=lambda kv: kv[1]):
             names = [f"R{k}" for k in regs] + [f"C{j}" for j in spans]
             self.choices(regs, spans, cn.ident("a"))
@@ -6152,74 +5919,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
             )
             at = cn.binop("+", cn.ident("p"), cn.ident("y"))
             out.append(cn.define(head, [cn.ret(_element(f"B{b}", at))]))
-        kt = "uint8_t" if max(self.traps, default=0) < 0x100 else "uint16_t"
-        # A block array's readers checking a window (slack objects) and the others of their
-        # object: each its window, from the address plus ``lo`` to ``k`` bytes past it,
-        # handed to one reader of the block checking any window of the object.
-        win = {
-            (name, self.ptr_slack[j][0])
-            for name, j in self.checked_fns
-            if name[0] == "B" and j in self.ptr_slack
-        }
-        pyk = [("p", "uint16_t"), ("y", "uint8_t")]
-        for name, b in sorted(win):
-            args = [*pyk, ("t", kt), ("lo", "uint16_t"), ("k", "uint8_t")]
-            e = cn.binop("+", cn.ident("a"), cn.ident("lo"))
-            if b in self.ptr_parts:
-                test = cn.call(f"cgen_out{b}", cn.ident("e"), cn.ident("k"))
-            else:
-                e = cn.binop("-", e, cn.ident(f"CGEN_OBJ{b}_ORG"))
-                test = _outside(b, cn.ident("e"), cn.ident("k"))
-            body = [
-                cn.decl("a", "uint16_t", cn.binop("+", cn.ident("p"), cn.ident("y"))),
-                cn.decl("e", "uint16_t", e),
-                cn.when(test, [cn.call("trap", cn.ident("t"))]),
-                cn.ret(_element(name, cn.ident("a"))),
-            ]
-            out.append(
-                cn.define(cn.function(f"{name}w{b}", "uint8_t", args, ("static",), noinline), body)
-            )
-        for name, j in sorted(self.checked_fns):
-            b, lo, k = self.ptr_slack.get(j, (j, 0, 0))
-            if (name, b) in win:
-                head = cn.function(
-                    f"{name}c{j}", "uint8_t", [*pyk, ("t", kt)], ("static",), noinline
-                )
-                fwd = cn.call(
-                    f"{name}w{b}",
-                    cn.ident("p"),
-                    cn.ident("y"),
-                    cn.ident("t"),
-                    lit(lo, 16).node,
-                    cn.const(k),
-                )
-                out.append(cn.define(head, [cn.ret(fwd)]))
-                continue
-            trap = cn.call("trap", cn.ident("k"))
-            if name[0] == "B":
-                head = cn.function(
-                    f"{name}c{j}", "uint8_t", [*pyk, ("k", kt)], ("static",), noinline
-                )
-                test = self.outside(j, E(cn.ident("a"), 0, 0xFFFF))
-                body = [
-                    cn.decl("a", "uint16_t", cn.binop("+", cn.ident("p"), cn.ident("y"))),
-                    cn.when(test, [trap]),
-                ]
-                out.append(cn.define(head, [*body, cn.ret(_element(name, cn.ident("a")))]))
-                continue
-            head = cn.function(
-                f"{name}c{j}", "uint8_t", [("a", "uint16_t"), ("k", kt)], ("static",), noinline
-            )
-            if j in self.ptr_parts:
-                test = cn.call(f"cgen_out{j}", cn.ident("a"), cn.const(0))
-            else:
-                off = cn.cast(
-                    "uint16_t", cn.binop("-", cn.ident("a"), cn.ident(f"CGEN_OBJ{j}_ORG"))
-                )
-                test = cn.binop(">", off, cn.ident(f"CGEN_OBJ{j}_LIM"))
-            out.append(
-                cn.define(head, [cn.when(test, [trap]), cn.ret(cn.call(name, cn.ident("a")))])
-            )
         return out
 
     def choices(self, regs, spans, addr, indexed=None, tests=None):

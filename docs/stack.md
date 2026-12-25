@@ -228,15 +228,9 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
   the facts hold it scratch and no value of it crosses a call. The two cells of a word share
   one storage.
 - An access's addresses and pointer words come from the certified facts. No static pointer
-  analysis bounds a lifted access. Target (the release after awhbitahl's banked certification
-  and certified heights): the pointer windows (`ptr.rs`), the pointer objects' hoisted checks
-  (`objects.rs`), the pointer definitions (`pdefs.rs`), the pointer reach (`word.rs`), the
-  zero-page tags of `analysis.rs`, the printer's checked helpers and `wholeprog`'s `ran=None`
-  mode go, and page-1 storage is decided from the facts (heights, page-1 accesses, scratch).
-  Precondition: every lift path takes certified facts, banked included: the SMC corpus,
-  levytayshun and the consumers' whole-program tools. Until then they keep the
-  static pointer bounds for the lifts from observed facts; a certified lift uses none
-  (`certified.rs`).
+  analysis bounds a lifted access: a lift with no certified facts (the SMC corpus, banked
+  memory) reads and writes through exact checked helpers. Page-1 storage is still decided by
+  the lift's stack plans, not from the facts (heights, page-1 accesses, scratch).
 - The SMC corpus's banked oracle (`smc/banked.py`) keeps observing until awhbitahl's banked
   certification replaces its observation; the oracle's labels and lift check stay in the
   corpus.
