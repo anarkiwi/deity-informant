@@ -2452,26 +2452,35 @@ def test_folded_pointer_blocks_cover_every_voice():
     func = types.SimpleNamespace(name="play", addr_iv=lambda _: (0x2180, 0x24FF))
     load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
     assert printer.Module.block(mod, func, load) == [(0x2180, 0x2380), (0x2400, 0x2500)]
+    mod.fixed_run = functools.partial(printer.Module.fixed_run, mod)
     mod.path_accesses = {(0x1200, False): {0x01A5, 0x2300}}
     assert printer.Module.block(mod, func, load) == [(0x2180, 0x2380), (0x2400, 0x2500)]
     del data[0x1200, False]
+    assert printer.Module.block(mod, func, load) is None
+    mod.path_accesses = {(0x1200, False): {0x2240}}
+    assert printer.Module.block(mod, func, load) == [(0x2180, 0x2300)]
+    mod.path_accesses = {(0x1200, False): {0x01A5}}
     assert printer.Module.block(mod, func, load) is None
 
 
 def test_a_folded_loads_address_set_is_every_copys():
     """The address set of a folded load joins its copies'; it has none where a copy that
-    takes an address has none, and a copy no path runs adds nothing."""
+    takes several has none, a copy whose index the code fixes adds its one address, and a
+    copy no path runs adds nothing."""
     rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100, None]}})
     sets = {(0x1000, False): [(0x2200, 0x2300)], (0x1100, False): [(0x2300, 0x2310)]}
     mod = types.SimpleNamespace(
         copy_pcs=rows,
-        path_accesses={(0x1100, False): {0x2300}},
+        path_accesses={(0x1100, False): {0x2300, 0x2305}},
         fx=lambda _: types.SimpleNamespace(addr_sets=sets),
     )
     mod.copies_of = functools.partial(printer.Module.copies_of, mod)
+    mod.fixed_run = functools.partial(printer.Module.fixed_run, mod)
     load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
     assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2310)]
     del sets[0x1100, False]
     assert not printer.Module.addr_set(mod, "play", load)
+    mod.path_accesses = {(0x1100, False): {0x2350}}
+    assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2300), (0x2350, 0x2351)]
     mod.path_accesses = {}
     assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2300)]

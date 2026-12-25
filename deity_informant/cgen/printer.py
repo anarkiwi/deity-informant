@@ -4800,10 +4800,19 @@ class Module:  # pylint: disable=too-many-instance-attributes
         ``calls``, or where a copy that takes an address has none."""
         if not calls and o.name == "func.call":
             return []
-        sets, at = self.fx(name).addr_sets, [(q, is_write(o)) for q in self.copies_of(name, o.pc)]
-        if any(self.path_accesses.get(k) and k not in sets for k in at):
-            return []
-        return regions.union(run for k in at for run in sets.get(k, ()))
+        sets, out = self.fx(name).addr_sets, []
+        for k in ((q, is_write(o)) for q in self.copies_of(name, o.pc)):
+            runs = sets.get(k) or self.fixed_run(k)
+            if not runs and self.path_accesses.get(k):
+                return []
+            out += runs
+        return regions.union(out)
+
+    def fixed_run(self, key):
+        """The run of the one address the paths give access ``key`` (``(pc, store)``), as an
+        index the code fixes at one copy does; empty where they give none or several."""
+        at = self.path_accesses.get(key, ())
+        return [(a, a + 1) for a in at] if len(at) == 1 else []
 
     def io_set(self, f, o):
         """The ascending addresses I/O call ``o`` of function ``f`` may take: the lift's
@@ -5178,9 +5187,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         copies = self.copy_pcs.get(f.name, {}).get(o.pc)
         if copies:
             at = [(pc, store) for pc in copies if pc is not None]
-            if any(self.path_accesses.get(k) and k not in data for k in at):
-                return None
             runs = regions.union(run for k in at for run in data.get(k, ()))
+            for k in (k for k in at if k not in data and self.path_accesses.get(k)):
+                fixed = self.fixed_run(k)
+                if not fixed or not any(lo <= fixed[0][0] < hi for lo, hi in runs):
+                    return None
         else:
             runs = data.get((o.pc, store))
         if not runs:
