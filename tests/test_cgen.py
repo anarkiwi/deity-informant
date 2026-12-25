@@ -7232,6 +7232,7 @@ def test_strided_records_reached_from_two_elements_divide_alike(prefix, tmp_path
     assert src != STRIDED_CALLED
     c, _, _ = check(prefix, tmp_path, src, entry_calls([0], 6))
     assert not re.search(r"/ [01]\b", c) and len(re.findall(r"/ 7\b", c)) >= 2
+    assert not re.search(r"- 7\) / 7", c)
 
 
 #: Bytes among the code a loop steps through by 7 and another one by one.

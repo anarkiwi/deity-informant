@@ -237,6 +237,42 @@ def walk(node):
         yield from walk(child)
 
 
+def _terms(node, sign=1):
+    """The ``(sign, term)`` additions of ``node``, through its casts."""
+    if isinstance(node, c_ast.Cast):
+        yield from _terms(node.expr, sign)
+    elif isinstance(node, c_ast.BinaryOp) and node.op in "+-":
+        yield from _terms(node.left, sign)
+        yield from _terms(node.right, sign if node.op == "+" else -sign)
+    else:
+        yield sign, node
+
+
+def displaced(nodes, slack):
+    """The arrays ``nodes`` index (an element or a ``CGEN_IX``) at a variable offset from a place
+    more than ``slack`` below their start: a constant, or an origin ``*_ORG`` taken off an
+    address."""
+    out = set()
+    for n in (x for node in nodes for x in walk(node)):
+        if isinstance(n, c_ast.ArrayRef):
+            base, sub = n.name, n.subscript
+        elif isinstance(n, c_ast.FuncCall) and key(n.name) == key(ident("CGEN_IX")):
+            base, sub = n.args.exprs[:2]
+        else:
+            continue
+        at, origin, varies = 0, False, isinstance(n, c_ast.FuncCall)
+        for sign, t in _terms(sub):
+            if isinstance(t, c_ast.Constant):
+                at += sign * int(t.value.rstrip("uUlL"), 0)
+            elif isinstance(t, c_ast.ID) and t.name.endswith("_ORG"):
+                origin |= sign < 0
+            else:
+                varies = True
+        if isinstance(base, c_ast.ID) and varies and (origin or at < -slack):
+            out.add(base.name)
+    return out
+
+
 def rename(nodes, names):
     """Rename each identifier and declarator of ``nodes`` named in ``names``, in place."""
     seen = set()

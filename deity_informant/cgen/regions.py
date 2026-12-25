@@ -168,6 +168,8 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         self.init = self.image
         #: Per block, the runs of one state's layout (:mod:`.packing`); none: whole.
         self.packs = {}
+        #: The arrays (``Rk``, ``Cj``) the ``.c`` indexes from a place far below their start.
+        self.displaced = frozenset()
         self.written = list(written)
         self.tables = np.zeros(0x10000, dtype=bool) if tables is None else tables
         self.pairs_to = {}
@@ -230,6 +232,7 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         state=None,
         blocks=(),
         hulls=(),
+        across=(),
     ):
         """Regions for ``accesses`` (``(lo, hi)`` inclusive, None when unknown), given the
         ``stores`` at constant addresses (code bytes they hit are data). Constant bytes are
@@ -249,9 +252,11 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         the ``hulls`` (a data block of several runs', ``hi`` exclusive) is one array (``Bj``,
         ``blocks``) the regions and held spans in it are slices of, indexed by address: its
         other bytes are padding (:meth:`padding`), zero, which no valid run reads (the block's
-        check traps first)."""
+        check traps first). No byte in one of ``across`` (``(lo, hi)``, a store's certified
+        addresses) is a table: the store indexes one region."""
         for a in stores:
             self.code[a] = False
+        self.tables = self.tables & ~masks.mask(across, True)
         bounded = [r for r in accesses if r is not None and r[1] - r[0] < BOUNDED]
         self.unknown |= len(bounded) < len(accesses)
         touched = masks.mask(bounded, True)

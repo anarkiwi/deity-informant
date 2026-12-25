@@ -16,8 +16,9 @@ from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-impor
 from awhbitahl import facts as cfacts, provenance, runfacts, synth
 from cloudchaymber import masks
 from darc_cyty.cells import Cells
+from pycparser import CParser
 from deity_informant import cgen, wholeprog
-from deity_informant.cgen import printer
+from deity_informant.cgen import cnodes as cn, printer
 
 pytestmark = T.pytestmark
 
@@ -366,6 +367,58 @@ def test_proven_reads_need_no_check(prefix, tmp_path):
     body = T.body_of(c, "play")
     assert not checked.search(body) and "trap(" not in body and not info["unbounded"]
     plays(tmp_path, img, labels, c, info, 12)
+
+
+#: Three records of 7 bytes a routine is called with the offsets of: a byte only read, one
+#: read and written beside it, and two a loop steps through one by one.
+MIXED = """
+entry:  LDX #20
+clear:  LDA #1
+        STA $3100,X
+        DEX
+        BPL clear
+        LDX #0
+        JSR rec
+        LDX #7
+        JSR rec
+        LDX #14
+rec:    LDA $3100,X
+        CLC
+        ADC $3101,X
+        STA $3101,X
+        ADC only,X
+        ADC only+1,X
+        STA only+1,X
+        STA $C000,X
+        RTS
+only:   .byte 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21
+end:
+"""
+
+
+@pytest.mark.parametrize("mixed", [True, False])
+def test_records_reached_mostly_by_offset_are_one_array(prefix, tmp_path, mixed):
+    """A field whose index is the byte offset of more accesses than it indexes fields stays
+    bytes, with nothing dividing: one array, though a byte between its elements is constant.
+    Without those accesses it is a field."""
+    src = MIXED if mixed else MIXED.replace("LDA $3100,X", "LDA #1").replace("$3101,X", "$3141,X")
+    img, labels, loaded = T.assemble(src)
+    c, h, info = cgen.translate(
+        img,
+        [(labels["entry"], "entry")],
+        [T.W.IO],
+        loaded=loaded,
+        prefix=prefix,
+        header="t.h",
+        proof=proof(img, labels, ("entry",)),
+    )
+    T.play(tmp_path, c, h, img, labels, T.entry_calls([0], 6))
+    first = labels["only"] + 1
+    assert (first in info["state"]["vars"].values()) != mixed
+    assert ("/ 7" in c) != mixed
+    if mixed:
+        assert not re.search(r"\bCGEN_IX\b|\bC0\b", c)
+        assert any(a <= first and first + 14 < a + n for a, n in info["regions"])
 
 
 def both(prefix, src, **opts):
@@ -2053,6 +2106,99 @@ def test_a_small_block_read_at_an_address_links(prefix, tmp_path_factory):
     cmd = ["mos-c64-clang", "-Os", "-o", "t.prg", "t.c", "main.c"]
     done = T.mos(tmp_path_factory, "small-mos", files, cmd)
     assert done.returncode == 0, done.stderr
+
+
+#: The index of a pointer read steps up from ``first`` to 4 through the byte's wrap or not.
+STEPPED = """
+init:   LDA #lo(tab)
+        STA $FB
+        LDA #hi(tab)
+        STA $FC
+        LDA #first
+        STA cnt
+        RTS
+cnt:    .byte 0
+play:   LDY cnt
+        INY
+        LDA ($FB),Y
+        STA $C010
+        CPY #4
+        BNE keep
+        LDY #first
+keep:   STY cnt
+        RTS
+        .org $1100
+tab:    .byte 1,2,3,4,5,6
+end:
+"""
+
+
+@pytest.mark.parametrize("first", ["$FF", "$00"])
+def test_an_objects_index_wraps_where_the_runs_wrap_it(prefix, tmp_path, first):
+    """A byte one past another indexes an object as a byte, printed reduced to one only where
+    an index the runs take has wrapped."""
+    labels, img, c, info = objects_of(STEPPED.replace("first", first), prefix)
+    assert re.search(r"\bO\d+_\d+\[", c)
+    assert bool(re.search(r"\(uint8_t\)\(R0\[0\] \+ 1\) - O", c)) == (first == "$FF")
+    plays(tmp_path, img, labels, c, info, 12)
+
+
+#: Play reads and steps six cells by an index that starts at 42.
+HIGH = """
+init:   LDA #42
+        STA cnt
+        LDX #5
+fill:   TXA
+        STA $3000,X
+        DEX
+        BPL fill
+        RTS
+cnt:    .byte 0
+play:   LDX cnt
+        LDA $3000-42,X
+        STA $C010
+        CLC
+        ADC #3
+        STA $3000-42,X
+        INX
+        CPX #48
+        BNE keep
+        LDX #42
+keep:   STX cnt
+        RTS
+end:
+"""
+
+
+def test_cells_indexed_from_far_below_them_are_not_in_zero_page(prefix, tmp_path):
+    """The array play indexes from 42 below names the section ``.data``, where llvm-mos holds
+    that place whole; one it indexes from its start does not."""
+    labels, img, c, info = objects_of(HIGH, prefix)
+    plays(tmp_path, img, labels, c, info, 12)
+    h = info["headers"][0]
+    cells = re.search(r"#define array0 \(\(uint8_t \*\)\((R\d+)", h)[1]
+    held = re.findall(r'section\("\.data"\)\)\) uint8_t (\w+)\[', h)
+    assert set(held) == {cells} and len(info["regions"]) == 2
+
+
+@pytest.mark.parametrize(
+    "sub, far",
+    [
+        ("v1 - 32", False),
+        ("v1 - 33", True),
+        ("(uint16_t)(v1 - 0x2A)", True),
+        ("v1 + 40", False),
+        ("(uint16_t)(p + v1 - R0_ORG)", True),
+        ("5 - 60", False),
+    ],
+)
+def test_an_array_is_displaced_by_a_variable_offset_from_below_it(sub, far):
+    """Only a variable offset from a place more than the slack below the array, or from an
+    address less its origin, displaces it."""
+    node = CParser().parse(
+        f"typedef int uint16_t; int f(int v1, int p) {{ return R0[{sub}] + K[v1]; }}"
+    )
+    assert cn.displaced([node], 32) == ({"R0"} if far else set())
 
 
 #: Play reads a table that lies between its instructions, stepping the index over it.

@@ -806,14 +806,17 @@ at an access that is none of its recorded sites is an error. The `.c` reads a bl
 that finds an array by an address alone (`rd`, `wr`, `oob_*`, `cgen_var`, `codechk`), a block
 is whole and `Bb_IX(a)` is the address less `Bb_ORG`.
 
-A block's array is defined in section `.data`: llvm-mos folds its place less the origin of an
-object into a byte relocation, which does not hold it for an array it puts in zero page.
+A block's array is defined in section `.data`, and so is each region or held span the `.c`
+indexes, by a variable offset, from more than 32 bytes below its start or from an address less
+its origin: llvm-mos reduces such a place to a byte for an array it puts in zero page. The 32
+bytes are its imaginary registers, which lie there below any array.
 
 With run facts, each reader site of a block reads its own object, numbered by site in code
 order (`Ob_j[(uint16_t)(p - Ob_j_ORG)]`), whatever packing saves: each state's header gives
 it `Ob_j_ORG` and `Ob_j_LEN` (its proven hull in that state, its first byte where it has
 none) and `Ob_j` as a view into the packed `Bb`. A site's offset is always 16-bit: how far
-a state's read reaches is song data.
+a state's read reaches is song data. The index byte of a `(zp),Y` read is reduced to a byte
+(`(uint8_t)(v1 + 1)`) unless the index values of the certified runs show that it never wraps.
 
 `translate(..., placed=True)` prints each read of a block object as `Ob_j_AT(X, K)` (`K` the
 address's constant, `X` the rest) and gives each state's header a place per block whose objects
@@ -1158,6 +1161,12 @@ Two read-only indexed views with adjacent bases can share the lower base
 when the code uses the same index value for both in one function and their
 span and relocation agree. Each instruction keeps its original extent.
 The higher view reads the following element.
+
+A record a routine reaches by its byte offset can be fields, indexed by `offset / stride`, and
+bytes left in memory (a loop clears them one by one), indexed by the offset. Where the offset
+serves more accesses of bytes than it indexes fields, those fields stay bytes too, so the
+function does not convert between the two. The bytes between the addresses a certified store
+takes are in its region, constant or not, so that it indexes one array.
 
 The lift's provenance records normalized parameters and their input offsets
 in `indices`, paired byte arrays in `signed_words`, and the bases and names
