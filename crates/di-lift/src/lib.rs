@@ -114,7 +114,8 @@ pub struct Opts {
     /// to it a deopt ([`why::Kind::Unrun`]); none: every reached instruction is lifted.
     pub ran: Option<Vec<u16>>,
     /// With [`Opts::ran`], the transfers the run facts record: a branch arm none records is
-    /// a deopt ([`why::Kind::Unrun`]).
+    /// a deopt ([`why::Kind::Unrun`]), and a computed transfer the code does not resolve goes
+    /// to the targets they record.
     pub ran_edges: Vec<(u16, u16)>,
     /// With [`Opts::ran`], the branch arms `(branch, target)` none records that are
     /// unreachable (awhbitahl's synthetic facts' sides the code alone rules out): the branch
