@@ -114,3 +114,58 @@ fn a_plain_indexed_store_has_its_hull_and_no_address_set() {
     assert!(!p.addr_sets.iter().any(|s| s.0 == 0x1010 && s.1));
     assert!(p.stores.contains(&(0x1010, 0x0f80, 0x0f85)));
 }
+
+/// A pointer is loaded from two tables, and one of them is stored to at an index the device
+/// gives.
+#[test]
+fn a_table_only_the_runs_store_to_is_no_constant() {
+    let code: &[u8] = &[
+        0xa2, 0x01, // LDX #1
+        0xbd, 0x40, 0x10, // LDA $1040,X
+        0x85, 0xfb, // STA $FB
+        0xbd, 0x42, 0x10, // LDA $1042,X
+        0x85, 0xfc, // STA $FC
+        0xa0, 0x00, // LDY #0
+        0xb1, 0xfb, // LDA ($FB),Y
+        0x8d, 0x10, 0xc0, // STA $C010
+        0xca, // DEX
+        0x10, 0xec, // BPL $1002
+        0xae, 0x00, 0xc0, // LDX $C000
+        0xad, 0x01, 0xc0, // LDA $C001
+        0x9d, 0x40, 0x10, // STA $1040,X
+        0x60, // RTS
+    ];
+    let pcs = [
+        0x1000, 0x1002, 0x1005, 0x1007, 0x100a, 0x100c, 0x100e, 0x1010, 0x1013, 0x1014, 0x1016,
+        0x1019, 0x101c, 0x101f,
+    ];
+    let mut edges: Vec<(u16, u16)> = pcs.windows(2).map(|w| (w[0], w[1])).collect();
+    edges.push((0x1014, 0x1002));
+    let opts = Opts {
+        entry_sp: Some(0xfd),
+        loaded: Some((0x1000, 0x1064)),
+        ran: Some(pcs.to_vec()),
+        ran_edges: edges,
+        ran_accesses: vec![
+            (0x1002, false, vec![0x1040, 0x1041]),
+            (0x1005, true, vec![0xfb]),
+            (0x1007, false, vec![0x1042, 0x1043]),
+            (0x100a, true, vec![0xfc]),
+            (0x100e, false, vec![0xfb, 0xfc, 0x1050, 0x1060]),
+            (0x1010, true, vec![0xc010]),
+            (0x1016, false, vec![0xc000]),
+            (0x1019, false, vec![0xc001]),
+            (0x101c, true, vec![0x1040, 0x1041]),
+        ],
+        ..Opts::default()
+    };
+    let p = lift_with(
+        &image(&[(0x1000, code), (0x1040, &[0x50, 0x60, 0x10, 0x10])]),
+        &entries(&[0x1000]),
+        &[(0xc000, 0xc100)],
+        &Facts::default(),
+        opts,
+    );
+    let constant = |a: u16| p.code.iter().any(|c| c.0 == a);
+    assert!(!constant(0x1040) && !constant(0x1041));
+}

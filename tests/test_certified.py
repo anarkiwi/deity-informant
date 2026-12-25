@@ -1900,6 +1900,161 @@ def test_a_read_at_a_patched_base_reads_at_the_patched_word(prefix, tmp_path):
     plays(tmp_path, img, labels, c, info, 9)
 
 
+#: Init points play at a table before or after the code by patching the operands of the two
+#: immediate loads play takes the pointer from.
+OPERANDS = """
+d0:     .byte 1,2,3
+init:   AND #1
+        TAX
+        LDA lows,X
+        STA pl+1
+        LDA highs,X
+        STA ph+1
+        RTS
+play:
+pl:     LDX #0
+ph:     LDY #0
+        STX $FB
+        STY $FC
+        LDY cnt
+        LDA ($FB),Y
+        STA $C010
+        INY
+        CPY #3
+        BNE keep
+        LDY #0
+keep:   STY cnt
+        RTS
+cnt:    .byte 0
+lows:   .byte lo(d0),lo(d1)
+highs:  .byte hi(d0),hi(d1)
+        .org $1100
+d1:     .byte 4,5,6
+end:
+"""
+
+
+def test_a_header_keeps_the_operands_its_code_fetches(prefix, tmp_path):
+    """An operand init patches is a byte of the block the ``.c`` reads though no data access of
+    the run does: each state's header holds it. Both states replay."""
+    labels, img, c, info = objects_of(OPERANDS, prefix)
+    for h in info["headers"].values():
+        k = re.search(rf"#define R(\d+)_ORG 0x{labels['ph'] + 1:04X}", h).group(1)
+        assert f"R{k}[0]" in c and re.search(rf"#define R{k} \(B\d+ \+ ", h)
+    plays(tmp_path, img, labels, c, info, 7)
+
+
+#: Each of two voices takes its pointer from per-voice bytes play itself stores there.
+RELOADED = """
+init:   LDA #0
+        STA cnt
+        RTS
+play:   LDX #1
+loop:   LDY song,X
+        LDA lows,Y
+        STA low,X
+        LDA highs,Y
+        STA high,X
+        LDA low,X
+        STA $FB
+        LDA high,X
+        STA $FC
+        LDY cnt
+        LDA ($FB),Y
+        STA $C010
+        DEX
+        BPL loop
+        INY
+        CPY #3
+        BNE keep
+        LDY #0
+keep:   STY cnt
+        RTS
+cnt:    .byte 0
+low:    .byte lo(d0),lo(d1)
+high:   .byte hi(d0),hi(d1)
+song:   .byte 0,1
+lows:   .byte lo(d0),lo(d1)
+highs:  .byte hi(d0),hi(d1)
+        .org $1100
+d0:     .byte 1,2,3
+        .byte 9,9,9,9,9,9,9,9,9,9
+d1:     .byte 4,5,6
+end:
+"""
+
+
+def test_an_address_rebased_on_constant_bytes_is_evaluated_again(prefix, tmp_path):
+    """A table read through an index from constant bytes is rebased on its index, and an address
+    computed from that read is then folded through the rebased one. Both states replay."""
+    labels, img, c, info = objects_of(RELOADED, prefix)
+    plays(tmp_path, img, labels, c, info, 7)
+
+
+#: Two reads through a pointer into a table small enough for zero page, the pointers beside it.
+SMALL = """
+init:   LDA #0
+        STA cnt
+        STA vox
+        RTS
+cnt:    .byte 0
+vox:    .byte 0
+play:   LDX vox
+        LDA lows,X
+        STA $FB
+        LDA highs,X
+        STA $FC
+        LDY cnt
+        LDA ($FB),Y
+        STA $C010
+        INY
+        LDA ($FB),Y
+        STA $C011
+        INY
+        CPY #6
+        BNE keep
+        LDA vox
+        EOR #1
+        STA vox
+        LDY #0
+keep:   STY cnt
+        RTS
+        .org $1100
+lows:   .byte lo(d0),lo(d1)
+highs:  .byte hi(d0),hi(d1)
+d0:     .byte 1,2,3,4,5,6
+d1:     .byte 4,5,6,7,8,9
+end:
+"""
+#: A program calling the entries, its I/O the machine's.
+CALLER = """#include <stdint.h>
+void init(void);
+void play(uint8_t a);
+uint8_t io_read(uint16_t a) { return *(volatile uint8_t *)a; }
+void io_write(uint16_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
+__attribute__((noreturn)) void trap(uint16_t k) {
+  *(volatile uint16_t *)0x400 = k;
+  for (;;)
+    ;
+}
+int main(void) {
+  init();
+  for (;;)
+    play(0);
+}
+"""
+
+
+def test_a_small_block_read_at_an_address_links(prefix, tmp_path_factory):
+    """llvm-mos links a program whose block is small enough for zero page and read at an address
+    less the block's origin."""
+    _, _, c, info = objects_of(SMALL, prefix)
+    files = {"t.c": c, "t.h": info["headers"][0], "main.c": CALLER}
+    cmd = ["mos-c64-clang", "-Os", "-o", "t.prg", "t.c", "main.c"]
+    done = T.mos(tmp_path_factory, "small-mos", files, cmd)
+    assert done.returncode == 0, done.stderr
+
+
 #: Play reads a table that lies between its instructions, stepping the index over it.
 BETWEEN = """
 init:   RTS

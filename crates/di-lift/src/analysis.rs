@@ -1236,6 +1236,8 @@ pub struct Input<'a> {
     /// Per access site `(pc, store)` the addresses the certified runs give it
     /// ([`crate::Opts::ran_accesses`]).
     pub ran_at: FxHashMap<(u16, bool), Vec<u16>>,
+    /// The bytes the certified runs' stores reach (`ran_at`).
+    pub ran_stored: FixedBitSet,
     /// The transfers the certified runs record ([`crate::Opts::ran_edges`]).
     pub ran_edges: &'a [(u16, u16)],
     /// The field of each byte of a decided field ([`crate::Opts::fields`]).
@@ -1276,6 +1278,9 @@ impl<'a> Input<'a> {
         Input {
             observed: bits(&mut values.keys().copied()),
             free_bits: bits(&mut free.keys().copied()),
+            ran_stored: bits(
+                &mut (opts.ran_accesses.iter().filter(|e| e.1)).flat_map(|e| e.2.iter().copied()),
+            ),
             img,
             entries,
             facts,
@@ -1298,13 +1303,11 @@ impl<'a> Input<'a> {
 
     /// The certified runs' start states and transfers ([`Steps`]).
     fn runs(&self) -> Runs<'_> {
-        let mut stored = FixedBitSet::with_capacity(0x10000);
+        let mut stored = self.ran_stored.clone();
         stored.insert_range(0x100..0x200);
         for &(lo, hi) in self.volatile {
             stored.insert_range(lo as usize..(hi as usize).min(0x10000));
         }
-        let stores = self.ran_at.iter().filter(|(k, _)| k.1);
-        stored.extend(stores.flat_map(|(_, at)| at).map(|&a| a as usize));
         Runs {
             img: self.img,
             entries: &self.entries,
