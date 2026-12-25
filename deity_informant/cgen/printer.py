@@ -4796,10 +4796,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def addr_set(self, name, o, calls=True):
         """The address set of access ``o`` of function ``name`` (a load's, else a write's,
-        :func:`is_write`; None for an I/O call unless ``calls``)."""
+        :func:`is_write`) over every copy's instruction; empty for an I/O call unless
+        ``calls``, or where a copy that takes an address has none."""
         if not calls and o.name == "func.call":
-            return None
-        return self.fx(name).addr_sets.get((o.pc, is_write(o)))
+            return []
+        sets, at = self.fx(name).addr_sets, [(q, is_write(o)) for q in self.copies_of(name, o.pc)]
+        if any(self.path_accesses.get(k) and k not in sets for k in at):
+            return []
+        return regions.union(run for k in at for run in sets.get(k, ()))
 
     def io_set(self, f, o):
         """The ascending addresses I/O call ``o`` of function ``f`` may take: the lift's
@@ -5166,16 +5170,17 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def block(self, f, o):
         """The runs ``[(lo, hi)]`` (``hi`` exclusive) of the data block access ``o`` of function
-        ``f`` may reach (one the certified runs keep in it: its runs inside the
+        ``f`` may reach (one the runs keep in it at every copy: its runs inside the
         interval of its address), else None."""
         if o.name not in ("memref.load", "memref.store"):
             return None
         data, store = self.fx(f.name).data, is_write(o)
         copies = self.copy_pcs.get(f.name, {}).get(o.pc)
         if copies:
-            runs = regions.union(
-                run for pc in copies if pc is not None for run in data.get((pc, store), ())
-            )
+            at = [(pc, store) for pc in copies if pc is not None]
+            if any(self.path_accesses.get(k) and k not in data for k in at):
+                return None
+            runs = regions.union(run for k in at for run in data.get(k, ()))
         else:
             runs = data.get((o.pc, store))
         if not runs:

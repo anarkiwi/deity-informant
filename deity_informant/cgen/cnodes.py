@@ -238,8 +238,9 @@ def walk(node):
 
 
 def _terms(node, sign=1):
-    """The ``(sign, term)`` additions of ``node``, through its casts."""
-    if isinstance(node, c_ast.Cast):
+    """The ``(sign, term)`` additions of ``node``, through its casts but those to a byte, which
+    wrap what they add."""
+    if isinstance(node, c_ast.Cast) and cast_type(node) not in ("uint8_t", "int8_t"):
         yield from _terms(node.expr, sign)
     elif isinstance(node, c_ast.BinaryOp) and node.op in "+-":
         yield from _terms(node.left, sign)

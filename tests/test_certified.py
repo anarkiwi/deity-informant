@@ -2187,6 +2187,7 @@ def test_cells_indexed_from_far_below_them_are_not_in_zero_page(prefix, tmp_path
         ("v1 - 32", False),
         ("v1 - 33", True),
         ("(uint16_t)(v1 - 0x2A)", True),
+        ("(uint16_t)((uint8_t)(0xF7 + v1) - 0xE8)", True),
         ("v1 + 40", False),
         ("(uint16_t)(p + v1 - R0_ORG)", True),
         ("5 - 60", False),
@@ -2196,7 +2197,7 @@ def test_an_array_is_displaced_by_a_variable_offset_from_below_it(sub, far):
     """Only a variable offset from a place more than the slack below the array, or from an
     address less its origin, displaces it."""
     node = CParser().parse(
-        f"typedef int uint16_t; int f(int v1, int p) {{ return R0[{sub}] + K[v1]; }}"
+        f"typedef int uint16_t, uint8_t; int f(int v1, int p) {{ return R0[{sub}] + K[v1]; }}"
     )
     assert cn.displaced([node], 32) == ({"R0"} if far else set())
 
@@ -2445,7 +2446,32 @@ def test_folded_pointer_blocks_cover_every_voice():
         (0x1200, False): [(0x2300, 0x2380), (0x2400, 0x2600)],
         (0x1100, True): [(0x2000, 0x2600)],
     }
-    mod = types.SimpleNamespace(copy_pcs=rows, fx=lambda _: types.SimpleNamespace(data=data))
+    mod = types.SimpleNamespace(
+        copy_pcs=rows, path_accesses={}, fx=lambda _: types.SimpleNamespace(data=data)
+    )
     func = types.SimpleNamespace(name="play", addr_iv=lambda _: (0x2180, 0x24FF))
     load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
     assert printer.Module.block(mod, func, load) == [(0x2180, 0x2380), (0x2400, 0x2500)]
+    mod.path_accesses = {(0x1200, False): {0x01A5, 0x2300}}
+    assert printer.Module.block(mod, func, load) == [(0x2180, 0x2380), (0x2400, 0x2500)]
+    del data[0x1200, False]
+    assert printer.Module.block(mod, func, load) is None
+
+
+def test_a_folded_loads_address_set_is_every_copys():
+    """The address set of a folded load joins its copies'; it has none where a copy that
+    takes an address has none, and a copy no path runs adds nothing."""
+    rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100, None]}})
+    sets = {(0x1000, False): [(0x2200, 0x2300)], (0x1100, False): [(0x2300, 0x2310)]}
+    mod = types.SimpleNamespace(
+        copy_pcs=rows,
+        path_accesses={(0x1100, False): {0x2300}},
+        fx=lambda _: types.SimpleNamespace(addr_sets=sets),
+    )
+    mod.copies_of = functools.partial(printer.Module.copies_of, mod)
+    load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
+    assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2310)]
+    del sets[0x1100, False]
+    assert not printer.Module.addr_set(mod, "play", load)
+    mod.path_accesses = {}
+    assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2300)]
