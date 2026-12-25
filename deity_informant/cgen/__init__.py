@@ -19,7 +19,7 @@ from awhbitahl import facts as certified
 from awhbitahl import synth
 from awhbitahl.provenance import gather
 from awhbitahl.trace import Facts
-from cloudchaymber import frontier, masks
+from cloudchaymber import frontier, masks, ranges
 from cloudchaymber.flow.graph import STOPS, Graph
 from cloudchaymber.flow.lattice import MustSet
 from cloudchaymber.flow.solve import solve
@@ -774,8 +774,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     paths: certified.Facts | None = None
     #: The table extents the run facts prove (:func:`darc_cyty.extents.layout`), with them.
     extents: table_extents.Layout | None = None
-    #: Per indexed instruction the code's index range over the certified graph
-    #: (:func:`darc_cyty.extents.code_ranges`), a check of the run facts.
+    #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`), a
+    #: check of the run facts.
     ranges: dict | None = None
     #: The seconds :func:`lift` spent by part: ``tables`` (the layout), ``synthetic`` (a
     #: callable giving the synthetic facts) and ``native`` (the native lifts, ``lifts`` of them).
@@ -924,7 +924,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     ``"trap"`` or ``"zero"`` (*Memory*); ``proof``, the run facts of every start state
     (:class:`awhbitahl.facts.Facts`), is held, its table extents those ``tables`` gives
     (:func:`translate`); ``synthetic`` (:class:`awhbitahl.synth.Synthesized`, or a callable
-    of the table layout of the proof's runs giving one) joins its facts
+    of the table layout of the lift along the proof's runs alone giving one) joins its facts
     to the proof's for the code's paths and folds the sides it finds unreachable."""
     if proof is not None and overrun != "trap":
         raise ValueError("run facts are of the machine's runs: overrun must be 'trap'")
@@ -985,29 +985,42 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             **kw,
         )
 
-    def layout_of():
-        """The table layout of the song set's facts over the index ranges of their certified
-        graph, None without proof or tables."""
+    def layout_of(prog):
+        """The table layout of the song set's facts over the index ranges of ``prog``'s code,
+        None without proof or tables."""
         if given is None or tables == table_extents.NONE:
             return None, None
+        funcs, _ = _ranked([prog])
+        code = ranges.index_ranges(
+            ranges.of_lift(
+                image,
+                prog.starts,
+                prog.code,
+                prog.jumps,
+                prog.sets,
+                funcs,
+                [q for q, _ in played],
+                volatile,
+            )
+        )
         images = [image] if state is None else [x.tobytes() for x in state.states]
-        args = (given, images, [q for q, _ in played], volatile, _register_names(devices))
-        if tables is None:
-            got = table_extents.layout(*args)
-        else:
-            code = table_extents.code_ranges(table_extents.Program(*args))
-            got = table_extents.declared(*args, code, tables)
-        return got, got.code
+        args = (given, images, [q for q, _ in played], volatile, _register_names(devices), code)
+        got = (
+            table_extents.layout(*args) if tables is None else table_extents.declared(*args, tables)
+        )
+        return got, code
 
     unproven = frozenset()
-    layout, code = timed("tables", layout_of)
+    prog = timed("native", entries_lift, given)
+    layout, code = timed("tables", layout_of, prog)
     if callable(synthetic) and given is not None:
         synthetic = timed("synthetic", synthetic, layout)
     paths = given if given is None or synthetic is None else synth.join(given, synthetic)
     dead = _unreachable(synthetic) if given is not None else ()
     guarded = () if layout is None else sorted({r.pc for r in layout.overruns() if r.store})
     fields = () if layout is None else _fields(layout)
-    prog = timed("native", entries_lift, paths, dead, guarded, fields)
+    if paths is not given or guarded or fields:
+        prog = timed("native", entries_lift, paths, dead, guarded, fields)
     unproven = _unproven(given, synthetic, paths, prog.functions)
     if unproven:
         prog = timed("native", entries_lift, paths, dead, guarded, fields)
