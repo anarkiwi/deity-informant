@@ -41,6 +41,25 @@ MEMORY = {
     "shl": "entry:  STA lo\n        ASL lo\n        ROL hi\n",
     "shr": "entry:  STA hi\n        LSR hi\n        ROR lo\n",
 }
+REGISTER = """
+entry:  AND #$07
+        TAX
+        LDY hi
+        LDA lo
+        {setup}
+        {op} dlo,X
+        {branch} skip
+        {step}
+skip:   STA lo
+        STA $C000
+        STY hi
+        STY $C001
+        RTS
+"""
+REPEATED = {
+    "shl": "entry:  ASL A\n ROL hi\n ASL A\n ROL hi\n ASL A\n ROL hi\n STA lo\n",
+    "shr": "entry:  LSR hi\n ROR A\n LSR hi\n ROR A\n LSR hi\n ROR A\n STA lo\n",
+}
 
 
 def idioms(info, **want):
@@ -53,14 +72,19 @@ def shifts(c, op):
     return sorted(int(n.right.value, 0) for n in _binary(c) if n.op == op)
 
 
+@pytest.mark.parametrize("source,high", [(STEP + OUT, "{} hi"), (REGISTER, "{}")])
 @pytest.mark.parametrize(
     "kind,setup,op,branch,step",
-    [("add", "CLC", "ADC", "BCC", "INC"), ("sub", "SEC", "SBC", "BCS", "DEC")],
+    [("add", "CLC", "ADC", "BCC", "IN"), ("sub", "SEC", "SBC", "BCS", "DE")],
 )
-def test_carry_branch_steps_high_byte(prefix, tmp_path, kind, setup, op, branch, step):
-    """A carry branch around the high byte's step is the word operation's high byte."""
-    src = STEP.format(setup=setup, op=op, branch=branch, step=step) + OUT + DELTAS
-    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), 40))
+def test_carry_branch_steps_high_byte(
+    prefix, tmp_path, source, high, kind, setup, op, branch, step
+):
+    """A carry branch around the step of the high byte, in memory or a register, is the
+    word operation's high byte."""
+    step = high.format(step + ("C" if "hi" in high else "Y"))
+    src = source.replace("{step} hi", "{step}").format(setup=setup, op=op, branch=branch, step=step)
+    c, _, info = T.check(prefix, tmp_path, src + DELTAS, T.entry_calls(range(8), 40))
     assert idioms(info, **{kind: 1}), info["idioms"]
     assert "if (" not in T.body_of(c, "entry") and shifts(c, ">>") == [8], c
 
@@ -92,13 +116,16 @@ def test_register_shift(prefix, tmp_path, kind):
     assert 7 not in shifts(c, "<<") + shifts(c, ">>"), c
 
 
+@pytest.mark.parametrize("source,count", [(MEMORY, 1), (REPEATED, 3)])
 @pytest.mark.parametrize("kind", ["shl", "shr"])
-def test_memory_shift(prefix, tmp_path, kind):
-    """A word shifted in memory is shifted once and stored a byte at a time."""
-    src = MEMORY[kind] + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
+def test_memory_shift(prefix, tmp_path, kind, source, count):
+    """A word shifted in memory, a bit at a time, is shifted once by the count and stored a
+    byte at a time."""
+    src = source[kind] + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(0, 256, 5), 3))
     assert info["idioms"][kind] == 1, info["idioms"]
-    assert 7 not in shifts(c, "<<") + shifts(c, ">>"), c
+    assert shifts(c, "<<" if kind == "shl" else ">>").count(count) == 1, c
+    assert not (set(range(1, 8)) - {count}) & set(shifts(c, "<<") + shifts(c, ">>")), c
 
 
 @pytest.mark.parametrize("index", ["", ",X"])
@@ -189,39 +216,6 @@ def test_compact_keeps_the_step_a_branch(prefix, tmp_path):
     assert "if (" in T.body_of(c, "entry"), c
 
 
-REGISTER = """
-entry:  AND #$07
-        TAX
-        LDY hi
-        LDA lo
-        {setup}
-        {op} dlo,X
-        {branch} skip
-        {step}
-skip:   STA lo
-        STA $C000
-        STY hi
-        STY $C001
-        RTS
-"""
-REPEATED = {
-    "shl": "entry:  ASL A\n ROL hi\n ASL A\n ROL hi\n ASL A\n ROL hi\n STA lo\n",
-    "shr": "entry:  LSR hi\n ROR A\n LSR hi\n ROR A\n LSR hi\n ROR A\n STA lo\n",
-}
-
-
-@pytest.mark.parametrize(
-    "kind,setup,op,branch,step",
-    [("add", "CLC", "ADC", "BCC", "INY"), ("sub", "SEC", "SBC", "BCS", "DEY")],
-)
-def test_carry_branch_steps_register(prefix, tmp_path, kind, setup, op, branch, step):
-    """A carry branch around the step of a register is the word operation's high byte."""
-    src = REGISTER.format(setup=setup, op=op, branch=branch, step=step) + DELTAS
-    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), 40))
-    assert idioms(info, **{kind: 1}), info["idioms"]
-    assert "if (" not in T.body_of(c, "entry") and shifts(c, ">>") == [8], c
-
-
 def test_byte_read_before_its_step(prefix, tmp_path):
     """A byte read before it is stepped past its wrap is still the low byte of a word step."""
     src = "entry:  LDA lo\n        STA $C002\n" + COUNTER["inc"].replace("entry:", "") + OUT
@@ -253,16 +247,6 @@ skip:   DEX
     c, _, info = T.check(prefix, tmp_path, src + DELTAS, T.entry_calls([0], 2))
     assert idioms(info, add=1), info["idioms"]
     assert "if (" not in T.body_of(c, "entry").split("for (")[1].split("if (v")[0], c
-
-
-@pytest.mark.parametrize("kind", ["shl", "shr"])
-def test_repeated_shift(prefix, tmp_path, kind):
-    """A word shifted a bit at a time, time after time, is shifted once by the count."""
-    src = REPEATED[kind] + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
-    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(0, 256, 5), 3))
-    assert info["idioms"][kind] == 1, info["idioms"]
-    assert shifts(c, "<<" if kind == "shl" else ">>").count(3) == 1, c
-    assert not {1, 2, 5, 6, 7} & set(shifts(c, "<<") + shifts(c, ">>")), c
 
 
 def test_shifted_byte_is_a_word_operand(prefix, tmp_path):
