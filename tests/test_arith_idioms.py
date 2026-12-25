@@ -98,6 +98,28 @@ def test_word_counter(prefix, tmp_path, kind, way):
     assert "if (" not in T.body_of(c, "entry"), c
 
 
+def test_word_step_a_compare_skips_is_one_sum(prefix, tmp_path):
+    """A word step in registers a compare skips: the low byte the wrap leaves zero is the
+    sum's, so no choice tests it for the value it holds."""
+    src = """
+entry:  AND #$07
+        TAX
+        LDY ahi,X
+        LDA alo,X
+        CPX #$02
+        BCC skip
+        CLC
+        ADC #$01
+        BNE skip
+        INY
+skip:   STA $C000
+        STY $C001
+        RTS
+"""
+    c, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8), 2))
+    assert "?" not in T.body_of(c, "entry") and idioms(info, add=1), c
+
+
 def test_step_join_takes_each_side(prefix, tmp_path):
     """A stepped high byte whose flags the join tests keeps both sides' values."""
     src = STEP.format(setup="CLC", op="ADC", branch="BCC", step="INC")

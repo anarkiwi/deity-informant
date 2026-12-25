@@ -827,6 +827,21 @@ class _Words:
         f.reindex()
 
 
+def _settle(f):
+    """Read each choice between two values their own (in)equality decides, ``x != y ? x : y``,
+    as the one it always takes."""
+    same = {}
+    for o in f.walk():
+        d = f.defs.get(o.args[0]) if o.name == "arith.select" else None
+        if d is None or d.name != "arith.cmpi" or d.int_prop("predicate") not in (0, 1):
+            continue
+        if set(d.args) == set(o.args[1:]):
+            same[o.res[0]] = o.args[2 - d.int_prop("predicate")]
+    if same:
+        f.substitute(same)
+        f.reindex()
+
+
 def recover(f, *, compact=False):
     """Link the byte operations of ``f`` a carry joins into word operations, each where
     its bytes are computed; ``compact`` keeps all but a chained addition as bytes."""
@@ -856,5 +871,6 @@ def recover(f, *, compact=False):
     if words.before:
         words.apply()
     if not compact:
+        _settle(f)
         words.counts["store"] = _overwritten(f)
     f.mod.idioms.update(words.counts + Counter(kind for kind, *_ in words.words))
