@@ -6406,6 +6406,77 @@ def test_block_copy_indexes_the_blocks_directly(blocks):
     assert tests and all(not re.search(rf"\b{v}\b", t) for t, v in tests)
 
 
+#: A loop reads through a pointer whose bytes come from the tables ``lo`` and ``hi``, a branch
+#: that may set ``X`` after each table read leaving no index known to be another's; ``{hi}``
+#: takes the index ``hi`` is read with, ``{mask}`` the values of ``lo``'s.
+UNRELATED = """
+entry:  STA arg
+        AND #{mask}
+        TAX
+        LDA lo,X
+        STA $FB
+{hi}
+        LDA hi,X
+        STA $FC
+        LDA arg
+        BMI k1
+        LDX #0
+k1:     LDA arg
+        LSR A
+        LSR A
+        AND #1
+        TAX
+        LDA other,X
+        STA $FD
+        LDA arg
+        BMI k2
+        LDX #0
+k2:     LDY #0
+loop:   LDA ($FB),Y
+        STA $C000
+        INY
+        CPY #3
+        BNE loop
+        LDA $FD
+        STA $C001
+        RTS
+arg:    .byte 0
+lo:     .byte {los}
+hi:     .byte {his}
+other:  .byte 1,2
+        .org $1200
+        .byte 1,2,3,4,5,6,7,8,9,10,11,12
+        .org $1300
+        .byte 21,22,23,24,25,26,27,28,29,30,31,32
+end:
+"""
+OWN = """        LDA arg
+        BMI k0
+        LDX #0
+k0:     LDA arg
+        LSR A
+        AND #1
+        TAX"""
+
+
+@pytest.mark.parametrize(
+    "mask,hi,los,his",
+    [(3, "", (0, 3, 6, 9), (0x12, 0x13, 0x12, 0x13)), (1, OWN, (0, 3), (0x12, 0x13))],
+    ids=["another-pointer", "one-pointer"],
+)
+def test_bytes_of_unrelated_indexes_do_not_pair(prefix, tmp_path, mask, hi, los, his):
+    """Table bytes whose indexes are not known to be one value make no rows, whatever their
+    tables' lengths: the lift neither fails nor takes the pointer to miss a word it has."""
+    text = {k: ",".join(map(str, v)) for k, v in (("los", los), ("his", his))}
+    src = UNRELATED.format(mask=mask, hi=hi, **text)
+    img, labels, loaded = assemble(src)
+    p, _ = cgen.lift(img, [(labels["entry"], "entry")], [W.IO], loaded=loaded)
+    words = {h << 8 | l for l in los for h in his} if hi else {h << 8 | l for l, h in zip(los, his)}
+    got = p.addr_sets.get((labels["loop"], False))
+    assert got is None or all(any(a <= w + y < b for a, b in got) for w in words for y in range(3))
+    check(prefix, tmp_path, src, entry_calls([*range(8), *range(128, 136)]))
+
+
 @pytest.mark.parametrize(
     "name",
     [
