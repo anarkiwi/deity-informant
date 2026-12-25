@@ -1315,7 +1315,8 @@ pub fn observed(
 
 impl Fixpoint<'_> {
     /// The computed transfers of `g` the certified runs took to a target it leaves out: the
-    /// code gives others (`jumps`), or takes an `RTS`/`RTI` to return to its calls alone.
+    /// code gives others (`jumps`), or takes an `RTS`/`RTI` to return to its calls alone, the
+    /// runs' calls the lift leaves out ([`crate::Opts::ran`]) included.
     fn refuted(&self, g: &Graph, jumps: &FxHashMap<u16, crate::dispatch::Jump>) -> Vec<u16> {
         let rets: FxHashSet<u16> = (g.vars.iter())
             .flat_map(|(&pc, vs)| vs.iter().map(move |v| (pc, v)))
@@ -1324,6 +1325,13 @@ impl Fixpoint<'_> {
                 Flow::Brk(_) => Some(pc.wrapping_add(2)),
                 _ => None,
             })
+            .chain(self.inp.ran_edges.iter().filter_map(|&(pc, _)| {
+                match Template::of(self.inp.img[pc as usize]).ctrl {
+                    CtrlKind::Jsr => Some(pc.wrapping_add(3)),
+                    CtrlKind::Brk => Some(pc.wrapping_add(2)),
+                    _ => None,
+                }
+            }))
             .collect();
         (self.took.iter())
             .filter(|(pc, to)| {

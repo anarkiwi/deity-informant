@@ -209,3 +209,47 @@ def test_a_target_no_run_took_gives_code_that_ran_no_stack_height(prefix, tmp_pa
     assert labels["a2"] in info["jumps"][labels["site"]]
     assert "path" not in {t["kind"] for t in info["trap_info"].values()}
     C.plays(tmp_path, img, labels, c, info, 4)
+
+
+#: A routine play calls with its count in ``X``, then with each index of the bytes just below its
+#: code, and again past a store only synthetic runs make, on a command no state holds.
+LEFT_OUT = """
+buf:    .byte 0,0,0
+play:   INC count
+        LDX count
+        JSR get
+        STA $C001
+        LDX #$02
+voice:  JSR get
+        CMP #$02
+        BNE out
+st:     STA out+1
+        JSR get
+out:    LDY #$00
+        STA buf,X
+        STA $C000
+        DEX
+        BPL voice
+        RTS
+init:   AND #$01
+        STA row
+        RTS
+get:    LDY row
+        LDA cmds,Y
+ret:    RTS
+count:  .byte 0
+row:    .byte 0
+cmds:   .byte 0,1
+end:
+"""
+
+
+def test_a_return_to_a_call_the_lift_leaves_out_is_a_return(prefix, tmp_path):
+    """The joined facts return to a call past an unproven store, which the lift leaves out: the
+    routine's ``RTS`` still returns to its calls, each with its own index, so the store needs
+    no check. Both states replay."""
+    labels, img, *out = C.translated(prefix, LEFT_OUT, {"synthetic": True})
+    c, _, info = out[0]
+    assert [labels["ret"], labels["out"]] in [list(e) for e in info["paths"]["edges"]]
+    assert [(t["kind"], t["pc"]) for t in info["trap_info"].values()] == [("unrun", labels["st"])]
+    C.plays(tmp_path, img, labels, c, info, 4)
