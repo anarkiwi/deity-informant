@@ -1107,6 +1107,34 @@ fn pairs<'b>(l: &'b Bytes, h: &'b Bytes, joint: bool) -> Vec<(&'b Byte, &'b Byte
         .collect()
 }
 
+/// The rows of the per index value bytes `cols` ([`bytes`]), a column of one byte in each:
+/// where `one` value indexes every indexed column, a row per value all of them hold, as
+/// columns read alone end at extents of their own; else a row per entry of the only column of
+/// several bytes. None where two columns of unrelated indexes have several, or no row is left.
+fn rows(cols: &[Bytes], one: bool) -> Option<Vec<Vec<&Byte>>> {
+    let single = |c: &Bytes| c.len() == 1 && (!one || c[0].0.is_none());
+    let many: Vec<&Bytes> = cols.iter().filter(|c| !single(c)).collect();
+    if !one && many.len() > 1 {
+        return None;
+    }
+    let xs = match many.iter().min_by_key(|c| c.len()) {
+        None => vec![None],
+        Some(c) => c.iter().map(|e| e.0).collect(),
+    };
+    let rows: Vec<Vec<&Byte>> = xs
+        .into_iter()
+        .filter_map(|x| {
+            cols.iter()
+                .map(|c| match single(c) {
+                    true => c.first(),
+                    false => Some(&c[c.binary_search_by_key(&x, |e| e.0).ok()?]),
+                })
+                .collect()
+        })
+        .collect();
+    (!rows.is_empty()).then_some(rows)
+}
+
 /// The bytes of the pair `lo`, `hi` ([`bytes`]); for a transfer to their words plus `to`, a
 /// table they index ends at the first target those words give past its first byte: what it
 /// goes to is code.
@@ -1267,12 +1295,9 @@ fn selector(
     {
         return None;
     }
-    let n = b.iter().map(Vec::len).max()?;
-    let mut out = (0..n)
-        .map(|j| {
-            let row: Vec<&Byte> = (b.iter())
-                .map(|c| c.get(j).or_else(|| c.first().filter(|_| c.len() == 1)))
-                .collect::<Option<_>>()?;
+    let mut out = rows(&b, true)?
+        .into_iter()
+        .map(|row| {
             let x = row.iter().find_map(|e| e.0)?;
             Some((x, word(&row.iter().map(|e| e.1).collect::<Vec<_>>())))
         })
@@ -1954,11 +1979,12 @@ fn reach(from: &[u16], next: &FxHashMap<u16, Vec<u16>>, avoid: u16) -> FxHashSet
 /// Address sets for a store at `pc` through the pointer bytes `ptr`, given the loop at `h`:
 /// its head dominates `pc`, it is entered by one edge at the end of a straight chain, and no
 /// instruction on a path from the head to `pc` outside the loop writes the pointer bytes.
-/// On the chain the pointer bytes (and the loop's counter) are table bytes of one index value,
-/// or constants; per value of that index the chain runs exactly to the head, the loop's
-/// induction variables then start at known values ([`crate::scev`], their trip bound with
-/// them), and each pointer byte the loop advances takes its start plus the loop's changes to
-/// it over the trips, the others their value at the head. Stores through the pointer are taken
+/// On the chain the pointer bytes (and the loop's counter) are table bytes of one index value
+/// ([`rows`]: an index lost track of relates no two of them), or constants; per value of that
+/// index the chain runs exactly to the head, the loop's induction variables then start at
+/// known values ([`crate::scev`], their trip bound with them), and each pointer byte the loop
+/// advances takes its start plus the loop's changes to it over the trips, the others their
+/// value at the head. Stores through the pointer are taken
 /// not to write its bytes, as the set found misses zero page and the stack.
 fn advanced_at(
     g: &Pointers,
@@ -2058,21 +2084,21 @@ fn advanced_at(
             }
         }
         let tags: Vec<Tab> = places.iter().map(|e| e.2).collect();
-        let (rows, guards) = bytes(g.code, sets, g.objs, &tags, &[]).filter(|r| !r.0.is_empty())?;
+        let (cols, guards) = bytes(g.code, sets, g.objs, &tags, &[]).filter(|c| !c.0.is_empty())?;
         let mut addrs = BTreeSet::new();
-        let mut read: Vec<u16> = rows.iter().flatten().filter_map(|x| x.2).collect();
-        for i in 0..rows[0].len() {
+        let mut read: Vec<u16> = cols.iter().flatten().filter_map(|x| x.2).collect();
+        for row in rows(&cols, want.1 != Ix::Lost)? {
             let mut env = st.env;
             let mut mem: Known = st
                 .mem
                 .iter()
                 .filter_map(|e| Some((e.0, e.2.value()? as u8)))
                 .collect();
-            for ((r, a, _), col) in places.iter().zip(&rows) {
+            for ((r, a, _), e) in places.iter().zip(row) {
                 match r {
-                    Some(r) => env[*r] = Iv::exact(col[i].1 as u32),
+                    Some(r) => env[*r] = Iv::exact(e.1 as u32),
                     None => {
-                        mem.insert(*a, col[i].1);
+                        mem.insert(*a, e.1);
                     }
                 }
             }
@@ -2524,5 +2550,38 @@ pub(crate) fn cell_maps(
         if f.iter().any(Option::is_some) {
             s.from = Some((c, f));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A column holding, per index value of `xs`, that value plus `k`.
+    fn column(xs: std::ops::Range<u8>, k: u8) -> Bytes {
+        xs.map(|x| (Some(x), x + k, Some(x as u16))).collect()
+    }
+
+    fn values(cols: &[Bytes], one: bool) -> Option<Vec<Vec<u8>>> {
+        let row = |r: Vec<&Byte>| r.iter().map(|e| e.1).collect();
+        Some(rows(cols, one)?.into_iter().map(row).collect())
+    }
+
+    #[test]
+    fn columns_of_one_index_pair_by_its_value() {
+        let k = vec![(None, 7, None)];
+        let cols = [column(0..4, 10), column(2..6, 20), k.clone()];
+        let want = vec![vec![12, 22, 7], vec![13, 23, 7]];
+        assert_eq!(values(&cols, true), Some(want));
+        let apart = [column(0..1, 10), column(1..3, 20)];
+        assert_eq!(values(&apart, true), None);
+        assert_eq!(values(&[k.clone(), k], true), Some(vec![vec![7, 7]]));
+    }
+
+    #[test]
+    fn columns_of_unrelated_indexes_do_not_pair() {
+        assert_eq!(values(&[column(0..2, 10), column(0..2, 20)], false), None);
+        let one = [column(3..4, 10), column(0..2, 20)];
+        assert_eq!(values(&one, false), Some(vec![vec![13, 20], vec![13, 21]]));
     }
 }
