@@ -573,10 +573,10 @@ pub struct Graph {
     pub arms: Option<FxHashSet<(u16, u16)>>,
     /// The branch arms no run takes that are unreachable ([`crate::Opts::unreachable`]).
     pub dead: FxHashSet<(u16, u16)>,
-    /// Per instruction start, the transfers into it within a procedure (a fall-through, a
-    /// branch or a jump) of the program without the run facts that no run took: each a path
-    /// the code joins there by that the cut leaves out.
-    pub joins: FxHashMap<u16, u32>,
+    /// Per instruction start, the instructions with a transfer into it within a procedure (a
+    /// fall-through, a branch, a jump or an `RTS`/`RTI` to its targets) that no run took: each
+    /// a path the code joins there by that the cut leaves out, planned after those they took.
+    pub joins: FxHashMap<u16, Vec<u16>>,
     /// Copies of a class that never ran where others did, at an instruction forming its
     /// address that each copy that ran has the facts' addresses for: each traps before it.
     pub guarded: FxHashSet<u16>,

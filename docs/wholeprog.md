@@ -190,7 +190,8 @@ the program, and checks it against the reference.
    between: an outermost plan checks it by its SP dispatch, a callee compares `X` with SP
    plus the height difference before the `TXS` and deopts. A callee has one height per start: a conflict at an executed start makes it
    unknown (the callee is then inlined into its caller), at any other start the conflicting
-   edge deopts. A `JSR` target is lifted as a separate function (`CALL`) when every `RTS` in
+   edge deopts. With the certified runs' transfers (`ran_edges`), those no run took are
+   planned last, so code that ran has the height the runs reach it at. A `JSR` target is lifted as a separate function (`CALL`) when every `RTS` in
    it is at height 0 or below and nothing pulls above its entry (a decreasing fixpoint over
    the candidates); other callees are inlined: the `JSR` pushes and jumps. A callee that
    pulls and pushes back its own return address (inline arguments: it never goes more than

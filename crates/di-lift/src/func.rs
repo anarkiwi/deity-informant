@@ -958,7 +958,14 @@ pub fn plan(
         pl.nodes.extend(work.iter().copied());
     }
     let bank = seen.bank;
-    while let Some((p, h, c)) = work.pop() {
+    // The transfers no run took enter last: a start the runs reach has their height.
+    let mut untaken: Vec<(u16, H, Option<u8>)> = Vec::new();
+    loop {
+        let Some((p, h, c)) = work.pop() else {
+            let Some(e) = untaken.pop() else { break };
+            work = enter(&mut pl, &mut vec![e], &mut tails, &mut icalls);
+            continue;
+        };
         if !pl.nodes.contains(&(p, h, c)) {
             continue;
         }
@@ -977,7 +984,10 @@ pub fn plan(
                 }
             }
             let tc = (!port_arm(v, &s.ctl, bank)).then_some(c);
-            let mut edges: Vec<_> = s.succ.iter().map(|&(t, ht)| (t, ht, tc)).collect();
+            let (late, mut edges): (Vec<_>, Vec<_>) = (s.succ.iter())
+                .map(|&(t, ht)| (t, ht, tc))
+                .partition(|e| g.joins.get(&e.0).is_some_and(|q| q.contains(&p)));
+            untaken.extend(late);
             work.extend(enter(&mut pl, &mut edges, &mut tails, &mut icalls));
         }
     }
