@@ -346,6 +346,12 @@ def is_write(o):
     return o.name == "memref.store" or o.prop("callee") == "@io_write"
 
 
+def site_pc(o):
+    """The instruction ``o`` was emitted for, of an instance call (no instruction's) its copy's
+    entry (its ``site``); None where it has neither."""
+    return o.pc or (o.name == "func.call" and o.prop("site") and o.int_prop("site")) or None
+
+
 def enum_lit(names, v):
     """Enumerator ``names[v]`` as a constant expression."""
     return named(names[int(v)], int(v), int(v))
@@ -3681,10 +3687,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 self.prov["switches"].append(self.source_pc(it[3]))
             elif len(it) > 3:
                 out.append(self.convert_latched(it))
-                self.prov["loops"].append(self.head_pc(it[2]))
+                self.prov["loops"] += filter(None, [self.head_pc(it[2])])
             else:
                 out.append(self.convert_loop(self.convert(it[1])))
-                self.prov["loops"].append(self.head_pc(it[2]))
+                self.prov["loops"] += filter(None, [self.head_pc(it[2])])
         return _merge_tails(out)
 
     def marked(self, out, emit, ops, file=None):
@@ -3777,8 +3783,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             n = self.g.selectors[n][0] if n in self.g.selectors else self.g.succ[n][0][0]
         for b in self.blocks(n):
             for o in b.ops:
-                if o.pc:
-                    return o.pc
+                if pc := site_pc(o):
+                    return pc
         return self.source_pc(n)
 
     def falls(self, p, y):
@@ -3792,11 +3798,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def head_pc(self, h):
         """The address of the instruction loop head ``h`` starts at: its back edge's
-        target."""
+        target; None where no instruction starts it."""
         q = self.first_pc(h)
         for u, v in sorted(self.g.back):
             p = self.source_pc(u, h) if v == h else None
-            if p:
+            if p and q:
                 img = self.mod.mem.image
                 return regions.through(img, regions.edge(img, p, q)[1])
         return q
@@ -6562,7 +6568,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             for b in c.owned_blocks():
                 for o in b.ops:
                     callee = o.prop("callee")[1:] if o.name == "func.call" else None
-                    site = o.pc or (callee and o.prop("site") and o.int_prop("site"))
+                    site = site_pc(o)
                     if site and callee in self.lifted:
                         sites.setdefault(callee, []).append([site, self.lifted[callee][0]])
             for site, callee in c.prov.get("calls", ()):
