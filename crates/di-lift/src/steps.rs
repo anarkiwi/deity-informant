@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 /// What the runs executed at each start whose opcode byte the start states hold different
 /// values of or lead to: absent, any byte the start may hold and the start's transfers.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Steps {
     ops: FxHashMap<u16, FxHashMap<u8, BTreeSet<u16>>>,
     /// Per start and opcode the start states (bit `i % 64` for state `i`) whose runs executed
