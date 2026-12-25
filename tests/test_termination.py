@@ -110,6 +110,35 @@ spin:   BPL spin
 end:
 """
 
+# A callee the entry calls before the loop is the loop's first start a search meets again; the
+# pointer the loop advances is no byte of the callee's.
+CALLED_HEAD = """
+entry:  LDA #lo(data)
+        STA $FB
+        LDA #hi(data)
+        STA $FC
+        JSR count
+next:   JSR count
+        LDY #$00
+        LDA ($FB),Y
+        BEQ done
+        STA $C000
+        LDA $FB
+        CLC
+        ADC #$01
+        STA $FB
+        LDA $FC
+        ADC #$00
+        STA $FC
+        JMP next
+done:   RTS
+count:  INC calls
+        RTS
+calls:  .byte 0
+data:   .byte 1,2,3,0
+end:
+"""
+
 
 @pytest.mark.parametrize(
     "src,calls,exact",
@@ -118,6 +147,7 @@ end:
         (RETDATA, [(0, 0)] * 6, False),
         (INLINE, [(0, 0)] * 6, True),
         (SPIN, [(0, 0)] * 2, True),
+        (CALLED_HEAD, [(0, 0)] * 3, True),
         (W.INLINE_ARGS, [(0, 0)] * 4, True),
         (W.RET_UNKNOWN, [(0, 0)] * 8, False),
         (W.ARG_WRITTEN, [(0, 0)] * 4, True),
@@ -132,6 +162,7 @@ end:
         "retdata",
         "inline",
         "spin",
+        "called-head",
         "inline-args",
         "ret-unknown",
         "arg-written",
