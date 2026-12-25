@@ -27,7 +27,8 @@ class Prov(Coord):
     """A node's provenance: ``rec`` the marker record it prints (:attr:`marks.Marks.recs`),
     ``pure`` an assignment of a value with no effect, droppable when nothing reads it,
     ``edges`` a ``goto``'s machine-code edges, ``neg`` an ``if``'s condition negated,
-    ``inner`` the record of the node ``rec`` was put around."""
+    ``inner`` the record of the node ``rec`` was put around, ``sited`` an array's name at an
+    access whose reach is recorded (:meth:`printer.CFunc.sited`)."""
 
     rec: int | None = None
     pure: bool = False
@@ -35,6 +36,7 @@ class Prov(Coord):
     neg: c_ast.Node | None = None
     inner: int | None = None
     access: tuple = ((), False)
+    sited: bool = False
 
 
 def prov(node):
@@ -260,6 +262,8 @@ class Printer(Generator):
         #: ``(caller, position in order, callee)``.
         self.spans, self.calls, self.fn = {}, [], None
         self.accesses = {}
+        #: The identifiers printed other than at a recorded access (:attr:`Prov.sited`).
+        self.unsited = set()
 
     def directive(self, rec):
         """The ``#line`` directive of record ``rec`` on its own line, or nothing."""
@@ -323,6 +327,12 @@ class Printer(Generator):
         self.accesses.setdefault((self.fn, name.name), []).append(
             at.access if isinstance(at, Prov) else ((), False)
         )
+
+    def visit_ID(self, n):  # pylint: disable=invalid-name
+        """An identifier, noted in :attr:`unsited` where no access records it."""
+        if not (isinstance(n.coord, Prov) and n.coord.sited):
+            self.unsited.add(n.name)
+        return super().visit_ID(n)
 
     def visit_ArrayRef(self, n):  # pylint: disable=invalid-name
         """Capture subscripts in print order, including unmarked uses of each base."""
@@ -389,11 +399,14 @@ class Printer(Generator):
         )
 
 
-def render(parts, recs, line=None, pieces=None, accesses=None):
+def render(
+    parts, recs, line=None, pieces=None, accesses=None, unsited=None
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
     """``(text, order)``: the formatted C of ``parts`` (``c_ast`` declarations and
     definitions, or ``(record, text)`` verbatim C printing ``record``) and the marker records
     in text order, or with ``pieces`` in the order the functions cut run them
-    (:meth:`Printer.flow`); ``line``: with ``#line`` directives."""
+    (:meth:`Printer.flow`); ``line``: with ``#line`` directives; ``accesses`` and ``unsited``
+    take the :class:`Printer`'s."""
     gen, out = Printer(recs, line), []
     for p in parts:
         if isinstance(p, tuple):
@@ -403,5 +416,7 @@ def render(parts, recs, line=None, pieces=None, accesses=None):
             out.append(gen.visit(p).lstrip("\n") + ("" if isinstance(p, c_ast.FuncDef) else ";"))
     if accesses is not None:
         accesses.update(gen.accesses)
+    if unsited is not None:
+        unsited.update(gen.unsited)
     order = gen.order if pieces is None else gen.flow(frozenset(pieces))
     return format_c("\n".join(out) + "\n", STYLE if line is None else LINES_STYLE), order

@@ -1,11 +1,15 @@
 """Per-state block layout (:mod:`deity_informant.cgen.packing`): a state's header holds the bytes
 of a block it needs, packed, and places each address there."""
 
+import re
+
 import numpy as np
 import pytest
 
+import test_certified as C
+from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen
-from deity_informant.cgen import packing, regions
+from deity_informant.cgen import cnodes as cn, packing, regions
 
 
 def test_parts_hold_views_objects_and_accesses():
@@ -144,3 +148,110 @@ def test_a_site_of_no_instruction_keeps_what_it_names_to_its_last_byte():
     mem, mod = fused_mod({"R0": {0x10}}, {0x2088: ("array0", 1, {0x11, None})}, {"array0": 0x20A0})
     packs, ext = cgen._packs(mem, mod, text, acc)
     assert packs[0] == [(0x2000, 0x2005), (0x2088, 0x20A1)] and ext[0x2088] == (0x2088, 0x2091)
+
+
+def test_an_array_named_at_no_recorded_site_is_refused():
+    """A region held as far as its recorded sites reach is refused where the ``.c`` also names it
+    at another access; one held whole, one of no recorded site and one of no packed block are
+    not."""
+    mem, mod = fused_mod({"R0": {0x10}}, {}, {})
+    mod.mem, sited = mem, cn.ident("R0")
+    cn.prov(sited).sited = True
+
+    def unsited(*bases):
+        out = set()
+        cn.render([cn.index(b, cn.ident("v1")) for b in bases], [], unsited=out)
+        return out
+
+    cgen._check_sited(mod, unsited(sited, "R1"))
+    with pytest.raises(ValueError, match="no recorded site: R0"):
+        cgen._check_sited(mod, unsited(sited, "R0"))
+    mem.blocks_used = set()
+    cgen._check_sited(mod, unsited("R0"))
+    mem.blocks_used, mod.whole_views = {0}, {"R0"}
+    cgen._check_sited(mod, unsited("R0"))
+
+
+#: A song step per state, one on each side of the code, chooses a sample page a pointer then
+#: walks over many calls; a third read is through a pointer each state's init leaves.
+SAMPLED = (
+    """
+init:   AND #1
+        STA song
+        TAX
+        LDA leadl,X
+        STA $22
+        LDA leadh,X
+        STA $23
+        LDA #0
+        STA step
+        STA live
+        RTS
+q0:     .byte 1,2
+play:   LDY #0
+        LDA ($22),Y
+        STA $C002
+        LDA live
+        BNE walk
+        INC live
+        LDX song
+        LDA seq,X
+        STA rd+1
+        LDX step
+rd:     LDA q0,X
+        STA $C000
+        TAX
+        LDA step
+        EOR #1
+        STA step
+        LDA #0
+        STA $FB
+        LDA first,X
+        STA $FC
+        CLC
+        ADC pages,X
+        STA $FD
+walk:   LDY #0
+        LDA ($FB),Y
+        STA $C001
+        LDA $FB
+        CLC
+        ADC #64
+        STA $FB
+        BCC done
+        INC $FC
+        LDA $FC
+        CMP $FD
+        BNE done
+        LDA #0
+        STA live
+done:   RTS
+live:   .byte 0
+song:   .byte 0
+step:   .byte 0
+first:  .byte 0,hi(smp),hi(smp)+1,hi(smp)+2
+pages:  .byte 0,1,1,2
+leadl:  .byte lo(l0),lo(l1)
+leadh:  .byte hi(l0),hi(l1)
+seq:    .byte lo(q0),lo(q1)
+q1:     .byte 3,2
+l0:     .byte 5
+        .byte 9,9,9,9,9,9,9,9,9,9,9,9
+l1:     .byte 6
+        .org $1200
+smp:
+"""
+    + "".join(
+        f"        .byte {','.join(str((i * 7 + j) & 255) for j in range(16))}\n" for i in range(64)
+    )
+    + "end:\n"
+)
+
+
+def test_a_header_keeps_what_an_unchecked_pointer_reads(prefix, tmp_path):
+    """An array read both at a site near its start and through an unchecked pointer far past it
+    keeps, in each state's header, every byte either reads at its place. Both states replay."""
+    labels, img, c, info = C.objects_of(SAMPLED, prefix)
+    assert re.search(r"\bC0\[", c) and "CGEN_IX(C0," in c
+    assert all("#define C0 (B0 + " in h for h in info["headers"].values())
+    C.plays(tmp_path, img, labels, c, info, 40)

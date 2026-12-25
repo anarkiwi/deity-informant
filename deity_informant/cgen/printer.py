@@ -2763,15 +2763,23 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             self.mod.spans_used.add(k)
         else:
             self.mod.regions_used.add(k)
-        self.mod.view_pcs.setdefault(name, set()).update(pcs)
-        if None in pcs:
-            v = o.res[0] if o.res else o.args[0]
-            end = iv[1] + self.f.width(v) // 8 - 1
-            self.mod.view_ends[name] = max(end, self.mod.view_ends.get(name, end))
-        node = cn.index(name, sub.node)
+        node = cn.index(self.sited(o, name), sub.node)
         if view is not None or iv[0] != iv[1] or is_write(o):
             cn.prov(node.name).access = (tuple(pcs), is_write(o))
         return E(node, 0, 255, False, True, sub.refs)
+
+    def sited(self, o, name):
+        """The identifier of array ``name`` access ``o`` indexes from its origin, its reach
+        there recorded: the bytes a state's header keeps of the array."""
+        pcs = self.mod.copy_pcs.get(self.f.name, {}).get(o.pc, [o.pc])
+        self.mod.view_pcs.setdefault(name, set()).update(pcs)
+        if None in pcs:
+            v = o.res[0] if o.res else o.args[0]
+            end = self.f.addr_iv(o)[1] + self.f.width(v) // 8 - 1
+            self.mod.view_ends[name] = max(end, self.mod.view_ends.get(name, end))
+        node = cn.ident(name)
+        cn.prov(node).sited = True
+        return node
 
     def block_ref(self, o, b):
         """The element ``Bb[...]`` of block array ``b`` access ``o`` addresses."""
@@ -3074,7 +3082,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if sure:
             self.mod.used.add("CGEN_IX")
             off = self.sub(o, at, j, True)
-            node = cn.call("CGEN_IX", cn.ident(f"C{j}"), off.node, clean(idx, 8).node)
+            node = cn.call("CGEN_IX", self.sited(o, f"C{j}"), off.node, clean(idx, 8).node)
             return E(node, 0, 255, False, True, join(off, idx)["refs"])
         base = self.addr(at) if bi is not None else a if at == self.f.address(o) else self.ex(at)
         refs = join(base, idx)["refs"]
