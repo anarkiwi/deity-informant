@@ -466,6 +466,23 @@ def _span_end(mem, k):
     return org, org + n
 
 
+def _check_sited(mod, unsited):
+    """Raises ``ValueError`` where the ``.c`` names an array of a block its header keeps only as
+    far as its recorded sites reach (:func:`_packs`) at an access that is none of them
+    (``unsited``)."""
+    blocks = [mod.mem.blocks[b] for b in mod.mem.blocks_used]
+    held = {x for x, (o, _) in _arrays(mod.mem).items() if any(a <= o < z for a, z in blocks)}
+    lost = sorted((mod.view_pcs.keys() - mod.whole_views) & unsited & held)
+    if lost:
+        raise ValueError(f"arrays read at no recorded site: {', '.join(lost)}")
+
+
+def _arrays(mem):
+    """``{name: (origin, length)}`` of the regions (``Rk``) and held spans (``Cj``)."""
+    out = {f"R{k}": (o, n) for k, (o, n) in enumerate(mem.regions)}
+    return out | {f"C{j}": (a, z - a) for j, (a, z) in enumerate(mem.held)}
+
+
 def _packs(mem, mod, text, acc):
     """``(packs, extents)``: per block the runs of one state's layout (:func:`packing.parts`;
     its accesses ``acc``, the ``.c`` ``text``), and per object base its extent: an array the
@@ -473,8 +490,7 @@ def _packs(mem, mod, text, acc):
     a site of no instruction (operations the lift fused, whose reads no fact places) names
     also from its origin to the last byte such a site may reach (``view_ends``)."""
     names, packs, extents = packing.named(text), {}, {}
-    arrays = [(f"R{k}", o, n) for k, (o, n) in enumerate(mem.regions)]
-    arrays += [(f"C{j}", a, z - a) for j, (a, z) in enumerate(mem.held)]
+    arrays = [(x, o, n) for x, (o, n) in _arrays(mem).items()]
     for b in sorted(mem.blocks_used):
         lo, hi = mem.blocks[b]
         views = [
@@ -1263,8 +1279,12 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         )
         for x in fns
     ]
-    accesses = {}
-    c_text, order = cn.render(units.single(c), mod.marks.recs, pieces=mod.pieces, accesses=accesses)
+    accesses, unsited = {}, set()
+    c_text, order = cn.render(
+        units.single(c), mod.marks.recs, pieces=mod.pieces, accesses=accesses, unsited=unsited
+    )
+    if states:
+        _check_sited(mod, unsited)
     for b in mod.one_run_blocks() if p.proof is not None else ():
         mem.direct.add(b)
     objs = [_obj_h(j, mod.ptr_objects[j], mod.ptr_parts.get(j)) for j in sorted(mod.objs_used)]

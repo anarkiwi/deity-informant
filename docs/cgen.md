@@ -845,7 +845,8 @@ With run facts (*Certified facts*, `Facts.states`: each state's accesses), each 
 header holds of a data block only the bytes that state needs, packed in address order
 (`deity_informant/cgen/packing.py`): every byte the `.c` names otherwise than by a read
 site's offset, each read site's object from its origin to the last byte it reaches in that
-state's run, and every other byte the state's run accesses there. The `.c` reads a block as
+state's run, and every other byte the state's run accesses there. An array so held and named
+at an access that is none of its recorded sites is an error. The `.c` reads a block as
 `Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the part holding `a` by
 `CGEN_Bb_LO` and places it by `CGEN_Bb_POS`. Without the facts, or where the `.c` has a helper
 that finds an array by an address alone (`rd`, `wr`, `oob_*`, `cgen_var`, `codechk`), a block
