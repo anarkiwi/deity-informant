@@ -7364,6 +7364,17 @@ def test_strided_records_indexed_by_a_parameter(prefix, tmp_path):
     assert info["state"]["vars"]["V0_f01[1]"] == 0x3008
 
 
+def test_strided_records_reached_from_two_elements_divide_alike(prefix, tmp_path):
+    """A routine reads a field of every record and stores one of all but the first: each
+    access of the function divides by the stride and counts from its own first element."""
+    src = STRIDED_CALLED.replace(
+        "rec:    ", "rec:    CPX #7\n        BCC all\n        INC $3001,X\nall:    ", 1
+    )
+    assert src != STRIDED_CALLED
+    c, _, _ = check(prefix, tmp_path, src, entry_calls([0], 6))
+    assert not re.search(r"/ [01]\b", c) and len(re.findall(r"/ 7\b", c)) >= 2
+
+
 def test_strided_records_aliased_by_an_interval_stay_memory(prefix, tmp_path):
     # A load at $3000 plus the entry's A may reach any record byte at $3000: those stay bytes
     # of a region, the records at $3140 no other access reaches are fields.

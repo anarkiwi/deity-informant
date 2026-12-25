@@ -1456,9 +1456,9 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
     def divided(self, o, w, base, k, first):
         """The element number ``first + (w - base) / k`` (:meth:`strided_access`), computed
         just before access ``o``."""
-        new = {}
+        new, pre = {}, f"%dc{len(self.defs)}."
         consts = [
-            self.kop(new, "arith.constant", [], "i8", None, f"value = {x} : i8", prefix="%dc")
+            self.kop(new, "arith.constant", [], "i8", None, f"value = {x} : i8", prefix=pre)
             for x in (base, k, first)
         ]
         self.prepend(new)
