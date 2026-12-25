@@ -8,6 +8,7 @@ spelled: a carry out of ``a + b`` read by ``x + y + carry`` links them as ``(x:a
 from collections import Counter
 from dataclasses import dataclass, replace
 from functools import partial
+from itertools import chain, product
 
 import numpy as np
 
@@ -27,6 +28,12 @@ MASKS = {"arith.andi", "arith.ori", "arith.xori"}
 JOIN = {"arith.addi", "arith.subi", "arith.ori", "arith.shli", "arith.extsi"}
 SUMS = ("arith.addi", "arith.subi")
 SHIFTS = ("arith.shli", "arith.shrui")
+BITS = ("arith.ori", "arith.shli", "arith.shrui", "arith.andi")
+CASTS = ("arith.trunci", "arith.extui")
+NARROW = ("i1", "i8", "i16")
+IO = ("@io_read", "@io_write")
+#: What but arithmetic a block stepping a byte may hold, one store at most.
+STEPS = {"memref.load", "memref.store"}
 #: What each kind of operation makes of byte operands and a carry, before truncation.
 WIDE = {"add": lambda a, b, c: a + b + c, "sub": lambda a, b, c: a - b - c}
 
@@ -247,23 +254,81 @@ def _paired(f, high, low):
     return i == j and c != d
 
 
-def _sound(f, kind, high, low):
+def _sound(f, kind, high, low, lows):
     """Whether the bytes ``high`` over the operands of :class:`Low` ``low`` (reordered to
-    suit) are words: distinct, whole (:func:`_whole`), a lone high byte read beside its low."""
+    suit) are words: distinct, whole (:func:`_whole`), a lone high byte read beside its low
+    unless the low byte is computed (``lows``, :func:`_results`)."""
     for i, h in enumerate(high):
-        if isinstance(h, str) and isinstance(high[1 - i], int):
+        if isinstance(h, str) and isinstance(high[1 - i], int) and not lows:
             lows = [low.a, low.b]
             if kind == "add" and not _paired(f, h, lows[i]):
                 low.a, low.b = lows = lows[::-1]
             if not _paired(f, h, lows[i]):
                 return False
-    return all(h != l and _whole(h, l) for h, l in zip(high, (low.a, low.b)))
+    return all(
+        (h != l or isinstance(h, int)) and _whole(h, l) for h, l in zip(high, (low.a, low.b))
+    )
 
 
 def _volatile(f, access):
     """Whether ``access`` may reach a volatile byte."""
     lo, hi = f.addr_iv(access)
     return bool(f.mod.mem.vol[lo : hi + 1].any())
+
+
+def _results(f, kind, low):
+    """The values holding the low byte of :class:`Low` ``low``'s operation."""
+    env = {v: grid for v, grid in ((low.a, U), (low.b, V)) if isinstance(v, str)}
+    a, b = (env.get(v, v) for v in (low.a, low.b))
+    cin = low.cin
+    if isinstance(cin, tuple):
+        env[cin[0]] = C
+        cin = 1 - C if cin[1] else C
+    want = WIDE[kind](a, b, cin) & 255
+    near = [u.res[0] for v in env for u in f.users.get(v, ()) if u.res]
+    near += [u.res[0] for v in near for u in f.users.get(v, ()) if u.res]
+    return [
+        v
+        for v in dict.fromkeys([*low.sums, *near])
+        if f.types.get(v) == "i8"
+        and f.defining(v, *SUMS)
+        and (got := f.values(v, env)) is not None
+        and np.all(got == want)
+    ]
+
+
+def _same(f, v, want):
+    """The bytes computed from byte ``v`` alone that hold ``want`` (its values over ``U``
+    or ``V``, whichever ``v`` is given as) for every value of it."""
+    near = [u.res[0] for u in f.users.get(v, ()) if u.res]
+    near += [u.res[0] for x in near for u in f.users.get(x, ()) if u.res]
+    grid = U if want.shape[0] == 256 else V
+    return [
+        x
+        for x in dict.fromkeys(near)
+        if f.types.get(x) == "i8"
+        and (got := f.values(x, {v: grid})) is not None
+        and np.array_equal(np.broadcast_to(got, want.shape), want)
+    ]
+
+
+def _bits(f, v, found, under):
+    """Add to ``found`` the bytes ``v`` joins bits of, by shifts and masks with constants,
+    and to ``under`` the operations joining them."""
+    d = f.defining(v, *BITS, *CASTS)
+    through = d is not None and (
+        f.types[d.args[0]] in NARROW
+        if d.name in CASTS
+        else d.name == "arith.ori" or any(f.const_of(a) is not None for a in d.args)
+    )
+    if not through or f.types[v] not in NARROW:
+        if v not in found:
+            found.append(v)
+        return
+    under.append(id(d))
+    for a in d.args:
+        if f.const_of(a) is None:
+            _bits(f, a, found, under)
 
 
 def _disjoint(f, store, load):
@@ -308,8 +373,8 @@ def _hoist(f, site, values):
 
 
 def _steps(f):
-    """Blocks a branch enters to step one byte in memory and rejoin its other side:
-    ``(branch, block, join, taken, passed)``, ``passed`` what the other side passes."""
+    """Blocks a branch enters to step one byte, in memory or passed on, and rejoin its
+    other side: ``(branch, block, join, taken, passed)``, ``passed`` what that side passes."""
     for blk in f.blocks:
         term = blk.ops[-1]
         edges = term.edges() if term.name == "cf.cond_br" else []
@@ -319,12 +384,48 @@ def _steps(f):
             if f.pred_counts()[name] != 1 or out.name != "cf.br" or out.succs != [join]:
                 continue
             kinds = [o.name for o in ops[:-1] if not o.name.startswith("arith.")]
-            if kinds != ["memref.load", "memref.store"] or idx or step.args:
+            if kinds.count("memref.store") > 1 or set(kinds) - STEPS or idx or step.args:
                 continue
             inside = {id(o) for o in ops}
             local = all(id(u) in inside for o in ops for r in o.res for u in f.users.get(r, ()))
             if local:
                 yield term, step, join, taken, [term.args[k] for k in other]
+
+
+def _before(f, block):
+    """The operations that run before the end of ``block`` on every path to it, last
+    first, as far back as each block has one way in."""
+    yield from block.ops[::-1]
+    while f.pred_counts()[block.name] == 1:
+        block = f.block_of[f.idom[block.name]]
+        yield from block.ops[::-1]
+
+
+def _stepped(f, term, step):
+    """``(operation, byte)`` of the one sum in ``step`` (:func:`_steps`) of a byte and a
+    constant: a value from before the branch ``term`` it passes on, or the byte its store
+    writes back, where the stored-to byte still holds it; None otherwise."""
+    store = next((o for o in step.ops if o.name == "memref.store"), None)
+    sums = [o for o in step.ops if o.name in SUMS and f.types[o.res[0]] == "i8"]
+    ups = [(o, a) for o in sums for a in o.args if f.const_of(a) is None]
+    loads = [o for o in step.ops if o.name == "memref.load"]
+    if len(sums) != 1 or len(ups) != 1 or any(_volatile(f, o) for o in loads):
+        return None
+    up, base = ups[0]
+    if store is None:
+        return (up, base) if f.defs.get(base) is None or f.defs[base].parent is not step else None
+    if store.args[0] != up.res[0] or _volatile(f, store):
+        return None
+    i = step.ops.index(store)
+    for o in chain(step.ops[:i][::-1], _before(f, term.parent)):
+        read = o.name == "memref.load" and o.res == [base] and o.args == store.args[1:]
+        if read or o.name == "memref.store" and o.args == [base, *store.args[1:]]:
+            return up, base
+        calm = o.name.startswith(("arith.", "memref.load", "cf."))
+        calm |= o.name == "memref.store" and _disjoint(f, o, store)
+        if not calm and not (o.name == "func.call" and o.prop("callee") in IO):
+            return None
+    return None
 
 
 def _unbranch(f):
@@ -333,19 +434,14 @@ def _unbranch(f):
     subtract the stepped byte can be the high byte of."""
     done = 0
     for term, step, join, taken, passed in list(_steps(f)):
-        load, store = (o for o in step.ops if o.name.startswith("memref."))
-        up = f.defining(store.args[0], *SUMS)
-        if (
-            store.args[1:] != load.args
-            or not up
-            or load.res[0] not in up.args
-            or _volatile(f, load)
-        ):
+        up = _stepped(f, term, step)
+        if up is None:
             continue
-        table = f.values(up.res[0], {load.res[0]: U})
+        up, base = up
+        table = f.values(up.res[0], {base: U})
         kind = next((k for k, s in (("add", 1), ("sub", -1)) if np.all(table == (U + s) & 255)), 0)
         low = kind and _low(f, term.args[0], int(not taken), kind)
-        if not low or low.cin != 0 or not _sound(f, kind, [load.res[0], 0], low):
+        if not low or low.cin != 0 or not _sound(f, kind, [base, 0], low, _results(f, kind, low)):
             continue
         ops, picks, block, done = {}, {}, term.parent, done + 1
         new = partial(f.kop, pc=term.pc, prefix=f"%s{done}.")
@@ -353,10 +449,12 @@ def _unbranch(f):
         if not taken:
             one = new(ops, "arith.constant", [], "i8", props="value = 1 : i8")
             bit = new(ops, "arith.subi", [one, bit], "i8")
-        up.name, up.args, up.props = f"arith.{kind}i", [load.res[0], bit], ""
-        sides = [pair if taken else pair[::-1] for pair in zip(step.ops[-1].args, passed)]
-        pick = partial(new, picks, "arith.select", prefix=f"%j{done}.")
-        args = [x if x == y else pick([term.args[0], x, y], f.types[x]) for x, y in sides]
+        up.name, up.args, up.props = f"arith.{kind}i", [base, bit], ""
+        pick, args = partial(new, picks, "arith.select", prefix=f"%j{done}."), []
+        for x, y in zip(step.ops[-1].args, passed):
+            if x != y and (x, y) != (up.res[0], base):
+                x = pick([term.args[0], *((x, y) if taken else (y, x))], f.types[x])
+            args.append(x)
         jump = replace(term, name="cf.br", args=args, props="", succs=[join])
         jump.types = (tuple(f.types[a] for a in jump.args), ())
         block.ops[-1:] = [*ops.values(), *step.ops[:-1], *picks.values(), jump]
@@ -435,8 +533,25 @@ class _Words:
             return word
         if high == 0:
             return self.wide(low)
+        if spread := self.spread(high, low):
+            return spread
         word = self.emit("shli", self.wide(high), self.const(8))
         return word if low == 0 else self.emit("ori", word, self.wide(low))
+
+    def spread(self, high, low):
+        """The word of bytes ``high`` and ``low`` as the one byte both hold bits of
+        shifted left, where they are that."""
+        f, found = self.f, []
+        for v in (v for v in (high, low) if isinstance(v, str)):
+            _bits(f, v, found, [])
+        if len(found) != 1 or found[0] in (high, low):
+            return None
+        top, bottom = (f.values(v, {found[0]: U}) if isinstance(v, str) else v for v in (high, low))
+        for n in range(1, 8):
+            if np.array_equal(np.broadcast_to(top << 8 | bottom, U.shape), U << n):
+                self.counts["shl"] += 1
+                return self.emit("shli", self.wide(found[0]), self.const(n))
+        return None
 
     def halved(self, high, low, site):
         """The word whose high and low bytes ``high`` and ``low`` are read as by ``site``."""
@@ -478,12 +593,15 @@ class _Words:
 
     def word(self, kind, high, low):
         """The word operation of ``kind`` on the bytes ``high`` over :class:`Low` ``low``."""
-        other = (high[1], low.b)
-        if all(isinstance(v, int) for v in other) and other[0] > 127:
-            kind = "sub" if kind == "add" else "add"
-            other = divmod(-(other[0] << 8 | other[1]) & 0xFFFF, 256)
+        other, cin = (high[1], low.b), low.cin
+        if all(isinstance(v, int) for v in (*other, cin)):
+            total, cin = (other[0] << 8 | other[1]) + cin & 0xFFFF, 0
+            if total > 0x7FFF:
+                kind, total = "sub" if kind == "add" else "add", -total & 0xFFFF
+            other = divmod(total, 256)
+        self.words.add((kind, *high, low.a, low.b))
         word = self.emit(kind + "i", self.pack(high[0], low.a), self.pack(*other))
-        return self.carried(kind, word, low.cin)
+        return self.carried(kind, word, cin)
 
     def low(self, g, kind, flip):
         """``(low, results)`` of truth value ``g`` read as the carry (inverted with ``flip``)
@@ -493,7 +611,7 @@ class _Words:
             kinds = ("add",) if self.compact else WIDE
             lows = {(k, i): _low(self.f, g, i, k) for k in kinds for i in (0, 1)}
             self.read[g] = {
-                key: (low, self.results(key[0], low))
+                key: (low, _results(self.f, key[0], low))
                 for key, low in lows.items()
                 if low and low.cin in (0, 1)
             }
@@ -502,27 +620,6 @@ class _Words:
         if low is None or (not lows and (low.cin or any(x for _, x in got.values()))):
             return None, ()
         return low, lows
-
-    def results(self, kind, low):
-        """The values holding the low byte of :class:`Low` ``low``'s operation."""
-        f = self.f
-        env = {v: grid for v, grid in ((low.a, U), (low.b, V)) if isinstance(v, str)}
-        a, b = (env.get(v, v) for v in (low.a, low.b))
-        cin = low.cin
-        if isinstance(cin, tuple):
-            env[cin[0]] = C
-            cin = 1 - C if cin[1] else C
-        want = WIDE[kind](a, b, cin) & 255
-        near = [u.res[0] for v in env for u in f.users.get(v, ()) if u.res]
-        near += [u.res[0] for v in near for u in f.users.get(v, ()) if u.res]
-        return [
-            v
-            for v in dict.fromkeys([*low.sums, *near])
-            if f.types.get(v) == "i8"
-            and f.defining(v, *SUMS)
-            and (got := f.values(v, env)) is not None
-            and np.all(got == want)
-        ]
 
     def place(self, pairs):
         """Put the new operations before the site, each ``(value, new)`` of ``pairs`` read
@@ -565,22 +662,28 @@ class _Words:
         truth values it takes otherwise."""
         f, r = self.f, site.res[0]
         found, truths, consts = _joined(f, r, self.linked)
-        if len(truths) != 1 or not 0 < len(found) <= 2:
-            return truths
-        for kind, high, flip in _high(f, r, found, consts, truths[0]):
-            low, lows = self.low(truths[0], kind, flip)
+        for g in truths if 0 < len(found) + len(truths) - 1 <= 2 else ():
+            if self.linking(site, [*found, *(t for t in truths if t != g)], consts, g):
+                return []
+        return truths
+
+    def linking(self, site, found, consts, g):
+        """:meth:`link` of ``site`` taking the bytes ``found`` and the carry ``g``; whether
+        it did."""
+        f, r = self.f, site.res[0]
+        for kind, high, flip in _high(f, r, found, consts, g):
+            low, lows = self.low(g, kind, flip)
             if not low or any(_depends(f, v, s) for v in high if isinstance(v, str) for s in lows):
                 continue
             high = self.split(kind, high)
-            if not high or not _sound(f, kind, high, low):
+            if not high or not _sound(f, kind, high, low, lows):
                 continue
             high = self.align(kind, high, low)
             self.join(site, high, lows)
             word = self.word(kind, high, low)
             self.place([(r, self.byte(word, True)), *((v, self.byte(word, False)) for v in lows)])
-            self.words.add((kind, *high, low.a, low.b))
-            return []
-        return truths
+            return True
+        return False
 
     def join(self, site, values, lows):
         """Take ``site`` as where the next word is computed, or the first of the values
@@ -590,29 +693,38 @@ class _Words:
         if first and not self.compact and f.where[id(first)][0] is f.where[id(site)][0]:
             self.site = first if _hoist(f, first, values) else site
 
-    def funnel(self, site):
-        """Make the byte ``site`` joins of two shifted bytes a byte of their word shifted,
-        where the other byte of that shift is computed too."""
+    def shift(self, site):
+        """Make the byte ``site`` joins of the bits of a word, or of two bytes, a byte of
+        the word shifted, where the two bytes are a word: the other byte of that shift is
+        computed too, or they are read beside each other or are a word's halves. The
+        operations joining them, else none."""
         f, r = self.f, site.res[0]
-        left, right = (f.defining(a, name) for a, name in zip(site.args, SHIFTS))
-        if not left or not right:
-            left, right = (f.defining(a, name) for a, name in zip(site.args[::-1], SHIFTS))
-        if not left or not right or f.types[r] != "i8":
-            return
-        (p, n), (q, m) = ((d.args[0], f.const_of(d.args[1])) for d in (left, right))
-        if n is None or m is None or n + m != 8:
-            return
-        whole = all(v in self.changes for v in (p, q)) and n != m
-        for name, v, k in ((SHIFTS[0], q, n), (SHIFTS[1], p, m)):
-            other = [u.res[0] for u in f.users[v] if u.name == name and f.const_of(u.args[1]) == k]
-            if other or whole and (n < m) == (name == SHIFTS[0]):
-                self.join(site, [p, q], other)
-                word = self.emit(name[6:], self.pack(p, q), self.const(k))
+        found, under = [], []
+        _bits(f, r, found, under)
+        kinds = [f.types[v] for v in found]
+        env = {found[0]: U << 8 | V} if kinds == ["i16"] else dict(zip(found, (U, V)))
+        if kinds not in (["i16"], ["i8", "i8"]) or (table := f.values(r, env)) is None:
+            return []
+        orders = (found, found[::-1]) if len(found) == 2 else (found * 2,)
+        for (high, low), (p, q) in zip(orders, ((U, V), (V, U))):
+            for n, name in product(range(1, 8), SHIFTS):
                 top = name == SHIFTS[0]
-                rest = [(o, self.byte(word, not top)) for o in other]
-                self.place([(r, self.byte(word, top)), *rest])
+                word = (p << 8 | q) << n >> 8 if top else (p << 8 | q) >> n
+                if not np.array_equal(np.broadcast_to(table, word.shape), word & 255):
+                    continue
+                src, grid = (low, q << n) if top else (high, p >> n)
+                other = _same(f, src, grid & 255) if len(found) == 2 else []
+                near = len(found) == 1 or _adjacent(f, low, high) or _paired(f, high, low)
+                if not other and not near and self.halved(high, low, site) is None:
+                    continue
+                self.join(site, found, other)
+                whole = found[0] if len(found) == 1 else self.pack(high, low)
+                new = self.emit(name[6:], whole, self.const(n))
+                rest = [(o, self.byte(new, not top)) for o in other]
+                self.place([(r, self.byte(new, top)), *rest])
                 self.counts[name[6:9]] += 1
-                return
+                return under
+        return []
 
     def test(self, site):
         """Make the truth value ``site`` computes the carry or borrow of a word operation,
@@ -628,8 +740,8 @@ class _Words:
                 for fit in _fits(kind, table, found, consts, True, False)
             ]
             for kind, high, flip, neg in fits:
-                low = self.low(truth, kind, flip)[0]
-                if low and low.cin == 0 and _sound(f, kind, high, low):
+                low, lows = self.low(truth, kind, flip)
+                if low and low.cin == 0 and _sound(f, kind, high, low, lows):
                     high = self.align(kind, high, low)
                     x, y = self.pack(high[0], low.a), self.pack(high[1], low.b)
                     args = (self.emit("addi", x, y), x) if kind == "add" else (x, y)
@@ -648,7 +760,7 @@ class _Words:
         f = self.f
         users = f.users.get(t, ())
         compare = f.types[t] == "i1" and any(u.name != "arith.extui" for u in users)
-        lows = self.results("add", low)
+        lows = _results(f, "add", low)
         self.site = self.first(f.defs[t], [t, *lows])
         if self.site is None or not isinstance(low.a, str):
             return False
@@ -724,8 +836,10 @@ def recover(f, *, compact=False):
     for site in list(f.walk()):
         if site.name in JOIN:
             carries += words.link(site)
-        if site.name == "arith.ori" and not compact:
-            words.funnel(site)
+    under = set()
+    for site in [] if compact else list(f.walk())[::-1]:
+        if site.name == "arith.ori" and f.types[site.res[0]] == "i8" and id(site) not in under:
+            under.update(words.shift(site))
     for site in [] if compact else list(f.walk()):
         if site.name in LOGIC and f.types[site.res[0]] == "i1":
             users = f.users.get(site.res[0], ())

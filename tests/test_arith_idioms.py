@@ -41,6 +41,25 @@ MEMORY = {
     "shl": "entry:  STA lo\n        ASL lo\n        ROL hi\n",
     "shr": "entry:  STA hi\n        LSR hi\n        ROR lo\n",
 }
+REGISTER = """
+entry:  AND #$07
+        TAX
+        LDY hi
+        LDA lo
+        {setup}
+        {op} dlo,X
+        {branch} skip
+        {step}
+skip:   STA lo
+        STA $C000
+        STY hi
+        STY $C001
+        RTS
+"""
+REPEATED = {
+    "shl": "entry:  ASL A\n ROL hi\n ASL A\n ROL hi\n ASL A\n ROL hi\n STA lo\n",
+    "shr": "entry:  LSR hi\n ROR A\n LSR hi\n ROR A\n LSR hi\n ROR A\n STA lo\n",
+}
 
 
 def idioms(info, **want):
@@ -53,14 +72,19 @@ def shifts(c, op):
     return sorted(int(n.right.value, 0) for n in _binary(c) if n.op == op)
 
 
+@pytest.mark.parametrize("source,high", [(STEP + OUT, "{} hi"), (REGISTER, "{}")])
 @pytest.mark.parametrize(
     "kind,setup,op,branch,step",
-    [("add", "CLC", "ADC", "BCC", "INC"), ("sub", "SEC", "SBC", "BCS", "DEC")],
+    [("add", "CLC", "ADC", "BCC", "IN"), ("sub", "SEC", "SBC", "BCS", "DE")],
 )
-def test_carry_branch_steps_high_byte(prefix, tmp_path, kind, setup, op, branch, step):
-    """A carry branch around the high byte's step is the word operation's high byte."""
-    src = STEP.format(setup=setup, op=op, branch=branch, step=step) + OUT + DELTAS
-    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), 40))
+def test_carry_branch_steps_high_byte(
+    prefix, tmp_path, source, high, kind, setup, op, branch, step
+):
+    """A carry branch around the step of the high byte, in memory or a register, is the
+    word operation's high byte."""
+    step = high.format(step + ("C" if "hi" in high else "Y"))
+    src = source.replace("{step} hi", "{step}").format(setup=setup, op=op, branch=branch, step=step)
+    c, _, info = T.check(prefix, tmp_path, src + DELTAS, T.entry_calls(range(8), 40))
     assert idioms(info, **{kind: 1}), info["idioms"]
     assert "if (" not in T.body_of(c, "entry") and shifts(c, ">>") == [8], c
 
@@ -92,13 +116,16 @@ def test_register_shift(prefix, tmp_path, kind):
     assert 7 not in shifts(c, "<<") + shifts(c, ">>"), c
 
 
+@pytest.mark.parametrize("source,count", [(MEMORY, 1), (REPEATED, 3)])
 @pytest.mark.parametrize("kind", ["shl", "shr"])
-def test_memory_shift(prefix, tmp_path, kind):
-    """A word shifted in memory is shifted once and stored a byte at a time."""
-    src = MEMORY[kind] + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
+def test_memory_shift(prefix, tmp_path, kind, source, count):
+    """A word shifted in memory, a bit at a time, is shifted once by the count and stored a
+    byte at a time."""
+    src = source[kind] + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(0, 256, 5), 3))
     assert info["idioms"][kind] == 1, info["idioms"]
-    assert 7 not in shifts(c, "<<") + shifts(c, ">>"), c
+    assert shifts(c, "<<" if kind == "shl" else ">>").count(count) == 1, c
+    assert not (set(range(1, 8)) - {count}) & set(shifts(c, "<<") + shifts(c, ">>")), c
 
 
 @pytest.mark.parametrize("index", ["", ",X"])
@@ -187,3 +214,116 @@ def test_compact_keeps_the_step_a_branch(prefix, tmp_path):
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), 40), compact=True)
     assert idioms(info), info["idioms"]
     assert "if (" in T.body_of(c, "entry"), c
+
+
+def test_byte_read_before_its_step(prefix, tmp_path):
+    """A byte read before it is stepped past its wrap is still the low byte of a word step."""
+    src = "entry:  LDA lo\n        STA $C002\n" + COUNTER["inc"].replace("entry:", "") + OUT
+    c, _, info = T.check(
+        prefix, tmp_path, src + "lo: .byte 0\nhi: .byte 0\nend:\n", T.entry_calls([0], 600)
+    )
+    assert idioms(info, add=1), info["idioms"]
+    assert "if (" not in T.body_of(c, "entry"), c
+
+
+def test_bytes_summed_into_a_word(prefix, tmp_path):
+    """A byte a loop sums into, the byte above stepped on each carry, is a word sum."""
+    src = """
+entry:  LDX #7
+        LDA #0
+        STA hi
+        CLC
+loop:   ADC dlo,X
+        BCC skip
+        INC hi
+        CLC
+skip:   DEX
+        BPL loop
+        STA $C000
+        LDA hi
+        STA $C001
+        RTS
+"""
+    c, _, info = T.check(prefix, tmp_path, src + DELTAS, T.entry_calls([0], 2))
+    assert idioms(info, add=1), info["idioms"]
+    assert "if (" not in T.body_of(c, "entry").split("for (")[1].split("if (v")[0], c
+
+
+def test_shifted_byte_is_a_word_operand(prefix, tmp_path):
+    """A byte shifted into two is the word it is shifted to where a word operation reads it."""
+    src = """
+entry:  AND #$07
+        TAX
+        LDA dlo,X
+        ASL A
+        STA t
+        LDA #0
+        ROL A
+        STA t+1
+        LDA lo
+        SEC
+        SBC t
+        STA lo
+        LDA hi
+        SBC t+1
+        STA hi
+"""
+    src += OUT + "t: .byte 0,0\n" + DELTAS
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), 40))
+    assert idioms(info, sub=1, shl=1), info["idioms"]
+    assert shifts(c, "<<").count(1) == 1 and 7 not in shifts(c, ">>"), c
+
+
+def test_word_stepped_twice(prefix, tmp_path):
+    """A word stepped again, its low byte read between, is stepped as a word each time."""
+    body = COUNTER["inc"].replace("skip", "next") + "next:   LDA lo\n        STA $C002\n"
+    src = body + COUNTER["inc"].replace("entry:", "") + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0], 300))
+    assert idioms(info, add=2), info["idioms"]
+    assert "if (" not in T.body_of(c, "entry"), c
+
+
+@pytest.mark.parametrize("low,high", [(0x33, 0x1A), (0xCD, 0xE5), (0xFF, 0xFF), (1, 0)])
+def test_constant_added_to_a_table_word(prefix, tmp_path, low, high):
+    """A constant added to a word read from tables replays whichever way its carry is read."""
+    src = f"""
+entry:  AND #$07
+        TAX
+        LDA alo,X
+        CLC
+        ADC #{low}
+        STA $C000
+        LDA ahi,X
+        ADC #{high}
+        STA $C001
+        RTS
+"""
+    _, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    assert info["idioms"]["add"] + info["idioms"]["sub"] == 1, info["idioms"]
+
+
+def test_shift_of_a_word_sum(prefix, tmp_path):
+    """The low byte of a word sum shifted right a bit at a time is the sum shifted."""
+    src = """
+entry:  AND #$07
+        TAX
+        CLC
+        LDA alo,X
+        ADC blo,X
+        STA lo
+        LDA ahi,X
+        ADC bhi,X
+        LSR A
+        ROR lo
+        LSR A
+        ROR lo
+        LSR A
+        ROR lo
+        LDA lo
+        STA $C000
+        RTS
+lo: .byte 0
+"""
+    c, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    assert (info["idioms"]["add"], info["idioms"]["shr"]) == (1, 1), info["idioms"]
+    assert 3 in shifts(c, ">>") and not {1, 7} & set(shifts(c, "<<") + shifts(c, ">>")), c
