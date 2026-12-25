@@ -147,7 +147,7 @@ class Clock:
 def native_phases():
     """``{phase: seconds}`` of the native lift since the last call, and ``{phase#: runs}`` of
     a phase run more than once."""
-    from deity_informant import _native  # pylint: disable=import-outside-toplevel
+    from deity_informant import _native  # pylint: disable=import-outside-toplevel,import-error
 
     out = {}
     for name, secs, runs in _native.phase_times():
@@ -195,11 +195,12 @@ def one(name, psid, mode, clock, cprofile=None, scope=None):
     for i, counts in enumerate(clock.cost):
         out[f"cost{i}"] = counts
     out["relift"] = clock.changed()
-    return out, c, h, json.dumps(info.get("extents")), json.dumps(clock.facts)
+    folds = info.get("provenance", {}).get("classes")
+    return out, c, h, json.dumps(info.get("extents")), json.dumps(clock.facts), json.dumps(folds)
 
 
 #: The files of a lift :func:`same` writes and compares.
-OUTPUTS = ("gen.c", "gen.h", "extents.json", "facts.json")
+OUTPUTS = ("gen.c", "gen.h", "extents.json", "facts.json", "folds.json")
 
 
 def same(texts, out, against):
