@@ -235,7 +235,8 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
   mode go, and page-1 storage is decided from the facts (heights, page-1 accesses, scratch).
   Precondition: every lift path takes certified facts, banked included: the SMC corpus,
   levytayshun and the consumers' whole-program tools. Until then they keep the
-  static pointer bounds for the lifts from observed facts.
+  static pointer bounds for the lifts from observed facts; a certified lift uses none
+  (`certified.rs`).
 - The SMC corpus's banked oracle (`smc/banked.py`) keeps observing until awhbitahl's banked
   certification replaces its observation; the oracle's labels and lift check stay in the
   corpus.

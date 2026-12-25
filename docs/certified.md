@@ -51,12 +51,23 @@ Where an access has them:
   ([cgen](cgen.md#state), *Per-copy data*);
 - its data block object (`O<b>_<j>`, one per read site) has the extent its addresses give.
 
-An object check whose instructions never run, or whose addresses past the zero page all lie
-in the check's object, or a check where a pair's pointer is defined whose every `(zp),Y`
-load through the pair reads through a pointer inside it (`Facts.bases`), prints no check and
-leaves `info["unbounded"]`; `info["traced_bounds"]` lists those instructions. What a song
-outside the set reads is no bound on it: a song whose runs leave such an object belongs in
-the set.
+The native lift (`crates/di-lift`, `certified.rs`) bounds the data accesses by the same
+addresses, in place of the static pointer model (`objects.rs`, `ptr.rs`), where the entry SP is
+declared and memory is not banked:
+
+- a store's addresses decide the bytes it may write, so what is a code cell and what is
+  constant; a store none of whose addresses is constant code has no `codechk`, and code the
+  runs do store to is checked where it runs (`opcode`);
+- an access through a pointer or a patched operand has its addresses as its address set, and
+  is served by the data block where that holds them all: it has no `window`, `objchk` or
+  `zone` check;
+- a plain indexed access has the hull of its addresses as its interval;
+- a class copy that never ran traps before its access, which needs no check; an instruction
+  that ran with no addresses keeps its static ones.
+
+A byte the start states of the set differ in is a variable of the lift, whatever the runs
+store. What a song outside the set reads is no bound on it: a song whose runs leave these
+addresses belongs in the set.
 
 A scratch byte lives in no memory (`cgen.scratch_bytes`) where the code alone shows it:
 every path through each entry, callees followed, stores it at a constant address before any

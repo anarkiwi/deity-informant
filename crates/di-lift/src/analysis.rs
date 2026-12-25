@@ -1500,7 +1500,8 @@ impl Fixpoint<'_> {
                 .collect();
             let none = FixedBitSet::new();
             let given = inp.given(&self.constant, &none, &aimed, &self.ran, self.zeroed);
-            let an = crate::vsa::analyze(&cimg, &cells, &mut vars, self.matched, &disp, &given);
+            let mut an = crate::vsa::analyze(&cimg, &cells, &mut vars, self.matched, &disp, &given);
+            let facts_only = crate::certified::aim(&mut an.stores, &vars, &inp.ran_at);
             let mut written: FxHashMap<u16, BTreeSet<u8>> = FxHashMap::default();
             let mut later = After::new(&vars, entries, inp.once);
             for st in &an.stores {
@@ -1808,7 +1809,9 @@ impl Fixpoint<'_> {
                         for ((pc, _, _), a) in an.loads.iter().chain(&an.indexed) {
                             m.entry((*pc, false)).or_default().extend(a);
                         }
-                        for s in &an.stores {
+                        for s in
+                            (an.stores.iter()).filter(|s| !facts_only.contains(&(s.pc, s.op, s.ai)))
+                        {
                             if let Some(a) = s.addrs.as_ref().filter(|a| a.len() > 1) {
                                 m.entry((s.pc, true)).or_default().extend(a);
                             }

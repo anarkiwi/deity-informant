@@ -249,9 +249,12 @@ smp:
 
 
 def test_a_header_keeps_what_an_unchecked_pointer_reads(prefix, tmp_path):
-    """An array read both at a site near its start and through an unchecked pointer far past it
-    keeps, in each state's header, every byte either reads at its place. Both states replay."""
+    """Reads near the start of the data and, through an unchecked pointer, far past it are
+    each of the object their certified addresses lie in; each state's header keeps every byte
+    any of them reads at its place. Both states replay."""
     labels, img, c, info = C.objects_of(SAMPLED, prefix)
-    assert re.search(r"\bC0\[", c) and "CGEN_IX(C0," in c
-    assert all("#define C0 (B0 + " in h for h in info["headers"].values())
+    read = set(re.findall(r"\b(O(\d+)_\d+)\[", c))
+    assert len(read) == 3 and not re.search(r"\bC0\[|CGEN_IX\(C0,", c)
+    for h in info["headers"].values():
+        assert all(f"#define {o} ((const uint8_t *)(B{b} + " in h for o, b in read)
     C.plays(tmp_path, img, labels, c, info, 40)

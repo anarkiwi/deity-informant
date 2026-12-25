@@ -935,7 +935,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     kw = {"entry_sp": emit.ENTRY_REGS[3], "loaded": loaded, "fold": True, "devices": devices}
     if states:
         state = gather(image, list(states), volatile)
-        other = state.with_states([])
+        # Song data the states differ in is no constant of the code either.
+        other = state.with_states(state.states[1:])
         image = state.states[0].tobytes()
     free = None if other is None else other.values()
     # The bytes init leaves, past what the entries' stores write: data the host holds.
@@ -1193,12 +1194,6 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mod.proof, mod.placing = p.proof, placed
     if p.proof is not None:
         mod.path_accesses = _paths(p).accesses
-    mod.obj_pairs = {
-        (w["at"], w["obj"]): w["pair"]
-        for fn in funcs
-        for w in fn.get("whys", ())
-        if w["kind"] == "objchk" and w.get("pair") is not None
-    }
     mod.extents = p.extents
     mod.names = p.names
     mod.live = masks.mask(p.live)
@@ -1396,9 +1391,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         },
         "traps": {k: key for key, k in traps.items() if k in mod.traps},
         "trap_info": trap_info,
+        "trap_kinds": trapinfo.count_kinds(trap_info),
         "overruns": sorted([*p.overruns, *mod.extent_sites()], key=lambda o: o["pc"]),
-        "unbounded": [u for u in p.unbounded() if u[0] not in mod.traced_proved],
-        "traced_bounds": sorted(mod.traced_proved),
+        "unbounded": p.unbounded(),
         "unmirrored": sorted(mod.unmirrored),
         "certified": None if p.proof is None else p.proof.summary(),
         "runtime_traps": {OOB_TRAP: "unheld"} if helpers & OOB_HELPERS else {},

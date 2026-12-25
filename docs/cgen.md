@@ -884,13 +884,9 @@ show ran and the transfers they record are the code: an instruction or a branch 
 takes is a deopt (`wholeprog.lift`'s `ran` and `ran_edges`), its bytes constant code, and
 copies of one routine fold where the code's shapes of the cut discovery match. The joins
 come from the cut discovery; with `synthetic`, the runs are the song set's joined with the
-synthetic ones, and the sides they find unreachable fold. The facts refute the memory map's accesses they place
-outside their bytes, and size the header (extents, lengths, packing, placement). An object
-check whose instructions never run, or whose proven addresses past the zero page all lie
-inside its object, is none, as is a check where a pair's pointer is defined whose every
-`(zp),Y` load through the pair reads through a pointer inside it (`Facts.bases`): the access prints unchecked and leaves `info["unbounded"]`;
-`info["traced_bounds"]` lists those instructions. The same facts give each access the cells
-it touches.
+synthetic ones, and the sides they find unreachable fold. The facts bound every data access and give it the cells it
+touches ([certified](certified.md#consumers)), so none has a static pointer check
+(`objchk`, `window`, `zone`), and size the header (extents, lengths, packing, placement).
 
 A byte the certified runs store is never held constant, whatever one value every start
 state leaves it (`ran_accesses`' stores, `analysis::Hold`): play's entry sees any state of
@@ -1041,6 +1037,10 @@ store's code check and the pointer checks of its instruction share one exit):
 | `fn`, `copies` | the function a trap keyed by one (`("deopt", pc, fn)`, `("ind", ...)`) is in; for an instance function each copy's `pc` |
 | `guards` | one dict per guard (below) |
 | `implied_by` | the union of the guards' `implied_by` when every guard is implied, else `None` |
+
+`info["trap_kinds"]` counts those guards by kind, `{kind: n}` (a kind with none is absent): what a
+consumer budgets, so that a data access that regains a static check (`objchk`, `opcode`,
+`codechk`, `window`, `zone`) shows.
 
 A guard has `kind`, `at` (the instruction it guards; in an instance function the start its
 node is keyed by, `copies` each copy's), `fn`, `reg` (`"a"`, `"x"`, `"y"`, `"sp"`, a flag) and

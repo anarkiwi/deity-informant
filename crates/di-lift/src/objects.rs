@@ -1608,36 +1608,10 @@ impl<H: Fn(Iv) -> bool> Machine<'_, H> {
         let done: FxHashSet<StoreKey> = (proven.iter().map(|p| p.0))
             .chain(g.proven.iter().filter(|e| (cx.held)(e.1 .0)).map(|e| *e.0))
             .collect();
-        // The data block of entries lifted from start states: the data bytes of the held run,
-        // none an instruction's, a cell, or a variable among the code (a byte a store writes
-        // between its first instruction and its last). Entries not so lifted have none.
-        let mut code = g.cells.clone();
-        code.grow(0x10000);
-        code.union_with(&g.code);
-        for (&pc, vs) in &g.vars {
-            let n = vs
-                .iter()
-                .map(|v| di_pcode::Template::of(v.op).len)
-                .max()
-                .unwrap_or(1);
-            code.insert_range(pc as usize..(pc as usize + n as usize).min(0x10000));
-        }
-        let span = code.minimum().zip(code.maximum());
-        let mut state = g.written.clone();
-        state.grow(0x10000);
-        for a in g.vars.values().flatten().flat_map(|v| &v.acc) {
-            if let Some(x) = a.addr.value().filter(|_| a.store && !a.dummy) {
-                state.insert(x as usize);
-            }
-        }
-        let data_block: Vec<(u32, u32)> = crate::runs(
-            (g.runs.iter().filter(|_| started))
-                .flat_map(|&(a, b)| a.max(run.lo)..b.min(run.hi + 1))
-                .filter(|&x| {
-                    let inside = span.is_some_and(|(lo, hi)| lo <= x as usize && x as usize <= hi);
-                    !code.contains(x as usize) && !(inside && state.contains(x as usize))
-                }),
-        );
+        let data_block = match started {
+            true => data_block(g, run),
+            false => Vec::new(),
+        };
         let mut src = Sources {
             cx,
             run,
@@ -1808,6 +1782,39 @@ impl<H: Fn(Iv) -> bool> Machine<'_, H> {
         }
         src.asked
     }
+}
+
+/// The data block of entries lifted from start states: the runs `[lo, hi)` of data bytes of the
+/// held bytes `run`, none an instruction's, a cell, or a variable among the code (a byte a store
+/// writes between its first instruction and its last).
+pub(crate) fn data_block(g: &Graph, run: Iv) -> Vec<(u32, u32)> {
+    let mut code = g.cells.clone();
+    code.grow(0x10000);
+    code.union_with(&g.code);
+    for (&pc, vs) in &g.vars {
+        let n = vs
+            .iter()
+            .map(|v| di_pcode::Template::of(v.op).len)
+            .max()
+            .unwrap_or(1);
+        code.insert_range(pc as usize..(pc as usize + n as usize).min(0x10000));
+    }
+    let span = code.minimum().zip(code.maximum());
+    let mut state = g.written.clone();
+    state.grow(0x10000);
+    for a in g.vars.values().flatten().flat_map(|v| &v.acc) {
+        if let Some(x) = a.addr.value().filter(|_| a.store && !a.dummy) {
+            state.insert(x as usize);
+        }
+    }
+    crate::runs(
+        (g.runs.iter())
+            .flat_map(|&(a, b)| a.max(run.lo)..b.min(run.hi + 1))
+            .filter(|&x| {
+                let inside = span.is_some_and(|(lo, hi)| lo <= x as usize && x as usize <= hi);
+                !code.contains(x as usize) && !(inside && state.contains(x as usize))
+            }),
+    )
 }
 
 /// The addresses access `key` of interval `addr` may take on any run: `addr`, or for a store

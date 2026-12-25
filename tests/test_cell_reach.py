@@ -173,12 +173,12 @@ def test_bytes_an_access_reaches_together_stay_bytes(prefix, tmp_path):
 
 def test_an_io_call_touches_its_certified_addresses(prefix, tmp_path):
     """The accesses through the pointer may reach a device to the lift and take the buffer
-    alone on every certified run, so the patched immediate stays a variable. Both states
-    replay."""
+    alone on every certified run: it reads and writes the buffer directly, by no bounds
+    search, and the patched immediate stays a variable. Both states replay."""
     src = device_pointer("", "buf:    .byte 0,0,0,0,0,0")
     labels, img, c, info = lifted(prefix, src)
     body = T.body_of(c, "play")
-    assert "rd(" in body and "wr(" in body
+    assert not re.search(r"\b(rd|wr|io_read)\(", body)
     assert re.search(r"io_write\(0xC010, S_[0-9A-F]+\);", body)
     C.plays(tmp_path, img, labels, c, info, 9)
 

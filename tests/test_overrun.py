@@ -333,7 +333,7 @@ def test_proven_addresses_inside_their_objects_need_no_check(prefix, tmp_path):
     c, h, img, labels, loaded, gone = proven(prefix, PUSHFIXED)
     c0, _, plain = rule(prefix, img, labels, loaded, "trap")
     assert gone and "CGEN_OBJ" not in T.body_of(c, "entry")
-    assert "CGEN_OBJ" in T.body_of(c0, "entry") and plain["traced_bounds"] == []
+    assert "CGEN_OBJ" in T.body_of(c0, "entry") and plain["trap_kinds"]["objchk"] > 0
     assert labels["rd"] in {u[0] for u in plain["unbounded"]}
     calls = [("entry", 0)] * 3
     assert replay(tmp_path, c, h, img, labels, calls) == len(calls)
