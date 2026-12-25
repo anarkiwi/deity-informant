@@ -1,0 +1,189 @@
+"""Lift and replay multi-byte arithmetic spelled byte by byte, each read as one operation."""
+
+import re
+
+import pytest
+
+import test_cgen as T
+from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_split_arithmetic import _binary
+
+pytestmark = T.pytestmark
+
+DELTAS = "dlo: .byte 1,2,3,4,250,251,252,253\nlo: .byte 0\nhi: .byte 0\nend:\n"
+OUT = "skip:   LDA lo\n        STA $C000\n        LDA hi\n        STA $C001\n        RTS\n"
+WORDS = """
+alo: .byte $00,$FF,$00,$FF,$80,$00,$01,$FF
+ahi: .byte $00,$FF,$01,$00,$7F,$80,$00,$FF
+blo: .byte $00,$01,$01,$FF,$80,$01,$FF,$FF
+bhi: .byte $00,$00,$00,$00,$80,$80,$FF,$FF
+end:
+"""
+STEP = """
+entry:  AND #$07
+        TAX
+        {setup}
+        LDA lo
+        {op} dlo,X
+        STA lo
+        {branch} skip
+        {step} hi
+"""
+COUNTER = {
+    "inc": "entry:  INC lo\n        BNE skip\n        INC hi\n",
+    "dec": "entry:  LDA lo\n        BNE down\n        DEC hi\ndown:   DEC lo\n",
+}
+SHIFT = {
+    "shl": "LDA alo,X\n ASL A\n STA $C000\n LDA ahi,X\n ROL A\n",
+    "shr": "LDA ahi,X\n LSR A\n STA $C000\n LDA alo,X\n ROR A\n",
+}
+MEMORY = {
+    "shl": "entry:  STA lo\n        ASL lo\n        ROL hi\n",
+    "shr": "entry:  STA hi\n        LSR hi\n        ROR lo\n",
+}
+
+
+def idioms(info, **want):
+    """Whether ``info`` counts the idioms ``want`` and no others."""
+    return info["idioms"] == {k: want.get(k, 0) for k in ("add", "sub", "shl", "shr", "store")}
+
+
+def shifts(c, op):
+    """The constants the ``op`` shifts of ``c`` shift by."""
+    return sorted(int(n.right.value, 0) for n in _binary(c) if n.op == op)
+
+
+@pytest.mark.parametrize(
+    "kind,setup,op,branch,step",
+    [("add", "CLC", "ADC", "BCC", "INC"), ("sub", "SEC", "SBC", "BCS", "DEC")],
+)
+def test_carry_branch_steps_high_byte(prefix, tmp_path, kind, setup, op, branch, step):
+    """A carry branch around the high byte's step is the word operation's high byte."""
+    src = STEP.format(setup=setup, op=op, branch=branch, step=step) + OUT + DELTAS
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), 40))
+    assert idioms(info, **{kind: 1}), info["idioms"]
+    assert "if (" not in T.body_of(c, "entry") and shifts(c, ">>") == [8], c
+
+
+@pytest.mark.parametrize("kind,way", [("add", "inc"), ("sub", "dec")])
+def test_word_counter(prefix, tmp_path, kind, way):
+    """A byte stepped past its wrap with the byte above stepped on the wrap is a word step."""
+    src = COUNTER[way] + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0], 600))
+    assert idioms(info, **{kind: 1}), info["idioms"]
+    assert "if (" not in T.body_of(c, "entry"), c
+
+
+def test_step_join_takes_each_side(prefix, tmp_path):
+    """A stepped high byte whose flags the join tests keeps both sides' values."""
+    src = STEP.format(setup="CLC", op="ADC", branch="BCC", step="INC")
+    src += "skip:   BNE done\n        STX $C002\ndone:   LDA hi\n        STA $C001\n        RTS\n"
+    _, _, info = T.check(prefix, tmp_path, src + DELTAS, T.entry_calls(range(8), 80))
+    assert idioms(info, add=1), info["idioms"]
+
+
+@pytest.mark.parametrize("kind", ["shl", "shr"])
+def test_register_shift(prefix, tmp_path, kind):
+    """A byte shift and the rotate taking its carry are one word shift."""
+    src = "entry:  AND #$07\n TAX\n " + SHIFT[kind] + " STA $C001\n RTS\n"
+    c, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    assert idioms(info, **{kind: 1}), info["idioms"]
+    assert shifts(c, "<<" if kind == "shl" else ">>").count(1) == 1, c
+    assert 7 not in shifts(c, "<<") + shifts(c, ">>"), c
+
+
+@pytest.mark.parametrize("kind", ["shl", "shr"])
+def test_memory_shift(prefix, tmp_path, kind):
+    """A word shifted in memory is shifted once and stored a byte at a time."""
+    src = MEMORY[kind] + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(0, 256, 5), 3))
+    assert info["idioms"][kind] == 1, info["idioms"]
+    assert 7 not in shifts(c, "<<") + shifts(c, ">>"), c
+
+
+@pytest.mark.parametrize("index", ["", ",X"])
+def test_double_increment_is_one_store(prefix, tmp_path, index):
+    """A store the next store to its byte overwrites is dropped."""
+    src = f"""
+entry:  AND #$03
+        TAX
+        INC cnt{index}
+        INC cnt{index}
+        LDA cnt{index}
+        STA $C000
+        RTS
+cnt:    .byte 0,0,0,0
+end:
+"""
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(4), 70))
+    assert idioms(info, store=1), info["idioms"]
+    assert len(re.findall(r"\] = ", T.body_of(c, "entry"))) == 1, c
+
+
+def test_read_between_stores_keeps_both(prefix, tmp_path):
+    """A store a read between it and the next store to its byte may reach stays."""
+    src = """
+entry:  TAX
+        INC cnt
+        LDA cnt,X
+        STA $C000
+        INC cnt
+        RTS
+cnt:    .byte 0,7
+end:
+"""
+    _, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0, 1], 150))
+    assert idioms(info), info["idioms"]
+
+
+def test_word_and_its_test_count_once(prefix, tmp_path):
+    """A subtraction and the branch on its borrow read one word, compared as words."""
+    src = """
+entry:  AND #$07
+        TAX
+        SEC
+        LDA alo,X
+        SBC blo,X
+        STA $C000
+        TAY
+        LDA ahi,X
+        SBC bhi,X
+        STA $C001
+        BCS clear
+        STY $C002
+clear:  RTS
+"""
+    c, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    assert idioms(info, sub=1), info["idioms"]
+    binary = _binary(c)
+    assert sum(n.op == "-" for n in binary) == 1, c
+    assert sum(n.op in {"<", "<=", ">", ">="} for n in binary) == 1, c
+
+
+def test_carry_of_a_sum_is_no_borrow(prefix, tmp_path):
+    """A sum's carry subtracted from unrelated bytes does not pair them into words."""
+    table = ",".join(str(x * 7 & 255) for x in range(256))
+    src = f"""
+entry:  AND #$07
+        TAX
+        CLC
+        LDA alo,X
+        ADC blo,X
+        TAY
+        LDA tab+1,Y
+        SBC tab,Y
+        STA $C001
+        RTS
+tab:    .byte {table},0
+"""
+    c, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    assert info["idioms"]["sub"] == 0, info["idioms"]
+    assert 8 not in shifts(c, "<<"), c
+
+
+def test_compact_keeps_the_step_a_branch(prefix, tmp_path):
+    """Compact output leaves a carry branch and its step as bytes."""
+    src = STEP.format(setup="CLC", op="ADC", branch="BCC", step="INC") + OUT + DELTAS
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), 40), compact=True)
+    assert idioms(info), info["idioms"]
+    assert "if (" in T.body_of(c, "entry"), c

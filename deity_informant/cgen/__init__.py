@@ -1375,6 +1375,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     }
     info = {
         "times": times,
+        "idioms": {k: mod.idioms[k] for k in ("add", "sub", "shl", "shr", "store")},
         "regions": mem.regions,
         "code_span": mem.code_span,
         "code_held": mem.held,
