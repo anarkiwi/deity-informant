@@ -27,7 +27,6 @@ from cloudchaymber.isa import MODE_LEN, OPCODES
 from darc_cyty import extents as table_extents
 from darc_cyty.cells import cells as decide_cells
 from pycparser import c_ast
-from wayward_eagle.c import format_c
 
 from .. import wholeprog
 
@@ -1296,7 +1295,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         store += ([] if writes is None else _io_h(writes)) + unheld
         store += IX.splitlines() if "CGEN_IX" in used else []
         traps_h = [key[1] for key in traps]
-        return format_c(_header(mem, used, traps_h, mod.konsts, store + extern, set(regions)))
+        return cn.format_h(_header(mem, used, traps_h, mod.konsts, store + extern, set(regions)))
 
     if p.init is None:
         headers = {None: header_of(data, None)}
