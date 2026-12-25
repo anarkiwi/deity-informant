@@ -1795,11 +1795,11 @@ r:      LDA sites+1,X
 done:   RTS
 play:   AND #$03
         TAY
-o0:     LDA {d0-0x800},Y
+o0:     LDA d0-$800,Y
         STA $C000
-o1:     LDA {d1-0x800},Y
+o1:     LDA d1-$800,Y
         STA $C001
-o2:     LDA {d0-0x800},Y
+o2:     LDA d0-$800,Y
         STA $C002
         RTS
 base:   .byte $00, $08
@@ -6779,11 +6779,11 @@ def _wide(inner, outer):
     for k in range(3):
         last = "RTS" if k == 2 else f"JMP v{k + 1}"
         src += (
-            f"v{k}:     INC a{k}+1\n        INC b{k}+1\n        INC {{end + {0x90 * k}}}\n"
+            f"v{k}:     INC a{k}+1\n        INC b{k}+1\n        INC end + {0x90 * k}\n"
             f"a{k}:     LDA #$00\n"
             f"        STA ${0xC000 + 7 * k:04X}\n        JMP b{k}\n{pad(inner)}"
             f"b{k}:     LDA #$00\n        STA ${0xC001 + 7 * k:04X}\n"
-            f"        LDA {{end + {0x90 * k}}}\n        STA ${0xC002 + 7 * k:04X}\n"
+            f"        LDA end + {0x90 * k}\n        STA ${0xC002 + 7 * k:04X}\n"
             f"        {last}\n" + pad(outer if k < 2 else 0)
         )
     return src + "end:\n"
