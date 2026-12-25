@@ -1,5 +1,7 @@
 """Fold attribution (docs/folds.md) on routines of copies the song set covers unequally."""
 
+# pylint: disable=import-error,unbalanced-tuple-unpacking,protected-access
+
 import json
 import types
 

@@ -2,6 +2,8 @@
 (awhbitahl's ``runfacts.certify``) from each state init leaves, anything unproven refused, and
 the C generator lifting with the facts it is given and the synthetic facts of its frontier."""
 
+# pylint: disable=import-error,redefined-outer-name,unbalanced-tuple-unpacking,unnecessary-dunder-call,no-value-for-parameter
+
 import functools
 import re
 import types
