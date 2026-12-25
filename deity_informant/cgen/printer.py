@@ -2658,8 +2658,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 how = ("set", *found)
             elif found:
                 how = ("block", *found)
-        if how is not None and got is not None:
-            self.mod.traced_proved.update(self.mod.copies_of(self.f.name, o.pc))
         if how is not None:
             return how
         bound = self.bound_region(o, lo, hi)
@@ -2946,8 +2944,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """``{id(op): ...}`` of the object checks a load through the data block's reader
         makes itself: the check's (the load) and the load's (``(j, k)``: the object, and the
         trap the check leaves by). A check of the address a load in the block it guards
-        reads, its other edge a trap, is the load's own (:meth:`Module.checked_fn`), unless the
-        proven facts show it never fails (:meth:`Module.traced_inside`)."""
+        reads, its other edge a trap, is the load's own (:meth:`Module.checked_fn`)."""
         if self._fused is not None:
             return self._fused
         f, out = self.f, {}
@@ -2980,8 +2977,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 if x is None or id(x) in out:
                     continue
                 j = f.defs[c.args[1]].int_prop("value")
-                if not self.mod.traced_inside(f, c, j):
-                    out[id(c)], out[id(x)] = x, (j, k)
+                out[id(c)], out[id(x)] = x, (j, k)
         # Loads printed as a base indexed by a byte read the base and the index.
         aware = self.mod.var_at and f.aware
         for x in (x for b in f.blocks for x in b.ops if x.name == "memref.load"):
@@ -3016,8 +3012,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if id(o) in self.fusion():
             return lit(0, 1)
         p, j = self.ex(o.args[0]), self.f.defs[o.args[1]].int_prop("value")
-        if self.mod.traced_inside(self.f, o, j):
-            return lit(0, 1)
         node = self.check("objchk", o, self.mod.outside(j, p), self.trap_after(o))
         return E(node, 0, 1, **join(p))
 
@@ -4759,8 +4753,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.path_accesses = {}
         #: Per instruction and kind, the index of its last slot in the proven facts.
         self.last_slot = None
-        #: Per pointer object check ``(pc, object)`` the pair it checks.
-        self.obj_pairs = {}
         #: The register named at an address (``devices.Model.names``), or None, and the
         #: names the ``.c`` prints (``devices.Named`` by name).
         self.names, self.hw_names = None, {}
@@ -4768,8 +4760,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.outer = None
         #: Per block array, the accesses reading or writing it as its array.
         self.block_sites = {}
-        #: The instructions whose object checks those facts prove (:meth:`traced_inside`).
-        self.traced_proved = set()
         self.shared = set()
         #: The functions the cognitive-complexity reduction cut from the printed ones.
         self.pieces = set()
@@ -5862,10 +5852,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 joined.extend(held_runs(seen))
                 ranges.extend(held_runs(seen))
             elif run is not None and seen and id(o) not in f.sure:
-                # A load the facts keep inside its run reads it unchecked, traced bound.
+                # A load the facts keep inside its run reads it unchecked.
                 f.sure.add(id(o))
-                if not (id(o) in f.aware and self.var_at):
-                    self.traced_proved.update(self.copies_of(f.name, o.pc))
             if run is None:
                 ranges.append(r)
                 continue
@@ -6001,43 +5989,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.checked_fns.add((name, j))
         self.objs_used.add(self.ptr_slack.get(j, (j,))[0])
         return f"{name}c{j}"
-
-    def traced_inside(self, f, o, j):
-        """Whether the proven facts (:attr:`proof`) show the check of ``o`` in function ``f``
-        into object ``j`` never fails: its instruction (every copy's) never runs, or each
-        address it takes past the zero page lies in the object; of a check where its pointer
-        is defined, each pointer the loads through its pair read (:meth:`pair_pointers`)."""
-        if self.proof is None:
-            return False
-        pcs = self.copy_pcs.get(f.name, {}).get(o.pc, [o.pc])
-        ran = self.proof.addresses(pcs)
-        at = [a for a in ran if a >= 0x100]
-        if not at and not any(OPS[self.mem.image[q]][1] in ("indx", "indy") for q in pcs):
-            at = [b for q in pcs for b in self.pair_pointers(q, j)]
-        if any(self.proof.ran(q) for q in pcs) and (
-            not at or not all(self.inside(j, a) for a in at)
-        ):
-            return False
-        self.traced_proved.update(pcs)
-        return True
-
-    def pair_pointers(self, pc, j):
-        """The pointer words every ``(zp),Y`` load through the pair object ``j``'s check at
-        ``pc`` checks (:attr:`obj_pairs`) reads over the certified runs
-        (:attr:`.facts.Facts.bases`), each load's last access; empty where the check names no
-        pair or such a load ran without them."""
-        q = self.obj_pairs.get((pc, j))
-        if q is None:
-            return []
-        last, image, out = self.last_slots(), self.mem.image, []
-        for pc_ in sorted(self.proof.executed):
-            if OPS[image[pc_]][1] != "indy" or image[(pc_ + 1) & 0xFFFF] != q:
-                continue
-            got = self.proof.bases.get((pc_, False, last.get((pc_, False), -1)))
-            if not got:
-                return []
-            out += [b for b, _ in got]
-        return out
 
     def inside(self, j, a):
         """Whether address ``a`` lies in object ``j`` (one of its runs)."""

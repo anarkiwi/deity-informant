@@ -9,6 +9,7 @@
 pub mod analysis;
 pub mod bank;
 pub mod carry;
+mod certified;
 pub mod cover;
 pub mod dev;
 pub mod dispatch;
@@ -123,7 +124,8 @@ pub struct Opts {
     pub unreachable: Vec<(u16, u16)>,
     /// With [`Opts::ran`], per access site `(pc, store)` the addresses it reached in the
     /// certified runs: each access of the instruction takes those inside its interval as its
-    /// proven bound.
+    /// proven bound. With [`Opts::entry_sp`] and no bank they are every access the runs make,
+    /// and bound the data accesses in place of the static pointer model ([`certified`]).
     pub ran_accesses: Vec<(u16, bool, Vec<u16>)>,
     /// The store instructions made only inside their table objects (a translation's table
     /// extents): none is forwarded into a load ([`ir::mem::GUARD`]).
@@ -794,90 +796,6 @@ fn ran_hulls(g: &analysis::Graph, ran: &[(u16, bool, Vec<u16>)]) -> FxHashMap<Ac
     out
 }
 
-/// The accesses the memory map or a dominating check keeps in bytes (`Objs::machine`,
-/// `Objs::covered`) some address of which the run facts give (`ran`) lies outside: the code
-/// chose the wrong bytes for them, which they keep no longer.
-fn contradicted(
-    vars: &FxHashMap<u16, Vec<analysis::Var>>,
-    objs: &objects::Objs,
-    ran: &[(u16, bool, Vec<u16>)],
-) -> FxHashSet<AccessKey> {
-    let mut by: FxHashMap<(u16, bool), &[u16]> = FxHashMap::default();
-    for (pc, store, at) in ran {
-        by.insert((*pc, *store), at);
-    }
-    let inside = |k: &AccessKey, run: Iv| {
-        let Some(v) = vars.var(k.0, k.1) else {
-            return true;
-        };
-        let Some(a) = v.acc.get(k.2) else {
-            return true;
-        };
-        let fixed: Vec<u32> = (v.acc.iter())
-            .filter(|b| !std::ptr::eq(*b, a))
-            .filter_map(|b| b.addr.value())
-            .collect();
-        let parts = objs
-            .machine
-            .get(k)
-            .and_then(|m| objs.parts.get(&m.0))
-            .filter(|_| !objs.data.contains_key(k));
-        (by.get(&(k.0, a.store)).into_iter().flat_map(|xs| xs.iter()))
-            .map(|&x| x as u32)
-            .filter(|x| !fixed.contains(x))
-            .all(|x| {
-                run.lo <= x
-                    && x <= run.hi
-                    && parts.is_none_or(|rs| rs.iter().any(|r| r.0 <= x && x < r.1))
-            })
-    };
-    let machine = (objs.machine.iter()).map(|(k, m)| (k, m.1));
-    let covered = objs.covered.iter().map(|(k, r)| (k, *r));
-    machine
-        .chain(covered)
-        .filter(|(k, run)| !inside(k, *run))
-        .map(|(k, _)| *k)
-        .collect()
-}
-
-/// The pointer objects a load through a pair they check reads outside of on a run the facts
-/// give (`ran`): below the object, or past its end by more than an index adds. The pointer
-/// was taken from the wrong bytes.
-fn left_objects(
-    vars: &FxHashMap<u16, Vec<analysis::Var>>,
-    objs: &objects::Objs,
-    ran: &[(u16, bool, Vec<u16>)],
-) -> FxHashSet<u16> {
-    // Per zero-page pair, the hull of the addresses loads through it read past the pair.
-    let mut read: FxHashMap<u16, (u32, u32)> = FxHashMap::default();
-    for (pc, _, xs) in ran.iter().filter(|e| !e.1) {
-        for v in vars.at(*pc) {
-            let fixed: Vec<u32> = v.acc.iter().filter_map(|a| a.addr.value()).collect();
-            let Some(q) = (fixed.iter().copied()).find(|&q| q < 0xff && fixed.contains(&(q + 1)))
-            else {
-                continue;
-            };
-            for x in xs.iter().map(|&x| x as u32).filter(|x| !fixed.contains(x)) {
-                let e = read.entry(q as u16).or_insert((x, x));
-                *e = (e.0.min(x), e.1.max(x));
-            }
-        }
-    }
-    let checks = (objs.chk.values().flatten())
-        .chain(objs.pre.values().flatten())
-        .chain(objs.post.values().flatten());
-    let mut out = FxHashSet::default();
-    for c in checks {
-        let (lo, hi, _) = &objs.objects[c.obj as usize];
-        if let Some(&(a, b)) = read.get(&c.q) {
-            if a < *lo as u32 || b > *hi as u32 + 0xff {
-                out.insert(c.obj);
-            }
-        }
-    }
-    out
-}
-
 /// The copies of a class node `pcs` that never ran where others did, at an instruction whose
 /// access forms its address and every copy that ran has the facts' addresses for: they trap
 /// before it, so its access is made only by copies that ran. The copies keep the bounds they
@@ -1005,6 +923,19 @@ impl<'a> Cx<'a> {
         vsa::unread(&g.img, &g.cells, &g.vars, matched, &g.disp, &given, xs)
     }
 
+    /// Bounds the accesses of `g` by the addresses the run facts give them ([`certified`]).
+    fn bind(&self, g: &mut analysis::Graph, runs: &Runs) {
+        let (o, volatile) = (self.opts, self.inp.volatile);
+        let held = objects::held(o.loaded, &g.written, &o.holds, volatile).filter(|_| o.started);
+        let block = held.map_or(Vec::new(), |(lo, hi)| {
+            objects::data_block(g, Iv { lo, hi: hi - 1 })
+        });
+        let shared = addr_bits(runs.mixed.iter().flatten().flatten().copied());
+        g.objs = certified::bind(g, &runs.executed, &runs.ran, &shared, o, &block);
+        g.zones = ptr::zones(volatile);
+        zone_checks(g, &self.inp.free);
+    }
+
     /// Places the pointer objects of `g` and narrows its accesses to them; or, under
     /// [`Opts::overrun_zero`], the loads beyond `zeroed` that may read 0 outside their objects,
     /// which the analysis must take first.
@@ -1017,6 +948,11 @@ impl<'a> Cx<'a> {
     ) -> Option<Vec<usize>> {
         let (o, volatile, free) = (self.opts, self.inp.volatile, &self.inp.free);
         let static_sp = o.entry_sp.is_some();
+        let certified = static_sp && self.inp.bank.is_none() && !o.ran_accesses.is_empty();
+        if let Some(runs) = runs.filter(|_| certified) {
+            self.bind(g, runs);
+            return None;
+        }
         // Declared entry SP: the windows also keep pointers out of the volatile pages.
         let zones = match static_sp {
             true => ptr::zones(volatile),
@@ -1047,10 +983,7 @@ impl<'a> Cx<'a> {
             unread: &unread,
             zero: o.overrun_zero,
         };
-        let (mut objs, mut proven) = objects::objects(g, &ask);
-        if runs.is_some() {
-            refute(&g.vars, &mut objs, &mut proven, &o.ran_accesses);
-        }
+        let (objs, proven) = objects::objects(g, &ask);
         if o.overrun_zero {
             let more = zero_loads(g, &objs, zeroed);
             if !more.is_empty() {
@@ -1090,36 +1023,6 @@ impl<'a> Cx<'a> {
         }
         None
     }
-}
-
-/// Drops what the run facts (`ran`) refute: the memory map's and the dominating checks'
-/// accesses they place outside their bytes ([`contradicted`]) and the objects loads through
-/// their checked pairs leave ([`left_objects`]), with the bounds proven from either.
-fn refute(
-    vars: &FxHashMap<u16, Vec<analysis::Var>>,
-    objs: &mut objects::Objs,
-    proven: &mut objects::Proven,
-    ran: &[(u16, bool, Vec<u16>)],
-) {
-    let gone = contradicted(vars, objs, ran);
-    for k in &gone {
-        objs.machine.remove(k);
-        objs.taken.remove(k);
-        objs.data.remove(k);
-        objs.covered.remove(k);
-    }
-    let left = left_objects(vars, objs, ran);
-    let kept = |cs: &mut Vec<objects::ObjChk>| {
-        cs.retain(|c| !left.contains(&c.obj));
-        !cs.is_empty()
-    };
-    objs.chk.retain(|_, cs| kept(cs));
-    objs.pre.retain(|_, cs| kept(cs));
-    objs.post.retain(|_, cs| kept(cs));
-    let served: FxHashSet<u16> = (left.iter())
-        .flat_map(|&j| objs.objects[j as usize].2.iter().copied())
-        .collect();
-    proven.retain(|e| !gone.contains(&e.0) && !served.contains(&e.0 .0));
 }
 
 /// The instruction starts of the loads the memory map bounds, beyond `zeroed`, that read 0
@@ -1924,82 +1827,4 @@ pub fn lift_many(jobs: &[Job], opts: Opts, tick: impl Fn() + Sync) -> Vec<Progra
             p
         })
         .collect()
-}
-
-#[cfg(test)]
-mod facts_tests {
-    use super::*;
-    use analysis::{Access, Flow, Var};
-
-    fn acc(store: bool, lo: u32, hi: u32) -> Access {
-        Access {
-            store,
-            addr: Iv { lo, hi },
-            val: Iv::full(1),
-            dummy: false,
-            back: false,
-            defd: false,
-            above: false,
-            ptr: None,
-            zone: false,
-            zfree: false,
-        }
-    }
-
-    /// `LDA ($FB),Y` at `$1000`: its pointer bytes, then the byte it reads.
-    fn zpy() -> FxHashMap<u16, Vec<Var>> {
-        let v = Var {
-            op: 0xb1,
-            flow: Flow::Next(0x1002),
-            acc: vec![
-                acc(false, 0xfb, 0xfb),
-                acc(false, 0xfc, 0xfc),
-                acc(false, 0x1000, 0x10ff),
-            ],
-        };
-        [(0x1000, vec![v])].into_iter().collect()
-    }
-
-    #[test]
-    fn a_memory_map_check_leaving_out_an_address_the_facts_saw_is_contradicted() {
-        let mut objs = objects::Objs::default();
-        objs.objects.push((0x1000, 0x10ff, vec![0x1000]));
-        objs.machine.insert(
-            (0x1000, 0xb1, 2),
-            (
-                0,
-                Iv {
-                    lo: 0x1000,
-                    hi: 0x10ff,
-                },
-            ),
-        );
-        let inside = vec![(0x1000, false, vec![0xfb, 0xfc, 0x1010, 0x1020])];
-        assert!(contradicted(&zpy(), &objs, &inside).is_empty());
-        let past = vec![(0x1000, false, vec![0xfb, 0xfc, 0x1010, 0x18d3])];
-        assert_eq!(
-            contradicted(&zpy(), &objs, &past),
-            [(0x1000, 0xb1, 2)].into_iter().collect()
-        );
-    }
-
-    #[test]
-    fn a_pointer_object_a_load_through_its_pair_reads_below_is_left() {
-        let mut objs = objects::Objs::default();
-        objs.objects.push((0x199d, 0x1b98, Vec::new()));
-        let c = objects::ObjChk {
-            q: 0xfb,
-            obj: 0,
-            flag: None,
-            of: objects::Of::PtrY,
-        };
-        objs.pre.insert(0x0ff0, vec![c]);
-        let above = vec![(0x1000, false, vec![0xfb, 0xfc, 0x19a0, 0x1c00])];
-        assert!(left_objects(&zpy(), &objs, &above).is_empty());
-        let below = vec![(0x1000, false, vec![0xfb, 0xfc, 0x1117, 0x19a0])];
-        assert_eq!(
-            left_objects(&zpy(), &objs, &below),
-            [0].into_iter().collect()
-        );
-    }
 }

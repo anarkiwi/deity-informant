@@ -2,10 +2,12 @@
 untranslated paths of the lift's deopts and switch defaults reaching it, the values each lets
 pass and the analysis finds, the traps implying it, and the stores writing code it checks."""
 
+from collections import Counter
+
 from ..wholeprog import REGS
 from .emit import ENTRY_REGS, exits, ops
 
-__all__ = ["stores", "trap_info"]
+__all__ = ["count_kinds", "stores", "trap_info"]
 
 
 def stores(prog):
@@ -136,3 +138,9 @@ def trap_info(funcs, traps, whys, used, ctx):
     (``{entry: stores(...)}``) and ``jumps``."""
     c = _Census(funcs, traps, whys, ctx)
     return {k: c.trap(key) for key, k in traps.items() if k in used}
+
+
+def count_kinds(info):
+    """``{kind: n}``: the guards of each kind the traps of ``info`` (:func:`trap_info`) stand
+    for, by kind; a kind with none is absent."""
+    return dict(sorted(Counter(g["kind"] for t in info.values() for g in t["guards"]).items()))

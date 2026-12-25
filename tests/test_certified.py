@@ -1255,46 +1255,49 @@ def test_an_indirect_reads_own_addresses_are_its_last_slots():
     assert own(mod, 0x30, False) == {0xFC, 0x2000}
 
 
-def test_a_check_where_a_pointer_is_defined_is_proven_by_the_pointers_its_loads_read():
-    """A pointer object check at the store defining its pair holds where every ``(zp),Y``
-    load through the pair read through a pointer inside the object; one outside, or a load
-    with no pointer facts, keeps it."""
-    image = np.zeros(0x10000, dtype=np.uint8)
-    image[0x10:0x12] = (0x85, 0x03)
-    image[0x20:0x22] = (0xB1, 0x02)
-    image[0x30:0x32] = (0xB1, 0xFB)
-    acc = {(0x10, True): frozenset({0x03}), (0x20, False): frozenset({0x02, 0x03, 0x2005})}
-    slots = {(0x20, False, 0): {0x02}, (0x20, False, 1): {0x03}, (0x20, False, 2): {0x2005}}
-    bases = {(0x20, False, 2): {(0x2000, 5)}, (0x30, False, 2): {(0x9000, 0)}}
-    proof = types.SimpleNamespace(
-        accesses=acc,
-        slots=slots,
-        bases=bases,
-        executed=frozenset({0x10, 0x20, 0x30}),
-        addresses=lambda pcs: {a for q in pcs for k, v in acc.items() if k[0] == q for a in v},
-        ran=lambda pc: pc in {0x10, 0x20, 0x30},
-    )
-    mod = types.SimpleNamespace(
-        proof=proof,
-        mem=types.SimpleNamespace(image=image),
-        last_slot=None,
-        copy_pcs={},
-        obj_pairs={(0x10, 0): 0x02},
-        ptr_objects=[(0x2000, 0x20FF, [])],
-        ptr_parts={},
-        traced_proved=set(),
-    )
-    for name in ("last_slots", "pair_pointers", "inside"):
-        setattr(mod, name, getattr(printer.Module, name).__get__(mod))
-    check = types.SimpleNamespace(pc=0x10)
-    f = types.SimpleNamespace(name="play")
-    assert printer.Module.traced_inside(mod, f, check, 0)
-    bases[(0x20, False, 2)] = {(0x2000, 5), (0x3000, 0)}
-    assert not printer.Module.traced_inside(mod, f, check, 0)
-    del bases[(0x20, False, 2)]
-    assert not printer.Module.traced_inside(mod, f, check, 0)
-    mod.obj_pairs = {}
-    assert not printer.Module.traced_inside(mod, f, check, 0)
+#: A pointer walks a buffer it stores to, past a store its index could take into the code.
+WALKER = """
+init:   LDA #lo(buf)
+        STA $FB
+        LDA #hi(buf)
+        STA $FC
+        LDA #0
+        STA n
+        RTS
+play:   LDX n
+        LDY #0
+        LDA ($FB),Y
+        STA $C000
+        TXA
+        STA ($FB),Y
+        STA tab,X
+        INC $FB
+        INX
+        CPX #4
+        BNE keep
+        LDA #lo(buf)
+        STA $FB
+        LDX #0
+keep:   STX n
+        RTS
+n:      .byte 0
+tab:    .byte 0,0,0,0
+buf:    .byte 9,8,7,6
+end:
+"""
+
+
+def test_the_trap_kinds_count_no_static_check_of_a_certified_access(prefix, tmp_path):
+    """``info["trap_kinds"]`` counts the guards the printed traps stand for by kind: static
+    data checks without facts, none with them. The C replays."""
+    labels, img, (*_, bare), (c, _, info) = both(prefix, WALKER)
+    static = {"objchk", "opcode", "codechk", "window", "zone", "stack"}
+    assert not static & info["trap_kinds"].keys() and info["unbounded"] == []
+    plays(tmp_path, img, labels, c, info, 12)
+    assert static & bare["trap_kinds"].keys()
+    for i in (info, bare):
+        guards = [g["kind"] for t in i["trap_info"].values() for g in t["guards"]]
+        assert i["trap_kinds"] == {k: guards.count(k) for k in sorted(set(guards))}
 
 
 def test_a_byte_the_runs_store_takes_its_orbit_values_at_the_entry():
