@@ -137,4 +137,5 @@ pushed address and a `BRK` take their targets from, in order:
   table and index guards are dropped with it.
 
 An `RTS`/`RTI` is a return unless the code pushes an address there it cannot resolve, or
-the runs take it anywhere but to a call's return site.
+the runs take it anywhere but to the return site of a call the lift or the runs make (the lift
+leaves out code past a store only synthetic runs make).
