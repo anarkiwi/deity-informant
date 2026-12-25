@@ -16,24 +16,22 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from cloudchaymber.isa import OPCODES
-from wayward_eagle.c import text
+from wayward_eagle.c import text as c_text
 
 import wholeprog_progs as W
 import synthdev
+import cclones
+import cmetrics
+from testimages import MOS
+from test_pcode2mlir import OPS, UNARY, VALUES, op_function
+import test_polling as P
+import test_valuesets as VS
+import test_objects as TO
+import test_ptr_guards as PG
 from _common import locked, striped_ram
 from awhbitahl import provenance, trace
 from deity_informant import NATIVE, cgen, wholeprog
 from deity_informant.cgen import harness, mlir, printer, regions, structure
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-import cclones  # noqa: E402  pylint: disable=wrong-import-position
-import cmetrics  # noqa: E402  pylint: disable=wrong-import-position
-from testimages import MOS  # noqa: E402  pylint: disable=wrong-import-position
-from test_pcode2mlir import OPS, UNARY, VALUES, op_function  # noqa: E402
-import test_polling as P  # noqa: E402  pylint: disable=wrong-import-position
-import test_valuesets as VS  # noqa: E402  pylint: disable=wrong-import-position
-import test_objects as TO  # noqa: E402  pylint: disable=wrong-import-position
-import test_ptr_guards as PG  # noqa: E402  pylint: disable=wrong-import-position
 
 pytestmark = pytest.mark.skipif(
     not NATIVE or not shutil.which("gcc") or not shutil.which("clang-format"),
@@ -2727,7 +2725,7 @@ def test_zero_page_cleared_then_a_pointer_set_through_an_index(prefix, tmp_path)
 
 
 def test_constant_code_is_held_only_where_an_access_reaches(prefix, tmp_path):
-    c, h, info = check(prefix, tmp_path, PTRS, entry_calls([0, 1]))
+    info = check(prefix, tmp_path, PTRS, entry_calls([0, 1]))[2]
     # Only the pointer table and the strings it points at (tables) are held, not the code.
     _, labels, _ = assemble(PTRS)
     [(lo, hi)] = info["code_held"]
@@ -2949,7 +2947,7 @@ def test_opcode_cell_from_data_is_a_byte(prefix, tmp_path):
     """Written from the state's data through a pointer, the cell's values are unknown: no
     state, the variant the lift takes is checked, and the ``.c`` is the same whatever the
     states hold."""
-    c, info, labels = played(prefix, tmp_path / "0", DATAOP, 4, accs=[0, 1])
+    c, info, _ = played(prefix, tmp_path / "0", DATAOP, 4, accs=[0, 1])
     assert played(prefix, tmp_path / "1", DATAOP, 4, [0, 1], 1, "dir")[0] == c
     other = DATAOP.replace("$E9\n", "$29\n")
     assert played(prefix, tmp_path / "2", other, 4, accs=[0, 1])[0] == c
@@ -3176,13 +3174,13 @@ def test_intervals_asked_in_an_instances_context_are_its_own(prefix, tmp_path, m
     is still a load of the copy's table entry, not one copy's constant for every copy, and
     the checks printed are those found in no context."""
 
-    def warm(mod, structure):
+    def warm(mod, structured):
         mod.forget()
         for f in (f for f in mod.funcs if f.kparam is not None):
             for o in f.walk():
                 if o.name in ("memref.load", "memref.store") and o.args[-2] in f.globals:
                     assert f.kivs(f.address(o))
-        return structure(mod)
+        return structured(mod)
 
     c, info = warmed(prefix, tmp_path, monkeypatch, PERCOPY, "structure", warm)
     assert info["stats"]["instances"] == 1 and "CODE_K" not in c
@@ -3206,7 +3204,9 @@ def test_copies_far_apart_touch_their_own_bytes(prefix, tmp_path):
     """An instance whose copies each touch a few bytes, the copies' bytes further apart than
     a bounded access reaches, touches those bytes alone: no pad byte between them is in a
     region."""
-    [(labels, _, _, info)] = placed(prefix, tmp_path, entry_calls(range(4)), [FARCOPY])
+    found = placed(prefix, tmp_path, entry_calls(range(4)), [FARCOPY])
+    assert len(found) == 1
+    labels, _, _, info = found[0]
     assert info["stats"]["instances"] == 1
     pads = [(labels[f"p{k}"], labels[f"p{k}"] + 0x100) for k in range(3)]
     assert not [(o, n) for o, n in info["regions"] for a, b in pads if o < b and a < o + n]
@@ -4270,7 +4270,10 @@ def test_op_semantics(prefix, tmp_path, name):
     else:
         size, out, extra, unary = UNARY[name]
         sizes, fn = (size, 1), op_function(name, (size,), out, extra)
-        meaning = lambda a, b, s, f=unary: f(a)  # noqa: E731
+
+        def meaning(a, _b, _s):
+            return unary(a)
+
     # Another entry reads the result back: a store no load reads is not kept.
     probe = {**fn, "pc": 0x1100, "blocks": [{"pc": 0x1100, "ops": READBACK}]}
     p = cgen.Program(
@@ -4943,7 +4946,8 @@ RECURSIVE = (
     )
     .replace(
         "sub:    JMP (ptr)\n",
-        "sub:    LDA depth\n        BEQ go\n        DEC depth\n        JSR sub\ngo:     JMP (ptr)\n",
+        "sub:    LDA depth\n        BEQ go\n        DEC depth\n        JSR sub\n"
+        "go:     JMP (ptr)\n",
     )
     .replace("ptr:    .byte 0,0\n", "ptr:    .byte 0,0\ndepth:  .byte 0\n")
 )
@@ -6128,7 +6132,7 @@ def test_cli_replays_the_given_prologue(prefix, tmp_path):
     img, labels, loaded = assemble(INITREL)
     (tmp_path / "prog.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
     states = provenance.starts(img, labels["init"], [W.IO])
-    [path] = write_states(states, tmp_path / "states")
+    [path] = write_states(states, tmp_path / "states")  # pylint: disable=unbalanced-tuple-unpacking
     out = tmp_path / "prog.c"
     assert prefix is not None
     ents = ["--entry", f"{labels['play']}:play", "--state", str(path), "--prologue", "init"]
@@ -6259,9 +6263,9 @@ def test_a_select_of_a_literal_or_zero_is_a_product():
     deciding nothing; one of another value or arm is a conditional."""
     v, k, zero = printer.var("v", 8), printer.lit(0x60, 8), printer.lit(0, 8)
     c = printer.compare(">", v, printer.lit(3, 8))
-    assert text(printer.scaled(c, k, zero).node) == "(v > 3) * 0x60"
-    assert text(printer.scaled(c, zero, k).node) == "(v <= 3) * 0x60"
-    assert text(printer.scaled(c, printer.lit(1, 8), zero).node) == "v > 3"
+    assert c_text(printer.scaled(c, k, zero).node) == "(v > 3) * 0x60"
+    assert c_text(printer.scaled(c, zero, k).node) == "(v <= 3) * 0x60"
+    assert c_text(printer.scaled(c, printer.lit(1, 8), zero).node) == "v > 3"
     assert printer.scaled(v, k, zero) is None and printer.scaled(c, k, v) is None
 
 
@@ -6273,7 +6277,7 @@ def test_decided_branch_edges():
     a, c, n, b, d = (labels[k] for k in "acnbd")
     assert structure_edges(img, a, d) == [c, d]
     assert regions.decided(img, a, b) == {8: 0} and regions.decided(img, a, c) == {8: 1}
-    assert regions.decided(img, b, d) == {}
+    assert not regions.decided(img, b, d)
     assert structure_edges(img, c, b) == [c, n]
 
 
@@ -6383,7 +6387,7 @@ def test_block_copy_stores_have_per_block_addresses(blocks):
     image is data and no store is checked against the code."""
     c, _, info = blocks
     assert "codechk" not in c and not info["traps"]
-    spans = {org: n for org, n in info["regions"]}
+    spans = dict(info["regions"])
     assert 0x5000 in spans and 0x6000 in spans and spans[0x6000] <= 0x200
 
 
@@ -6426,8 +6430,8 @@ def test_brk_through_its_written_vector(prefix, tmp_path):
     """A `BRK` goes through the vector the program stores, and the handler's `RTI` returns
     past the signature byte: no trap on the way."""
     calls = [("entry", 0)] + entry_calls([0x80, 0x81, 0x82, 0x83], 2)
-    c, _, info = check(prefix, tmp_path, BRKVEC, calls)
-    img, labels, _ = assemble(BRKVEC)
+    _, _, info = check(prefix, tmp_path, BRKVEC, calls)
+    _, labels, _ = assemble(BRKVEC)
     assert info["jumps"][labels["brk"]] == [labels["handler"]]
     assert info["jumps"][labels["cnt"] - 1] == [labels["brk"] + 2]
 
@@ -6438,7 +6442,7 @@ def test_brk_handler_of_two_sites_is_a_function(prefix, tmp_path):
     origin."""
     calls = [("entry", 0)] + entry_calls([0x80, 0x81, 0x82, 0x83], 2)
     c, _, info = check(prefix, tmp_path, BRK2, calls)
-    img, labels, _ = assemble(BRK2)
+    _, labels, _ = assemble(BRK2)
     entries = {f["entry"] for f in info["provenance"]["functions"].values()}
     assert labels["handler"] in entries and not info["traps"] or labels["handler"] in entries
     img2, labels2 = W.assemble(BRK2, 0x2400)
@@ -6911,8 +6915,14 @@ void entry(uint8_t a) {
 
 #: :data:`WORDREL` taking its words from the header row ``A`` chooses.
 WORDROW = (
-    WORDREL.replace("init:   LDX #$00\n", "init:   ASL A\n        ASL A\n        STA sel\n        LDX #$00\n")
-    .replace("        LDY words,X\n", "        LDA words,X\n        CLC\n        ADC sel\n        TAY\n")
+    WORDREL.replace(
+        "init:   LDX #$00\n",
+        "init:   ASL A\n        ASL A\n        STA sel\n        LDX #$00\n",
+    )
+    .replace(
+        "        LDY words,X\n",
+        "        LDA words,X\n        CLC\n        ADC sel\n        TAY\n",
+    )
     .replace("tmp:    .byte 0\n", "tmp:    .byte 0\nsel:    .byte 0\n")
     .replace("hi(tab2)\n", "hi(tab2)\n        .byte lo(tab2), hi(tab2), lo(tab1), hi(tab1)\n")
 )  # fmt: skip
@@ -7253,9 +7263,9 @@ def test_patched_index_cell_bounded_by_its_stores(prefix, tmp_path):
     img, labels, loaded = assemble(CELLIDX)
     c, h, _ = translate(prefix, img, labels, loaded, entries=("init", "play"), init=0)
     tab = labels["tab"]
-    regions = dict(re.findall(r"#define ([RC]\d+)_ORG 0x([0-9A-F]+)", h))
+    areas = dict(re.findall(r"#define ([RC]\d+)_ORG 0x([0-9A-F]+)", h))
     lens = dict(re.findall(r"#define ([RC]\d+)_LEN (\d+)", h))
-    held = {int(o, 16): int(lens[r]) for r, o in regions.items()}
+    held = {int(o, 16): int(lens[r]) for r, o in areas.items()}
     assert held.get(tab) == 4, (hex(tab), held)
     calls = [("init", 0), ("play", 0), ("play", 1), ("play", 3)]
     play(tmp_path, c, h, img, labels, calls)
@@ -7413,8 +7423,8 @@ def test_cursor_bounds_are_the_headers(prefix):
     they read are named there, and no record or segment address is a literal of the ``.c``."""
     c, h, _, labels = walk_c(prefix, TO.CURSOR)
     assert "rdC" not in c and all(re.search(r"#define R\d+_ORG", t) for t in h.values())
-    starts = {labels[f"r{i}"] for i in range(4)} | {labels["flat"]}
-    assert not {int(x, 16) for x in re.findall(r"0x([0-9A-F]{3,4})\b", c)} & starts
+    begins = {labels[f"r{i}"] for i in range(4)} | {labels["flat"]}
+    assert not {int(x, 16) for x in re.findall(r"0x([0-9A-F]{3,4})\b", c)} & begins
 
 
 INDX = """
@@ -8187,8 +8197,8 @@ def test_block_arguments_share_their_incoming_values_variable(prefix, tmp_path, 
     assert not re.search(r"\b(v\d+) = (v\d+);", body)
     monkeypatch.setattr(printer.ssa.Coalescer, "classes", lambda self: {})
     plain = body_of(check(prefix, tmp_path, CARRIED, entry_calls([0]))[0], "entry")
-    count = lambda text: len(set(re.findall(r"\bv\d+\b", text)))
-    assert count(body) < count(plain)
+    held, before = (set(re.findall(r"\bv\d+\b", part)) for part in (body, plain))
+    assert len(held) < len(before)
 
 
 @pytest.mark.parametrize("late", [False, True])

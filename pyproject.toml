@@ -59,6 +59,7 @@ line-length = 100
 
 [tool.pylint.main]
 jobs = 0
+init-hook = "import sys; sys.path.insert(0, 'tools')"
 extension-pkg-allow-list = ["deity_informant._native", "dd.cudd"]
 
 [tool.pylint.format]
