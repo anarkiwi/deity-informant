@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Software Development :: Disassemblers",
     "Topic :: System :: Emulators",
 ]
-dependencies = ["jennings>=0.40.0", "cloudchaymber>=0.14.0", "awhbitahl>=0.8.0", "darc-cyty>=0.5.0", "dejennings>=0.1.1", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.7.2"]
+dependencies = ["jennings>=0.58.0", "cloudchaymber>=0.14.0", "awhbitahl>=0.8.0", "darc-cyty>=0.5.0", "dejennings>=0.1.1", "numpy", "networkx", "tqdm", "dd==0.6.0", "wayward-eagle>=0.7.2"]
 
 [project.optional-dependencies]
 ghidra = ["pypcode"]
@@ -59,6 +59,7 @@ line-length = 100
 
 [tool.pylint.main]
 jobs = 0
+init-hook = "import sys; sys.path.insert(0, 'tools')"
 extension-pkg-allow-list = ["deity_informant._native", "dd.cudd"]
 
 [tool.pylint.format]
