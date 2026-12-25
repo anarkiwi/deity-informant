@@ -129,3 +129,83 @@ def test_targets_the_runs_refute_give_way_to_the_runs(prefix, tmp_path):
     assert re.findall(r"0xC000, (\w+)", c) == ["0x12"]
     assert len(C.jump_traps(info)) == 1
     C.plays(tmp_path, img, labels, c, info, 4)
+
+
+#: A routine that goes through ``{jump}`` to the arm its command selects of the tables ``tl`` and
+#: ``th`` (its address ``{less}``): the third, which no state's command selects, is code the
+#: other arms run past their push.
+ARMS = """
+init:   AND #$01
+        STA cmd
+        RTS
+play:   JSR step
+        JSR step
+        RTS
+step:   LDA cmd
+        AND #$03
+        TAX
+        {jump}
+a0:     LSR A
+a1:     PHA
+        LDA cmd
+a2:     ASL A
+        STA $C000
+        PLA
+        STA $C001
+        RTS
+tl:     .byte lo(a0{less}),lo(a1{less}),lo(a2{less}),lo(a2{less})
+th:     .byte hi(a0{less}),hi(a1{less}),hi(a2{less}),hi(a2{less})
+cmd:    .byte 0
+end:
+"""
+#: A branch's and a jump's patched operands, a jump through a pointer and an ``RTS`` through a
+#: pushed address, each with what its tables hold less the arm's address.
+ARM_JUMPS = {
+    "branch": (
+        """LDA tl,X
+        STA site+1
+        LDA #$20
+        CLC
+site:   BCC a0""",
+        "-site-2",
+    ),
+    "jmp": (
+        """LDA tl,X
+        STA site+1
+        LDA th,X
+        STA site+2
+        LDA #$20
+site:   JMP a0""",
+        "",
+    ),
+    "ind": (
+        """LDA tl,X
+        STA $FB
+        LDA th,X
+        STA $FC
+        LDA #$20
+site:   JMP ($00FB)""",
+        "",
+    ),
+    "rts": (
+        """LDA th,X
+        PHA
+        LDA tl,X
+        PHA
+        LDA #$20
+site:   RTS""",
+        "-1",
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", ARM_JUMPS)
+def test_a_target_no_run_took_gives_code_that_ran_no_stack_height(prefix, tmp_path, kind):
+    """The code gives a transfer a target the runs reach another way, at another stack height:
+    the transfer leaves there, and the code runs at the height the runs reach it at. Both
+    states replay."""
+    jump, less = ARM_JUMPS[kind]
+    labels, img, c, info = certified(prefix, ARMS.format(jump=jump, less=less))
+    assert labels["a2"] in info["jumps"][labels["site"]]
+    assert "path" not in {t["kind"] for t in info["trap_info"].values()}
+    C.plays(tmp_path, img, labels, c, info, 4)

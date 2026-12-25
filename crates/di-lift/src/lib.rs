@@ -907,14 +907,15 @@ fn class_guard(
     }
 }
 
-/// Per instruction start, the transfers of the discovery into it by a fall-through, a branch
-/// or a jump that are not among the run facts' `arms`, in no copy of a class of copies (`copies`)
-/// either: an arm any copy takes is the class's.
+/// Per instruction start, the instructions the discovery transfers into it from, by a
+/// fall-through, a branch, a jump or an `RTS`/`RTI` to its targets, that are not among the run
+/// facts' `arms`, in no copy of a class of copies (`copies`) either: an arm any copy takes is
+/// the class's.
 fn joins<'v>(
     vars: impl Iterator<Item = (u16, &'v [analysis::Var])>,
     arms: &FxHashSet<(u16, u16)>,
     copies: &FxHashMap<u16, Vec<Option<u16>>>,
-) -> FxHashMap<u16, u32> {
+) -> FxHashMap<u16, Vec<u16>> {
     let taken = |q: u16, t: u16| {
         arms.contains(&(q, t))
             || (copies.get(&q).zip(copies.get(&t))).is_some_and(|(a, b)| {
@@ -923,18 +924,18 @@ fn joins<'v>(
                         .any(|e| matches!(e, (Some(x), Some(y)) if arms.contains(&(*x, *y))))
             })
     };
-    let mut out: FxHashMap<u16, u32> = FxHashMap::default();
+    let mut out: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
     for (pc, vs) in vars {
         let mut to: Vec<u16> = (vs.iter())
             .flat_map(|v| match &v.flow {
-                Flow::Next(_) | Flow::Br { .. } | Flow::Jmp(_) => analysis::flow_succs(&v.flow),
-                _ => Vec::new(),
+                Flow::Jsr { .. } | Flow::Brk(_) => Vec::new(),
+                f => analysis::flow_succs(f),
             })
             .collect();
         to.sort_unstable();
         to.dedup();
         for t in to.into_iter().filter(|&t| !taken(pc, t)) {
-            *out.entry(t).or_default() += 1;
+            out.entry(t).or_default().push(pc);
         }
     }
     out

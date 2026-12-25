@@ -415,7 +415,8 @@ impl<'a> Em<'a, '_> {
         let b = self.new_block(pc);
         self.blk.insert(key, b);
         if self.plan.nodes.contains_key(&key) {
-            self.f.blocks[b as usize].unrun_in = self.sh.g.joins.get(&pc).copied().unwrap_or(0);
+            self.f.blocks[b as usize].unrun_in =
+                self.sh.g.joins.get(&pc).map_or(0, |q| q.len() as u32);
             self.queue.push_back(key);
         } else if self.plan.tails.contains(&key) {
             let save = std::mem::replace(&mut self.cur, b as usize);
@@ -2166,7 +2167,7 @@ impl<'a> Em<'a, '_> {
                     }
                     Tg::Calc(ts) => {
                         self.flush();
-                        let (x, bf) = (self.new_block(pc), self.to(*f));
+                        let (x, bf) = (self.new_block(pc), self.arm(*f));
                         self.emit(Opc::CBranch, NONE, c, NONE, x);
                         self.emit(Opc::Branch, NONE, NONE, NONE, bf);
                         self.cur = x as usize;
