@@ -223,8 +223,8 @@ def _chain(loc):
 
 def _strip_locs(s):
     """``(s without its ``loc(...)`` locations, the instruction address of the last one or
-    None, its :func:`_chain`, its text)``: an inlined operation's location names its own
-    instruction first."""
+    None, its :func:`_chain`, its text)``: an inlined operation's own instruction, never the
+    call's it was inlined through."""
     out, pc, at, chain, where = [], None, 0, (), ""
     while (i := s.find(" loc(", at)) >= 0:
         out.append(s[at:i])
@@ -234,9 +234,9 @@ def _strip_locs(s):
             j += 1
             if not depth:
                 break
-        m = _PC.search(s, i, j)
-        pc = int(m.group(1), 16) if m else None
         where = s[i + 5 : j - 1]
+        m = _PC.search(where.split(" at ", 1)[0])
+        pc = int(m.group(1), 16) if m else None
         chain = _chain(where)
         at = j
     out.append(s[at:])
