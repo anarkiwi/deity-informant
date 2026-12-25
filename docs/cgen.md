@@ -417,8 +417,9 @@ steps in order, each deciding on the graph the earlier ones leave:
    whose code ends the procedure with no cycle and no other entry (no node of it but the first
    entered from outside it) is a copy of that code; one to a tail call continuing into code
    that does not reach it a copy of the call, the `goto` leaving it. Steps 5-7 run again until
-   no `goto` goes to either: each copy has one predecessor, so a node is copied at most once
-   per edge into it.
+   no `goto` has a copy to take. A call only the `goto` leads to is not copied, nor one the
+   chain of copies the `goto` ends already holds, so a cycle of tail calls is not unrolled
+   further.
 
 - *Branch conditions* are BDDs (CUDD through `dd`, variables declared in order of first use,
   sifted by CUDD's dynamic reordering as the diagram grows). A

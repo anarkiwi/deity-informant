@@ -522,17 +522,27 @@ class Structurer:
         """The statements of ``g`` (:meth:`finish`ed), with ``label`` statements where jumps
         go. A ``goto`` to a node of :func:`ending_tails` gets a copy of the tail in its place,
         one to a tail call continuing elsewhere (:meth:`calls_into`) a copy of the call, the
-        ``goto`` then leaving it, and the graph is placed again, until no ``goto`` goes to
-        either."""
+        ``goto`` then leaving it, and the graph is placed again, until no ``goto`` has a copy
+        to take. A tail call has none where nothing else leads to it, a copy being jumped to
+        as it is, or where the ``goto`` ends a chain of copies that starts at it or holds one
+        of it: a cycle of tail calls is copied once along each way into it."""
         self.g = g
         short_circuit(g, self.hoistable, self.exprable)
         split_tails(g, self.tail)
         select_entries(g, self.place)
-        tails = ending_tails(g, self.shared)
+        tails, copies = ending_tails(g, self.shared), {}
         while True:
             out = self.finish(self.place_all())
             gotos = set(_walk(out, lambda it: it[1:] if it[0] == "goto" else None))
-            hits = sorted((t, x) for t, x in gotos if t in tails or self.calls_into(t))
+            preds = g.preds()
+            hits = sorted(
+                (t, x)
+                for t, x in gotos
+                if t in tails
+                or len(preds[t]) > 1
+                and copies.get(t, (t,))[-1] not in copies.get(x, (x,))
+                and self.calls_into(t)
+            )
             if not hits:
                 return out
             for t, x in hits:
@@ -541,6 +551,7 @@ class Structurer:
                 else:
                     new = {g.add([], g.succ[t])}
                     (n,) = new
+                    copies[n] = (*copies.get(x, (x,)), copies.get(t, (t,))[-1])
                     g.items[n] = [("site", x, n), *(it for it in g.items[t] if it[0] != "site")]
                     g.succ[x] = [[n if v == t else v, c] for v, c in g.succ[x]]
                 for region in tails.values():
