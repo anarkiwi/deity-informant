@@ -305,6 +305,9 @@ pub(crate) struct St {
     stored: [u128; 2],
     /// The entries (bit `i % 64` for entry `i`) the state is reached from.
     pub(crate) from: u64,
+    /// The start states (bit `i % 64` for state `i`) of the runs that may be in the state
+    /// ([`crate::steps`]).
+    runs: u64,
     /// Known bits of `A`, `X` and `Y`.
     pub(crate) kb: [Kb; DATA],
     /// Table bytes `A`, `X` and `Y` hold.
@@ -415,6 +418,7 @@ impl St {
             rel: [Some((0, 0)), Some((1, 0)), Some((2, 0))],
             stored: [0; 2],
             from: 0,
+            runs: u64::MAX,
             kb: std::array::from_fn(|r| Kb::of(env[r])),
             tag: [None; DATA],
             src: [None; DATA],
@@ -613,6 +617,7 @@ impl St {
             above: [Some(Tab::K(lo)), Some(Tab::K(hi))],
             stored: self.stored,
             from: self.from,
+            runs: self.runs,
             kb: self.kb,
             tag: self.tag,
             src: self.src,
@@ -1106,6 +1111,8 @@ pub(crate) struct Code<'a> {
     /// Iterate the driver head: each entry is called again with what the returns to the host
     /// leave joined into its start ([`Work::drive`]).
     pub(crate) drive: bool,
+    /// What the certified runs executed, per start state.
+    steps: Option<&'a crate::steps::Steps>,
 }
 
 /// Per store `(pc, opcode, access index)` the addresses it writes: a store with a set
@@ -1147,6 +1154,7 @@ impl<'a> Code<'a> {
             ran,
             seed: None,
             drive: false,
+            steps: None,
         }
     }
     /// The carry group of the instruction at `pc` writing register `r`: its class's least.
@@ -1561,6 +1569,7 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
         rel,
         stored,
         from: st.from,
+        runs: st.runs,
         kb: std::array::from_fn(|r| kb[r].unwrap_or(st.kb[r]).meet(Kb::of(env[r]))),
         tag: st.tag,
         src: st.src,
@@ -2128,6 +2137,7 @@ fn join(code: &Code, a: &St, b: &St, widen: Option<&Thresholds>) -> St {
         rel,
         stored,
         from: a.from | b.from,
+        runs: a.runs | b.runs,
         kb: std::array::from_fn(|r| {
             let k = |s: &St| s.kb[r].meet(Kb::of(s.env[r]));
             k(a).join(k(b))
@@ -2406,6 +2416,7 @@ struct Site {
 /// flag's predicate on a register holds of the value the callee returns it with.
 fn apply(ret: &St, call: &St, linked: bool, kept: Option<&[(u32, u32)]>) -> St {
     let mut s = ret.clone();
+    s.runs &= call.runs;
     // What a byte indexes the callee may have stored into.
     let stale = |t: &mut Tab| {
         if let Tab::T { ix, .. } = t {
@@ -2571,11 +2582,13 @@ impl Work<'_> {
                     )
                 })
             })
+            .filter(|s| s.runs != 0)
             .reduce(|a, b| join(self.code, &a, &b, None));
         let past: Vec<(u16, St)> = site
             .past
             .iter()
             .map(|(&t, p)| (t, apply(p, &site.calls[&cx], true, None)))
+            .filter(|(_, s)| s.runs != 0)
             .collect();
         if let Some(res) = res {
             self.flow((r, cx), res);
@@ -2860,11 +2873,18 @@ fn solve<'a>(
     }) {
         let st = w.fx.state[&key].clone();
         for v in &vars[&pc] {
+            let runs = st.runs & code.steps.map_or(u64::MAX, |s| s.runs(pc, v.op));
+            if runs == 0 {
+                continue;
+            }
             if collect && matches!(v.flow, Flow::Rts(_) | Flow::Rti(_)) {
                 w.back(cx, &st, !rets.wild.contains(&pc));
             }
             acc.clear();
-            let out = step(code, pc, v, &st, &mut acc);
+            let out = St {
+                runs,
+                ..step(code, pc, v, &st, &mut acc)
+            };
             match (&v.flow, Template::of(v.op).ctrl) {
                 (Flow::Br { t: tg, f }, CtrlKind::Br { flag, pol }) => {
                     let taken = refine(code, &out, flag as usize, pol != 0);
@@ -3224,6 +3244,7 @@ fn reach(
         dev: code.dev.clone(),
         classes: code.classes.clone(),
         seed: code.seed.clone(),
+        steps: code.steps,
         ..Code::new(code.img, code.cells, code.known, code.devices, code.ran)
     };
     let mut sh = p.sh;
@@ -3459,6 +3480,8 @@ pub struct Given<'a> {
     pub drive: Option<&'a [(u16, Vec<u8>)]>,
     /// Find [`Analysis::exit`].
     pub exit: bool,
+    /// What the certified runs executed, per start state.
+    pub(crate) steps: Option<&'a crate::steps::Steps>,
 }
 
 /// The runs of the loaded program outside page 1 and the volatile ranges ([`Code::ram`]).
@@ -3500,6 +3523,7 @@ fn code_of<'a>(
         aimed: given.aimed.clone(),
         ram: ram(given),
         dev,
+        steps: given.steps,
         ..Code::new(img, cells, &given.inp.known, given.inp.devices, given.ran)
     }
 }

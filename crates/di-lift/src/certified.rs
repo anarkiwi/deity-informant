@@ -7,6 +7,7 @@
 //! either.
 
 use crate::analysis::{is_stack_op, AccessKey, Graph, Iv, Var, Vars};
+use crate::steps::OwnAccesses;
 use crate::Opts;
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -14,13 +15,14 @@ use std::collections::BTreeSet;
 
 /// The addresses access `i` of `v` takes among `at`, those its instruction takes: the ones
 /// inside its interval that no other access of the instruction names (a pointer's bytes).
-fn own(v: &Var, i: usize, at: &[u16]) -> BTreeSet<u16> {
+fn own(v: &Var, i: usize, at: &[u16], of: Option<&BTreeSet<u16>>) -> BTreeSet<u16> {
     let a = &v.acc[i];
     let named = |x: u32| {
         (v.acc.iter().enumerate())
             .any(|(j, b)| j != i && b.store == a.store && b.addr.value() == Some(x))
     };
     (at.iter().copied())
+        .filter(|x| of.is_none_or(|of| of.contains(x)))
         .filter(|&x| (a.addr.lo..=a.addr.hi).contains(&(x as u32)) && !named(x as u32))
         .collect()
 }
@@ -32,13 +34,14 @@ pub(crate) fn aim(
     stores: &mut [crate::dispatch::Store],
     vars: &FxHashMap<u16, Vec<Var>>,
     ran: &FxHashMap<(u16, bool), Vec<u16>>,
+    apart: &OwnAccesses,
 ) -> FxHashSet<AccessKey> {
     let mut given = FxHashSet::default();
     for st in stores {
         let Some((v, at)) = vars.var(st.pc, st.op).zip(ran.get(&(st.pc, true))) else {
             continue;
         };
-        let at = own(v, st.ai, at);
+        let at = own(v, st.ai, at, apart.get(&(st.pc, st.op, true)));
         if !at.is_empty() && st.addrs.replace(at.into_iter().collect()).is_none() {
             given.insert((st.pc, st.op, st.ai));
         }
@@ -68,7 +71,9 @@ pub(crate) fn bind(
     for (&pc, vs) in (g.vars.iter()).filter(|e| executed.contains(*e.0 as usize)) {
         for v in vs.iter().filter(|v| !is_stack_op(v.op)) {
             for (i, a) in v.acc.iter().enumerate().filter(|(_, a)| !a.dummy) {
-                let at = ran.get(&(pc, a.store)).map(|at| own(v, i, at));
+                let at = ran
+                    .get(&(pc, a.store))
+                    .map(|at| own(v, i, at, g.ran_ops.get(&(pc, v.op, a.store))));
                 match at.filter(|at| !at.is_empty()) {
                     Some(at) => bound.push(((pc, v.op, i), a.store, at)),
                     None if !ran_at.contains(pc as usize) => idle.push(((pc, v.op, i), a.store)),
@@ -119,7 +124,7 @@ pub(crate) fn bind(
         if store {
             g.written.extend(at.iter().map(|&x| x as usize));
         }
-        g.addr_sets.insert((pc, store), at);
+        g.addr_sets.entry((pc, store)).or_default().extend(at);
     }
 }
 

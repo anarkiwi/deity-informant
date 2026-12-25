@@ -147,3 +147,19 @@ pushed address and a `BRK` take their targets from, in order:
 An `RTS`/`RTI` is a return unless the code pushes an address there it cannot resolve, or
 the runs take it anywhere but to the return site of a call the lift or the runs make (the lift
 leaves out code past a store only synthetic runs make).
+
+### Start states of different code
+
+Start states may hold different code at one address (overlays init copies there), and the run
+facts record the transfers and accesses of every state's runs together. `steps::Steps` tells
+them apart by each state's own bytes, where no recorded store writes them:
+
+- from the entries, a state's runs follow the recorded transfers that the instruction the
+  state holds can make. One that can make none, leads only to such, or whose loads and stores
+  are not among the recorded ones did not run in the state;
+- an instruction start is decoded only as the opcodes the states that reach it hold, each with
+  its own transfers and its own addresses;
+- the value analysis keeps with each state of the machine the start states it may be in, and
+  carries it only to instructions one of them runs, so no path passes from one state's code
+  into another's;
+- a recorded transfer that no state's bytes make is taken to be any state's.

@@ -62,14 +62,14 @@ site:   RTS""",
 }
 
 
-def certified(prefix, src):
-    """``(labels, img, c, info)`` of ``src`` translated from both start states with their run
-    facts."""
+def certified(prefix, src, accs=(0, 1)):
+    """``(labels, img, c, info)`` of ``src`` translated from the start states of ``accs`` with
+    their run facts."""
     img, labels, loaded = T.assemble(src)
-    names = ("init", "play")
-    ents, states, name = C.started(img, labels, names, [0, 1])
+    names, accs = ("init", "play"), list(accs)
+    ents, states, name = C.started(img, labels, names, accs)
     kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
-    facts = C.proof(img, labels, names, accs=[0, 1])
+    facts = C.proof(img, labels, names, accs=accs)
     c, _, info = cgen.translate(img, ents, [T.W.IO], (), header="t.h", proof=facts, **kw)
     return labels, img, c, info
 
@@ -253,3 +253,74 @@ def test_a_return_to_a_call_the_lift_leaves_out_is_a_return(prefix, tmp_path):
     assert [labels["ret"], labels["out"]] in [list(e) for e in info["paths"]["edges"]]
     assert [(t["kind"], t["pc"]) for t in info["trap_info"].values()] == [("unrun", labels["st"])]
     C.plays(tmp_path, img, labels, c, info, 4)
+
+
+#: Where the overlays run, and their size in pages.
+RUN, PAGES = 0x2000, 2
+#: Init copies the overlay its state selects to ``RUN``, which play calls.
+LOADER = """
+init:   ASL A
+        TAX
+        LDA at,X
+        STA from+1
+        STA more+1
+        LDA at+1,X
+        STA from+2
+        CLC
+        ADC #$01
+        STA more+2
+        LDX #$00
+from:   LDA $FF00,X
+        STA $2000,X
+more:   LDA $FF00,X
+        STA $2100,X
+        INX
+        BNE from
+        RTS
+play:   JSR $2000
+        RTS
+"""
+
+
+def overlay(state, subs):
+    """The code of ``state`` at ``RUN``: calls to ``subs`` routines, each of a length of its
+    own, so that every other state's lie elsewhere."""
+    src = "        NOP\n" * state
+    src += "".join(f"        JSR r{k}\n" for k in range(subs)) + "        RTS\n"
+    for k in range(subs):
+        src += f"r{k}: LDX #${(k * 37 + state * 91) % 256:02X}\n        STX $C000\n"
+        src += "        INC count\n" * ((k * (state + 1) + state) % 3)
+        src += "        STA $FB\n" * ((k + state) % 2) + "        RTS\n"
+    img, labels = T.W.assemble(src + "count: .byte 0\nend:\n", RUN)
+    return bytes(img[RUN : labels["end"]]).ljust(0x100 * PAGES, b"\0")
+
+
+def overlaid(states, subs):
+    """:data:`LOADER` with the overlays of ``states`` states."""
+    src = LOADER + "at:     .byte " + ",".join(f"lo(v{s}),hi(v{s})" for s in range(states))
+    for s in range(states):
+        code = overlay(s, subs)
+        rows = [code[i : i + 16] for i in range(0, len(code), 16)]
+        src += f"\nv{s}:" + "".join("\n .byte " + ",".join(f"${b:02X}" for b in r) for r in rows)
+    return src + "\nend:\n"
+
+
+def test_overlaid_code_is_lifted_as_the_states_hold_it(prefix, tmp_path):
+    """Two states run different code at one address: every access is bounded by the state that
+    makes it, and both states replay."""
+    labels, img, c, info = certified(prefix, overlaid(2, 6))
+    assert not info["unbounded"]
+    C.plays(tmp_path, img, labels, c, info, 2)
+
+
+def test_overlays_end_and_mix_no_two_states_code():
+    """Five states' overlays: an opcode of one state is never run along another's transfers,
+    so the lift ends, and no instruction that never ran is reached."""
+    img, labels, loaded = T.assemble(overlaid(5, 20))
+    names, accs = ("init", "play"), list(range(5))
+    ents, states, name = C.started(img, labels, names, accs)
+    facts = C.proof(img, labels, names, accs=accs)
+    kw = {"loaded": loaded, "states": states, "prologue": name, "proof": facts}
+    prog, _ = cgen.lift(img, ents, [T.W.IO], **kw)
+    ran = {pc for edge in facts.edges for pc in edge}
+    assert set(prog.starts) <= ran and len(prog.starts) > 200
