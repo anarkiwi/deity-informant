@@ -46,6 +46,7 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `synthetic` | play's synthetic facts (`awhbitahl.synth.Synthesized`; default none): joined to `proof` for the code's paths only, its unreachable sides folded ([certified](certified.md)) |
 | `under` | the bank port that maps the devices, and where runs show it to (`underlay.Under`; default none: `volatile` addresses are always the devices'; needs `proof`) ([underlay](underlay.md)) |
 | `live` | `[(lo, hi)]` bytes the caller reads between calls: their stores are kept though no entry reads them back (*Live bytes*; default none; not with `proof`; CLI `--live LO-HI`) |
+| `layout` | what the caller knows the program's data to be: `cgen.layout.Table` each, or tuples of its fields (*Layout names*; default none) |
 
 `info` holds the stage times (`lift`, and of it `lift.tables` the table layout, `lift.synthetic`
 a callable giving the synthetic facts and `lift.native` the native lifts, `lifts` of them: one
@@ -891,7 +892,7 @@ accessor's spelling. `Lift(c, info)` takes the `.c` and the `info`, or its JSON:
 | `words` | `{name: Word(lo, hi)}`, the arrays of each |
 | `bytewise` | the same C, line for line, with each word read and written as its two bytes |
 
-`info["objects"]` and `info["words"]` hold what these answer from.
+`info["objects"]`, `info["words"]` and `info["block_objects"]` hold what these answer from.
 
 ### Data objects
 
@@ -955,6 +956,63 @@ Built without it, every `_AT` is the read without `placed`, so one lift builds e
 `info["placed"]` gives per state and block `addr`, `object` and `unfolded`, each other object's
 origin less where it then lies (the constant its reads still add). A block that would run past
 `$FFFF` raises `ValueError`. Without `placed` nothing changes.
+
+### Layout names
+
+A caller that knows a program's data, a player's format for one, names it with `layout`:
+
+```python
+from deity_informant.cgen.layout import Table
+
+layout = [
+    Table(0x1A00, 128, "pattern_ptr_lo", points="pattern"),
+    Table(0x1A80, 128, "pattern_ptr_hi", points="pattern"),
+    Table(0x1019, 3, "slide", stride=49),
+    Table(0x1C00, 96, "pitch", before=1),
+]
+c, h, info = cgen.translate(image, entries, volatile, layout=layout, ...)
+```
+
+A `Table` is `length` bytes `stride` apart from `address`, so a record's field, a voice's
+variable and half of a word kept as two arrays or as pairs are each one. `before` is how many
+bytes below `address` the code may index it from (`pitch-1,X`). `points` is what the pointers
+it holds lead to. A length may be only a bound: tables may overlap, and an address belongs to
+the table that starts nearest.
+
+The names are put on the finished C (`deity_informant/cgen/layout.py`): with them mapped back,
+the `.c` and every header are those translated without a layout, up to line breaks. They go by
+what the code names, which every start state and song shares:
+
+| in the C | takes |
+| --- | --- |
+| a scalar, a field over the state's copies, an array of data | the name of the table it starts in; `slide_at1` from element 1, `pitch_less1` one byte below |
+| the halves of a word | `pattern_ptr_lo` and `pattern_ptr_hi`, read as `word(pattern_ptr, i)`; an offset goes before the ending |
+| a block object, `O1_0` | the `points` of the tables its pointer is loaded from, never the table at its own address, which is song data; a second object is `pattern_2` |
+
+What is made from a name follows it: `slide_INIT`, `pitch_ORG`, the states of a patched opcode.
+Regions, blocks and held spans, and the constants of the `.h`, keep theirs. So does, with the
+reason in `info["layout"]`:
+
+- a field whose elements are not the table's in order, one after another;
+- half of a word whose other half the layout does not call the same with the other ending;
+- an array the runs index and never reach the table by: it starts below another, in this one's
+  bytes. This alone goes by the runs, so two song sets lifted apart may differ in it where only
+  one reads the table so. Without run facts it is not known, and the name says only where the
+  array starts;
+- an object whose pointers do not all come from tables with one `points`;
+- anything whose name the C has already (a local, a function, a register, another array).
+
+`info["layout"]` has a row per table: `name`, `address`, the C names that start in it (`used`),
+those its pointers lead to (`points`), those that keep theirs (`kept`, `{name: reason}`) and,
+where it names nothing, `why`: no run accesses it, the C reads its bytes as a region's or held
+span's, or the C has no byte of it. The rest of `info` uses the names of the C, and `Lift`
+answers for them.
+
+`ValueError` refuses an extent outside the address space, two tables with one name or one
+address, a `points` that is a table's name, and a name that is no C identifier starting with
+a letter, is a word of C, the header or the runtime, or is of a kind the translation makes:
+a part in capitals (`x_ORG`, `S_1F`, `MEM_K12`), one or two letters and a number (`v1`), a role
+or register and a number (`table3`, `pw_lo0`), or an ending `_t`, `_x`, `_at<n>` or `_less<n>`.
 
 ### Certified facts
 

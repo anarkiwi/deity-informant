@@ -1883,7 +1883,13 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         """Where the 16-bit pointer access ``o`` goes through comes from: the constants the
         loads making it add to their index, and this function's own values it is made of. The
         bytes added to the pointer, its position, are no part of it."""
-        found, seen, todo = set(), set(), [(self.address(o), True)]
+        own, loads = self.origins(o)
+        return frozenset(own | {self.split(self.address(d))[0] for d in loads})
+
+    def origins(self, o):
+        """``(own, loads)``: this function's own values and the loads the pointer access ``o``
+        goes through is made of (:meth:`stream`)."""
+        found, loads, seen, todo = set(), [], set(), [(self.address(o), True)]
         while todo:
             v, outer = todo.pop()
             d = self.defs.get(v)
@@ -1895,11 +1901,11 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             elif d is None or not d.name.startswith(("arith.", "memref.load")):
                 found.add((self.name, v))
             elif d.name == "memref.load":
-                found.add(self.split(self.address(d))[0])
+                loads.append(d)
             elif not (outer and d.name == "arith.extui" and self.types[d.args[0]] == "i8"):
                 outer = outer and d.name in ("arith.addi", "arith.index_castui", "arith.select")
                 todo += [(a, outer) for a in d.args if self.types[a] != "i1"]
-        return frozenset(found)
+        return found, loads
 
     def reads(self, o):
         """The values printing operation ``o`` reads: an access reads its address through
@@ -4032,6 +4038,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.uses = uses.Uses()
         #: Per block array its objects (:meth:`block_objects`); per reader site its instructions.
         self.block_objs, self.object_pcs = {}, {}
+        #: Per block object the loads reading it, ``[(function, op)]``.
+        self.readers = defaultdict(list)
         #: Print each block object's reads as its ``Ob_j_AT(X, K)`` (``translate(placed=)``).
         self.placing = False
         #: The table extents of the run facts (:mod:`darc_cyty.extents`); per object
@@ -4070,6 +4078,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: stores take start; the views written.
         self.ix_bases, self.store_anchors, self.arrays = None, set(), set()
         self.neighbors, self.shared_views = set(), {}
+        #: Per name made of a view's (its stores' end), the view's anchor and what follows its name.
+        self.ends = {}
         self.field_reasons, self.signed_words = {}, []
         self.field_names = {}
         #: The parameters that are numbers of records, by place (:meth:`records.Records.info`).
@@ -4486,6 +4496,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if end <= anchor:
             return sub, lit(0, 1)
         self.konsts.setdefault(key, end - anchor)
+        self.ends[key] = anchor, key.removeprefix(name)
         return sub, compare("<", sub, named(key, 0, 0xFFFF, True))
 
     def extent_sites(self):
@@ -5371,6 +5382,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     key = (f.name, id(o))
                     self.object_pcs[key] = self.copies_of(f.name, o.pc)
                     at[key] = j = streams.setdefault(f.stream(o) or key, len(extents))
+                    self.readers[b, j].append((f, o))
                     if j == len(extents):
                         extents.append(None)
                     if got:
@@ -5379,6 +5391,22 @@ class Module:  # pylint: disable=too-many-instance-attributes
             extents = [e or (lo, lo) for e in extents]
             self.block_objs[b] = (extents, at)
         return self.block_objs[b]
+
+    def pointers_at(self, b, j):
+        """The addresses the pointers to object ``j`` of block ``b`` are loaded from, an indexed
+        load's its base and a field's its first element's; None among them for any other source."""
+        out = set()
+        for f, o in self.readers[b, j]:
+            own, loads = f.origins(o)
+            out |= {None} if own or not loads else set()
+            for d in loads:
+                kind, *at = f.promoted.get(id(d), ("",))
+                c, rest = f.split(f.address(d))
+                if kind == "v":
+                    out.add((int(self.state.structs[at[0]][0][0]) + at[1]) & 0xFFFF)
+                else:
+                    out.add(at[0] if kind else c if rest is None else indexed_base(f, d))
+        return out
 
     def object_of(self, b, f, o):
         """The object of block array ``b`` load ``o`` of function ``f`` reads directly, else

@@ -85,6 +85,8 @@ class Lift:
             return "variable"
         if name in self.info["provenance"]["functions"]:
             return "function"
+        if any(name in b.get("names", ()) for b in self.info.get("block_objects", {}).values()):
+            return "object"
         m = uses.NUMBERED.fullmatch(name)
         return NUMBERED[m[1] or m[4]] if m else ""
 
