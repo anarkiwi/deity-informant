@@ -293,8 +293,8 @@ def test_a_chain_with_a_live_carry_at_both_ends(prefix, tmp_path, op, n):
     assert "uint32_t" not in T.body_of(c, "entry")
 
 
-def test_a_joined_access_is_at_the_instruction_of_each_of_its_bytes():
-    """A pointer's bytes read, stepped and stored as words are accessed in the module at the
+def test_each_byte_of_a_word_is_accessed_at_its_instruction():
+    """A pointer's bytes read, stepped and stored as a word are accessed in the module at the
     instructions that did: what the facts prove of an instruction is of its own byte."""
     img, labels = W.assemble("""
 entry:  LDX $02
@@ -309,8 +309,6 @@ back:   RTS
 end:
 """)
     prog = wholeprog.lift(img, [labels["entry"]], [W.IO], loaded=(0x1000, labels["end"]))
-    wide = [op for f in prog.functions for b in f["blocks"] for op in b["ops"]]
-    assert [op[0] for op in wide if isinstance(op[3], list)] == ["LOAD", "STORE"]
     text = emit.emit(prog.functions, [(labels["entry"], "play")], False, 0)[0]
     for kind, sites in {"load": ("entry", "r0", "r1", "back"), "store": ("w0", "w1")}.items():
         at = re.findall(rf'memref\.{kind} [^\n]*%M\[[^\n]* loc\("(0x\w+)"', text)

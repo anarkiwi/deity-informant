@@ -91,14 +91,6 @@ class Body:  # pylint: disable=too-many-instance-attributes
         loc = f' loc("{self.pc:#06x}"("{self.fi}:{self.node}"))' if self.pc else ""
         self.lines.append(f"    {text}{loc}")
 
-    def byte(self, op, k, text):
-        """Append ``text``, accessing byte ``k`` of ``op``, located at that byte's instruction."""
-        pc = self.pc
-        if op[3] is not None:
-            self.pc = op[3][k]
-        self.put(text)
-        self.pc = pc
-
     def op(self, text):
         """Append ``text`` as an operation with a result; its name."""
         name = self.new()
@@ -180,7 +172,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
                 byte = self.read(reg)
             else:
                 at, byte = self.index(addr, k), self.new()
-                self.byte(op, k, f"{byte} = memref.load %M[{at}] : memref<65536xi8>")
+                self.put(f"{byte} = memref.load %M[{at}] : memref<65536xi8>")
             part = self.fit(byte, 1, out[2])
             if k:
                 sh = self.const(8 * k, out[2])
@@ -209,7 +201,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
                 self.write(reg, part)
                 continue
             text = f"memref.store {part}, %M[{self.index(a, k)}] : memref<65536xi8>"
-            self.byte(op, k, text)
+            self.put(text)
 
     def dummy(self, op):
         """A throw-away read: an ``io_read`` when kept, made when its predicate is nonzero."""

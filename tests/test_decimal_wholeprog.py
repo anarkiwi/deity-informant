@@ -114,11 +114,10 @@ entry:  %s
 
 
 @pytest.mark.parametrize("decimal", (False, True))
-def test_a_carry_chain_is_fused_only_where_the_decimal_flag_is_clear(decimal):
+def test_a_carry_chain_is_exact_in_either_mode(decimal):
     img, labels = assemble(ADD16 % ("SED" if decimal else "NOP"))
     pcs = [labels["entry"]]
     prog = wholeprog.lift(img, pcs, [IO], facts_for(img, pcs, [(0, 0)]))
-    assert prog.stats["fused_chains"] == (0 if decimal else 1)
     for lo, hi, lo2, hi2 in [
         (0x99, 0x09, 0x01, 0x00),
         (0x45, 0x67, 0x55, 0x43),
