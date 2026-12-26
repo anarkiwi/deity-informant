@@ -144,14 +144,16 @@ naming its address in `stored`.
    table. A load of an opcode cell calls `@__ld.G.rLO_HI`, whose result's `range` is the hull
    of the opcodes the code stores in the cell; the lift's other value sets (registers, cells,
    tables) are of the program's data, which the `.c` does not depend on, so no pass is given
-   them. LLVM's memory passes run first and alone (`MEMORY`: CVP for the no-wrap flags that
-   tell two offsets of one index apart, EarlyCSE over MemorySSA, GVN for a byte every way to a join
-   loaded or stored, without PRE, dead store elimination), on the calls as real loads and stores (`expose`, `hide`): a byte already loaded or stored is
-   not loaded again (one a loop steps in memory becomes a value it passes on), and a store overwritten before anything reads it goes. They only drop
-   accesses, so each one left keeps its instruction. An access that may reach a volatile byte
-   and a store made only inside the array it is bounded to stay calls there
+   them. LLVM's memory passes run first and alone (`MEMORY`: CVP for the no-wrap flags that tell
+   two offsets of one index apart, EarlyCSE over MemorySSA, GVN for a byte every way to a join
+   loaded or stored, without PRE, dead store elimination), on the calls as real loads and stores
+   (`expose`, `hide`): a byte already loaded or stored is not loaded again (one a loop steps in
+   memory becomes a value it passes on), and a store overwritten before anything reads it goes.
+   They only drop accesses, so each one left keeps its instruction. An access that may reach a
+   volatile byte and a store made only inside the array it is bounded to stay calls there
    (`Module.apart`), with what they do to memory declared (`EFFECTS`); every other pass sees
-   calls, since InstCombine would merge accesses of different instructions. Then `opt` runs
+   calls, since InstCombine would merge accesses of different instructions.
+   Then `opt` runs
    InstCombine (fixpoint unverified, as in the standard pipelines), EarlyCSE,
    CVP (`correlated-propagation`), `sink`, constraint elimination and InstCombine again: the
    facts of dominating conditions fold the carries and compares they decide (a value sunk to
