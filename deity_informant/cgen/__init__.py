@@ -516,13 +516,22 @@ def _pointer_reads(p):
     }
 
 
+def _fixed(mod, pcs, acc):
+    """The addresses of the sites ``pcs`` that no run of one state (``acc``) takes and the runs
+    of the others take at one address: the ``.c`` names it in every state."""
+    keys = {(q, s) for q in pcs - {None} for s in (False, True)} - acc.keys()
+    taken = [mod.proof.accesses.get(key, ()) for key in keys]
+    return {a for at in taken if len(at) == 1 for a in at}
+
+
 def _packs(mem, mod, text, acc):
     """``(packs, extents)``: per block the runs of one state's layout (:func:`packing.parts`;
     its accesses ``acc``, the ``.c`` ``text``), and per object base its extent: an array the
     ``.c`` names only by its sites' offsets is an object from its origin, any other whole; one
     a site of no instruction (operations the lift fused, whose reads no fact places) names
     also from its origin to the last byte such a site may reach (``view_ends``); one holding a
-    site's own operand (``view_operands``), which no access records, also to that operand."""
+    site's own operand (``view_operands``), which no access records, also to that operand; one
+    a site no run of the state takes names at one address (:func:`_fixed`), to that byte."""
     names, packs, extents = packing.named(text), {}, {}
     arrays = [(x, o, n) for x, (o, n) in _arrays(mem).items()]
     for b in sorted(mem.blocks_used):
@@ -540,6 +549,9 @@ def _packs(mem, mod, text, acc):
         for x, o, n in arrays:
             if x in names and x in mod.view_pcs and x not in mod.whole_views and lo <= o < hi:
                 objs[o] = set(objs.get(o, ())) | mod.view_pcs[x] - {None}
+                views += [
+                    (o, q + 1 - o) for q in _fixed(mod, mod.view_pcs[x], acc) if o <= q < o + n
+                ]
         starts = {x: (o, o + n) for x, o, n in arrays}
         starts |= {x: (o, _span_end(mem, k)[1]) for o, (x, k, _) in mod.dobjs.items()}
         for x, own in mod.view_operands.items():

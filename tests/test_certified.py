@@ -2094,8 +2094,9 @@ def test_a_header_keeps_the_operands_merged_copies_store_through(prefix, tmp_pat
     )
     assert re.search(r"io_write\(\(\(uint16_t\)table\d+\[", c)
     for h in info["headers"].values():
-        at = re.findall(r"#define table\d+ \(\(const uint8_t \*\)\(B0 \+ (\d+)\)\)", h)
-        assert len(at) > 1 and len(set(at)) == len(at)
+        at = re.findall(r"#define (table\d+)_ORG (0x\w+)", h)
+        assert len(at) > 1 and len({a for _, a in at}) == len(at)
+        assert all(re.search(rf"#define {t} \(\(const uint8_t \*\)\([BC]0 \+ ", h) for t, _ in at)
     plays(tmp_path, img, labels, c, info, 12)
 
 
@@ -2605,6 +2606,13 @@ def test_strided_load_without_pc_uses_all_call_offsets(prefix, tmp_path, monkeyp
     assert info["state"]["vars"]["V0_f00[2]"] == 0x300E
 
 
+def folded(iv, per=None):
+    """A function whose accesses all lie in ``iv``, or at each copy in its interval of ``per``."""
+    return types.SimpleNamespace(
+        name="play", address=lambda _: None, addr_iv=lambda _: iv, kivs=lambda _: per
+    )
+
+
 def test_folded_pointer_blocks_cover_every_voice():
     """A folded load reaches disjoint runs through the different voices' pointers."""
     rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100, 0x1200]}})
@@ -2617,7 +2625,8 @@ def test_folded_pointer_blocks_cover_every_voice():
     mod = types.SimpleNamespace(
         copy_pcs=rows, path_accesses={}, fx=lambda _: types.SimpleNamespace(data=data)
     )
-    func = types.SimpleNamespace(name="play", addr_iv=lambda _: (0x2180, 0x24FF))
+    mod.copy_ivs = functools.partial(printer.Module.copy_ivs, mod)
+    func = folded((0x2180, 0x24FF))
     load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
     assert printer.Module.block(mod, func, load) == [(0x2180, 0x2380), (0x2400, 0x2500)]
     mod.fixed_run = functools.partial(printer.Module.fixed_run, mod)
@@ -2634,7 +2643,7 @@ def test_folded_pointer_blocks_cover_every_voice():
 def test_a_folded_loads_address_set_is_every_copys():
     """The address set of a folded load joins its copies'; it has none where a copy that
     takes several has none, a copy whose index the code fixes adds its one address, and a
-    copy no path runs adds nothing."""
+    copy no path runs adds nothing. A load of the copies' operand bytes has none."""
     rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100, None]}})
     sets = {(0x1000, False): [(0x2200, 0x2300)], (0x1100, False): [(0x2300, 0x2310)]}
     mod = types.SimpleNamespace(
@@ -2642,16 +2651,22 @@ def test_a_folded_loads_address_set_is_every_copys():
         path_accesses={(0x1100, False): {0x2300, 0x2305}},
         fx=lambda _: types.SimpleNamespace(addr_sets=sets),
     )
-    mod.copies_of = functools.partial(printer.Module.copies_of, mod)
+    mod.copy_ivs = functools.partial(printer.Module.copy_ivs, mod)
     mod.fixed_run = functools.partial(printer.Module.fixed_run, mod)
+    func = folded((0x0000, 0xFFFF))
     load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
-    assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2310)]
+    assert printer.Module.addr_set(mod, func, load) == [(0x2200, 0x2310)]
     del sets[0x1100, False]
-    assert not printer.Module.addr_set(mod, "play", load)
+    assert not printer.Module.addr_set(mod, func, load)
     mod.path_accesses = {(0x1100, False): {0x2350}}
-    assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2300), (0x2350, 0x2351)]
+    assert printer.Module.addr_set(mod, func, load) == [(0x2200, 0x2300), (0x2350, 0x2351)]
     mod.path_accesses = {}
-    assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2300)]
+    assert printer.Module.addr_set(mod, func, load) == [(0x2200, 0x2300)]
+    operands = folded((0x1001, 0x1101), [(0x1001, 0x1001), (0x1101, 0x1101), (0, 0xFFFF)])
+    assert not printer.Module.addr_set(mod, operands, load)
+    alone = folded((0x2200, 0x22FF), [(0x2200, 0x220F), (0x2210, 0x22FF)])
+    mod.copy_pcs = printer.CopyRows({})
+    assert printer.Module.addr_set(mod, alone, load) == [(0x2200, 0x2300)]
 
 
 #: Three seven-byte output records of one routine.

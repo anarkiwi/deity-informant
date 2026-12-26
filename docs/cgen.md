@@ -583,8 +583,9 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   of them when a store of unknown address may need them for its code check): their runs,
   joined across gaps of data region bytes only (any other byte between them would be held as
   data the program never reads; the addresses of an instance's copies are one span, every
-  non-volatile byte between them held) and widened over the data regions they overlap or
-  abut (one array, so `rd`/`wr` test one range for both), are the spans `C0, C1, ...`; those
+  non-volatile byte between the lowest and the highest any copy takes held: the hull of the
+  copies' own ranges, not the interval found over all of them) and widened over the data
+  regions they overlap or abut (one array, so `rd`/`wr` test one range for both), are the spans `C0, C1, ...`; those
   regions are their slices (`#define R2 (C0 + (R2_ORG - C0_ORG))`), so each byte is held
   once, and `Cj_DATA` marks a span's data bytes up to its last constant byte (`Cj_BITS`;
   every byte past it is data). A load of unknown address
@@ -683,6 +684,19 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   bytes past it a block copy writes, the span is that hull and the
   load indexes it unchecked: `CGEN_IX(Cj, base - Cj_ORG, y)`. Not taken when the
   hull meets a volatile range inside `loaded`, or holds no data byte of it; then `rd`.
+  Where the certified runs give the load addresses (*Certified facts*), those decide instead,
+  whether the lift bounds its hull or not: one span from the first to the last, indexed
+  unchecked, where the program (`loaded` and `Program.written`) holds every byte between them,
+  else their own runs alone. A load no run takes keeps the lift's address set, and with none
+  its hull.
+- What the lift finds of an instruction (its address set, its pointer hull, its runs of the
+  data block) is of its data access. An operation of that instruction takes it met with the
+  interval of its own address, copy by copy (`printer.Module.copy_ivs`), so a load of the
+  instruction's patched operand bytes takes none of it. An instance's copies each inside a
+  bounded span touch those spans, whatever hull the lift gives the instruction.
+- An I/O call (`io_read`, `io_write`) touches the bytes of its address set outside the
+  volatile ranges, and none where its interval or its set lies inside them; it is an access
+  of unknown address only where neither bounds it.
   `oob_rd` and the regions only it reaches are left out when no load needs it.
 - In an instance function (unrolled copies folded into one function of the copy's index `k`,
   every call passing a constant), a value computed from `k` alone (not a branch condition: a
@@ -802,7 +816,9 @@ two programs that differ only in song data give the same `.c`
 (an `abs,X`/`abs,Y` operand, a constant address plus a byte the code computes) is a view of
 the region or held span its code reach lies in, at its base where that holds it, else at the
 span's origin: `array<n>` where some store takes that base, else `table<n>`, numbered by first
-use in the code: `table3[v]`, not `R7[0x7E + v]`. The header defines `<name>_ORG`,
+use in the code: `table3[v]`, not `R7[0x7E + v]`. A store takes a base wherever the view
+starts in the region its runs reach, whichever span the site that names it first reads
+through. The header defines `<name>_ORG`,
 `<name>_LEN` and `<name>` as a pointer into the storage holding it (a pointer to constant
 bytes for a `table<n>`). An access through a 16-bit address (a patched operand, a pointer)
 keeps the address the code computes, less its region's origin.
@@ -812,7 +828,9 @@ header holds of a data block only the bytes that state needs, packed in address 
 (`deity_informant/cgen/packing.py`): every byte the `.c` names otherwise than by a read
 site's offset, each read site's object from its origin to the last byte it reaches in that
 state's run, each array from its origin to an operand of its sites it holds (no access of
-the run records an instruction's fetch), and every other byte the state's run accesses there.
+the run records an instruction's fetch), or to the one address the other states' runs take a
+site at that this state does not run, as the `.c` names it, and every other byte the state's
+run accesses there.
 An array so held and named
 at an access that is none of its recorded sites is an error. The `.c` reads a block as
 `Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the part holding `a` by
