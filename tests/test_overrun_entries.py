@@ -161,7 +161,8 @@ end:
 
 def lifted(prefix, src):
     """``(labels, img, c, info)`` of ``src`` lifted with its run facts."""
-    labels, img, _, (c, _, info) = both(prefix, src)
+    labels, img, *lifts = both(prefix, src)
+    c, _, info = lifts[-1]
     return labels, img, c, info
 
 
@@ -238,9 +239,9 @@ def _no_view(_native):
 )
 def test_a_load_with_no_span_to_mirror_into_is_unmirrored(prefix, monkeypatch, method, patched):
     """Where no region or held span holds the table's view (a layout whose regions split
-    around the variable the reads reach), there is no span to mirror into: the store the table's reads see is recorded as unmirrored, never
-    dropped, so a lift whose overrun reads would read a stale entry fails its checks, and no
-    store is mirrored for it."""
+    around the variable the reads reach), there is no span to mirror into: the store the
+    table's reads see is recorded as unmirrored, never dropped, so a lift whose overrun reads
+    would read a stale entry fails its checks, and no store is mirrored for it."""
     monkeypatch.setattr(printer.Module, method, patched(getattr(printer.Module, method)))
     labels, _, c, info = lifted(prefix, VARIABLE)
     assert info["unmirrored"]

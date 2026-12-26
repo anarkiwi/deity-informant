@@ -805,14 +805,14 @@ n{k}:""" for k in range(3))
 
 
 @pytest.mark.parametrize("odd", [None, 0, 1, 2])
-@pytest.mark.parametrize("source", [_four_ways, _count_down, _empty_branch, _same_entries])
-def test_copies_whose_successors_share_an_address_in_one_only(source, odd):
-    img, labels = W.assemble(source(odd))
+@pytest.mark.parametrize("shape", [_four_ways, _count_down, _empty_branch, _same_entries])
+def test_copies_whose_successors_share_an_address_in_one_only(shape, odd):
+    img, labels = W.assemble(shape(odd))
     at = labels["entry"]
     prog = wholeprog.lift(
         img, [at], [W.IO], entry_sp=0xFD, loaded=(0x1000, labels["end"]), fold=True
     )
-    if source in (_four_ways, _count_down):
+    if shape in (_four_ways, _count_down):
         assert prog.stats["instances"] == 1
     calls = [(at, a) for a in range(4)] * 6
     assert wholeprog.check(img, prog, calls, [W.IO], progress=False) is None
