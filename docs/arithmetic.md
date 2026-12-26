@@ -31,24 +31,19 @@ bytes nor moves its halves. Afterwards they are the operations on the bytes agai
 
 ## How a carry is recognised
 
-Processor flags do not survive the lift: each is forwarded to its uses as an SSA truth value,
-in many spellings (`a + b < a`, a chain's two carries joined, a compare's `b <= a`, their
-inverses). The pass therefore does not match their spelling. Every carry or
-borrow is bit 8 of an integer sum `S` of bytes, and the pass finds the sum (`Sum`):
+Every carry or borrow is bit 8 of an integer sum `S` of bytes, from 0 to 511 (`carries.Sum`),
+and `carries.py` finds the sum a truth value is the carry of. The lift spells a carry as a
+comparison, and LLVM's scalar passes have not run yet, so there are three to read:
 
-1. **Cut.** The value's expression is read down to at most two bytes and one truth value
-   (`_reads`): through logic, compares, masks with constants, and the sums of bytes, a
-   complement among them (`~x` is `-1 - x`).
-2. **Table.** `Func.evaluate` computes the value for every assignment of the cut,
-   256 x 256 x 2 points, as one numpy expression (`_table`).
-3. **Threshold.** Each term has the sign the table grows with, and the constant puts the
-   least sum the table holds for at 256 (`_threshold`). The reading is exact: every point
-   must agree, and `S` stays in 0 to 511.
+- of a byte sum with a byte it adds, `a + b < a`: the carry of `a + b`;
+- of integers that do not wrap, `x < y`: bit 8 of `y - x + 255`;
+- of a byte with zero, as a step leaves it: `x + 1 == 0` is the carry of `x + 1`, `x == 0` the
+  borrow of `x - 1`.
 
-A subtracted carry is one less plus its inverse, and several carries of one byte added
-together are one sum's where their total is (`_under`, `_carries`), as where a word is
-stepped twice. No kind of operation is told apart: subtraction, comparison and negation are
-sums with other signs.
+An inverse is the carry of the negated sum (`511 - S`). Two carries joined, or added together,
+are one sum's where the second sum adds to the low byte of the first: a chain's addition of a
+byte and a carry, or a word stepped twice. No kind of operation is told apart: subtraction,
+comparison and negation are sums with other signs (a complement `~x` is `255 - x`).
 
 A byte `H + (S >> 8)`, `H` any sum of bytes, is the high byte of the word `256 * H + S`, and
 the values computed as `S` modulo 256 (`_Forms.lows`) are its low byte. A test that is bit 8
