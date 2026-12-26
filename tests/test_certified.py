@@ -2805,3 +2805,148 @@ def test_a_cell_past_the_last_constant_byte_stays_in_the_code_span(prefix, tmp_p
     plays(tmp_path, img, labels, c, info, 9)
     lo, hi = info["code_span"]
     assert labels["cnt"] in info["state"]["vars"].values() and lo <= labels["cnt"] < hi
+
+
+def spaced_voices(body, bits):
+    """Three unrolled voices $12 bytes apart, each two immediates (``v0+1``, ``v0+6``) and its
+    state bytes after a jump over them (``s0`` its ``bits`` flag, ``t0``, ``u0``), and ``body``
+    run at each flagged voice's offset, last to first."""
+    voices = "".join(f"""
+v{k}:     LDA #$1{k}
+        STA $C00{k}
+        LDA #$2{k}
+        STA $C01{k}
+        JMP w{k}
+s{k}:     .byte {bits[k]}
+t{k}:     .byte {k + 1}
+u{k}:     .byte {k + 5}
+        .byte 0,0
+w{k}:""" for k in range(3))
+    return f"""
+init:   STA $C010
+        RTS
+play:{voices}
+        LDX #$24
+lp:     LDA s0,X
+        BEQ nx
+{body}
+nx:     TXA
+        SEC
+        SBC #$12
+        TAX
+        BCS lp
+        RTS
+cnt:    .byte 0
+end:
+"""
+
+
+#: Both operands swept by the voice's step, its sign turned at the bound.
+SWEEP = """        LDA v0+1,X
+        SBC t0,X
+        STA v0+1,X
+        BCS nx
+        LDA v0+6,X
+        BEQ up
+        DEC v0+6,X
+        JMP nx
+up:     LDA t0,X
+        EOR #$80
+        STA t0,X"""
+#: An operand and a state byte of the voice stored, both past the first voice's table.
+STATE_TOO = """        LDA v0+1,X
+        ADC t0,X
+        STA v0+1,X
+        LDA u0,X
+        EOR #$1F
+        STA u0,X
+        STA $C020"""
+#: So too where the voice's offset indexes more bytes a scan keeps an array.
+STATE_AMONG_BYTES = STATE_TOO + "".join(f"\n        INC $200{k},X" for k in range(6)) + """
+        LDY cnt
+        INY
+        TYA
+        AND #$3F
+        STA cnt
+        TAY
+        LDA $2000,Y
+        STA $C021"""
+#: Every flagged voice's operand read, the second's written by none.
+READ_BESIDE = """        LDA u0,X
+        CMP #$06
+        BEQ rd
+        INC v0+1,X
+rd:     LDA v0+1,X
+        STA $C020,X"""
+
+FETCHING_VOICES = "".join(f"""
+v{k}:     LDA #$1{k}
+        STA $C00{k}
+        LDA #$2{k}
+        STA $C01{k}
+        LDA #$3{k}
+        STA $C02{k}
+        NOP
+        NOP
+        NOP""" for k in range(2))
+#: A record's fields stored in turn, each if its flag is set, in another operand of the voice
+#: ``X``: copies of one fetch, each reaching its own field.
+FETCHED = f"""
+init:   STA $C010
+        LDA #lo(rec)
+        STA $FB
+        LDA #hi(rec)
+        STA $FC
+        RTS
+play:   LDX #$00
+        JSR sub
+        LDX #$12
+        JSR sub
+        LDA at
+        EOR #$04
+        STA at
+{FETCHING_VOICES}
+        RTS
+sub:    LDY at
+        LDA ($FB),Y
+        STA $96
+        BPL n0
+        INY
+        LDA ($FB),Y
+        STA v0+1,X
+n0:     BIT $96
+        BVC n1
+        INY
+        LDA ($FB),Y
+        STA v0+6,X
+n1:     LDA $96
+        AND #$20
+        BEQ n2
+        INY
+        LDA ($FB),Y
+        STA v0+11,X
+n2:     RTS
+at:     .byte 0
+rec:    .byte $E0,1,2,3,$A0,7,9,0
+end:
+"""
+
+
+@pytest.mark.parametrize(
+    "src, patched",
+    [
+        (spaced_voices(SWEEP, (0, 1, 0)), ("v1",)),
+        (spaced_voices(SWEEP, (1, 0, 1)), ("v0", "v2")),
+        (spaced_voices(STATE_TOO, (0, 0, 1)), ("v2",)),
+        (spaced_voices(STATE_AMONG_BYTES, (1, 0, 1)), ("v0", "v2")),
+        (spaced_voices(READ_BESIDE, (0, 1, 1)), ("v2",)),
+        (FETCHED, ("v0", "v1")),
+    ],
+    ids=["one-voice", "outer-voices", "state-too", "state-among-bytes", "read-beside", "fetched"],
+)
+def test_an_operand_past_a_table_or_of_several_fields_is_a_variable(prefix, tmp_path, src, patched):
+    """Operands whose accesses overrun the table their base starts, read beside a constant one's
+    on a synthetic path, or stored by copies of one store, each another operand's."""
+    labels, img, (c, _, info) = translated(prefix, src, {"synthetic": True})
+    assert {labels[v] + 1 for v in patched} <= set(info["state"]["vars"].values())
+    plays(tmp_path, img, labels, c, info, 40)

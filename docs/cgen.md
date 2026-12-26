@@ -480,7 +480,9 @@ the facts decided is a variable in memory.
 - An access whose certified and synthetic paths take only self-modified instruction bytes of one
   scalar or one field reaches that cell alone, whatever other bytes its interval, its index or
   another copy's address names (`printer.Module.proven_cell`): code patching one voice's
-  operands of several alike.
+  operands of several alike. So does an access of a scalar or field some certified store
+  takes past the end of the table it indexes (`printer.Module.path_cells`), as each voice's
+  state between the voices' code is.
 - A **family** is the accesses reaching one address per copy: an instance function's access
   at a per-copy offset (the copy index's table), or a counted loop's at a constant plus a
   byte block argument whose values (enumerated to their fixpoint) step by a constant, every
@@ -524,8 +526,10 @@ the facts decided is a variable in memory.
   `io_read` or `io_write` that may reach memory among them, touches the addresses its
   certified runs take, not its interval (`printer.Module.certified`). A throw-away read (an
   `io_read` whose value nothing uses, kept for a read-sensitive register) touches no byte.
-- A load through a pointer whose hull the lift bounds and no address set does (*Memory*) or
-  an access of unknown address keeps no byte of the code span a byte: what it reads or writes there goes through
+- A load through a pointer whose hull the lift bounds and no address set does (*Memory*),
+  an access of unknown address, or one of self-modified instruction bytes that are no one
+  scalar or field (copies of one store patching a different operand each, a voice's patched
+  operand read beside another's constant one) keeps no byte of the code span a byte: what it reads or writes there goes through
   `cgen_var`, the promoted byte at an address (a `switch` on its offset from `CODE_ORG`,
   after one range test), so its reader (`rdCj`, `rd`) reads the variable and `wr` writes it.
   Pointers the lift bounds to the state's data reach no code byte and need none of it.

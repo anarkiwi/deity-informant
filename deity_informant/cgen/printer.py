@@ -5441,19 +5441,24 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def mapped(self, f, o, runs, kind):
         """Whether access ``o`` of function ``f`` (touching ``runs``, of :data:`state.WHY`
         kind ``kind``) leaves the cells it may reach to promotion: a load through a pointer the
-        lift bounds by a hull, or a load or store of unknown address, of code span cells only,
-        goes through a reader or ``wr`` that finds a promoted cell's variable."""
+        lift bounds by a hull, a load or store of unknown address, or one of self-modified
+        instruction bytes darc-cyty decides cells, of code span cells only, goes through a
+        reader or ``wr`` that finds a promoted cell's variable."""
         hull = (
             kind == POINTER
             and o.name == "memref.load"
             and not self.addr_set(f.name, o)
             and self.reach_of(f, o) is not None
         )
-        if o.name == "func.call" or not (hull or kind == UNKNOWN):
+        if o.name == "func.call":
             return False
         lo, hi = self.mem.code_span
         hit = np.concatenate([np.flatnonzero(self.cells[x : y + 1]) + x for x, y in runs])
-        return bool(hit.size) and lo <= hit.min() and hit.max() < hi
+        if not hit.size or hit.min() < lo or hit.max() >= hi:
+            return False
+        if hull or kind == UNKNOWN:
+            return True
+        return self.decided is not None and bool((self.insn & self.decided.mask())[hit].any())
 
     def field_load(self, f, o, lo, hi):
         """Dynamic index into an existing field for a byte-indexed load whose certified
@@ -5480,9 +5485,23 @@ class Module:  # pylint: disable=too-many-instance-attributes
         valid = paths and paths.issubset(addrs) and self.proof.accesses[key].issubset(paths)
         return (addrs, ("div", w, 0, stride)) if valid else None
 
-    def proven_cell(self, f, o, per):
+    def path_cells(self):
+        """The mask of the cells an access reaches by its proven paths alone
+        (:meth:`proven_cell`): the self-modified instruction bytes, and each scalar or field
+        darc-cyty decides that a certified store takes past the end of the table it indexes,
+        where a store to the table would be none (:meth:`view_access`)."""
+        out, cells = self.insn & self.cells, self.decided
+        if cells is None or self.extents is None:
+            return out
+        past = self.extents.overruns()
+        for a in {a for r in past if r.store for a in r.past} & cells.at.keys():
+            place = cells.at[a]
+            out[a if place is None else np.add(cells.structs[place[0]][0], place[2])] = True
+        return out
+
+    def proven_cell(self, f, o, per, held):
         """``(addresses, index)`` (:meth:`promote`'s ``found``) of access ``o`` of function ``f``
-        whose instruction's data the proven paths take in self-modified instruction bytes
+        whose instruction's data the proven paths take in cells of ``held`` (:meth:`path_cells`)
         darc-cyty decides one scalar or bytes of one field, though its own interval, its index's
         set or another copy's address reaches past them: the scalar, a copy's own element (a copy
         no path takes the access at has no other), or the field divided by its record; else
@@ -5490,11 +5509,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if self.decided is None or o.name not in ("memref.load", "memref.store"):
             return None
         pcs, store, (lo, hi) = self.copies_of(f.name, o.pc), is_write(o), f.addr_iv(o)
-        if not pcs or any(q <= a < q + 3 for q in pcs for a in (lo, hi)) or self.clamped(f, o):
+        if not pcs or any(q <= a < q + 3 for q in pcs for a in (lo, hi)):
             return None
         paths = {a for q in pcs for a in self.path_accesses.get((q, store), ()) if lo <= a <= hi}
-        at, patched = self.decided.at, self.insn & self.cells
-        if not paths or not paths <= at.keys() or not patched[list(paths)].all():
+        at = self.decided.at
+        if not paths or not paths <= at.keys() or not held[list(paths)].all():
             return None
         if per:
             if any(x != y for x, y in per):
@@ -5528,6 +5547,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if self.decided is None and self.extents is not None and self.extents.objects is not None:
             self.decided = decide_cells(self.extents, self.objects())
         held = self.objects() if self.decided is None else self.decided.mask()
+        taken = self.path_cells()
+        span = self.mem.code_span
         for f in self.funcs:
             for o, (lo, hi), per in f.accesses():
                 if id(o) in f.dropped or o.name == "func.call" and self.mem.is_volatile(lo, hi):
@@ -5549,24 +5570,27 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 if step is not None and held[step[0]].all():
                     found.append((f, o, step[0], step[1]))
                     continue
-                if (sure := self.proven_cell(f, o, per)) is not None:
+                if (sure := self.proven_cell(f, o, per, taken)) is not None:
                     found.append((f, o, *sure))
                     continue
-                if step is not None:
-                    sel = why[step[0]]
-                    why[step[0]] = np.where(sel == 0, INDEXED, sel)
-                    offsets.append((f, step[1]))
-                    continue
-                runs, kind = self.touched(f, o, lo, hi, per)
+                if step is None:
+                    runs, kind = self.touched(f, o, lo, hi, per)
+                else:
+                    runs, kind = [(a, a) for a in step[0]], INDEXED
                 if o.name == "memref.load":
                     masks.mask(runs, True, out=seen)
-                if self.proof is not None:
+                mapped = self.mapped(f, o, runs, kind)
+                if self.proof is not None and step is None:
                     for x, y in self.touched(f, o, lo, hi, per, False)[0]:
-                        sel = lift[x : y + 1]
-                        sel[sel == 0] = kind
-                if self.mapped(f, o, runs, kind):
+                        at = np.arange(x, y + 1)
+                        if mapped:
+                            at = at[(at < span[0]) | (at >= span[1])]
+                        lift[at] = np.where(lift[at] == 0, kind, lift[at])
+                if mapped:
                     f.aware.add(id(o))
                     continue
+                if step is not None:
+                    offsets.append((f, step[1]))
                 for x, y in runs:
                     sel = why[x : y + 1]
                     sel[sel == 0] = kind
@@ -5574,7 +5598,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for _, _, a, v in found:
             if isinstance(v, tuple) and lift[a].any():
                 why[a] = np.where(why[a] == 0, INDEXED, why[a])
-        for a in self.offset_fields(found, offsets):
+        for a in self.offset_fields(found, offsets, taken):
             why[a] = np.where(why[a] == 0, INDEXED, why[a])
         decided = self.decided
         if decided is None:
@@ -5618,12 +5642,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
             made[key] = e
             f.promoted[id(o)] = ("v", s, d, e)
 
-    def offset_fields(self, found, offsets):
+    def offset_fields(self, found, offsets, held):
         """The addresses of each family of ``found`` a division indexes by a value that is
         mostly the byte offset of records left bytes: as fields they take the element number,
         so every access by the offset (``offsets``: ``(func, index)`` each, and those of the
         families given here) needs a conversion, and the value converts more accesses than
-        it indexes families. A self-modified instruction byte stays a cell."""
+        it indexes families. A cell of ``held`` (:meth:`path_cells`) stays one."""
         same = nx.utils.UnionFind()
         for f in self.funcs:
             for v, srcs in f.arg_src.items():
@@ -5635,10 +5659,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         def root(f, v):
             return same[f.name, v[1] if isinstance(v, tuple) else v]
 
-        patched = self.insn & self.cells
         by, families = defaultdict(Counter), defaultdict(set)
         for f, _, a, v in found:
-            if isinstance(v, tuple) and not patched[a].any():
+            if isinstance(v, tuple) and not held[a].any():
                 by[tuple(a)][root(f, v)] += 1
                 families[root(f, v)].add(tuple(a))
         converted, out = Counter(root(f, v) for f, v in offsets), set()
