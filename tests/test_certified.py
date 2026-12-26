@@ -2873,7 +2873,7 @@ def test_the_extent_of_an_access_is_its_first_bound(op, iv, given, want):
         block=lambda f, o: given.get("block"),
         run_of=lambda f, o: given.get("run"),
         addr_set=lambda f, o, calls: given.get("set", []),
-        reach_of=lambda f, o: given.get("hull"),
+        reach_of=lambda f, o, hulls: given.get("hull") if hulls == "reach" else None,
         proven_set=lambda f, o: given.get("seen"),
         idle=lambda f, o: given.get("idle", False),
         mem=types.SimpleNamespace(loaded=(0x1000, 0x1800), code=np.zeros(0x10000, dtype=bool)),

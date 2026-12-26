@@ -2684,96 +2684,49 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         # An access through a per-copy pointer (:meth:`Func.kpointers`) lies in its array.
         if (place := self.f.kptrs.get(self.f.split(self.f.address(o))[1])) is not None:
             return place
-        (lo, hi), mem = iv, self.mod.mem
-        kind, _, runs = self.mod.extent(self.f, o, iv, per)
+        mod, mem, store = self.mod, self.mod.mem, is_write(o)
+        kind, _, runs = mod.extent(self.f, o, iv, per, proven=True)
         if kind == "io" and not runs:
             return ("io",)
-        blk = [(a, b + 1) for a, b in runs] if kind == "block" else None
-        if blk and self.mod.arrayed(blk):
-            b = mem.block_of(blk[0][0], blk[-1][1] - 1)
-            if b is not None:
+        if kind == "block" and mod.arrayed(runs):
+            if (b := mem.block_of(runs[0][0], runs[-1][1])) is not None:
                 return ("barray", b)
-        found = blk and self.mod.owners(blk, not is_write(o), False)
-        if found and len(found[0]) + len(found[1]) == 1:
-            return ("set", *found)
-        if found:
-            return ("block", *found)
         run = self.f.wide.get(id(o))
         if run is not None and (j := mem.held_span(*run, wide=True)) is not None:
             return ("checked", "held", j)
-        # An access proven (run facts, else the lift) in one region or held span is unchecked;
-        # one the facts keep in several goes through their block's reader. Either is traced
-        # bound where the facts prove it.
-        got = self.mod.proven_set(self.f, o)
-        sure = (got[0], got[-1]) if got is not None else self.f.proven_iv(o)
-        how = self.view_target(o, got)
-        if how is None and sure is not None and (k := mem.region(*sure)) is not None:
-            how = ("region", k)
-        elif sure is not None and not is_write(o) and (j := mem.held_span(*sure)) is not None:
-            how = ("held", j)
-        if how is None and got is not None:
-            runs = [(a, a + n) for a, n in masks.runs(masks.mask(at=got))]
-            found = self.mod.owners(runs, not is_write(o))
-            if found and len(found[0]) + len(found[1]) == 1:
-                how = ("set", *found)
-            elif found:
-                how = ("block", *found)
-        if how is not None:
-            return how
-        bound = self.bound_region(o, lo, hi)
-        if bound is not None:
-            return bound
-        place = self.f.place(o)
-        if place is not None:
-            return place
-        if o.name == "func.call" and per and all(mem.is_volatile(a, b) for a, b in per):
-            return ("io",)
-        if mem.is_code(lo, hi):
+        # The bytes proven to hold every address it takes, and how several regions of them
+        # print: its data block's, its view's, the runs', the lift's, its instruction's.
+        got, lift = mod.proven_set(self.f, o), per or [iv] if kind == "io" else runs
+        aset = [(a, b - 1) for a, b in mod.addr_set(self.f, o)]
+        for at, several in (
+            (runs if kind == "block" else None, "block"),
+            (self.view(o, got), None),
+            (held_runs(got or ()), "block"),
+            (lift, None),
+            (aset, "set" if self.pointer(o) else None),
+        ):
+            if at and (how := mod.holder(at, store, several)) is not None:
+                return how
+        if mem.is_code(*iv):
             return ("code",)
-        store = is_write(o)
-        found = self.mod.owners(self.mod.addr_set(self.f, o), not store)
-        if found:
-            regs, spans = found
-            if len(regs) + len(spans) == 1:
-                return ("region", regs[0]) if regs else ("held", spans[0])
-            if self.pointer(o):
-                return ("set", regs, spans)
-        found = None if store else mem.bounded(lo, hi)
+        found = None if store else mem.bounded(*iv)
         return ("any",) if found is None else ("bounded", *found)
 
-    def view_target(self, o, got):
-        """The region, else (a load's) held span, holding every byte indexed access ``o``
-        (:func:`indexed_base`) may reach from its base by its index's interval and the
-        proven addresses ``got``: the code decides it, the facts only refuse it; else None."""
+    def view(self, o, got):
+        """The one run indexed access ``o`` (:func:`indexed_base`) may reach from its base by
+        its index's interval and the proven addresses ``got``, where one region or (a load's)
+        held span holds it: the code decides it, the facts only refuse it; else None."""
         c = indexed_base(self.f, o) if self.mod.proof is not None else None
         if c is None:
             return None
         lo, hi = c, c + self.f.iv(self.f.split(self.f.address(o))[1])[1]
         if got:
             lo, hi = min(lo, got[0]), max(hi, got[-1])
-        if hi > 0xFFFF:
-            return None
-        if (k := self.mod.mem.region(lo, hi)) is not None:
-            return ("region", k)
-        if not is_write(o) and (j := self.mod.mem.held_span(lo, hi)) is not None:
-            return ("held", j)
-        return None
-
-    def bound_region(self, o, lo, hi):
-        """``("region", k)`` for a store the lift bounds to the array holding its base
-        (:meth:`Module.run_of`) whose addresses lie in region ``k``, else None."""
-        run = self.mod.run_of(self.f, o)
-        if run is None:
-            return None
-        mem, per = self.mod.mem, self.f.kivs(self.f.address(o)) or [(lo, hi)]
-        own = [mem.owner[max(a, run[0]) : min(b, run[1]) + 1] for a, b in per]
-        ks = set(np.unique(np.concatenate(own)).tolist()) - {-1} if own else set()
-        if len(ks) != 1:
-            return None
-        k = ks.pop()
-        org, n = mem.regions[k]
-        inside = all(org <= a and b < org + n for a, b in per)
-        return ("region", k) if inside else None
+        mem = self.mod.mem
+        one = hi <= 0xFFFF and (
+            mem.region(lo, hi) is not None or not is_write(o) and mem.held_span(lo, hi) is not None
+        )
+        return [(lo, hi)] if one else None
 
     def pointer(self, o):
         """Whether access ``o``'s address is a constant plus a value no byte extends: a
@@ -4888,7 +4841,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         neither bounds them, or ``o`` is no I/O call."""
         if o.name != "func.call":
             return None
-        at = [] if self.mem.is_volatile(*f.addr_iv(o)) else self.io_set(f, o)
+        ivs = f.kivs(f.address(o)) or [f.addr_iv(o)]
+        at = [] if all(self.mem.is_volatile(a, b) for a, b in ivs) else self.io_set(f, o)
         return None if at is None else [a for a in at if not self.mem.vol[a]]
 
     def proven_set(self, f, o):
@@ -5502,7 +5456,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         hulls = [h for h, _ in at]
         return tuple(m(h[i] for h in hulls) for i, m in enumerate((min, max, min, max)))
 
-    def extent(self, f, o, iv, per):
+    def extent(self, f, o, iv, per, proven=False):
         """``(kind, (lo, hi), runs)``: the bytes access ``o`` of function ``f`` (address
         interval ``iv``, per copy ``per``) may touch as the lift bounds it, its interval met
         with every bound of it, and by what they are known, the first that holds: an ``io``
@@ -5511,18 +5465,21 @@ class Module:  # pylint: disable=too-many-instance-attributes
         instruction; a load's ``pointer``, by that set, else its hull (none where only the
         certified runs bound it); the ``array`` a store is bounded to; ``any``. A load's set
         counts where it lies in the loaded program, reaches code or no run takes it: else its
-        pointer's run holds it."""
+        pointer's run holds it. The array a store is bounded to and a pointer's hull are where
+        the lift expects it, which it may leave: only the other bounds are ``proven``."""
         at = self.io_memory(f, o)
         if at is not None:
             return "io", iv, held_runs(at)
         if blk := self.block(f, o):
             return "block", iv, [(a, b - 1) for a, b in blk]
-        (lo, hi), run, load = iv, self.run_of(f, o), o.name == "memref.load"
+        (lo, hi), load = iv, o.name == "memref.load"
+        run = None if proven else self.run_of(f, o)
         if run is not None:
             lo, hi = max(lo, run[0]), min(hi, run[1])
         lo, hi = iv = f.proven_iv(o) or (lo, hi)
         if per and all(y - x < regions.BOUNDED for x, y in per):
-            return "copies", iv, per
+            own = [(max(x, lo), min(y, hi)) for x, y in per]
+            return "copies", iv, [(x, y) for x, y in own if x <= y] if proven else per
         if hi - lo < regions.BOUNDED:
             return "span", iv, [iv]
         aset, (a0, a1) = self.addr_set(f, o, calls=False), self.mem.loaded
@@ -5531,7 +5488,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         code = any(self.mem.code[a:b].any() for a, b in aset)
         if aset and (o.name == "memref.store" or inside or code or self.idle(f, o)):
             return "set", iv, runs
-        hull = self.reach_of(f, o) if load else None
+        hull = self.reach_of(f, o, "proven" if proven else "reach") if load else None
         if hull is not None or load and self.proven_set(f, o):
             return "pointer", iv, runs or ([] if hull is None else [hull[:2]])
         return ("any", iv, [(0, 0xFFFF)]) if run is None else ("array", iv, [iv])
@@ -6078,6 +6035,20 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def blocks(self, f):
         """The runs of the data blocks the accesses of function ``f`` lie in."""
         return {tuple(r) for o, _, _ in f.accesses() for r in self.block(f, o) or ()}
+
+    def holder(self, runs, store, several=None):
+        """What holds every byte of ``runs`` (``[(lo, hi)]``) for a load or a ``store``:
+        ``("region", k)``, ``("held", j)`` or, of several, ``(several, regions, spans)``; None
+        where some byte is in none, or several do and ``several`` is None."""
+        lo, hi = min(a for a, _ in runs), max(b for _, b in runs)
+        if (k := self.mem.region(lo, hi)) is not None:
+            return ("region", k)
+        if not store and (j := self.mem.held_span(lo, hi)) is not None:
+            return ("held", j)
+        found = self.owners([(a, b + 1) for a, b in runs], not store)
+        if found is None or len(found[0]) + len(found[1]) > 1:
+            return found and several and (several, *found)
+        return ("region", found[0][0]) if found[0] else ("held", found[1][0])
 
     def owners(self, runs, held, whole=True):
         """``(regions, held spans)`` the address ``runs`` (``[(lo, hi)]``, ``hi`` exclusive)
