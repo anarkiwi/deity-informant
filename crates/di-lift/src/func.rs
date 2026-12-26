@@ -16,10 +16,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// Stack height relative to the function entry (pushes are negative).
+/// Stack height relative to the function entry (pushes are negative); of an instance function's
+/// exit, at the entry's height, which exit it is.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum H {
     Known(i32),
+    Exit(u32),
     Unknown,
 }
 
@@ -27,7 +29,7 @@ impl H {
     fn add(self, d: i32) -> H {
         match self {
             H::Known(x) => H::Known(x + d),
-            H::Unknown => H::Unknown,
+            H::Exit(_) | H::Unknown => H::Unknown,
         }
     }
     fn merge(old: Option<H>, new: H) -> H {
@@ -569,7 +571,7 @@ impl Walk<'_> {
             let mut t: BTreeSet<u16> = facts.iter().copied().collect();
             match h2 {
                 H::Known(x) => t.extend(rets.get(&x).into_iter().flatten()),
-                H::Unknown => t.extend(all_rets),
+                H::Exit(_) | H::Unknown => t.extend(all_rets),
             }
             let t: Vec<u16> = t.into_iter().collect();
             s.succ = at(&t, h2);
@@ -977,7 +979,7 @@ pub fn plan(
             if let Some((hr, r)) = s.ret {
                 let new = match hr {
                     H::Known(x) => w.rets.entry(x).or_default().insert(r),
-                    H::Unknown => false,
+                    H::Exit(_) | H::Unknown => false,
                 } | w.all_rets.insert(r);
                 if new {
                     work.extend(pulls.iter().copied());
@@ -1166,7 +1168,9 @@ fn plan_inst(g: &Graph, ci: u32, c: &Arc<Class>) -> Plan {
     };
     let key = |s: Succ| match s {
         Succ::Node(i) => (rep(i), H::Known(hs[i as usize]), cf),
-        Succ::Exit(j) => (c.exits[j as usize][0], H::Known(0), cf),
+        // Exits are told apart by their index: copies whose exits share an address in one copy
+        // need not in the others.
+        Succ::Exit(j) => (c.exits[j as usize][0], H::Exit(j), cf),
     };
     let copy_at: FxHashMap<u16, (u32, usize)> = (c.nodes.iter().enumerate())
         .flat_map(|(i, n)| {
