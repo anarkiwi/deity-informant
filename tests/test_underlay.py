@@ -10,7 +10,7 @@ import pytest
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from awhbitahl import runfacts, synth
-from deity_informant import cgen, underlay
+from deity_informant import cgen, underlay, wholeprog
 from deity_informant.cgen import harness
 from deity_informant.smc import machines
 
@@ -372,3 +372,29 @@ def test_a_port_needs_run_facts(prefix):
             prefix=prefix,
             under=underlay.Under(PORT),
         )
+
+
+def test_a_device_keeps_its_bytes_from_call_to_call():
+    """What one call stores to a device the next loads from it, not from the RAM below."""
+    img, labels, _ = T.assemble(f"""
+play:   LDA #${IN:02X}
+        STA $01
+        LDA $C010
+        STA seen
+        INC $C010
+        LDA #${OUT:02X}
+        STA $01
+        LDA #$40
+        STA $C010
+        RTS
+seen:   .byte 0
+end:
+""")
+    img[PORT.dir] = PORT.mask
+    mem, dev = bytearray(img), bytearray(img)
+    dev[0xC010], got = 7, []
+    for _ in range(3):
+        kw = {"volatile": [IO], "bank": machines.banked_map(), "dev": dev}
+        assert wholeprog.reference_call(mem, labels["play"], **kw)["halt"] == "return"
+        got.append(mem[labels["seen"]])
+    assert got == [7, 8, 9] and (dev[0xC010], mem[0xC010]) == (10, 0x40)

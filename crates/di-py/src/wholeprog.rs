@@ -1358,9 +1358,10 @@ fn devices(banked: bool, mem: &Bound<'_, PyByteArray>) -> PyResult<Option<Box<[u
 /// ``clocked=False`` gives volatile accesses no cycle, as a program lifted without cycles.
 /// ``bank`` (a bank map dict, see ``lift_program``) sees memory through it; ``reads`` as
 /// ``Program.call``, ``ret`` and ``irq`` as ``Program.call``; ``written=True`` also gives
-/// ``written``, the addresses the run stored to, ascending.
+/// ``written``, the addresses the run stored to, ascending. With ``bank``, ``dev`` holds the
+/// devices' bytes from call to call; without it they start as ``mem``.
 #[pyfunction]
-#[pyo3(signature = (mem, pc, a=0, reg=None, cycles=0, max_cycles=10_000_000, volatile=vec![], log=false, synth=false, clocked=true, bank=None, reads=None, ret=None, irq=false, nested=None, written=false))]
+#[pyo3(signature = (mem, pc, a=0, reg=None, cycles=0, max_cycles=10_000_000, volatile=vec![], log=false, synth=false, clocked=true, bank=None, reads=None, ret=None, irq=false, nested=None, written=false, dev=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn reference_call<'py>(
     py: Python<'py>,
@@ -1380,15 +1381,16 @@ pub fn reference_call<'py>(
     irq: bool,
     nested: Option<Vec<NestedArg>>,
     written: bool,
+    dev: Option<&Bound<'py, PyByteArray>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let reads: Option<Replay> = reads.map(Into::into);
     let mut cpu = cpu_of(reg, cycles);
     let bank = bank_of(bank)?;
-    let banked = bank.is_some();
-    let (h, lg, bad, w) = with_mem(mem, |m| {
+    let held = devices(bank.is_some(), dev.unwrap_or(mem))?;
+    let (h, lg, bad, w, held) = with_mem(mem, |m| {
         let mut bus = PyBus::new(m, &volatile, log, synth);
         bus.now = cycles;
-        bus.dev = banked.then(|| Box::new(*bus.mem));
+        bus.dev = held;
         bus.replay(&reads);
         bus.written = written.then(|| vec![false; 0x10000]);
         bus.pending = interrupts_of(nested);
@@ -1428,8 +1430,11 @@ pub fn reference_call<'py>(
                 .map(|a| a as u16)
                 .collect()
         });
-        (h, bus.log, bus.boundary_bad, w)
+        (h, bus.log, bus.boundary_bad, w, bus.dev)
     })?;
+    if let (Some(dev), Some(held)) = (dev, held) {
+        with_mem(dev, |d| *d = *held)?;
+    }
     let d = result(py, &cpu, h, None, lg)?;
     d.set_item("boundary", bad)?;
     d.set_item("written", w)?;

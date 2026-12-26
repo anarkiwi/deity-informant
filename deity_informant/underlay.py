@@ -129,7 +129,7 @@ def uses_ram(facts, port, volatile):
 def certify(images, entry, volatile, port, calls):
     """The run facts of ``entry`` from each of ``images`` over ``calls`` with the devices at
     ``volatile`` where ``port`` maps them, else RAM; an entry has to set the port it is called
-    with, and to load no device."""
+    with, and without ``calls`` to load no device."""
     kw = {} if calls is None else {"calls": list(calls)}
     return runfacts.certify(images, entry, (), machine=port.machine(volatile), **kw)
 

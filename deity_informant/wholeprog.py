@@ -210,7 +210,8 @@ def lift_many(jobs, progress=True, optimize=True, cycles=False):
 
 def reference_call(mem, pc, **kw):
     """``run_to_rts`` on the reference interpreter with ``Program.call``'s bus; ``bank`` sees
-    memory through a bank map; ``reads`` replays its volatile reads as ``Program.call``."""
+    memory through a bank map, its devices' bytes kept in ``dev``; ``reads`` replays its
+    volatile reads as ``Program.call``."""
     return _reference("reference_call", mem, pc, **kw)
 
 

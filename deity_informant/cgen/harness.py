@@ -203,7 +203,7 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     bank map the reference sees memory through (:func:`.wholeprog.reference_call`)."""
     logs = _bind(lib, image, sensitive)
     fns = {name: ctypes.cast(getattr(lib, name), ctypes.c_void_p) for name in pcs}
-    ref = bytearray(image)
+    ref, dev = bytearray(image), bytearray(image)
     keep = set(sensitive)
     for n, (name, a) in enumerate(tqdm(calls, disable=not progress, desc="calls", unit="call")):
         k, got = _made(lib, fns, logs, (name, a), noarg, status)
@@ -211,7 +211,14 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
             assert k == trap[1], (n, name, "trap", k, "want", trap[1])
             return n
         r = wholeprog.reference_call(
-            ref, pcs[name], a=a, reg=entry_regs(a), volatile=volatile, log=True, bank=bank
+            ref,
+            pcs[name],
+            a=a,
+            reg=entry_regs(a),
+            volatile=volatile,
+            log=True,
+            bank=bank,
+            dev=dev,
         )
         log = [(addr, v, w) for addr, v, _c, w in r["log"]]
         want = _wanted(log, keep)
