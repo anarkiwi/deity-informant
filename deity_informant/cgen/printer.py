@@ -2304,6 +2304,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             if func.returns_only(func.block_of[s])
         }
         self.names, self.nvar, self.inline, self.memf, self.types = {}, 0, set(), {}, {}
+        #: Per access how it reaches memory (:meth:`decide`).
+        self.places = {}
         #: Each SSA value's congruence class representative (:class:`ssa.Coalescer`).
         self.classes = {}
         #: The C declaration of the function, once printed.
@@ -2322,7 +2324,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         return [b for b in self.f.blocks if b.name in self.owned]
 
     def structure(self):
-        """Structure the graph into statements."""
+        """Decide how each access reaches memory (:attr:`places`), then structure the graph
+        into statements."""
+        kept = (x for x in self.f.accesses() if id(x[0]) not in self.f.dropped)
+        self.places = {id(o): self.decide(o, iv, per) for o, iv, per in kept}
         s = Structurer(
             self.f.conds,
             self.f.quiet,
@@ -2664,7 +2669,12 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         return cn.call(f"{name}_AT", x, lit(c, 16).node)
 
     def target(self, o):
-        """How access ``o`` reaches memory: ``("region", k)``, ``("held", j)``, ``("io",)``,
+        """How access ``o`` reaches memory, as :meth:`structure` decided it."""
+        return self.places[id(o)]
+
+    def decide(self, o, iv, per):
+        """How access ``o`` (address interval ``iv``, per copy ``per``) reaches memory:
+        ``("region", k)``, ``("held", j)``, ``("io",)``,
         ``("code",)``, ``("set", regions, spans)`` (a pointer access with an address set over
         several, or into one region of the data block), ``("block", regions, spans)`` (into a
         data block of several, through its reader or writer) or ``("any",)``
@@ -2674,15 +2684,14 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         # An access through a per-copy pointer (:meth:`Func.kpointers`) lies in its array.
         if (place := self.f.kptrs.get(self.f.split(self.f.address(o))[1])) is not None:
             return place
-        lo, hi = self.f.addr_iv(o)
-        mem = self.mod.mem
-        if self.mod.io_memory(self.f, o) == []:
+        (lo, hi), mem = iv, self.mod.mem
+        kind, _, runs = self.mod.extent(self.f, o, iv, per)
+        if kind == "io" and not runs:
             return ("io",)
-        blk = self.mod.block(self.f, o)
+        blk = [(a, b + 1) for a, b in runs] if kind == "block" else None
         if blk and self.mod.arrayed(blk):
             b = mem.block_of(blk[0][0], blk[-1][1] - 1)
             if b is not None:
-                self.mod.block_sites.setdefault(b, set()).add(id(o))
                 return ("barray", b)
         found = blk and self.mod.owners(blk, not is_write(o), False)
         if found and len(found[0]) + len(found[1]) == 1:
@@ -2717,7 +2726,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         place = self.f.place(o)
         if place is not None:
             return place
-        per = self.f.kivs(self.f.address(o))
         if o.name == "func.call" and per and all(mem.is_volatile(a, b) for a, b in per):
             return ("io",)
         if mem.is_code(lo, hi):
@@ -2986,7 +2994,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         index (``split_reads``)."""
         f = self.f
         aware = self.mod.var_at and f.aware
-        for x in (x for b in f.blocks for x in b.ops if x.name == "memref.load"):
+        for x in (x for x in f.walk() if x.name == "memref.load" and id(x) in self.places):
             how = self.target(x)[0]
             sure = how == "checked" and id(x) in f.sure and not (aware and id(x) in f.aware)
             if how == "barray" or sure:
@@ -4710,8 +4718,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.names, self.hw_names = None, {}
         #: ``reduce_function``'s ``outer``: the file-scope declarators (:meth:`file_scope`).
         self.outer = None
-        #: Per block array, the accesses reading or writing it as its array.
-        self.block_sites = {}
         self.shared = set()
         #: The functions the cognitive-complexity reduction cut from the printed ones.
         self.pieces = set()
@@ -6209,25 +6215,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return self.free
 
     def stored(self):
-        """The bytes some store of any function may write: its address set, else its address
-        interval (each copy's in an instance) met with the run the lift bounds it to; None
-        when one of unknown address may write any byte."""
+        """The bytes some store of any function may write (:meth:`extent`); None when one of
+        unknown address may write any byte."""
         may = np.zeros(0x10000, dtype=bool)
         for f in self.funcs:
             for o, iv, per in f.accesses():
-                if not is_write(o):
-                    continue
-                aset = self.addr_set(f, o)
-                masks.mask(aset or (), out=may)
-                if aset:
-                    continue
-                run = self.run_of(f, o)
-                for lo, hi in per or [iv]:
-                    if run is not None:
-                        lo, hi = max(lo, run[0]), min(hi, run[1])
-                    elif hi - lo >= regions.BOUNDED:
+                if is_write(o):
+                    kind, _, runs = self.extent(f, o, iv, per)
+                    if kind == "any":
                         return None
-                    may[lo : hi + 1] = True
+                    masks.mask(runs, True, out=may)
         return may
 
     def symbol(self, j):

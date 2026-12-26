@@ -2808,6 +2808,76 @@ def test_a_folded_loads_address_set_is_every_copys():
     assert printer.Module.addr_set(mod, alone, load) == [(0x2200, 0x2300)]
 
 
+WIDE = (0x2000, 0x2FFF)
+
+
+@pytest.mark.parametrize(
+    "op, iv, given, want",
+    [
+        ("func.call", WIDE, {"io": [0x40, 0x41, 0x50]}, ("io", WIDE, [(0x40, 0x41), (0x50, 0x50)])),
+        ("memref.load", WIDE, {"block": [(0x2100, 0x2110)]}, ("block", WIDE, [(0x2100, 0x210F)])),
+        ("memref.store", (0x2000, 0x20FE), {}, ("span", (0x2000, 0x20FE), [(0x2000, 0x20FE)])),
+        (
+            "memref.store",
+            WIDE,
+            {"run": (0x1F00, 0x2010), "set": [(0x2000, 0x2800)]},
+            ("span", (0x2000, 0x2010), [(0x2000, 0x2010)]),
+        ),
+        (
+            "memref.store",
+            WIDE,
+            {"run": (0x2100, 0x2400)},
+            ("array", (0x2100, 0x2400), [(0x2100, 0x2400)]),
+        ),
+        (
+            "memref.store",
+            WIDE,
+            {"set": [(0x2000, 0x2800)], "per": [(0x2000, 0x2001), (0x2F00, 0x2FFF)]},
+            ("copies", WIDE, [(0x2000, 0x2001), (0x2F00, 0x2FFF)]),
+        ),
+        (
+            "memref.load",
+            WIDE,
+            {"set": [(0x2000, 0x2800)], "hull": (0x2000, 0x2900, 0, 0)},
+            ("pointer", WIDE, [(0x2000, 0x27FF)]),
+        ),
+        (
+            "memref.load",
+            WIDE,
+            {"set": [(0x2000, 0x2800)], "hull": (0x2000, 0x2900, 0, 0), "idle": True},
+            ("set", WIDE, [(0x2000, 0x27FF)]),
+        ),
+        (
+            "memref.load",
+            WIDE,
+            {"hull": (0x2000, 0x2900, 0, 0)},
+            ("pointer", WIDE, [(0x2000, 0x2900)]),
+        ),
+        ("memref.load", WIDE, {"seen": [0x2004]}, ("pointer", WIDE, [])),
+        ("memref.store", WIDE, {"seen": [0x2004]}, ("any", WIDE, [(0, 0xFFFF)])),
+    ],
+    ids="io block span clipped array copies pointer-set idle-set hull certified any".split(),
+)
+def test_the_extent_of_an_access_is_its_first_bound(op, iv, given, want):
+    """What an access may touch is by the first bound that holds, its interval met with the
+    lift's: a store bounded to a few bytes of its array is a span whatever its address set, the
+    copies' own bytes come before one, a load's set outside the program is its pointer's
+    unless no run takes it, and only a load is bounded by the runs alone."""
+    mod = types.SimpleNamespace(
+        io_memory=lambda f, o: given.get("io"),
+        block=lambda f, o: given.get("block"),
+        run_of=lambda f, o: given.get("run"),
+        addr_set=lambda f, o, calls: given.get("set", []),
+        reach_of=lambda f, o: given.get("hull"),
+        proven_set=lambda f, o: given.get("seen"),
+        idle=lambda f, o: given.get("idle", False),
+        mem=types.SimpleNamespace(loaded=(0x1000, 0x1800), code=np.zeros(0x10000, dtype=bool)),
+    )
+    func = types.SimpleNamespace(proven_iv=lambda o: None)
+    access = printer.Op(op, [], [], "", [], pc=0x1000)
+    assert printer.Module.extent(mod, func, access, iv, given.get("per")) == want
+
+
 #: Three seven-byte output records of one routine.
 VOICE_RECORDS = "".join(
     f"c{k}:     LDA #$0{k}\n        STA $C00{k}\n        NOP\n        NOP\n" for k in range(3)
