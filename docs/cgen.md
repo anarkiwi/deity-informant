@@ -898,7 +898,8 @@ that state, its first byte where it has none) and `Ob_j` as a view into the pack
 stream is what the pointer comes from: the tables and cells its two bytes are loaded from,
 whatever byte is added as the position (`Func.stream`), so a pattern read at several sites or
 in several functions is one object. A site's offset is always 16-bit: how far a state's read
-reaches is song data. The index byte of a `(zp),Y` read is reduced to a byte
+reaches is song data. Where pointers are 16-bit the header folds the origin into `Ob_j` and
+defines `Ob_j_ORG` as 0, so a read adds one constant to its pointer. The index byte of a `(zp),Y` read is reduced to a byte
 (`(uint8_t)(v1 + 1)`) unless the index values of the certified runs (of the synthetic ones, for a
 read no certified run takes) show that it never wraps.
 

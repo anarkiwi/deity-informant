@@ -655,16 +655,24 @@ def placed_h(placed, objects):
 
 def _block_objects_h(mem, mod, packs, extents):
     """The ``.h`` lines of the objects of the data blocks the ``.c`` reads
-    (:meth:`printer.Module.block_objects`): each one's
-    origin, length and place in its block, as one state lays it out (its extent in
-    ``extents``) where ``packs`` does, else whole."""
-    out = []
+    (:meth:`printer.Module.block_objects`): each one's length, origin and place in its block, as
+    one state lays it out (its extent in ``extents``) where ``packs`` does, else whole. Where
+    pointers are 16-bit the place is less the origin, so a read adds one constant."""
+    out, near, far = [], [], []
     for key in sorted(k for k in mod.uses.objects if k[0] in mem.blocks_used):
         b, name = key[0], "O" + "_".join(map(str, key))
         lo, hi = _object_extent(mod, packs, extents, key)
-        out += [f"#define {name}_ORG 0x{lo:04X}", f"#define {name}_LEN {hi - lo}"]
-        out.append(packing.view(b, packs.get(b), name, lo, packing.CONST))
-    return out
+        out.append(f"#define {name}_LEN {hi - lo}")
+        view = packing.view(b, packs.get(b), name, lo, packing.CONST)
+        far += [f"#define {name}_ORG 0x{lo:04X}", view]
+        at = view.removeprefix(f"#define {name} ").replace(f"{name}_ORG", f"0x{lo:04X}")
+        near += [
+            f"#define {name}_ORG 0",
+            f"#define {name} (({packing.CONST} *)((uintptr_t){at} - 0x{lo:04X}))",
+        ]
+    if not out:
+        return []
+    return [*out, "#if UINTPTR_MAX == 0xFFFF", *near, "#else", *far, "#endif"]
 
 
 def _dispatch(

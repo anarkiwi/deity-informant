@@ -2,6 +2,7 @@
 of a block it needs, packed, and places each address there."""
 
 import re
+import types
 
 import numpy as np
 import pytest
@@ -271,3 +272,26 @@ def test_a_header_keeps_what_an_unchecked_pointer_reads(prefix, tmp_path):
     for h in info["headers"].values():
         assert all(f"#define {o} ((const uint8_t *)(B{b} + " in h for o, b in read)
     C.plays(tmp_path, img, labels, c, info, 40)
+
+
+@pytest.mark.parametrize("runs", [None, [(0x2000, 0x2010), (0x2040, 0x2080)]])
+def test_an_object_reads_the_same_byte_with_its_origin_folded(runs):
+    """Whole or packed, an address less the origin into the view is that address into the
+    view the origin is folded into, for 16-bit pointers."""
+    key, block = (0, 1), (0x2000, 0x2080)
+    mem = types.SimpleNamespace(blocks=[block], blocks_used={0})
+    spans = [(0x2000, 0x2010), (0x2040, 0x2080)]
+    mod = types.SimpleNamespace(
+        uses=types.SimpleNamespace(objects={key}), block_objects=lambda b: (spans, {})
+    )
+    packs = {} if runs is None else {0: runs}
+    text = cgen._block_objects_h(mem, mod, packs, {("obj", *key): (0x2040, 0x2080)})
+    near, far = "\n".join(text).split("#if UINTPTR_MAX == 0xFFFF\n")[1].split("#else\n")
+    want = 0x9000 + (0x45 if runs is None else 0x15)
+    for part in (near, far):
+        d = dict(re.findall(r"#define (\w+) (.*)", part)) | {"B0": "0x9000", "B0_ORG": "0x2000"}
+        at = re.sub(r"\(const uint8_t \*\)|\(uintptr_t\)", "", d["O0_1"])
+        while re.search(r"[A-Z]\w*_ORG|B0", at):
+            at = re.sub(r"\bB0(?:_ORG)?\b|\bO0_1_ORG\b", lambda m, d=d: d[m[0]], at)
+        place = eval(at)  # pylint: disable=eval-used
+        assert (place + 0x2045 - int(d["O0_1_ORG"], 0)) & 0xFFFF == want
