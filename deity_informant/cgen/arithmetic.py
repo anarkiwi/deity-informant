@@ -7,7 +7,7 @@ spelled: a carry out of ``a + b`` read by ``x + y + carry`` links them as ``(x:a
 
 from collections import Counter
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import cache, partial
 from itertools import chain, product
 
 import numpy as np
@@ -138,6 +138,16 @@ def _table(f, v, found, truth):
     return None if got is None else np.broadcast_to(got, shape)
 
 
+@cache
+def _outcome(kind, swap, flagged, ci, value):
+    """The carry or borrow out of ``kind``, or with ``value`` its low byte, of ``U`` and ``V``
+    (``swap``: of ``V`` and ``U``) and the carry in: ``ci``, or with ``flagged`` the truth
+    value ``C``, inverted where ``ci``."""
+    p, q = (V, U) if swap else (U, V)
+    wide = WIDE[kind](p, q, (1 - C if ci else C) if flagged else ci)
+    return wide & 255 if value else (wide > 255) | (wide < 0)
+
+
 def _fits(
     kind, table, found, consts, flagged, value
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -146,10 +156,8 @@ def _fits(
     one of ``consts`` that fits, ``carry`` which of the truth value and its inverse (or 0, 1)."""
     for neg in (0,) if value else (0, 1):
         for swap in (False, True) if kind == "sub" else (False,):
-            p, q = (V, U) if swap else (U, V)
-            for ci, cin in enumerate((C, 1 - C) if flagged else (0, 1)):
-                wide = WIDE[kind](p, q, cin)
-                got = wide & 255 if value else (wide > 255) | (wide < 0)
+            for ci in (0, 1):
+                got = _outcome(kind, swap, flagged, ci, value)
                 same = (got == (table ^ neg)).all(axis=(0, 2))
                 ks = [k for k in np.flatnonzero(same) if k in consts]
                 if same.all() if len(found) > 1 else len(ks):

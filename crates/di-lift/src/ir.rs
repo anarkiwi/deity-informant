@@ -115,6 +115,8 @@ pub struct LOp {
     pub why: u32,
     /// The plan node emitting the op, numbered in its function's emission order (0: none).
     pub node: u32,
+    /// Of a two-byte access, the instruction accessing each byte, `pc` 0 (0: not known).
+    pub bytes: [u16; 2],
 }
 
 impl PartialEq for LOp {
@@ -135,6 +137,15 @@ impl LOp {
             pc: 0,
             why: 0,
             node: 0,
+            bytes: [0; 2],
+        }
+    }
+    /// This two-byte access as the accesses `lo` and `hi` of its bytes make it.
+    pub fn joining(self, lo: &LOp, hi: &LOp) -> Self {
+        LOp {
+            node: lo.node,
+            bytes: [lo.pc, hi.pc],
+            ..self
         }
     }
     /// Number of used inputs: the opcode's, plus a throw-away read's predicate.
@@ -160,6 +171,15 @@ impl LOp {
     /// store.
     pub fn plain(&self) -> bool {
         self.aux & (mem::VOLATILE | mem::ROM | mem::BANK | mem::IO | mem::GUARD) == 0
+    }
+    /// The blocks a branch goes to, none of any other op.
+    pub fn succs<'a>(&self, tables: &'a [Vec<(u16, u32)>]) -> impl Iterator<Item = u32> + 'a {
+        let (one, many): (Option<u32>, &[(u16, u32)]) = match self.opc {
+            Opc::Branch | Opc::CBranch => (Some(self.aux), &[]),
+            Opc::BranchInd => (None, &tables[self.aux as usize]),
+            _ => (None, &[]),
+        };
+        one.into_iter().chain(many.iter().map(|&(_, b)| b))
     }
     /// Has an effect beyond writing `out`.
     pub fn effectful(&self) -> bool {
@@ -218,14 +238,7 @@ pub struct Block {
 impl Block {
     /// Successor blocks of the terminator and any `CBRANCH`es.
     pub fn succs<'a>(&'a self, tables: &'a [Vec<(u16, u32)>]) -> impl Iterator<Item = u32> + 'a {
-        self.ops.iter().flat_map(move |op| {
-            let (one, many): (Option<u32>, &[(u16, u32)]) = match op.opc {
-                Opc::Branch | Opc::CBranch => (Some(op.aux), &[]),
-                Opc::BranchInd => (None, &tables[op.aux as usize]),
-                _ => (None, &[]),
-            };
-            one.into_iter().chain(many.iter().map(|&(_, b)| b))
-        })
+        self.ops.iter().flat_map(|op| op.succs(tables))
     }
     /// The block after a `CALL` terminator.
     pub fn call_return(&self) -> Option<u32> {
@@ -269,6 +282,9 @@ pub struct Function {
     pub chains: Vec<crate::wide::Chain>,
     /// An instance function ([`crate::inst`]): the entries of the copies it merges, by index.
     pub copies: Vec<u16>,
+    /// The `JSR`s through cell operands a dispatch function is called by
+    /// ([`crate::analysis::Graph::dispatch`]): its entry state is any one's.
+    pub served: Vec<u16>,
     /// Per merged instruction of an instance function, each copy's instruction start (0: a copy
     /// without it).
     pub copy_pcs: Vec<Vec<u16>>,
@@ -388,6 +404,11 @@ pub struct Program {
     /// Opcode cells whose every value is one of their variants `(addr, values)`: no store
     /// the lift contains writes them another.
     pub sets: Vec<(u16, Vec<u8>)>,
+    /// The opcodes lifted at each instruction start whose opcode is no constant byte.
+    pub opcodes: Vec<(u16, Vec<u8>)>,
+    /// The bytes the certified runs only execute, where the start states differ in them, with
+    /// the one value the states that run them hold.
+    pub ran_code: Vec<(u16, u8)>,
     /// Bytes outside page 1 every store that may write has an exact address and a bounded
     /// value: `(addr, lo, hi)`, the hull of its entry byte and the stored values.
     pub bounds: Vec<(u16, u8, u8)>,

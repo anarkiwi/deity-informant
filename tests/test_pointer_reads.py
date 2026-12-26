@@ -6,6 +6,8 @@ import pytest
 from pycparser import c_ast, c_parser
 from pycparser.c_generator import CGenerator
 
+from wayward_eagle.c import query as q
+
 from deity_informant.cgen import pointers, printer
 
 WORD = "R0[0] | ((uint16_t)R0[1] << 8)"
@@ -365,3 +367,25 @@ def test_helper_store_on_trapping_path_does_not_escape():
     )
     assert "sink = p;" in _forward(src, noreturn={"trap"})
     assert "sink = p;" not in _forward(src)
+
+
+def test_a_word_read_moved_to_the_caller_keeps_its_recorded_access():
+    """The argument that replaces a callee's read is that read, with what its nodes record."""
+    prelude = "typedef unsigned char uint8_t; typedef unsigned short uint16_t; uint8_t R0[2];"
+    parsed = c_parser.CParser().parse(
+        prelude
+        + "uint16_t sink; static void leaf(int i) {"
+        + f"if (i) {{ uint16_t d = {WORD}; sink = d; }}"
+        + f"else {{ uint16_t e = {WORD}; sink = e + 1; }} }}"
+        + "void a(void) { leaf(1); }"
+    )
+    marks = set()
+    for n in q.walk(parsed):
+        if isinstance(n, c_ast.ArrayRef):
+            n.coord = object()
+            marks.add(n.coord)
+    pointers.propagate([n for n in parsed.ext if isinstance(n, c_ast.FuncDef)], {"R0"}, {"voice"})
+    calls = [n for n in q.walk(parsed) if isinstance(n, c_ast.FuncCall)]
+    refs = [n for n in q.walk(parsed) if isinstance(n, c_ast.ArrayRef)]
+    assert [len(q.arguments(c)) for c in calls] == [2] and len(refs) == 2
+    assert all(n.coord in marks for n in refs)

@@ -417,8 +417,9 @@ steps in order, each deciding on the graph the earlier ones leave:
    whose code ends the procedure with no cycle and no other entry (no node of it but the first
    entered from outside it) is a copy of that code; one to a tail call continuing into code
    that does not reach it a copy of the call, the `goto` leaving it. Steps 5-7 run again until
-   no `goto` goes to either: each copy has one predecessor, so a node is copied at most once
-   per edge into it.
+   no `goto` has a copy to take. A call only the `goto` leads to is not copied, nor one the
+   chain of copies the `goto` ends already holds, so a cycle of tail calls is not unrolled
+   further.
 
 - *Branch conditions* are BDDs (CUDD through `dd`, variables declared in order of first use,
   sifted by CUDD's dynamic reordering as the diagram grows). A
@@ -471,11 +472,22 @@ cannot keep stays a byte of memory, except a byte of a reached instruction (a pa
 or opcode): the lift fails (`printer.UnexpressedCell`, naming each) rather than leave code
 the facts decided is a variable in memory.
 
+The code span is the hull of the constant bytes and of the reached instructions' bytes, each
+instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
+
 - A byte every access of which has one constant address is a **scalar**, `S_<offset>` (hex,
   from `CODE_ORG`; `S_I<offset>` from the loaded image's origin outside the code span). With
   run facts, a load or store through self-modified operand bytes, no index added, that takes
   one address on every certified run, and no other on a synthetic one, has that address
   (`printer.Module.fixed_address`).
+- An access whose certified and synthetic paths take only self-modified instruction bytes of one
+  scalar or one field reaches that cell alone, whatever other bytes its interval, its index or
+  another copy's address names (`printer.Module.proven_cell`): code patching one voice's
+  operands of several alike. So does an access of a scalar or field some certified store
+  takes past the end of the table it indexes (`printer.Module.path_cells`), as each voice's
+  state between the voices' code is. A field one of whose elements is such an instruction
+  byte is taken so at every element, its copies' code run or not, as it is kept whole or not at
+  all; an access whose interval holds one element alone reaches that one.
 - A **family** is the accesses reaching one address per copy: an instance function's access
   at a per-copy offset (the copy index's table), or a counted loop's at a constant plus a
   byte block argument whose values (enumerated to their fixpoint) step by a constant, every
@@ -519,8 +531,10 @@ the facts decided is a variable in memory.
   `io_read` or `io_write` that may reach memory among them, touches the addresses its
   certified runs take, not its interval (`printer.Module.certified`). A throw-away read (an
   `io_read` whose value nothing uses, kept for a read-sensitive register) touches no byte.
-- A load through a pointer whose hull the lift bounds and no address set does (*Memory*) or
-  an access of unknown address keeps no byte of the code span a byte: what it reads or writes there goes through
+- A load through a pointer whose hull the lift bounds and no address set does (*Memory*),
+  an access of unknown address, or one of self-modified instruction bytes that are no one
+  scalar or field (copies of one store patching a different operand each, a voice's patched
+  operand read beside another's constant one) keeps no byte of the code span a byte: what it reads or writes there goes through
   `cgen_var`, the promoted byte at an address (a `switch` on its offset from `CODE_ORG`,
   after one range test), so its reader (`rdCj`, `rd`) reads the variable and `wr` writes it.
   Pointers the lift bounds to the state's data reach no code byte and need none of it.
@@ -569,8 +583,9 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   of them when a store of unknown address may need them for its code check): their runs,
   joined across gaps of data region bytes only (any other byte between them would be held as
   data the program never reads; the addresses of an instance's copies are one span, every
-  non-volatile byte between them held) and widened over the data regions they overlap or
-  abut (one array, so `rd`/`wr` test one range for both), are the spans `C0, C1, ...`; those
+  non-volatile byte between the lowest and the highest any copy takes held: the hull of the
+  copies' own ranges, not the interval found over all of them) and widened over the data
+  regions they overlap or abut (one array, so `rd`/`wr` test one range for both), are the spans `C0, C1, ...`; those
   regions are their slices (`#define R2 (C0 + (R2_ORG - C0_ORG))`), so each byte is held
   once, and `Cj_DATA` marks a span's data bytes up to its last constant byte (`Cj_BITS`;
   every byte past it is data). A load of unknown address
@@ -669,6 +684,19 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   bytes past it a block copy writes, the span is that hull and the
   load indexes it unchecked: `CGEN_IX(Cj, base - Cj_ORG, y)`. Not taken when the
   hull meets a volatile range inside `loaded`, or holds no data byte of it; then `rd`.
+  Where the certified runs give the load addresses (*Certified facts*), those decide instead,
+  whether the lift bounds its hull or not: one span from the first to the last, indexed
+  unchecked, where the program (`loaded` and `Program.written`) holds every byte between them,
+  else their own runs alone. A load no run takes keeps the lift's address set, and with none
+  its hull.
+- What the lift finds of an instruction (its address set, its pointer hull, its runs of the
+  data block) is of its data access. An operation of that instruction takes it met with the
+  interval of its own address, copy by copy (`printer.Module.copy_ivs`), so a load of the
+  instruction's patched operand bytes takes none of it. An instance's copies each inside a
+  bounded span touch those spans, whatever hull the lift gives the instruction.
+- An I/O call (`io_read`, `io_write`) touches the bytes of its address set outside the
+  volatile ranges, and none where its interval or its set lies inside them; it is an access
+  of unknown address only where neither bounds it.
   `oob_rd` and the regions only it reaches are left out when no load needs it.
 - In an instance function (unrolled copies folded into one function of the copy's index `k`,
   every call passing a constant), a value computed from `k` alone (not a branch condition: a
@@ -788,7 +816,9 @@ two programs that differ only in song data give the same `.c`
 (an `abs,X`/`abs,Y` operand, a constant address plus a byte the code computes) is a view of
 the region or held span its code reach lies in, at its base where that holds it, else at the
 span's origin: `array<n>` where some store takes that base, else `table<n>`, numbered by first
-use in the code: `table3[v]`, not `R7[0x7E + v]`. The header defines `<name>_ORG`,
+use in the code: `table3[v]`, not `R7[0x7E + v]`. A store takes a base wherever the view
+starts in the region its runs reach, whichever span the site that names it first reads
+through. The header defines `<name>_ORG`,
 `<name>_LEN` and `<name>` as a pointer into the storage holding it (a pointer to constant
 bytes for a `table<n>`). An access through a 16-bit address (a patched operand, a pointer)
 keeps the address the code computes, less its region's origin.
@@ -798,7 +828,9 @@ header holds of a data block only the bytes that state needs, packed in address 
 (`deity_informant/cgen/packing.py`): every byte the `.c` names otherwise than by a read
 site's offset, each read site's object from its origin to the last byte it reaches in that
 state's run, each array from its origin to an operand of its sites it holds (no access of
-the run records an instruction's fetch), and every other byte the state's run accesses there.
+the run records an instruction's fetch), or to the one address the other states' runs take a
+site at that this state does not run, as the `.c` names it, and every other byte the state's
+run accesses there.
 An array so held and named
 at an access that is none of its recorded sites is an error. The `.c` reads a block as
 `Bb[Bb_IX(a)]`. Packed, `Bb_IX` is `cgen_ixb(a)`, which finds the part holding `a` by
@@ -856,7 +888,8 @@ it indexes. An index the runs keep inside its table object's extent reads and wr
 plainly. The code's
 [index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges) bound the layout's extents where they bound the
 index, the certified reach where it is shorter, and check the facts: a run outside one is a
-contradiction (`info["extents"]`). A clamped store is made only inside,
+contradiction (`info["extents"]`). A detected object holds every byte its runs store, so only
+over declared tables is a store clamped: it is made only inside,
 `if (i < array0_END) array0[i] = v;`, the bound the header's (the proven extent, else the
 certified reach, `printer.Module.run_reach`; a bound of a site at another base than the view's has
 the offset as suffix, `_END_10`, `_END_M32` below it); such a store with addresses past its
@@ -1101,7 +1134,7 @@ a fresh image, each state's header packing only the block bytes its run facts re
 
 `deity_informant.cgen.harness` does the same for any image: `build` compiles a translation
 with the harness, `replay` makes `[(name, a)]` calls of the library and of the reference
-(`Overruns`: the reference where a store past its table's extent does nothing) and stops at the first that
+(`Overruns`: the reference where a store past its declared table's extent does nothing) and stops at the first that
 differs, and `translate_and_replay` translates, writes, builds and replays (its init called
 once, first, for the one value of `A` its calls give, from the start states the caller gives,
 with the run facts the caller certifies: the harness produces no facts). `tools/cgenplay.py` is its command line

@@ -450,6 +450,19 @@ impl Cx<'_> {
             }
             bad.extend(c.exits.iter().map(|x| x[k]).filter(|x| own[k].contains(x)));
         }
+        // A transfer finds its successor by address: a branch by the first copy's, a computed
+        // jump by any copy's, so no such address may enter two successors.
+        for node in c.nodes.iter().filter(|n| n.succ.len() > 1) {
+            let ps: Vec<u16> = node.pcs.iter().flatten().copied().collect();
+            let calc = matches!(self.var(ps[0]).unwrap().flow, Flow::Jmp(Tg::Calc(_)));
+            let mut to = FxHashMap::default();
+            let split = (ps.iter().take(if calc { ps.len() } else { 1 }))
+                .flat_map(|&p| self.succs(p).unwrap().into_iter().zip(&node.succ))
+                .any(|(t, s)| *to.entry(t).or_insert(s) != s);
+            if split {
+                bad.extend(ps);
+            }
+        }
         // Operands the copies differ in are affine in the copy index, addresses inside each
         // copy's own code (its cells and code), or immediates (per-copy constants): what copies
         // of one routine at other places and over other per-copy state differ in.

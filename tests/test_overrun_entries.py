@@ -1,8 +1,8 @@
 """Overrun entries (darc-cyty's ``docs/extents.md``, *Overruns*; ``docs/cgen.md``, *Table
 extents*): a read past a table reads on plainly into the bytes the original holds there, song
 data, unchanging code, a variable or a self-modified operand, each of the last two mirrored into
-the table wherever play stores it; a store past its object does nothing. Each replays exactly as
-the original."""
+the table wherever play stores it; a store the runs make is its object's. Each replays exactly
+as the original."""
 
 import re
 
@@ -133,8 +133,7 @@ opnd:   LDA #0
 cnt:    .byte 0
 end:
 """
-#: A counter stores itself one past an array, into the parallel table's entry holding the
-#: same value, and reads both.
+#: A counter stores itself one past an array, into the parallel table, and reads both.
 STORE = """
 init:   LDA #0
         STA cnt
@@ -154,7 +153,7 @@ keep:   STX cnt
         RTS
 cnt:    .byte 0
 arr:    .byte 7,7
-nxt:    .byte 2,5
+nxt:    .byte 3,5
 pad:    .byte 6
 end:
 """
@@ -162,7 +161,8 @@ end:
 
 def lifted(prefix, src):
     """``(labels, img, c, info)`` of ``src`` lifted with its run facts."""
-    labels, img, _, (c, _, info) = both(prefix, src)
+    labels, img, *lifts = both(prefix, src)
+    c, _, info = lifts[-1]
     return labels, img, c, info
 
 
@@ -239,9 +239,9 @@ def _no_view(_native):
 )
 def test_a_load_with_no_span_to_mirror_into_is_unmirrored(prefix, monkeypatch, method, patched):
     """Where no region or held span holds the table's view (a layout whose regions split
-    around the variable the reads reach), there is no span to mirror into: the store the table's reads see is recorded as unmirrored, never
-    dropped, so a lift whose overrun reads would read a stale entry fails its checks, and no
-    store is mirrored for it."""
+    around the variable the reads reach), there is no span to mirror into: the store the
+    table's reads see is recorded as unmirrored, never dropped, so a lift whose overrun reads
+    would read a stale entry fails its checks, and no store is mirrored for it."""
     monkeypatch.setattr(printer.Module, method, patched(getattr(printer.Module, method)))
     labels, _, c, info = lifted(prefix, VARIABLE)
     assert info["unmirrored"]
@@ -276,18 +276,16 @@ def test_an_overrun_into_a_self_modified_operand_mirrors_its_patch(prefix, tmp_p
     assert exact(tmp_path, img, labels, c, info)
 
 
-def test_a_store_outside_its_object_does_nothing(prefix, tmp_path):
-    """A counter's store past its array is made only inside it: past it, into the parallel
-    table's first entry, it does nothing, the one accepted site; as the original's store there
-    writes the byte it holds, the replay is exact though the original's store is made."""
+def test_a_store_into_the_next_table_holds_it(prefix, tmp_path):
+    """A counter's store past its array into the parallel table's first entry makes the two one
+    object: the store is made plainly and the table's read sees it."""
     labels, img, c, info = lifted(prefix, STORE)
-    wr, arr = labels["wr"], labels["arr"]
-    assert re.search(r"if \(R\d+\[0\] < array0_END\) \{\s*array0\[", T.body_of(c, "play"))
-    assert headers(info, r"#define array0_END 0x02\b")
-    assert [o["pc"] for o in harness.accepted(info)] == [wr]
-    assert harness.accepted(info)[0]["ok"] == [[arr, arr + 1]]
-    for got in TE.attributed(tmp_path, img, labels, c, info):
-        assert got.hits == {wr: 3} and not got.differ
+    arr = labels["arr"]
+    assert re.search(r"\n  array0\[R\d+\[0\]\] = ", T.body_of(c, "play")) and "_END" not in c
+    [o] = [o for o in info["extents"]["objects"] if o["start"] == arr]
+    assert [t["start"] for t in o["tables"]] == [arr, labels["nxt"]]
+    assert not harness.accepted(info)
+    assert exact(tmp_path, img, labels, c, info)
 
 
 def _guard_holds(test, v):

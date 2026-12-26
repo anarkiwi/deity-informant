@@ -1,11 +1,16 @@
 """Lift and replay split word arithmetic with observable carry and both stored bytes."""
 
+import re
+
 import pytest
 from pycparser import c_ast, c_parser
 from wayward_eagle.c import query
 
 import test_cgen as T
+import test_wholeprog as W
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from deity_informant import wholeprog
+from deity_informant.cgen import emit
 
 pytestmark = T.pytestmark
 
@@ -245,3 +250,68 @@ end:
     ]
     assert sorted(map(len, pairs)) == [1, 2], c
     assert pairs[0].isdisjoint(pairs[1]), c
+
+
+WIDE = """
+entry:  ASL A
+        TAX
+        PHP
+{load}
+        PLP
+{chain}
+        LDA #$00
+        ROL A
+        STA $C000
+{out}
+        RTS
+left:   .byte $00,$00,$FF,$FF,$FF,$FF,$00,$80,$00,$01,$FF,$00,$34,$12,$33,$12,$FF,$FF
+right:  .byte $00,$00,$FF,$FF,$00,$00,$FF,$7F,$FF,$00,$00,$01,$33,$12,$34,$12,$FE,$FF
+end:
+"""
+
+
+@pytest.mark.parametrize("n", [2, 3, 4])
+@pytest.mark.parametrize("op", ["ADC", "SBC", "ROR", "ROL"])
+def test_a_chain_with_a_live_carry_at_both_ends(prefix, tmp_path, op, n):
+    """A chain of any length is computed in words, exact where a word and its carry-in wrap."""
+
+    def each(text, order=range(n)):
+        return "\n".join(" " * 8 + x.format(i=i) for i in order for x in text.split(";"))
+
+    shift = op in ("ROR", "ROL")
+    src = WIDE.format(
+        load=each("LDA left+{i},X;STA $2{i};LDA right+{i},X;STA $3{i}"),
+        chain=(
+            each(op + " $2{i}", range(n)[:: 1 if op == "ROL" else -1])
+            if shift
+            else each("LDA $2{i};" + op + " $3{i};STA $2{i}")
+        ),
+        out=each("LDA $2{i};STA $C00{i}").replace("$C00", "$C01"),
+    )
+    cases = [x | c for x in range(8) for c in (0, 0x80)]
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(cases))
+    assert "uint32_t" not in T.body_of(c, "entry")
+
+
+def test_a_joined_access_is_at_the_instruction_of_each_of_its_bytes():
+    """A pointer's bytes read, stepped and stored as words are accessed in the module at the
+    instructions that did: what the facts prove of an instruction is of its own byte."""
+    img, labels = W.assemble("""
+entry:  LDX $02
+r0:     LDA $E1
+        CLC
+        ADC #$02
+w0:     STA $2001,X
+r1:     LDA $E2
+        ADC #$00
+w1:     STA $2002,X
+back:   RTS
+end:
+""")
+    prog = wholeprog.lift(img, [labels["entry"]], [W.IO], loaded=(0x1000, labels["end"]))
+    wide = [op for f in prog.functions for b in f["blocks"] for op in b["ops"]]
+    assert [op[0] for op in wide if isinstance(op[3], list)] == ["LOAD", "STORE"]
+    text = emit.emit(prog.functions, [(labels["entry"], "play")], False, 0)[0]
+    for kind, sites in {"load": ("entry", "r0", "r1", "back"), "store": ("w0", "w1")}.items():
+        at = re.findall(rf'memref\.{kind} [^\n]*%M\[[^\n]* loc\("(0x\w+)"', text)
+        assert {int(x, 16) for x in at} == {labels[s] for s in sites}

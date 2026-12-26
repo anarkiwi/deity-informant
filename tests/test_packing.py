@@ -104,10 +104,10 @@ def test_a_slice_of_a_span_in_a_packed_block_sits_at_its_packed_place():
     assert "#define R0 (C0 + (R0_ORG - C0_ORG))" in storage_of({})
 
 
-def fused_mod(view_pcs, dobjs, ends):
-    """A module with one block over two regions, the ``.c`` naming the first as ``view_pcs`` has
-    it, holding the data objects ``dobjs``, and the last bytes ``ends`` sites of no instruction
-    reach; its memory."""
+def fused_mod(view_pcs, dobjs, ends, taken=None):
+    """A module with one block over two regions, its runs' accesses ``taken``, the ``.c`` naming
+    the first region as ``view_pcs`` has it, holding the data objects ``dobjs``, and the last
+    bytes ``ends`` sites of no instruction reach; its memory."""
     mem = type(
         "Mem",
         (),
@@ -126,9 +126,11 @@ def fused_mod(view_pcs, dobjs, ends):
             "whole_views": set(),
             "view_pcs": view_pcs,
             "view_ends": ends,
+            "view_operands": {},
             "dobjs": dobjs,
             "ext_len": {},
             "block_objects": lambda self, b: ([], {}),
+            "proof": type("Proof", (), {"accesses": taken or {}}),
         },
     )()
     return mem, mod
@@ -148,6 +150,17 @@ def test_a_site_of_no_instruction_keeps_what_it_names_to_its_last_byte():
     mem, mod = fused_mod({"R0": {0x10}}, {0x2088: ("array0", 1, {0x11, None})}, {"array0": 0x20A0})
     packs, ext = cgen._packs(mem, mod, text, acc)
     assert packs[0] == [(0x2000, 0x2005), (0x2088, 0x20A1)] and ext[0x2088] == (0x2088, 0x2091)
+
+
+def test_a_state_holds_the_fixed_address_of_a_site_it_does_not_run():
+    """A site other states' runs take at one address is named by it in every state, so each holds
+    that byte; one they take at several is indexed, and a state that does not run it holds none."""
+    acc = {(0x11, True): frozenset({0x2090})}
+    for at, want in (({0x2004}, 0x2005), ({0x2004, 0x2006}, 0x2000)):
+        mem, mod = fused_mod({"R0": {0x10}}, {}, {}, {(0x10, False): frozenset(at), **acc})
+        packs, _ = cgen._packs(mem, mod, "R0[4]", acc)
+        held = [(0x2000, want)] if want > 0x2000 else []
+        assert packs[0] == [*held, (0x2090, 0x2091)]
 
 
 def test_an_array_named_at_no_recorded_site_is_refused():

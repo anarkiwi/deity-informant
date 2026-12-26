@@ -574,6 +574,12 @@ pub struct Graph {
     /// The addresses the certified runs' accesses take, apart per opcode where the start
     /// states hold different code ([`crate::steps`]).
     pub(crate) ran_ops: crate::steps::OwnAccesses,
+    /// The words a `JMP (ind)` of cell operand bytes jumps through: those the start states hold
+    /// ([`crate::steps`]), else those its closed cells make ([`crate::certified::bind`]).
+    pub(crate) vectors: crate::steps::Vectors,
+    /// The bytes the runs only execute, where the start states differ in them, each the value
+    /// the states that run it hold ([`crate::steps`]).
+    pub(crate) ran_code: Vec<(u16, u8)>,
     /// Instruction starts the run facts show never ran, each a [`CUT_OP`] stop in `vars`.
     pub cut: FixedBitSet,
     /// The transfers the run facts record between instructions that ran
@@ -693,6 +699,28 @@ pub struct Graph {
     pub ptr_sets: FxHashMap<u16, BTreeSet<u16>>,
     /// The field of each byte of a decided field ([`crate::Opts::fields`]).
     pub fields: FxHashMap<u16, u32>,
+}
+
+impl Graph {
+    /// The `JSR`s the dispatch function `key` serves, ascending.
+    pub fn served(&self, key: u16) -> Vec<u16> {
+        let mut out: Vec<u16> = (self.dispatch.iter())
+            .filter(|e| e.1 .0 == key)
+            .map(|(&s, _)| s)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+    /// The hull of the pointers the `JMP (ind)` at `pc` jumps through, where the start states
+    /// give them.
+    pub(crate) fn vector(&self, pc: u16) -> Option<Iv> {
+        let ws = self.vectors.get(&pc)?;
+        let ivs = ws.iter().map(|&w| crate::dispatch::ind_iv(w));
+        ivs.reduce(|a, b| Iv {
+            lo: a.lo.min(b.lo),
+            hi: a.hi.max(b.hi),
+        })
+    }
 }
 
 /// Stack-pointer effect of a `Next` instruction: pushes and pulls by count, `None` for an
@@ -894,12 +922,16 @@ pub fn entry_config(m: &BankMap, img: &[u8; 0x10000], facts: &Facts, pc: u16) ->
 /// host's init leaves: bytes of unknown value (their values over its runs, in run order), as the
 /// facts' writes are. With `once` each entry runs once from `img`: a store makes cells only of the
 /// code bytes of the instructions that may run after it ([`After`]) and needs no code check.
+/// The stores of the instructions `idle` write nothing. None where `extends` says of the graph,
+/// before its pointer reach is found, that it is to be found anew.
 pub fn discover(
     inp: &Input,
     matched: bool,
     reach: Option<crate::vsa::Wanted>,
     executed: Option<&FixedBitSet>,
-) -> Graph {
+    idle: &FixedBitSet,
+    extends: impl FnOnce(&Graph) -> bool,
+) -> Option<Graph> {
     let _span = crate::prof::span("discover");
     let (img, entries, facts, loaded, volatile) = (
         inp.img,
@@ -948,8 +980,10 @@ pub fn discover(
         inp,
         ran,
         executed,
+        idle,
         matched,
         edges,
+        carried: carried(img, &took),
         took,
         steps,
         failed: FxHashSet::default(),
@@ -1015,8 +1049,11 @@ pub fn discover(
             .filter(|pc| !fix.failed.contains(pc))
             .collect();
         if failed.is_empty() {
+            if fix.reach.is_some() && extends(&g) {
+                return None;
+            }
             fix.reach(&mut g);
-            return g;
+            return Some(g);
         }
         fix.failed.extend(failed);
         from = None;
@@ -1195,6 +1232,41 @@ fn indexed_writes(g: &Graph) -> FixedBitSet {
     out
 }
 
+/// The `(RTS or RTI, target)` transfers of the certified runs `took` that go to the return
+/// site of a `JSR` whose routine never reaches them, over every transfer the runs made: the
+/// program kept the address elsewhere (a routine that saves its caller's stack and one that
+/// pushes it back), so it is no return from that call.
+fn carried(img: &[u8; 0x10000], took: &FxHashMap<u16, Vec<u16>>) -> FxHashSet<(u16, u16)> {
+    let ctrl = |pc: u16| Template::of(img[pc as usize]).ctrl;
+    let mut reach: FxHashMap<u16, FixedBitSet> = FxHashMap::default();
+    let mut out = FxHashSet::default();
+    for (&pc, to) in took {
+        if !matches!(ctrl(pc), CtrlKind::Rts | CtrlKind::Rti) {
+            continue;
+        }
+        for &t in to {
+            let call = t.wrapping_sub(3);
+            if ctrl(call) != CtrlKind::Jsr || !took.contains_key(&call) {
+                continue;
+            }
+            let body = reach.entry(call).or_insert_with(|| {
+                let mut seen = FixedBitSet::with_capacity(0x10000);
+                let mut work = took[&call].clone();
+                while let Some(q) = work.pop() {
+                    if !seen.put(q as usize) {
+                        work.extend(took.get(&q).into_iter().flatten());
+                    }
+                }
+                seen
+            });
+            if !body.contains(pc as usize) {
+                out.insert((pc, t));
+            }
+        }
+    }
+    out
+}
+
 /// The inner fixpoint of [`discover`] for given unresolved transfers.
 struct Fixpoint<'a> {
     inp: &'a Input<'a>,
@@ -1202,6 +1274,8 @@ struct Fixpoint<'a> {
     edges: FxHashMap<u16, Vec<u16>>,
     /// Per site, the starts the certified runs went to from it ([`crate::Opts::ran_edges`]).
     took: FxHashMap<u16, Vec<u16>>,
+    /// The returns of the certified runs through an address memory carried ([`carried`]).
+    carried: FxHashSet<(u16, u16)>,
     /// What the runs executed at the starts their states hold different code at.
     steps: Steps,
     /// The transfers whose targets the code does not give, or gives without one the certified
@@ -1216,6 +1290,63 @@ struct Fixpoint<'a> {
     ran: crate::once::Ran,
     /// The instruction starts the run facts show ran ([`crate::Opts::ran`]).
     executed: Option<&'a FixedBitSet>,
+    /// Instructions whose stores are taken to write nothing.
+    idle: &'a FixedBitSet,
+}
+
+/// The addresses the stores of `ran` ([`crate::Opts::ran_accesses`]) take.
+fn stores(ran: &[(u16, bool, Vec<u16>)]) -> impl Iterator<Item = u16> + '_ {
+    (ran.iter().filter(|e| e.1)).flat_map(|e| e.2.iter().copied())
+}
+
+/// The addresses of each access site of `ran` ([`crate::Opts::ran_accesses`]).
+fn accesses(ran: &[(u16, bool, Vec<u16>)]) -> crate::steps::Accesses {
+    (ran.iter())
+        .map(|(pc, store, at)| ((*pc, *store), at.clone()))
+        .collect()
+}
+
+/// The bytes runs storing at `stored` may change: those, the stack's and the `volatile` ones.
+fn changed(volatile: &[(u32, u32)], stored: impl Iterator<Item = u16>) -> FixedBitSet {
+    let mut out = FixedBitSet::with_capacity(0x10000);
+    out.extend(stored.map(usize::from));
+    out.insert_range(0x100..0x200);
+    for &(lo, hi) in volatile {
+        out.insert_range(lo as usize..(hi as usize).min(0x10000));
+    }
+    out
+}
+
+/// What the runs from each start state may do: its own accesses of `states`
+/// ([`crate::Opts::ran_states`]) and those of `ran` no state's runs make.
+fn owned(
+    volatile: &[(u32, u32)],
+    ran: &[(u16, bool, Vec<u16>)],
+    states: &[Vec<(u16, bool, Vec<u16>)>],
+) -> Vec<crate::steps::Own> {
+    let mut made: FxHashSet<(u16, bool, u16)> = FxHashSet::default();
+    for (pc, store, at) in states.iter().flatten() {
+        made.extend(at.iter().map(|&a| (*pc, *store, a)));
+    }
+    let more: Vec<(u16, bool, Vec<u16>)> = (ran.iter())
+        .map(|(pc, store, at)| {
+            let at = at.iter().filter(|&&a| !made.contains(&(*pc, *store, a)));
+            (*pc, *store, at.copied().collect())
+        })
+        .collect();
+    (states.iter())
+        .map(|own| {
+            let mut at = accesses(own);
+            for (pc, store, xs) in more.iter().filter(|e| !e.2.is_empty()) {
+                at.entry((*pc, *store)).or_default().extend(xs);
+            }
+            crate::steps::Own {
+                stored: changed(volatile, stores(own).chain(stores(&more))),
+                at,
+                sites: own.iter().map(|e| e.0).collect(),
+            }
+        })
+        .collect()
 }
 
 /// What a lift takes from its caller: the image every entry starts from, the entries (with
@@ -1240,6 +1371,8 @@ pub struct Input<'a> {
     pub ran_at: FxHashMap<(u16, bool), Vec<u16>>,
     /// The bytes the certified runs' stores reach (`ran_at`).
     pub ran_stored: FixedBitSet,
+    /// Per start state what its own runs may store and access ([`crate::Opts::ran_states`]).
+    pub(crate) ran_own: Vec<crate::steps::Own>,
     /// The transfers the certified runs record ([`crate::Opts::ran_edges`]).
     pub ran_edges: &'a [(u16, u16)],
     /// The field of each byte of a decided field ([`crate::Opts::fields`]).
@@ -1281,9 +1414,7 @@ impl<'a> Input<'a> {
         Input {
             observed: bits(&mut values.keys().copied()),
             free_bits: bits(&mut free.keys().copied()),
-            ran_stored: bits(
-                &mut (opts.ran_accesses.iter().filter(|e| e.1)).flat_map(|e| e.2.iter().copied()),
-            ),
+            ran_stored: bits(&mut stores(&opts.ran_accesses)),
             img,
             entries,
             facts,
@@ -1294,9 +1425,8 @@ impl<'a> Input<'a> {
             solves,
             free,
             known,
-            ran_at: (opts.ran_accesses.iter())
-                .map(|(pc, store, at)| ((*pc, *store), at.clone()))
-                .collect(),
+            ran_at: accesses(&opts.ran_accesses),
+            ran_own: owned(volatile, &opts.ran_accesses, &opts.ran_states),
             ran_edges: &opts.ran_edges,
             fields: opts.fields.iter().copied().collect(),
             once: opts.once,
@@ -1307,18 +1437,14 @@ impl<'a> Input<'a> {
 
     /// The certified runs' start states and transfers ([`Steps`]).
     fn runs(&self) -> Runs<'_> {
-        let mut stored = self.ran_stored.clone();
-        stored.insert_range(0x100..0x200);
-        for &(lo, hi) in self.volatile {
-            stored.insert_range(lo as usize..(hi as usize).min(0x10000));
-        }
         Runs {
             img: self.img,
             entries: &self.entries,
             free: &self.free,
             edges: self.ran_edges,
-            stored,
+            stored: changed(self.volatile, self.ran_stored.ones().map(|a| a as u16)),
             at: &self.ran_at,
+            own: &self.ran_own,
         }
     }
 
@@ -1366,7 +1492,8 @@ pub fn observed(
 impl Fixpoint<'_> {
     /// The computed transfers of `g` the certified runs took to a target it leaves out: the
     /// code gives others (`jumps`), or takes an `RTS`/`RTI` to return to its calls alone, the
-    /// runs' calls the lift leaves out ([`crate::Opts::ran`]) included.
+    /// runs' calls the lift leaves out ([`crate::Opts::ran`]) included and those that never
+    /// reach it ([`carried`]) not.
     fn refuted(&self, g: &Graph, jumps: &FxHashMap<u16, crate::dispatch::Jump>) -> Vec<u16> {
         let rets: FxHashSet<u16> = (g.vars.iter())
             .flat_map(|(&pc, vs)| vs.iter().map(move |v| (pc, v)))
@@ -1389,7 +1516,7 @@ impl Fixpoint<'_> {
                 let returns = !jumps.contains_key(pc)
                     && (vs.iter()).any(|v| matches!(v.flow, Flow::Rts(_) | Flow::Rti(_)));
                 let known = |t: &u16| {
-                    returns && rets.contains(t)
+                    returns && rets.contains(t) && !self.carried.contains(&(**pc, *t))
                         || vs.iter().any(|v| flow_succs(&v.flow).contains(t))
                 };
                 (returns || jumps.contains_key(pc)) && !to.iter().all(known)
@@ -1565,6 +1692,9 @@ impl Fixpoint<'_> {
             let mut an = crate::vsa::analyze(&cimg, &cells, &mut vars, self.matched, &disp, &given);
             let facts_only =
                 crate::certified::aim(&mut an.stores, &vars, &inp.ran_at, self.steps.own());
+            for st in (an.stores.iter_mut()).filter(|s| self.idle.contains(s.pc as usize)) {
+                st.addrs = Some(Vec::new());
+            }
             let mut written: FxHashMap<u16, BTreeSet<u8>> = FxHashMap::default();
             let mut later = After::new(&vars, entries, inp.once);
             for st in &an.stores {
@@ -1786,6 +1916,8 @@ impl Fixpoint<'_> {
                 let mut extents: FxHashMap<u16, Vec<crate::why::Extent>> = FxHashMap::default();
                 let g = Graph {
                     ran_ops: self.steps.own().clone(),
+                    vectors: self.steps.vectors().clone(),
+                    ran_code: self.steps.held().to_vec(),
                     reach: FxHashMap::default(),
                     bases: FxHashMap::default(),
                     proven: FxHashMap::default(),
@@ -2170,6 +2302,27 @@ mod tests {
         let mut acc = Vec::new();
         absint(Template::of(op).ops(), b, &mut env, &mut acc);
         *acc.iter().rev().find(|a| !a.dummy).unwrap()
+    }
+
+    #[test]
+    fn a_return_through_an_address_pushed_back_is_no_return() {
+        let mut img = [0u8; 0x10000];
+        img[0x1000..0x1007].copy_from_slice(&[0x20, 0x00, 0x20, 0x20, 0x10, 0x20, 0x60]);
+        img[0x2000] = 0x60;
+        img[0x2010..0x2012].copy_from_slice(&[0xea, 0x60]);
+        img[0x3000] = 0x60;
+        let took: FxHashMap<u16, Vec<u16>> = [
+            (0x1000, vec![0x2000]),
+            (0x1003, vec![0x2010]),
+            (0x2000, vec![0x1003]),
+            (0x2010, vec![0x2011]),
+            (0x2011, vec![0x1006]),
+            (0x3000, vec![0x1003, 0x1006, 0x4000]),
+        ]
+        .into_iter()
+        .collect();
+        let want = FxHashSet::from_iter([(0x3000, 0x1003), (0x3000, 0x1006)]);
+        assert_eq!(carried(&img, &took), want);
     }
 
     #[test]

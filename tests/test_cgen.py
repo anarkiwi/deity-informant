@@ -813,6 +813,27 @@ h3:     LDA #$13
 tlo:    .byte lo(h0),lo(h1),lo(h2),lo(tail)
 end:
 """
+OPDISPATCHX = """
+entry:  TAY
+        LDA tlo,Y
+        STA s1+1
+        STA s2+1
+        LDX #$02
+s1:     JSR h0
+        LDX #$00
+s2:     JSR h0
+        RTS
+h0:     LDA vars,X
+        STA $C000,X
+        INC vars,X
+        RTS
+h1:     LDA vars,X
+        STA $C010,X
+        RTS
+tlo:    .byte lo(h0),lo(h1)
+vars:   .byte 1,2,3
+end:
+"""
 CMDFX = """
 entry:  STA arg
         STA vars+2
@@ -3015,6 +3036,14 @@ def test_computed_jsr_is_one_dispatch_function(prefix, tmp_path):
         assert not entries & ({labels[f"h{i}"] for i in range(4)} | {labels["tail"]})
 
 
+def test_dispatch_function_enters_with_the_registers_of_every_call(prefix, tmp_path):
+    """A dispatch function's index is the one of any `JSR` it serves, not the first's."""
+    calls = [("entry", a) for a in (0, 1, 0, 0, 1)]
+    for labels, _, _, info in placed(prefix, tmp_path, calls, [OPDISPATCHX], (0x1000, 0x2300)):
+        entries = {f["entry"] for f in info["provenance"]["functions"].values()}
+        assert labels["s1"] in entries
+
+
 def test_call_through_an_operand_written_earlier(prefix, tmp_path):
     """A call through an operand an earlier store writes from a table goes to the table's
     targets, the only checks those of the zero-page pointer it reads through; the ``.c`` is
@@ -4477,6 +4506,100 @@ tlo:""",
 )
 
 
+#: A jump through a table on ``A & 3``.
+DISPATCHED = """
+entry:  AND #$03
+        TAX
+        LDA tlo,X
+        STA $F0
+        LDA thi,X
+        STA $F1
+        JMP ($00F0)
+{}
+tlo:    .byte lo(h0),lo(h1),lo(h2),lo(h3)
+thi:    .byte hi(h0),hi(h1),hi(h2),hi(h3)
+end:
+"""
+
+
+def test_switch_arm_others_run_into_keeps_its_test_of_the_index(prefix, tmp_path):
+    arms = """
+h0:     STX $C005
+        RTS
+h1:
+h3:     STX $C004
+h2:     STX $C001
+        CPX #$03
+        BEQ four
+        LDA #$33
+        STA $C002
+        RTS
+four:   LDA #$44
+        STA $C003
+        RTS
+"""
+    placed(prefix, tmp_path, entry_calls(range(4)), [DISPATCHED.format(arms)])
+
+
+@pytest.mark.parametrize("branch", ["BEQ", "BNE", "BMI", "BPL"])
+def test_switch_arms_leaving_for_what_runs_into_their_shared_jump(prefix, tmp_path, branch):
+    arms = f"""
+h0:     LDA $C080
+        STA $C001
+        {branch} join
+        JMP past
+h1:     LDA $C081
+        STX $C002
+        {branch} join
+        JMP past
+h2:     STX $C003
+        JMP past
+h3:     STX $C004
+        JMP past
+join:   STX $C005
+past:   STX $C006
+        RTS
+"""
+    placed(prefix, tmp_path, entry_calls(range(4), 8), [DISPATCHED.format(arms)])
+
+
+def test_a_write_repeated_where_no_jump_follows_is_made_twice(prefix, tmp_path):
+    src = """
+entry:  AND #$03
+        BEQ other
+        TAX
+        LDA $C080
+        BMI skip
+        STX $C001
+skip:   STX $C001
+        JMP both
+other:  STA $C002
+both:   STA $C003
+        RTS
+end:
+"""
+    placed(prefix, tmp_path, entry_calls(range(4), 8), [src])
+
+
+def test_a_value_the_first_of_two_joined_tests_reads_keeps_its_variable(prefix, tmp_path):
+    src = """
+entry:  TAX
+loop:   CPX #$0B
+        BEQ done
+        TXA
+        AND #$0F
+        TAX
+        CPX #$05
+        BEQ done
+        STX $C001
+        LDA $C080
+        BMI loop
+done:   RTS
+end:
+"""
+    placed(prefix, tmp_path, entry_calls(range(40), 2), [src])
+
+
 def test_switch_arm_running_into_another_is_followed_by_it(prefix, tmp_path):
     """The arms print in the order of their targets in the machine code, the case labels the
     index's values: the handler of index 0 runs into the default's after it, no ``goto``."""
@@ -4958,7 +5081,8 @@ def test_conditions_cover():
     a, b = conds.var(("c", "%a")), conds.var(("c", "%b"))
     assert conds.cover((a & b) | (a & ~b), conds.bdd.true) == [[(("c", "%a"), True)]]
     one, two = conds.var(("e", "%x", 1)), conds.var(("e", "%x", 2))
-    assert conds.cover(~one & two, conds.care) == [[(("e", "%x", 2), True)]]
+    f = ~one & two
+    assert conds.cover(f, conds.exclusive(conds.reads(f))) == [[(("e", "%x", 2), True)]]
     conds.close()
 
 
@@ -6178,6 +6302,13 @@ def test_copies_provenance():
     pcs = {1: [1, 11, 21], 2: [2, 12, 0]}
     assert printer._copies([1, [1, 2]], pcs) == [1, [1, 2], 11, [11, 12], 21]
     assert printer._copies([5], {}) == [5]
+    mixed = {1: [1, 11], 3: [3, 13, 23]}
+    assert printer._copies([[5, 1], [5, 3], [1, 3]], mixed) == [
+        *([5, 1], [5, 3], [1, 3]),
+        *([5, 11], [5, 13], [11, 13]),
+        [5, 23],
+    ]
+    assert printer._copies([3], mixed) == [3, 13, 23]
 
 
 def _body(src):
@@ -8427,3 +8558,45 @@ def test_a_loop_head_that_calls_an_instance_is_its_copys_entry(prefix, tmp_path)
     _, labels, _ = assemble(FOLDED_HEAD)
     assert "for (;;)" in c and info["stats"]["instance_copies"] == 3
     assert info["provenance"]["loops"] == [labels[k] for k in ("c0", "c1", "c2")]
+
+
+#: A loop of four routines alike but for their counters and one of three, each loop's head a
+#: call of the function its routines fold into.
+FOLDED_HEADS = (
+    "entry:  AND #$03\n        STA n0\n        STA n1\n"
+    + "".join(
+        f"        LDX #0\ntop{p}:\n"
+        + "".join(f"""
+c{p}{k}:   LDA f{p}{k}
+        BEQ {f"c{p}{k + 1}" if k + 1 < m else f"e{p}"}
+        DEC f{p}{k}
+        TXA
+        {op}
+        ADC d{p}{k}
+        TAX
+        STX $C00{p}
+        JMP out{p}
+""" for k in range(m))
+        + f"e{p}:     LDA n{p}\n        BEQ out{p}\n        DEC n{p}\n        LDA #2\n"
+        + "".join(f"        STA f{p}{k}\n" for k in range(m))
+        + f"        JMP top{p}\nout{p}:\n"
+        for p, (m, op) in enumerate(((4, "CLC"), (3, "SEC")))
+    )
+    + "        RTS\nn0:     .byte 0\nn1:     .byte 0\n"
+    + "".join(
+        f"f{p}{k}:    .byte 1\nd{p}{k}:    .byte {2 * k + 3}\n"
+        for p, m in enumerate((4, 3))
+        for k in range(m)
+    )
+    + "end:\n"
+)
+
+
+def test_classes_of_unlike_numbers_of_copies_name_their_own(prefix, tmp_path):
+    """The constructs of a function calling a class of four copies and one of three name
+    each class's own copies."""
+    _, _, info = check(prefix, tmp_path, FOLDED_HEADS, entry_calls(range(4), 2))
+    _, labels, _ = assemble(FOLDED_HEADS)
+    heads = {labels[f"c{p}{k}"] for p, m in enumerate((4, 3)) for k in range(m)}
+    assert info["stats"]["instance_copies"] == 7
+    assert set(info["provenance"]["loops"]) == heads

@@ -437,12 +437,17 @@ impl St {
             via: [None; DATA],
         }
     }
+    /// What is tracked of byte `a` ([`St::mem`]).
+    pub(crate) fn tracked(&self, a: impl TryInto<u16>) -> Option<&(u16, Option<Tab>, Iv)> {
+        let a = a.try_into().ok()?;
+        (self.mem.binary_search_by_key(&a, |e| e.0).ok()).map(|i| &self.mem[i])
+    }
     /// The values tracked byte `a` may hold, where known: its set, else its one value.
     pub(crate) fn mvals(&self, a: u16) -> Option<Bits> {
         if let Ok(i) = self.mset.binary_search_by_key(&a, |e| e.0) {
             return Some(self.mset[i].1);
         }
-        let v = self.mem.iter().find(|e| e.0 == a)?.2.value()?;
+        let v = self.tracked(a)?.2.value()?;
         Some(Bits::from_iter([v]))
     }
     /// Per tracked byte known, its values.
@@ -588,7 +593,7 @@ impl St {
     /// The pointer's hull plus its index as unwrapped addresses (up to `$100FE`).
     pub(crate) fn reach(&self, p: crate::analysis::Ptr) -> Option<Iv> {
         let (q, h) = (p.lo?.value()?, p.hi.value()?);
-        let iv = |a: u32| self.mem.iter().find(|e| e.0 as u32 == a).map(|e| e.2);
+        let iv = |a: u32| self.tracked(a).map(|e| e.2);
         let (lo, hi) = (iv(q)?, iv(h)?);
         Some(Iv {
             lo: hi.lo << 8 | lo.lo,
@@ -1101,6 +1106,8 @@ pub(crate) struct Code<'a> {
     pub(crate) ram: Vec<(u32, u32)>,
     /// The bytes of the volatile ranges: a device answers them, so none is constant.
     pub(crate) dev: FixedBitSet,
+    /// The volatile ranges `[lo, hi)`.
+    volatile: &'a [(u32, u32)],
     /// What the volatile addresses answer ([`crate::dev`]).
     pub(crate) devices: &'a crate::dev::Devices,
     /// Carry classes: per instruction and register `pc << 2 | r` writing it, the least of its
@@ -1155,6 +1162,7 @@ impl<'a> Code<'a> {
             seeds: FxHashMap::default(),
             ram: Vec::new(),
             dev: FixedBitSet::new(),
+            volatile: &[],
             devices,
             classes: FxHashMap::default(),
             meets: Default::default(),
@@ -1300,7 +1308,7 @@ impl<'a> Code<'a> {
     /// The values a read of volatile address `a` answers in state `st` ([`crate::dev`]):
     /// its registers' written values are the tracked bytes at their canonical addresses.
     pub(crate) fn dev_set(&self, a: u16, st: &St) -> Option<Bits> {
-        let val = |c: u16| st.mem.iter().find(|e| e.0 == c).map(|e| e.2);
+        let val = |c: u16| st.tracked(c).map(|e| e.2);
         self.devices.read(a, val)
     }
     /// The canonical registers a store into `[lo, hi]` may write: the one it names, or every
@@ -1322,9 +1330,9 @@ impl<'a> Code<'a> {
         match a.value().and_then(|x| self.devices.canon(x as u16)) {
             Some(c) => (Iv::exact(c as u32), false),
             None => {
-                let span = a.lo as usize..(a.hi as usize + 1).min(0x10000);
                 let wide = !self.devices.canon.is_empty() && a.value().is_none();
-                (a, wide && self.dev.count_ones(span) > 0)
+                let hit = |&(lo, hi): &(u32, u32)| lo < hi && a.meets(lo, hi);
+                (a, wide && self.volatile.iter().any(hit))
             }
         }
     }
@@ -1424,7 +1432,7 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
     let ops = t.ops();
     let b = operand_bytes(code.img, code.cells, pc, t.len);
     let mut env = st.env;
-    let held = |a: u32| st.mem.iter().find(|e| e.0 as u32 == a).map(|e| e.2);
+    let held = |a: u32| st.tracked(a).map(|e| e.2);
     let bi: [Iv; 2] = std::array::from_fn(|i| match b[i] {
         Some(x) => Iv::exact(x as u32),
         None => held(pc.wrapping_add(i as u16 + 1) as u32).unwrap_or(Iv::full(1)),
@@ -1492,10 +1500,7 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
     // what it holds after as that read plus a constant (`None`: not so).
     let mut reads = acc.iter().filter(|a| !a.store && !a.dummy);
     let tracked = match (reads.next(), reads.next()) {
-        (Some(a), None) => a
-            .addr
-            .value()
-            .filter(|&m| st.mem.iter().any(|e| e.0 as u32 == m)),
+        (Some(a), None) => a.addr.value().filter(|&m| st.tracked(m).is_some()),
         _ => None,
     };
     let hits = |m: u32| {
@@ -1552,11 +1557,7 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
                         off,
                         rel,
                         k,
-                        pre: st
-                            .mem
-                            .iter()
-                            .find(|e| e.0 == m)
-                            .map_or(Iv::full(1), |e| e.2),
+                        pre: st.tracked(m).map_or(Iv::full(1), |e| e.2),
                     }),
                     _ => None,
                 },
@@ -1715,7 +1716,7 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
         (Some(a), None) => a.addr.value(),
         _ => None,
     }
-    .and_then(|m| st.mem.iter().find(|e| e.0 as u32 == m));
+    .and_then(|m| st.tracked(m));
     let stored = one.map(|e| e.1.or_else(|| e.2.value().map(|x| Tab::K(x as u8))));
     for r in (0..DATA).filter(|&r| written >> r & 1 == 1) {
         s.tag[r] = match sym[r] {
@@ -2177,7 +2178,7 @@ fn join(code: &Code, a: &St, b: &St, widen: Option<&Thresholds>) -> St {
             .mem
             .iter()
             .filter_map(|&(m, x, i)| {
-                let (_, y, j) = *b.mem.iter().find(|e| e.0 == m)?;
+                let (_, y, j) = *b.tracked(m)?;
                 let t = x.zip(y).and_then(|(x, y)| jt(x, y));
                 let set = a
                     .mvals(m)
@@ -2855,9 +2856,7 @@ fn head(
         .collect();
     for st in w.state.values() {
         for (a, iv) in &mut steady {
-            *iv = iv
-                .zip(st.mem.iter().find(|e| e.0 == *a))
-                .map(|(i, e)| hull(i, e.2));
+            *iv = iv.zip(st.tracked(*a)).map(|(i, e)| hull(i, e.2));
         }
     }
     let steady = (steady.into_iter())
@@ -2985,6 +2984,8 @@ impl Asked {
             ref seeds,
             ref ram,
             ref dev,
+            // The bytes of `dev`.
+            volatile: _,
             devices,
             ref classes,
             // What the joins note, no input.
@@ -3228,7 +3229,7 @@ fn work(
 /// The [`Arm`] of the computed transfer `f` at `pc` to its `k`th target, where its target
 /// bytes are tagged in `st` (a byte of a `JMP`/`JSR` operand that is not a cell is a constant).
 pub(crate) fn arm(code: &Code, pc: u16, st: &St, f: &Flow, k: usize) -> Option<Arm> {
-    let tracked = |a: u16| st.mem.iter().find(|e| e.0 == a)?.1;
+    let tracked = |a: u16| st.tracked(a)?.1;
     let opnd = |a: u16| match code.cells.contains(a as usize) {
         true => tracked(a),
         false => Some(Tab::K(code.img[a as usize])),
@@ -3765,6 +3766,7 @@ fn code_of<'a>(
         aimed: given.aimed.clone(),
         ram: ram(given),
         dev,
+        volatile: given.inp.volatile,
         steps: given.steps,
         solves: Some(given.inp.solves),
         ..Code::new(img, cells, &given.inp.known, given.inp.devices, given.ran)
@@ -3783,6 +3785,7 @@ fn drive_seed(code: &Code, init: &[(u16, Vec<u8>)]) -> St {
         st.mem.push((*a, iv.value().map(|x| Tab::K(x as u8)), iv));
         st.mset_put(*a, Some(b));
     }
+    st.mem.sort_unstable_by_key(|e| e.0);
     st
 }
 
@@ -4060,7 +4063,10 @@ pub fn analyze(
                 };
                 match xs.as_deref() {
                     Some([x]) if *x < 0x100 => {}
-                    Some(xs) => reads.extend(xs.iter().map(|&x| x as u16)),
+                    // A device's answer is no constant byte.
+                    Some(xs) => reads.extend(
+                        (xs.iter().filter(|&&x| !code.dev.contains(x as usize))).map(|&x| x as u16),
+                    ),
                     None => {}
                 }
             }

@@ -114,11 +114,25 @@ pub struct Opts {
     /// unreachable (awhbitahl's synthetic facts' sides the code alone rules out): the branch
     /// goes to its other arm, no deopt.
     pub unreachable: Vec<(u16, u16)>,
+    /// Instructions left out of `ran` that no run facts prove: a copy of one of
+    /// [`Opts::proving`] is taken to have run ([`Runs::proven`]).
+    pub unproven: Vec<u16>,
+    /// The instructions the certified runs make, whose copies among [`Opts::unproven`] run.
+    pub proving: Vec<u16>,
     /// With [`Opts::ran`], per access site `(pc, store)` the addresses it reached in the
     /// certified runs: each access of the instruction takes those inside its interval as its
     /// proven bound. With [`Opts::entry_sp`] and no bank they are every access the runs make,
     /// and bound the data accesses in place of the static pointer model ([`certified`]).
     pub ran_accesses: Vec<(u16, bool, Vec<u16>)>,
+    /// Per instruction loading through a pointer whose accesses the facts tell apart, those of
+    /// its [`Opts::ran_accesses`] its data access takes: a pointer's own bytes may be data.
+    pub ran_data: Vec<(u16, Vec<u16>)>,
+    /// Per start state (as `free` orders them) those of [`Opts::ran_accesses`] its own runs
+    /// may make: another state's stores leave its code as it holds it ([`steps`]); none: any.
+    pub ran_states: Vec<Vec<(u16, bool, Vec<u16>)>>,
+    /// The values the certified runs fetch of an instruction byte their stores patch: a byte
+    /// not here is unbounded.
+    pub ran_fetches: Vec<(u16, Vec<u8>)>,
     /// The store instructions made only inside their table objects (a translation's table
     /// extents): none is forwarded into a load ([`ir::mem::GUARD`]).
     pub guarded: Vec<u16>,
@@ -177,7 +191,12 @@ impl Default for Opts {
             ran: None,
             ran_edges: Vec::new(),
             unreachable: Vec::new(),
+            unproven: Vec::new(),
+            proving: Vec::new(),
             ran_accesses: Vec::new(),
+            ran_data: Vec::new(),
+            ran_states: Vec::new(),
+            ran_fetches: Vec::new(),
             guarded: Vec::new(),
             fields: Vec::new(),
         }
@@ -209,7 +228,7 @@ fn inst_index(plans: &[func::Plan]) -> Vec<u32> {
 /// a code cell.
 fn ind_ptr(img: &[u8; 0x10000], g: &analysis::Graph, pc: u16) -> (Iv, bool) {
     if (1..3).any(|i| g.cells.contains(pc.wrapping_add(i) as usize)) {
-        return (Iv::full(2), true);
+        return (g.vector(pc).unwrap_or(Iv::full(2)), true);
     }
     let w = u16::from_le_bytes([
         img[pc.wrapping_add(1) as usize],
@@ -222,7 +241,8 @@ fn ind_ptr(img: &[u8; 0x10000], g: &analysis::Graph, pc: u16) -> (Iv, bool) {
 /// those through a pointer (a zero-page pair or operand cells) that may
 /// reach a zone. Each is checked before its instruction (when every such access of the
 /// instruction can be), unless its operand names only pages outside the zones (`zfree`).
-/// A pointer whose high byte some store sets to a zone's page means the device or stack.
+/// A pointer whose high byte some store sets to a zone's page, or whose store's address set
+/// holds a zone's byte, means the device or stack.
 fn zone_checks(g: &mut analysis::Graph, free: &FxHashMap<u16, Vec<u8>>) {
     let (zones, cells, addr_sets) = (&g.zones, &g.cells, &g.addr_sets);
     let mut meant = FixedBitSet::with_capacity(0x10000);
@@ -261,12 +281,16 @@ fn zone_checks(g: &mut analysis::Graph, free: &FxHashMap<u16, Vec<u8>>) {
             }
         };
         let named = if operand { pages(pc) } else { None };
+        // A store whose address set holds a zone's byte means the zone.
+        let aimed = (addr_sets.get(&(pc, true)))
+            .is_some_and(|at| at.iter().any(|&x| in_zone(x as u32 >> 8)));
         for v in vs.iter_mut().filter(|v| !is_stack_op(v.op)) {
             let pointer = |a: &analysis::Access| {
                 a.addr.hi - a.addr.lo >= 0x1ff
                     && (a.ptr.is_some() || operand)
                     && high(a)
                     && !a.zone
+                    && !(a.store && aimed)
                     && zones.iter().any(|&(lo, hi)| a.addr.meets(lo, hi))
             };
             // An indexed access may cross a page.
@@ -393,12 +417,14 @@ fn unguarded<'a>(
 /// The page-1 addresses `[lo, $1FF]` the stack may hold below and at the host's return
 /// address when every entry is called at SP `s` (*Stack extent*): from the deepest byte a
 /// push or an elided `CALL`'s return address reaches through the plans' call chains, all of
-/// page 1 when a plan is recursive or a height unknown.
+/// page 1 when a plan is recursive or a height unknown, unless the facts give the stack
+/// `heights` their runs reach: then from the lowest.
 fn extent(
     plans: &[func::Plan],
     fidx: &FxHashMap<(u16, u8), u32>,
     g: &analysis::Graph,
     s: u8,
+    heights: &[(u16, Vec<i16>)],
 ) -> Iv {
     struct Cg<'a> {
         plans: &'a [func::Plan],
@@ -466,6 +492,8 @@ fn extent(
     let d: Option<u32> = tops
         .map(|(i, _)| depth(i, &cg, &mut memo))
         .try_fold(0, |m, d| d.map(|d| m.max(d)));
+    let seen = || heights.iter().flat_map(|(_, hs)| hs).min();
+    let d = d.or_else(|| seen().map(|&h| h.min(0).unsigned_abs() as u32));
     let top = 0x100 + s as u32 + 1;
     Iv {
         lo: d
@@ -507,6 +535,22 @@ fn continuations(
         }
     }
     out
+}
+
+/// The `[lo, hi]` page-1 addresses each store takes that the certified accesses `ran` show in
+/// the `stack` of entries called at SP `s`, at bytes the program pushes and none of the host's
+/// return address: those bytes are the store's as well as a push's.
+fn stack_stores<'a>(
+    ran: &'a [(u16, bool, Vec<u16>)],
+    s: u8,
+    stack: Iv,
+) -> impl Iterator<Item = (u16, (u16, u16))> + 'a {
+    let host = 0x100 + s as u16 + 1;
+    ran.iter().filter(|e| e.1).filter_map(move |(pc, _, at)| {
+        let page = || at.iter().copied().filter(|a| (0x100..0x200).contains(a));
+        let (lo, hi) = (page().min()?, page().max()?);
+        (hi < host && page().any(|a| a as u32 >= stack.lo)).then_some((*pc, (lo, hi)))
+    })
 }
 
 /// Slot indices the unguarded page-1 accesses of plan `p` may hit.
@@ -855,6 +899,11 @@ impl<'a> Cx<'a> {
         self.opts.fold && !self.opts.cycles && self.inp.facts.starts.is_empty()
     }
 
+    /// The copies of the instructions that ran are folded with them ([`Runs::classes`]).
+    fn folds(&self) -> bool {
+        self.fold() && self.inp.bank.is_none()
+    }
+
     /// Bounds the accesses of `g` by the addresses the run facts give them ([`certified`]).
     fn bind(&self, g: &mut analysis::Graph, runs: &Runs) {
         let (o, volatile) = (self.opts, self.inp.volatile);
@@ -905,13 +954,22 @@ struct Runs {
     /// unreachable arm, as far as its copy ran past it): the class keeps the side the other
     /// copies run.
     beyond: FixedBitSet,
+    /// The instructions a class may prove ([`Opts::unproven`]), until it is known which.
+    unproven: FixedBitSet,
+    /// [`Opts::proving`].
+    proving: FixedBitSet,
 }
 
 impl Runs {
     fn new(cx: &Cx) -> Option<Self> {
         let ran = addr_bits(cx.opts.ran.as_ref()?.iter().copied());
+        // They run, storing nothing, until the classes say which of them do.
+        let tried = cx.opts.unproven.iter().filter(|_| cx.folds());
+        let unproven = addr_bits(tried.copied());
+        let mut executed = ran.clone();
+        executed.union_with(&unproven);
         Some(Runs {
-            executed: ran.clone(),
+            executed,
             ran,
             class_run: Vec::new(),
             mixed: Vec::new(),
@@ -919,6 +977,8 @@ impl Runs {
             copies: FxHashMap::default(),
             dead: cx.opts.unreachable.iter().copied().collect(),
             beyond: FixedBitSet::with_capacity(0x10000),
+            unproven,
+            proving: addr_bits(cx.opts.proving.iter().copied()),
         })
     }
 
@@ -984,7 +1044,27 @@ impl Runs {
             }
         }
         self.class_run.sort_unstable();
-        self.executed.count_ones(..) > before
+        self.executed.count_ones(..) > before || self.proven()
+    }
+
+    /// Settles which unproven instructions ran: those a class pairs with one of
+    /// [`Opts::proving`]. Whether there were any: the classes are then sought anew from what ran.
+    fn proven(&mut self) -> bool {
+        let tried = std::mem::take(&mut self.unproven);
+        let proves = |p: &u16| self.proving.contains(*p as usize);
+        let proven: Vec<usize> = (tried.ones())
+            .filter(|&p| {
+                let copies = self.copies.get(&(p as u16));
+                copies.is_some_and(|c| c.iter().flatten().any(proves))
+            })
+            .collect();
+        self.ran.extend(proven);
+        if !tried.is_clear() {
+            self.executed = self.ran.clone();
+            self.beyond.clear();
+            self.classes.clear();
+        }
+        !tried.is_clear()
     }
 
     /// Takes each never-run start of `wanted` (beside a start of a copy that ran, in step with
@@ -1050,7 +1130,8 @@ struct Layout {
     reach: Vec<FixedBitSet>,
     /// Functions in a call-graph cycle.
     recursive: FixedBitSet,
-    /// The `[lo, hi]` page-1 addresses each instruction reached in the facts.
+    /// The `[lo, hi]` page-1 addresses each instruction reached in the facts; with a declared
+    /// entry SP, each store the certified runs show in the stack ([`stack_stores`]).
     seen: FxHashMap<u16, (u16, u16)>,
     /// Per function, the slot indices whose stack bytes it may keep in slot registers.
     slots: Vec<FixedBitSet>,
@@ -1088,9 +1169,13 @@ impl Layout {
         let reach = reachable(&callees);
         let mut recursive = FixedBitSet::with_capacity(plans.len());
         recursive.extend((0..plans.len()).filter(|&i| reach[i].contains(i)));
-        let seen: FxHashMap<u16, (u16, u16)> = (cx.inp.facts.page1.iter())
+        let mut seen: FxHashMap<u16, (u16, u16)> = (cx.inp.facts.page1.iter())
             .map(|&(p, lo, hi)| (p, (lo, hi)))
             .collect();
+        if let (Some(s), None) = (cx.opts.entry_sp, cx.inp.bank) {
+            let stack = extent(&plans, &fidx, &g, s, &cx.inp.facts.heights);
+            seen.extend(stack_stores(&cx.opts.ran_accesses, s, stack));
+        }
         for p in plans.iter_mut().take(entries) {
             specialize(cx, &g, &seen, p);
         }
@@ -1289,11 +1374,20 @@ fn layout(
             held: &cx.held,
             driven: o.driven.as_deref(),
         });
-        let executed = runs.as_deref().map(|r| &r.executed);
-        let mut g = discover(&cx.inp, matched, reach, executed);
+        let executed = runs.as_deref().map(|r| r.executed.clone());
+        let idle = (runs.as_deref()).map_or_else(FixedBitSet::new, |r| r.unproven.clone());
+        // The class copies are the cut graph's, to a fixpoint: a graph they extend is found
+        // anew, so they are looked for before its pointer reach is.
+        let folds = cx.folds();
+        let extends = |g: &analysis::Graph| {
+            let r = runs.as_deref_mut().filter(|_| folds);
+            r.is_some_and(|r| r.classes(g, &cx.roots))
+        };
+        let found = discover(&cx.inp, matched, reach, executed.as_ref(), &idle, extends);
+        let Some(mut g) = found else {
+            continue;
+        };
         if let Some(r) = runs.as_deref_mut() {
-            // The class copies are the cut graph's, to a fixpoint.
-            let folds = cx.fold() && cx.inp.bank.is_none();
             if folds && r.classes(&g, &cx.roots) {
                 continue;
             }
@@ -1416,7 +1510,7 @@ fn lift_holding(cx: &Cx, facts: &Facts, hold: Option<&mut analysis::Hold>) -> Op
         guarded: opts.guarded.iter().copied().collect(),
         stack: (opts.entry_sp)
             .filter(|_| private)
-            .map(|s| extent(plans, &l.fidx, g, s)),
+            .map(|s| extent(plans, &l.fidx, g, s, &facts.heights)),
         img,
         g,
         volatile,
@@ -1600,6 +1694,12 @@ fn export(cx: &Cx, l: &Layout, starts: Vec<u16>, planned: &FixedBitSet) -> Progr
         kept: g.kept.clone(),
         exit: g.exit.clone(),
         sets: closed_sets(g),
+        ran_code: g.ran_code.clone(),
+        opcodes: sorted(
+            (g.vars.iter())
+                .filter(|(&pc, _)| g.cells.contains(pc as usize))
+                .map(|(&pc, vs)| (pc, vs.iter().map(|v| v.op).collect())),
+        ),
         jumps: sorted(g.stat.iter().map(|(&pc, t)| (pc, t.clone()))),
         starts,
         ..Program::default()

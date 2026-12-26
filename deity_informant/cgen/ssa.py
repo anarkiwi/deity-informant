@@ -13,6 +13,13 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
     def __init__(self, c):
         self.c, self.f, self.blocks = c, c.f, c.owned_blocks()
         self.memo, self.at, self.edge, self.uses = {}, {}, {}, {}
+        #: Per block composed into a branch the tests before its own, which print after it.
+        self.held = {}
+        for n in c.g.composed & c.g.items.keys():
+            tests = []
+            for b in (it[1] for it in c.g.items[n] if it[0] == "ops"):
+                self.held[b.name] = tuple(tests)
+                tests += [a for k, a in enumerate(b.ops[-1].args) if k not in _edge_args(b.ops[-1])]
         for b in self.blocks:
             self._block(b)
         self.live_in, self.live_out = self._liveness()
@@ -54,6 +61,7 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
             at.append((i, used, frozenset(res)))
         term = b.ops[-1]
         cond = [a for k, a in enumerate(term.args) if k not in _edge_args(term)]
+        cond += self.held.get(b.name, ())
         at.append((len(b.ops) - 1, frozenset().union(*map(self.reads, cond)), frozenset()))
         self.at[b.name] = at
         for succ, idx, _ in term.edges():
@@ -76,14 +84,16 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
             gen[b.name], kill[b.name] = g, k
         live_in = {b.name: set() for b in self.blocks}
         live_out = {b.name: set() for b in self.blocks}
+        succs = {b.name: [] for b in self.blocks}
+        for p, s in self.edge:
+            succs[p].append((s, {a for a, _ in self.f.block_of[s].args}))
         changed = True
         while changed:
             changed = False
             for b in reversed(self.blocks):
                 out = set(self.uses.get(b.name, ()))
-                for (p, s), _ in self.edge.items():
-                    if p == b.name:
-                        out |= live_in[s] - {a for a, _ in self.f.block_of[s].args}
+                for s, args in succs[b.name]:
+                    out |= live_in[s] - args
                 new = gen[b.name] | (out - kill[b.name])
                 if out != live_out[b.name] or new != live_in[b.name]:
                     live_out[b.name], live_in[b.name], changed = out, new, True
@@ -97,18 +107,16 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
         def of(v):
             return val.get(v, ("k", self.f.const_of(v)) if self.f.const_of(v) is not None else v)
 
+        passed = {}
+        for ps in self.edge.values():
+            for x, v in ps:
+                passed.setdefault(x, []).append(v)
         changed = True
         while changed:
             changed = False
             for b in self.blocks:
                 for a, _ in b.args:
-                    ins = {
-                        of(v)
-                        for (_, s), ps in self.edge.items()
-                        if s == b.name
-                        for x, v in ps
-                        if x == a
-                    }
+                    ins = set(map(of, passed.get(a, ())))
                     new = ins.pop() if len(ins) == 1 and a not in ins else a
                     if val.get(a, a) != new:
                         val[a], changed = new, True

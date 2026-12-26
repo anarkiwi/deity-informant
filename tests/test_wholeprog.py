@@ -727,3 +727,92 @@ def test_hold_holds_the_bytes_of_one_value_no_store_writes():
         **{**kw, "free": rest},
     )
     assert again.held == held.held and str(again) == str(held)
+
+
+def _copies(bodies):
+    """The program whose ``entry`` keeps ``A & 3`` in ``$30`` and runs ``bodies`` in turn."""
+    return "\n".join(["entry:  AND #$03", "        STA $30", *bodies, "        RTS", "end:", ""])
+
+
+def _count_down(odd):
+    """Copies counting a byte down: ``odd`` acts at zero too, its two exits to its action at one
+    address; the others skip at zero, their two exits past it at one."""
+    acts = (
+        "LDX #$07\n STX $C000\n LDA #$02\n STA $40",
+        "LDY #$05\n STY $C001\n LDA $30\n STA $49",
+        "INC $31\n LDA $31\n STA $C002",
+    )
+    return _copies(f"""        LDA ${0x40 + 9 * k:02X}
+        BEQ {"d" if k == odd else "n"}{k}
+        DEC ${0x40 + 9 * k:02X}
+        BNE n{k}
+d{k}:   {act}
+n{k}:""" for k, act in enumerate(acts))
+
+
+def _empty_branch(odd):
+    """Copies ending in a branch, ``odd``'s over nothing: both ways to one address."""
+    return _copies(f"""        LDA ${0x40 + 9 * k:02X}
+        CLC
+        ADC $30
+        STA ${0x40 + 9 * k:02X}
+        AND #$04
+        BNE n{k}
+{"" if k == odd else f"        LDX #${k + 1}"}
+{"" if k == odd else f"        STX $C00{k}"}
+n{k}:""" for k in range(3))
+
+
+def _same_entries(odd):
+    """Copies jumping through a table of two entries, ``odd``'s holding one address."""
+    return _copies(f"""        LDA $30
+        AND #$01
+        TAX
+        LDA tl{k},X
+        STA j{k}+1
+        LDA th{k},X
+        STA j{k}+2
+j{k}:   JMP a{k}
+a{k}:   INC $C00{k}
+        JMP n{k}
+b{k}:   LDY #${k + 5}
+        STY $C01{k}
+        JMP n{k}
+tl{k}:  .byte lo(a{k}),lo({"a" if k == odd else "b"}{k})
+th{k}:  .byte hi(a{k}),hi({"a" if k == odd else "b"}{k})
+n{k}:""" for k in range(3))
+
+
+def _four_ways(odd):
+    """Copies leaving by four exits, all to one address but ``odd``'s, which acts on each."""
+    acts = "".join(
+        f"{w}{odd}:  LDY #${i + 5}\n STY $C01{i}\n JMP n{odd}\n" for i, w in enumerate("abcd")
+    )
+    return _copies(f"""        LDA ${0x40 + 9 * k:02X}
+        CLC
+        ADC #$01
+        AND #$03
+        STA ${0x40 + 9 * k:02X}
+        BEQ {"a" if k == odd else "n"}{k}
+        CMP #$01
+        BEQ {"b" if k == odd else "n"}{k}
+        CMP $30
+        BEQ {"c" if k == odd else "n"}{k}
+        INC $31
+        JMP {"d" if k == odd else "n"}{k}
+{acts if k == odd else ""}
+n{k}:""" for k in range(3))
+
+
+@pytest.mark.parametrize("odd", [None, 0, 1, 2])
+@pytest.mark.parametrize("shape", [_four_ways, _count_down, _empty_branch, _same_entries])
+def test_copies_whose_successors_share_an_address_in_one_only(shape, odd):
+    img, labels = W.assemble(shape(odd))
+    at = labels["entry"]
+    prog = wholeprog.lift(
+        img, [at], [W.IO], entry_sp=0xFD, loaded=(0x1000, labels["end"]), fold=True
+    )
+    if shape in (_four_ways, _count_down):
+        assert prog.stats["instances"] == 1
+    calls = [(at, a) for a in range(4)] * 6
+    assert wholeprog.check(img, prog, calls, [W.IO], progress=False) is None

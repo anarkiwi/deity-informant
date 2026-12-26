@@ -195,11 +195,13 @@ fn sp_abs(op: &LOp, h: Option<i32>) -> Option<i32> {
     h.and_then(|h| sp_rel(op, h))
 }
 
+/// The ops that transfer to each block, the entry's call one: two branches of one block to
+/// another leave it at different places.
 fn preds(f: &Function) -> Vec<u32> {
     let mut p = vec![0u32; f.blocks.len()];
     p[0] += 1;
-    for b in &f.blocks {
-        let mut s: Vec<u32> = b.succs(&f.tables).collect();
+    for op in f.blocks.iter().flat_map(|b| &b.ops) {
+        let mut s: Vec<u32> = op.succs(&f.tables).collect();
         s.sort_unstable();
         s.dedup();
         for x in s {

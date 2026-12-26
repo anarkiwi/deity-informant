@@ -446,9 +446,9 @@ def translated(prefix, src, *variants):
     return labels, img, *out
 
 
-def plays(tmp_path, img, labels, c, info, n):
-    """The entry ``c`` from each of both states' headers: init, then ``n`` calls."""
-    for a in (0, 1):
+def plays(tmp_path, img, labels, c, info, n, accs=(0, 1)):  # pylint: disable=too-many-arguments
+    """The entry ``c`` from each state's header, by ``init``'s argument: init, then ``n`` calls."""
+    for a in accs:
         calls = [("init", a)] + [("play", 0)] * n
         T.play(tmp_path / str(a), c, info["headers"], img, labels, calls)
 
@@ -601,7 +601,7 @@ def test_a_store_only_synthetic_runs_make_is_unrun(prefix):
     assert labels["st"] in joined[2]["paths"]["executed"]
     assert unrun_traps(joined[2]) == unrun_traps(plain[2]) == [(labels["st"], labels["br"])]
     assert joined[:2] == plain[:2]
-    assert (plain[2]["lifts"], joined[2]["lifts"]) == (2, 3)
+    assert (plain[2]["lifts"], joined[2]["lifts"]) == (2, 2)
 
 
 def counter(k):
@@ -1281,7 +1281,8 @@ def test_a_computed_jump_keeps_the_targets_the_runs_take(prefix, tmp_path):
 
 def test_an_indirect_reads_own_addresses_are_its_last_slots():
     """An indirect load's own addresses are its data slot's, not its pointer bytes'; a
-    store's, or a load with no slots, are all its accesses of the kind."""
+    store's, a load's with no slots, or one's that start states of unlike code run in another
+    mode too, are all its accesses of the kind."""
     acc = {(0x10, False): frozenset({0xFC, 0xFD, 0x1A03, 0x1A13}), (0x20, False): {0x1A00}}
     slots = {(0x10, False, 0): {0xFC}, (0x10, False, 1): {0xFD}, (0x10, False, 2): {0x1A03}}
     slots[(0x10, False, 3)] = {0x1A13}
@@ -1291,14 +1292,18 @@ def test_an_indirect_reads_own_addresses_are_its_last_slots():
         proof=types.SimpleNamespace(accesses=acc, slots=slots),
         mem=types.SimpleNamespace(image=image),
         last_slot=None,
+        forms={},
     )
     mod.last_slots = lambda: printer.Module.last_slots(mod)
+    mod.modes = lambda pc: printer.Module.modes(mod, pc)
     own = printer.Module.own_accesses
     assert own(mod, 0x10, False) == {0x1A13}
     assert own(mod, 0x20, False) == {0x1A00}
     assert own(mod, 0x10, True) == frozenset()
     acc[(0x30, False)] = frozenset({0xFC, 0x2000})
     assert own(mod, 0x30, False) == {0xFC, 0x2000}
+    mod.forms = {0x10: {0xB1, 0xBD}}
+    assert own(mod, 0x10, False) == acc[(0x10, False)]
 
 
 #: A pointer walks a buffer it stores to, past a store its index could take into the code.
@@ -1997,6 +2002,142 @@ def test_a_header_keeps_the_operands_its_code_fetches(prefix, tmp_path):
     plays(tmp_path, img, labels, c, info, 7)
 
 
+#: Three voices' unrolled code, which init writes outside the loaded image: one instruction
+#: sequence at three addresses, each storing to its own registers.
+UNROLLED = """
+init:   TAX
+        LDA lows,X
+        STA $FB
+        LDA highs,X
+        STA $FC
+        LDA #1
+        STA c0
+        STA c1
+        STA c2
+        LDX #0
+        STX cur
+place:  LDA play,X
+        STA play,X
+        INX
+        CPX #done-play
+        BNE place
+        RTS
+c0:     .byte 0
+c1:     .byte 0
+c2:     .byte 0
+cur:    .byte 0
+lows:   .byte lo(d0),lo(d1)
+highs:  .byte hi(d0),hi(d1)
+        .org $1100
+d0:     .byte 1,2,3,4,5,6
+d1:     .byte 6,5,4,3,2,1
+        .org $2000
+next:   LDY cur
+        LDA ($FB),Y
+        INY
+        CPY #6
+        BNE keep
+        LDY #0
+keep:   STY cur
+        RTS
+play:   DEC c0
+        BNE v1
+        JSR next
+        STA $C000
+        ASL A
+        STA $C001
+        AND #3
+        CLC
+        ADC #1
+        STA c0
+v1:     DEC c1
+        BNE v2
+        JSR next
+        STA $C007
+        ASL A
+        STA $C008
+        AND #3
+        CLC
+        ADC #1
+        STA c1
+v2:     DEC c2
+        BNE done
+        JSR next
+        STA $C00E
+        ASL A
+        STA $C00F
+        AND #3
+        CLC
+        ADC #1
+        STA c2
+done:   RTS
+end:
+"""
+
+
+def test_a_header_keeps_the_operands_merged_copies_store_through(prefix, tmp_path):
+    """The operands of copies printed once are tables of the ``.c`` no data access of the run
+    reads: each state's header holds every copy's. Both states replay."""
+    img, labels, _ = T.assemble(UNROLLED)
+    ents, states, name = started(img, labels, ("init", "play"), [0, 1])
+    c, _, info = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        (),
+        loaded=(0x1000, labels["d1"] + 6),
+        header="t.h",
+        states=states,
+        prologue=name,
+        prefix=prefix,
+        proof=proof(img, labels, ("init", "play"), accs=[0, 1]),
+    )
+    assert re.search(r"io_write\(\(\(uint16_t\)table\d+\[", c)
+    for h in info["headers"].values():
+        at = re.findall(r"#define (table\d+)_ORG (0x\w+)", h)
+        assert len(at) > 1 and len({a for _, a in at}) == len(at)
+        assert all(re.search(rf"#define {t} \(\(const uint8_t \*\)\([BC]0 \+ ", h) for t, _ in at)
+    plays(tmp_path, img, labels, c, info, 12)
+
+
+#: Two bytes read through a pointer of a constant high byte, its low byte a sum past 128.
+POINTED = """
+init:   LDA #0
+        STA cur
+        RTS
+play:   LDA cur
+        CLC
+        ADC #2
+        AND #6
+        STA cur
+        CLC
+        ADC #lo(tab)
+        STA $FB
+        LDA #hi(tab)
+        ADC #0
+        STA $FC
+        LDY #0
+        LDA ($FB),Y
+        STA $C010
+        INY
+        LDA ($FB),Y
+        STA $C011
+        RTS
+cur:    .byte 0
+        .org $11CE
+tab:    .byte 1,2,3,4,5,6,7,8
+end:
+"""
+
+
+def test_a_pointers_low_byte_is_no_index_of_its_reads(prefix, tmp_path):
+    """The low byte of a pointer indexes its constant high byte's page: the run facts' own
+    index of the instruction says nothing of its wrap."""
+    labels, img, c, info = objects_of(POINTED, prefix)
+    assert re.search(r"\(uint8_t\)\(\w+ - 0x32\)", c)
+    plays(tmp_path, img, labels, c, info, 9)
+
+
 #: Each of two voices takes its pointer from per-voice bytes play itself stores there.
 RELOADED = """
 init:   LDA #0
@@ -2301,6 +2442,31 @@ def test_the_two_cells_of_a_word_share_one_storage():
     assert not cgen.scratch_bytes(p, funcs)
 
 
+def test_a_pointer_byte_read_as_data_is_memory():
+    """A ``(zp),Y`` load's own pointer bytes are no memory access of it, but where the runs
+    also take one as its data the byte stays memory, as where the facts cannot tell."""
+    p, funcs = scratch_program([])
+    image = bytearray(p.image)
+    image[0x1006:0x1008] = bytes([0xB1, 0xFB])
+    p.image, p.starts = bytes(image), p.starts | {0x1006}
+    load = ["LOAD", ["u", 1, 1], [["u", 0, 2]], None, 0x1006]
+    funcs[0]["blocks"][1]["ops"].insert(3, load)
+
+    def held(data, told=True):
+        at = {**p.proof.accesses, (0x1006, False): frozenset({0xFB, 0xFC, *data})}
+        slots = {(0x1006, False, i): {a} for i, a in enumerate((0xFB, 0xFC))}
+        slots[(0x1006, False, 2)] = frozenset(data)
+        facts = cfacts.Facts(
+            at, p.proof.executed, scratch=p.proof.scratch, slots=slots if told else None
+        )
+        p.paths = facts
+        return cgen.scratch_bytes(p, funcs)
+
+    assert held({0x1945}) == {0xFB, 0xFC}
+    assert not held({0xFC, 0x1945})
+    assert not held({0x1945}, told=False)
+
+
 def test_a_byte_the_runs_do_not_hold_scratch_is_state():
     """A pair every path stores before loading stays memory where the run facts do not hold
     it scratch: some run reads a value an earlier call left there."""
@@ -2353,18 +2519,21 @@ def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp
 UNRUN = bytes.fromhex("a520f001608d00d460")
 
 
-@pytest.mark.parametrize("taken", [(), (0x1006,)])
-def test_unrun_code_is_code_no_access_takes(taken):
+@pytest.mark.parametrize("taken, apart", [((), False), ((0x1006,), False), ((0x1006,), True)])
+def test_unrun_code_is_code_no_access_takes(taken, apart):
     """The instructions no run takes past an executed branch are code bytes, but for a byte
-    some access takes; data block runs lose them."""
+    some access takes or two start states hold apart; data block runs lose them."""
     image = bytearray(0x10000)
     image[0x1000 : 0x1000 + len(UNRUN)] = UNRUN
+    states = np.tile(np.frombuffer(bytes(image), np.uint8), (2, 1))
+    states[1, list(taken)] ^= apart
     facts = cfacts.Facts(
-        {(0x1000, False): frozenset({0x20, *taken})},
+        {(0x1000, False): frozenset({0x20, *(() if apart else taken)})},
         frozenset({0x1000, 0x1002, 0x1004}),
         frozenset({(0x1000, 0x1002), (0x1002, 0x1004)}),
     )
-    p = types.SimpleNamespace(image=bytes(image), proof=facts, paths=None)
+    init = (None, types.SimpleNamespace(states=states))
+    p = types.SimpleNamespace(image=bytes(image), proof=facts, paths=None, init=init)
     got = cgen.unrun_code(p)
     assert np.flatnonzero(got).tolist() == sorted({0x1005, 0x1006, 0x1007, 0x1008} - set(taken))
     data = {(0x1010, False): [(0x1000, 0x1010)], (0x1012, False): [(0x1006, 0x1007)]}
@@ -2437,6 +2606,13 @@ def test_strided_load_without_pc_uses_all_call_offsets(prefix, tmp_path, monkeyp
     assert info["state"]["vars"]["V0_f00[2]"] == 0x300E
 
 
+def folded(iv, per=None):
+    """A function whose accesses all lie in ``iv``, or at each copy in its interval of ``per``."""
+    return types.SimpleNamespace(
+        name="play", address=lambda _: None, addr_iv=lambda _: iv, kivs=lambda _: per
+    )
+
+
 def test_folded_pointer_blocks_cover_every_voice():
     """A folded load reaches disjoint runs through the different voices' pointers."""
     rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100, 0x1200]}})
@@ -2449,7 +2625,8 @@ def test_folded_pointer_blocks_cover_every_voice():
     mod = types.SimpleNamespace(
         copy_pcs=rows, path_accesses={}, fx=lambda _: types.SimpleNamespace(data=data)
     )
-    func = types.SimpleNamespace(name="play", addr_iv=lambda _: (0x2180, 0x24FF))
+    mod.copy_ivs = functools.partial(printer.Module.copy_ivs, mod)
+    func = folded((0x2180, 0x24FF))
     load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
     assert printer.Module.block(mod, func, load) == [(0x2180, 0x2380), (0x2400, 0x2500)]
     mod.fixed_run = functools.partial(printer.Module.fixed_run, mod)
@@ -2466,7 +2643,7 @@ def test_folded_pointer_blocks_cover_every_voice():
 def test_a_folded_loads_address_set_is_every_copys():
     """The address set of a folded load joins its copies'; it has none where a copy that
     takes several has none, a copy whose index the code fixes adds its one address, and a
-    copy no path runs adds nothing."""
+    copy no path runs adds nothing. A load of the copies' operand bytes has none."""
     rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100, None]}})
     sets = {(0x1000, False): [(0x2200, 0x2300)], (0x1100, False): [(0x2300, 0x2310)]}
     mod = types.SimpleNamespace(
@@ -2474,13 +2651,650 @@ def test_a_folded_loads_address_set_is_every_copys():
         path_accesses={(0x1100, False): {0x2300, 0x2305}},
         fx=lambda _: types.SimpleNamespace(addr_sets=sets),
     )
-    mod.copies_of = functools.partial(printer.Module.copies_of, mod)
+    mod.copy_ivs = functools.partial(printer.Module.copy_ivs, mod)
     mod.fixed_run = functools.partial(printer.Module.fixed_run, mod)
+    func = folded((0x0000, 0xFFFF))
     load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
-    assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2310)]
+    assert printer.Module.addr_set(mod, func, load) == [(0x2200, 0x2310)]
     del sets[0x1100, False]
-    assert not printer.Module.addr_set(mod, "play", load)
+    assert not printer.Module.addr_set(mod, func, load)
     mod.path_accesses = {(0x1100, False): {0x2350}}
-    assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2300), (0x2350, 0x2351)]
+    assert printer.Module.addr_set(mod, func, load) == [(0x2200, 0x2300), (0x2350, 0x2351)]
     mod.path_accesses = {}
-    assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2300)]
+    assert printer.Module.addr_set(mod, func, load) == [(0x2200, 0x2300)]
+    operands = folded((0x1001, 0x1101), [(0x1001, 0x1001), (0x1101, 0x1101), (0, 0xFFFF)])
+    assert not printer.Module.addr_set(mod, operands, load)
+    alone = folded((0x2200, 0x22FF), [(0x2200, 0x220F), (0x2210, 0x22FF)])
+    mod.copy_pcs = printer.CopyRows({})
+    assert printer.Module.addr_set(mod, alone, load) == [(0x2200, 0x2300)]
+
+
+#: Three seven-byte output records of one routine.
+VOICE_RECORDS = "".join(
+    f"c{k}:     LDA #$0{k}\n        STA $C00{k}\n        NOP\n        NOP\n" for k in range(3)
+)
+
+
+def patched_voices(step, body, flags, tail=""):
+    """Three unrolled seven-byte output records whose immediates a loop over X = 0, 7, 14 writes
+    by ``step``, ``body`` run before it where the voice's flag is set."""
+    return f"""
+init:   STA $C010
+        RTS
+play:
+{VOICE_RECORDS}
+        LDX #$00
+lp:     LDA flag,X
+        BEQ all
+{body}
+all:    {step}
+        LDA nxt,X
+        TAX
+        BPL lp
+        RTS
+flag:   .byte {flags[0]},0,0,0,0,0,0,{flags[1]},0,0,0,0,0,0,{flags[2]}
+nxt:    .byte 7,0,0,0,0,0,0,14,0,0,0,0,0,0,$FF
+{tail}end:
+"""
+
+
+COUNT_ALL = "INC cnt,X\n        LDA cnt,X\n        STA c0+1,X"
+COUNTS = "cnt:    .byte 1,0,0,0,0,0,0,2,0,0,0,0,0,0,3\n"
+#: A store the runs make for one voice, of a field every voice's store writes.
+ONE_VOICE_STORE = patched_voices(
+    COUNT_ALL, "        LDA #$55\n        STA c0+1,X", (0, 1, 0), COUNTS
+)
+#: The records, each written from another register: no copies of one routine.
+MIXED_RECORDS = "".join(
+    f"c{k}:     LD{r} #$0{k}\n        ST{r} $C00{k}\n        NOP\n        NOP\n"
+    for k, r in enumerate("AXY")
+)
+#: A read-modify-write the runs make for two voices, its index any byte below $80 to the code.
+LOADED_VOICES = f"""
+init:   STA $C010
+        LDA #$07
+        STA nxt
+        LDA #$0E
+        STA nxt+7
+        LDA #$FF
+        STA nxt+14
+        RTS
+play:
+{MIXED_RECORDS}
+        LDX #$00
+lp:     LDA flag,X
+        BEQ all
+        INC c0+1,X
+all:    {COUNT_ALL}
+        INC nxt,X
+        DEC nxt,X
+        LDA nxt,X
+        BMI out
+        TAX
+        BPL lp
+out:    RTS
+flag:   .byte 1,0,0,0,0,0,0,0,0,0,0,0,0,0,1
+nxt:    .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+{COUNTS}end:
+"""
+
+#: Three unrolled counts, the third off: its operand is constant code no run writes, and a loop's
+#: closing branch has the shape of the first two's.
+TWO_OF_THREE_COPIES = (
+    "init:   STA $C010\n        RTS\nplay:\n"
+    + "".join(f"""c{k}:     LDA #${v}
+        BEQ r{k}
+        BMI n{k}
+        DEC c{k}+1
+        JMP n{k}
+r{k}:     LDY s{k}
+        LDA tab,Y
+        STA c{k}+1
+        INC s{k}
+        LDX #${k}
+        JSR put
+n{k}:
+""" for k, v in enumerate(("07", "03", "FF")))
+    + """        LDX #$02
+lp:     LDA s0,X
+        STA $C000,X
+        TXA
+        SEC
+        SBC #$01
+        TAX
+        BMI out
+        JMP lp
+out:    RTS
+put:    LDA s0,X
+        STA $C008,X
+        RTS
+s0:     .byte 0
+s1:     .byte 1
+s2:     .byte 2
+tab:    .byte 1,2,1,3,1,2,1,2,1,2,1,2
+end:
+"""
+)
+
+#: One routine called for each voice, writing an operand the runs reach for the first only.
+ONE_VOICE_CALLED = f"""
+init:   STA $C010
+        RTS
+play:
+{VOICE_RECORDS}
+        LDX #$00
+        JSR sub
+        LDX #$07
+        JSR sub
+        LDX #$0E
+sub:    LDA flag,X
+        BEQ no
+        INC cnt,X
+        LDA cnt,X
+        STA c0+1,X
+no:     LDA cnt,X
+        STA $C020,X
+        RTS
+flag:   .byte 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+cnt:    .byte 1,0,0,0,0,0,0,2,0,0,0,0,0,0,3
+end:
+"""
+
+
+#: Two `JSR`s through patched operands take the same targets; the second starts a routine called
+#: elsewhere, so it is no dispatch function's own site.
+PATCHED_CALL_FIRST = """
+init:   STA $C010
+        RTS
+play:
+c0:     LDA #$00
+        INC c0+1
+        AND #$01
+        TAX
+        LDA lo,X
+        STA sj+1
+        STA rt+1
+        LDA hi,X
+        STA sj+2
+        STA rt+2
+sj:     JSR $1000
+        JSR rt
+        RTS
+rt:     JSR $1000
+        LDA c0+1
+        STA $C002
+        RTS
+ta:     LDA #$11
+        STA $C000
+        RTS
+tb:     LDA #$22
+        STA $C001
+        RTS
+lo:     .byte lo(ta),lo(tb)
+hi:     .byte hi(ta),hi(tb)
+end:
+"""
+#: The routine starting with the patched `JSR`, called from elsewhere, is that one's only site.
+PATCHED_CALL_ALONE = PATCHED_CALL_FIRST.replace("sj:     JSR $1000\n", "sj:     JMP go\ngo:\n")
+
+
+#: Start state 0's player never takes its branch; the side starts inside an instruction the other
+#: state's player runs, whose operand bytes no store writes.
+OVERLAID_SIDE = """
+init:   AND #$01
+        TAX
+        LDA lo,X
+        STA $FB
+        LDA hi,X
+        STA $FC
+        LDY #$0F
+cp:     LDA ($FB),Y
+        STA buf,Y
+        DEY
+        BPL cp
+        RTS
+play:
+c0:     LDA #$00
+        STA $C000
+        INC c0+1
+buf:    .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        RTS
+lo:     .byte lo(p0),lo(p1)
+hi:     .byte hi(p0),hi(p1)
+p0:     .byte $A9,$01,$F0,$05,$8D,$01,$C0,$60,$EA,$EA,$EA,$EA,$EA,$EA,$EA,$EA
+p1:     .byte $A2,$02,$D0,$04,$EA,$EA,$EA,$EA,$AD
+        .byte lo(tab),hi(tab),$8D,$02,$C0,$EA,$EA
+tab:    .byte $77
+end:
+"""
+
+#: Each start state holds its own player at one address, one of them ending in a `JMP (ind)`.
+OVERLAID_VECTOR = """
+init:   AND #$01
+        TAX
+        LDA lo,X
+        STA $FB
+        LDA hi,X
+        STA $FC
+        LDY #$0F
+cp:     LDA ($FB),Y
+        STA buf,Y
+        DEY
+        BPL cp
+        LDA #lo(done)
+        STA $20
+        LDA #hi(done)
+        STA $21
+        RTS
+play:
+c0:     LDA #$00
+        STA $C000
+        INC c0+1
+buf:    .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+done:   RTS
+lo:     .byte lo(p0),lo(p1)
+hi:     .byte hi(p0),hi(p1)
+p0:     .byte $A9,$01,$8D,$01,$C0,$EA,$EA,$6C,$20,$00,0,0,0,0,0,0
+p1:     .byte $A2,$02,$8E,$02,$C0,$E8,$8E,$03,$C0,$EA,$60,0,0,0,0,0
+end:
+"""
+
+#: Play patches both operand bytes of its `JMP (ind)`.
+PATCHED_VECTOR = """
+init:   STA $C010
+        RTS
+play:
+c0:     LDA #$00
+        STA $C000
+        INC c0+1
+        AND #$02
+        TAX
+        LDA vecs,X
+        STA jm+1
+        LDA vecs+1,X
+        STA jm+2
+jm:     JMP ($1000)
+va:     LDA #$11
+        STA $C001
+        RTS
+vb:     LDA #$22
+        STA $C002
+        RTS
+vecs:   .byte lo(wa),hi(wa),lo(wb),hi(wb)
+wa:     .byte lo(va),hi(va)
+wb:     .byte lo(vb),hi(vb)
+end:
+"""
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        ONE_VOICE_STORE,
+        LOADED_VOICES,
+        TWO_OF_THREE_COPIES,
+        ONE_VOICE_CALLED,
+        PATCHED_CALL_FIRST,
+        PATCHED_CALL_ALONE,
+        OVERLAID_SIDE,
+        OVERLAID_VECTOR,
+        PATCHED_VECTOR,
+    ],
+    ids=[
+        "one-voice-store",
+        "loaded",
+        "copies",
+        "called",
+        "call-first",
+        "call-alone",
+        "side",
+        "vector",
+        "patched-vector",
+    ],
+)
+def test_an_operand_patched_for_some_voices_or_states_is_a_variable(prefix, tmp_path, src):
+    """The bytes the runs patch are variables, though the access's code reaches bytes no run
+    writes: another voice's, or another start state's player's."""
+    labels, img, _, (c, _, info) = both(prefix, src)
+    plays(tmp_path, img, labels, c, info, 12)
+    assert labels["c0"] + 1 in info["state"]["vars"].values()
+
+
+#: A counter between the code and an array: the certified hull of the array's store holds the
+#: constant byte read there, which no other constant byte follows.
+CELL_BEFORE_ARRAY = """
+init:   STA $C010
+        RTS
+play:   DEC cnt
+        BPL go
+        LDA #2
+        STA cnt
+go:     LDX #0
+        JSR voice
+        LDX #1
+        JSR voice
+        LDX #3
+voice:  LDA cnt
+        CLC
+        ADC arr,X
+        STA arr,X
+        STA $C000,X
+        LDA arr+2
+        STA $C001,X
+        RTS
+cnt:    .byte 2
+arr:    .byte 0,0,7,0
+end:
+"""
+
+
+def test_a_cell_past_the_last_constant_byte_stays_in_the_code_span(prefix, tmp_path):
+    """The constant bytes a store's certified hull holds are data; a cell between them and
+    the code is still named from the code span's origin."""
+    labels, img, _, (c, _, info) = both(prefix, CELL_BEFORE_ARRAY)
+    plays(tmp_path, img, labels, c, info, 9)
+    lo, hi = info["code_span"]
+    assert labels["cnt"] in info["state"]["vars"].values() and lo <= labels["cnt"] < hi
+
+
+def spaced_voices(body, bits):
+    """Three unrolled voices $12 bytes apart, each two immediates (``v0+1``, ``v0+6``) and its
+    state bytes after a jump over them (``s0`` its ``bits`` flag, ``t0``, ``u0``), and ``body``
+    run at each flagged voice's offset, last to first."""
+    voices = "".join(f"""
+v{k}:     LDA #$1{k}
+        STA $C00{k}
+        LDA #$2{k}
+        STA $C01{k}
+        JMP w{k}
+s{k}:     .byte {bits[k]}
+t{k}:     .byte {k + 1}
+u{k}:     .byte {k + 5}
+        .byte 0,0
+w{k}:""" for k in range(3))
+    return f"""
+init:   STA $C010
+        RTS
+play:{voices}
+        LDX #$24
+lp:     LDA s0,X
+        BEQ nx
+{body}
+nx:     TXA
+        SEC
+        SBC #$12
+        TAX
+        BCS lp
+        RTS
+cnt:    .byte 0
+end:
+"""
+
+
+#: Both operands swept by the voice's step, its sign turned at the bound.
+SWEEP = """        LDA v0+1,X
+        SBC t0,X
+        STA v0+1,X
+        BCS nx
+        LDA v0+6,X
+        BEQ up
+        DEC v0+6,X
+        JMP nx
+up:     LDA t0,X
+        EOR #$80
+        STA t0,X"""
+#: An operand and a state byte of the voice stored, both past the first voice's table.
+STATE_TOO = """        LDA v0+1,X
+        ADC t0,X
+        STA v0+1,X
+        LDA u0,X
+        EOR #$1F
+        STA u0,X
+        STA $C020"""
+#: So too where the voice's offset indexes more bytes a scan keeps an array.
+STATE_AMONG_BYTES = STATE_TOO + "".join(f"\n        INC $200{k},X" for k in range(6)) + """
+        LDY cnt
+        INY
+        TYA
+        AND #$3F
+        STA cnt
+        TAY
+        LDA $2000,Y
+        STA $C021"""
+#: Every flagged voice's operand read, the second's written by none.
+READ_BESIDE = """        LDA u0,X
+        CMP #$06
+        BEQ rd
+        INC v0+1,X
+rd:     LDA v0+1,X
+        STA $C020,X"""
+
+FETCHING_VOICES = "".join(f"""
+v{k}:     LDA #$1{k}
+        STA $C00{k}
+        LDA #$2{k}
+        STA $C01{k}
+        LDA #$3{k}
+        STA $C02{k}
+        NOP
+        NOP
+        NOP""" for k in range(2))
+#: A record's fields stored in turn, each if its flag is set, in another operand of the voice
+#: ``X``: copies of one fetch, each reaching its own field.
+FETCHED = f"""
+init:   STA $C010
+        LDA #lo(rec)
+        STA $FB
+        LDA #hi(rec)
+        STA $FC
+        RTS
+play:   LDX #$00
+        JSR sub
+        LDX #$12
+        JSR sub
+        LDA at
+        EOR #$04
+        STA at
+{FETCHING_VOICES}
+        RTS
+sub:    LDY at
+        LDA ($FB),Y
+        STA $96
+        BPL n0
+        INY
+        LDA ($FB),Y
+        STA v0+1,X
+n0:     BIT $96
+        BVC n1
+        INY
+        LDA ($FB),Y
+        STA v0+6,X
+n1:     LDA $96
+        AND #$20
+        BEQ n2
+        INY
+        LDA ($FB),Y
+        STA v0+11,X
+n2:     RTS
+at:     .byte 0
+rec:    .byte $E0,1,2,3,$A0,7,9,0
+end:
+"""
+
+
+@pytest.mark.parametrize(
+    "src, patched",
+    [
+        (spaced_voices(SWEEP, (0, 1, 0)), ("v1",)),
+        (spaced_voices(SWEEP, (1, 0, 1)), ("v0", "v2")),
+        (spaced_voices(STATE_TOO, (0, 0, 1)), ("v2",)),
+        (spaced_voices(STATE_AMONG_BYTES, (1, 0, 1)), ("v0", "v2")),
+        (FETCHED, ("v0", "v1")),
+    ],
+    ids=["one-voice", "outer-voices", "state-too", "state-among-bytes", "fetched"],
+)
+def test_an_operand_past_a_table_or_of_several_fields_is_a_variable(prefix, tmp_path, src, patched):
+    """Operands one indexed store patches past the first voice's table, or copies of one store
+    patch, each another operand's."""
+    labels, img, (c, _, info) = translated(prefix, src, {"synthetic": True})
+    assert {labels[v] + 1 for v in patched} <= set(info["state"]["vars"].values())
+    plays(tmp_path, img, labels, c, info, 40)
+
+
+def test_an_operand_read_beside_a_constant_one_is_its_tables(prefix, tmp_path):
+    """An operand patched past the first voice's, read by an index another voice's constant
+    operand is read by too, is an entry of one array over the voices' operands."""
+    src = spaced_voices(READ_BESIDE, (0, 1, 1))
+    labels, img, (c, _, info) = translated(prefix, src, {"synthetic": True})
+    v1, v2 = labels["v1"] + 1, labels["v2"] + 1
+    assert any(o["start"] <= v1 and v2 < o["end"] for o in info["extents"]["objects"])
+    assert not info["overruns"] and "cgen_rd" not in c
+    plays(tmp_path, img, labels, c, info, 40)
+
+
+def far_counters(pad):
+    """Three copies `pad` bytes apart, each counting in the bytes after it, which play's first
+    lines clear by index."""
+    src = """init:   STA d0
+        STA d1+1
+        LDA #1
+        STA c0
+        STA c1
+        STA c2
+        RTS
+play:   LDA d0
+        AND #$07
+        CMP #$05
+        BNE v0
+        LDX #$01
+        LDA #$00
+clear:  STA d0,X
+        STA d1,X
+        STA d2,X
+        DEX
+        BPL clear
+"""
+    for k in range(3):
+        src += f"""v{k}:     DEC c{k}
+        BNE w{k}
+        INC d{k}
+        LDA d{k}
+        AND #3
+        CLC
+        ADC #1
+        STA c{k}
+        ADC d{k}+1
+        STA d{k}+1
+        STA ${0xC000 + 7 * k:04X}
+        LDA d{k}
+        STA ${0xC001 + 7 * k:04X}
+w{k}:     JMP v{k + 1}
+c{k}:     .byte 0
+d{k}:     .byte 0,0
+        .byte {", ".join(["0"] * pad)}
+"""
+    return src + "v3:     RTS\nend:\n"
+
+
+def test_a_store_at_a_per_copy_pointer_goes_through_it(prefix, tmp_path):
+    """Cells of copies further apart than a byte offset reaches are stored to, as they are
+    read, at the copy's host pointer, never at that pointer taken for an address."""
+    labels, img, c, info = objects_of(far_counters(0x78), prefix)
+    assert "*const K" in c
+    plays(tmp_path, img, labels, c, info, 12)
+
+
+def patched_copies(pad):
+    """Three copies of a player `pad` bytes apart, each patching two operands of its own by the
+    offset in one cell play stores to: no copy's stores reach another's operands. The last
+    copy returns before its patched instructions, whose operands no run fetches."""
+    copy = """p{k}:     LDX at
+        INC st{k}
+        LDA st{k}
+        STA v{k}-1,X
+        INC v{k}+4,X
+        LDA v{k}-1,X
+        EOR v{k}+4,X
+        STA $C02{k}
+        {end}
+v{k}:     LDA #$00
+        STA $C00{k}
+        LDA #$00
+        STA $C01{k}
+        RTS
+st{k}:    .byte {st}
+        .byte {gap}
+"""
+    gap = ", ".join(["0"] * pad)
+    return f"""init:   STA $C010
+        RTS
+{''.join(copy.format(k=k, gap=gap, end='RTS' if k == 2 else 'NOP', st=9 * k * k) for k in range(3))}
+play:   INC cnt
+        LDA at
+        EOR cnt
+        EOR cnt
+        STA at
+        JSR p0
+        JSR p1
+        JMP p2
+cnt:    .byte 0
+at:     .byte 2
+end:
+"""
+
+
+@pytest.mark.parametrize("pad", [4, 0x120], ids=["near", "far"])
+def test_an_operand_only_its_own_copy_patches_is_a_variable(prefix, tmp_path, pad):
+    """The operands three copies of a player each patch by index are cells, whether or not one
+    index could reach every copy's."""
+    labels, img, (c, _, info) = translated(prefix, patched_copies(pad), {"synthetic": True})
+    cells = {labels[v] + d for v in ("v0", "v1") for d in (1, 6)}
+    assert cells <= set(info["state"]["vars"].values())
+    plays(tmp_path, img, labels, c, info, 12)
+
+
+#: Play patches its operand, and on a command the song never holds loads through a pointer whose
+#: bytes the code alone does not bound: its data address is the pointer's own low byte.
+OWN_POINTER = """
+play:   INC op+1
+        INC n
+        LDA op+1
+        SEC
+        SBC n
+        STA $FB
+        STA $FC
+        LDA cmd
+        BEQ op
+        LDY #$FB
+at:     LDA ($FB),Y
+        STA $C001
+op:     LDA #$05
+        STA $C000
+        RTS
+cmd:    .byte 0
+n:      .byte 5
+end:
+"""
+
+
+def test_a_synthetic_load_of_its_own_pointer_reaches_no_cell(prefix, tmp_path):
+    """The joined facts tell the load's data address from its pointer's bytes, so it is a read
+    of the pointer and reaches no code cell."""
+    img, labels, loaded = T.assemble(OWN_POINTER)
+    facts = proof(img, labels, ("play",))
+    syn = synth.synth([bytes(img)], labels["play"], [T.W.IO], facts, quiet=True)
+    assert syn.facts.slots[labels["at"], False, 2] == {0xFB}
+    ents = [(labels["play"], "play")]
+    c, h, info = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        (),
+        header="t.h",
+        loaded=loaded,
+        prefix=prefix,
+        proof=facts,
+        synthetic=syn,
+    )
+    assert labels["op"] + 1 in info["state"]["vars"].values() and "cgen_var" not in c
+    T.play(tmp_path, c, h, img, labels, [("play", 0)] * 9)

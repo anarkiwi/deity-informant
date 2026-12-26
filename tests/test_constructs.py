@@ -94,7 +94,7 @@ def test_an_object_check_names_its_range():
     """A guard checking an object gives its range, not an address."""
     t = {"kind": "zone", "pc": 5, "guards": [{"at": 5, "addr": [16, 31], "seen": None}]}
     traps = constructs._traps(  # pylint: disable=protected-access
-        {"trap_info": {"3": t}}, None, {}, "trap(3);\n"
+        {"trap_info": {"3": t}}, None, {}, constructs._lines("trap(3);\n")
     )
     assert len(traps) == 1
     rec = traps[0]

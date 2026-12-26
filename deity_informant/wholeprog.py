@@ -84,8 +84,13 @@ def lift(
     ran_edges=(),
     unreachable=(),
     ran_accesses=(),
+    ran_data=(),
+    ran_states=(),
+    ran_fetches=None,
     guarded=(),
     fields=(),
+    unproven=(),
+    proving=(),
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """Lift ``entries`` of the program in ``image`` (the memory each entry starts from);
     ``cycles=True`` counts cycles and stamps volatile accesses with them; ``bank`` is a bank
@@ -125,10 +130,18 @@ def lift(
     ``[(from, to)]`` holds it (awhbitahl synth's sides the code alone rules out): its branch
     goes to the other arm; and ``ran_accesses``
     ``[(pc, store, addresses)]`` the addresses each access site reached, its proven bound;
+    ``ran_data`` ``[(pc, addresses)]`` those the data access of a load through a pointer took,
+    where the facts tell it from the pointer's bytes;
+    ``ran_states`` those each start state's own runs reached, a state per value of ``free``'s
+    (one in none of them any state's runs may reach),
+    and ``ran_fetches`` ``{addr: values}`` the values the runs fetched of the code bytes their
+    stores patch;
     ``guarded`` the store instructions the translation makes only inside their table objects
     (darc-cyty's ``docs/extents.md``): no load reads a value forwarded from one, only memory;
     ``fields`` ``[(addr, field)]`` the field of each byte of the fields the translation decides
-    (darc-cyty's): copies whose cells lie in different fields are not folded (*Instances*)."""
+    (darc-cyty's): copies whose cells lie in different fields are not folded (*Instances*);
+    ``unproven`` the instructions left out of ``ran`` that are taken to have run where a class of
+    copies pairs them with one of ``proving``."""
     n = _native_or_raise()
     prog = n.lift_program(
         bytes(image),
@@ -160,12 +173,22 @@ def lift(
         ran=None if ran is None else sorted(int(a) for a in ran),
         ran_edges=sorted((int(a), int(b)) for a, b in ran_edges),
         unreachable=sorted((int(a), int(b)) for a, b in unreachable),
-        ran_accesses=sorted((int(p), bool(s), sorted(map(int, at))) for p, s, at in ran_accesses),
+        ran_accesses=_sites(ran_accesses),
+        ran_data=sorted((int(pc), sorted(map(int, at))) for pc, at in ran_data),
+        ran_states=[_sites(state) for state in ran_states],
+        ran_fetches=sorted((int(a), sorted(map(int, v))) for a, v in (ran_fetches or {}).items()),
         guarded=sorted({int(pc) for pc in guarded}),
         fields=sorted((int(a), int(f)) for a, f in fields),
+        unproven=sorted(map(int, unproven)),
+        proving=sorted(map(int, proving)),
     )
     prog.backend = backend or BACKEND
     return prog
+
+
+def _sites(ran):
+    """The access sites ``ran`` (``(pc, store, addresses)`` each) as the native lift takes them."""
+    return sorted((int(p), bool(s), sorted(map(int, at))) for p, s, at in ran)
 
 
 def lift_many(jobs, progress=True, optimize=True, cycles=False):

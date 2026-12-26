@@ -60,7 +60,8 @@ pub struct Shared<'a> {
     /// The `[lo, hi]` page-1 addresses each instruction reached in the facts.
     pub seen: FxHashMap<u16, (u16, u16)>,
     /// With a declared entry SP and a private stack, the addresses the stack may hold: only
-    /// stores that may hit them are checked (loads read the shadowed bytes exactly).
+    /// stores that may hit them are checked (loads read the shadowed bytes exactly), one of
+    /// [`Self::seen`] against its own bytes, which no slot register holds.
     pub stack: Option<Iv>,
     /// The volatile addresses whose reads have effects (none: all).
     pub sensitive: Option<&'a [u16]>,
@@ -212,6 +213,11 @@ pub fn emit(
             copies: plan.inst.as_ref().map_or(Vec::new(), |x| {
                 (0..x.c.copies()).map(|k| x.c.entry(k)).collect()
             }),
+            served: if plan.top {
+                Vec::new()
+            } else {
+                sh.g.served(plan.pc)
+            },
             copy_pcs: plan.inst.as_ref().map_or(Vec::new(), |x| {
                 x.c.nodes
                     .iter()
@@ -1264,10 +1270,9 @@ impl<'a> Em<'a, '_> {
     fn op_hi(&self, key: u16) -> Option<u8> {
         let g = self.sh.g;
         let his: std::collections::BTreeSet<Option<u8>> = g
-            .dispatch
-            .iter()
-            .filter(|e| e.1 .0 == key)
-            .map(|(&s, _)| {
+            .served(key)
+            .into_iter()
+            .map(|s| {
                 let a = s.wrapping_add(2) as usize;
                 (!g.cells.contains(a)).then(|| self.sh.img[a])
             })
@@ -1408,6 +1413,11 @@ impl<'a> Em<'a, '_> {
         }
         if !sh.g.cells.contains(pc as usize) {
             self.insn(pc, &vars[0].op, &arms[0]);
+            return;
+        }
+        // Each `JSR` a dispatch function serves tested its own opcode before the call.
+        if let Some(i) = arms.iter().position(|a| matches!(a.ctl, Ctl::JmpOp(_))) {
+            self.insn(pc, &vars[i].op, &arms[i]);
             return;
         }
         let v = self.load(k(pc as u32, 2), Iv::exact(pc as u32), 0);
@@ -1553,7 +1563,13 @@ impl<'a> Em<'a, '_> {
                     (self.sh.stack, stack, page1_check(opc, ai), op.opc)
                 {
                     if ac.addr.meets(r.lo, r.hi + 1) && ac.page1() {
-                        self.range_guard(a, ac.addr, pc, r);
+                        if !self.sh.seen.contains_key(&pc) {
+                            self.range_guard(a, ac.addr, pc, r);
+                        } else if let Some(r) =
+                            self.plan.narrowed(&self.sh.seen, pc, opc, ai, ac.addr)
+                        {
+                            self.page1_guard(a, ac.addr, pc, Some(r));
+                        }
                     }
                 } else if self.sh.stack.is_none()
                     && !stack
@@ -1930,7 +1946,8 @@ impl<'a> Em<'a, '_> {
                         let page = self.op(Opc::IntAnd, 2, w, k(0xff00, 2));
                         let inc = self.op(Opc::IntAdd, 2, w, k(1, 2));
                         let inc = self.op(Opc::IntAnd, 2, inc, k(0xff, 2));
-                        (w, self.op(Opc::IntOr, 2, page, inc), Iv::full(2))
+                        let iv = self.sh.g.vector(pc).unwrap_or(Iv::full(2));
+                        (w, self.op(Opc::IntOr, 2, page, inc), iv)
                     }
                 };
                 if self.kept(iv) {

@@ -611,8 +611,8 @@ pub(crate) fn with_mem<R>(
 impl Program {
     /// Functions: ``{"pc", "entry", "blocks": [{"pc", "ops"}], "tables", "whys", "exits"}``;
     /// an op is ``[name, out, ins, aux, pc]``, varnodes ``[space, offset, size]``; ``aux`` is
-    /// the target block, table, callee, ``CALLOTHER`` name, or
-    /// ``"volatile"``, ``pc`` the instruction the op was emitted for (0: made by the optimizer); a deopt or
+    /// the target block, table, callee, ``CALLOTHER`` name,
+    /// ``"volatile"`` or of a two-byte access the instruction of each byte, ``pc`` the instruction the op was emitted for (0: made by the optimizer); a deopt or
     /// ``BRANCHIND`` standing for guards or a transfer has a sixth element, its index into
     /// ``exits``, each a list of indices into ``whys``, the guards (``docs/cgen.md``, *Trap
     /// metadata*).
@@ -635,9 +635,12 @@ impl Program {
                         ),
                         Opc::Load | Opc::Store => (
                             op.opc.name(),
-                            match op.aux & mem::VOLATILE != 0 {
-                                true => "volatile".into_pyobject(py)?.into_any(),
-                                false => py.None().into_bound(py),
+                            if op.aux & mem::VOLATILE != 0 {
+                                "volatile".into_pyobject(py)?.into_any()
+                            } else if op.bytes != [0; 2] {
+                                PyList::new(py, op.bytes)?.into_any()
+                            } else {
+                                py.None().into_bound(py)
                             },
                         ),
                         Opc::Branch | Opc::CBranch | Opc::BranchInd | Opc::Call => {
@@ -670,6 +673,7 @@ impl Program {
             d.set_item("continuation", f.cont.is_some())?;
             d.set_item("sites", f.sites)?;
             d.set_item("copies", f.copies.clone())?;
+            d.set_item("served", f.served.clone())?;
             let maydef = f
                 .maydef
                 .map(|m| (0..32u8).filter(|r| m >> r & 1 != 0).collect::<Vec<_>>());
@@ -815,6 +819,20 @@ impl Program {
     #[getter]
     fn sets(&self) -> HashMap<u16, Vec<u8>> {
         self.prog.sets.iter().cloned().collect()
+    }
+
+    /// The bytes the certified runs only execute, where the start states differ in them:
+    /// ``{address: value}``, what the states that run them hold.
+    #[getter]
+    fn ran_code(&self) -> HashMap<u16, u8> {
+        self.prog.ran_code.iter().copied().collect()
+    }
+
+    /// The opcodes lifted at each instruction start no one opcode is held for:
+    /// ``{address: [opcode, ...]}``.
+    #[getter]
+    fn opcodes(&self) -> HashMap<u16, Vec<u8>> {
+        self.prog.opcodes.iter().cloned().collect()
     }
 
     /// The bytes stores write whose values are known: ``{address: [value, ...]}``, the entry
@@ -1556,16 +1574,23 @@ pub fn reference_calls(
 /// (kind ``unrun``, naming the instruction a path to it leaves); None: every reached one;
 /// ``ran_edges`` ``[(from, to)]`` with ``ran`` the transfers the facts record, a branch arm
 /// none records a deopt of the same kind, unless ``unreachable`` ``[(from, to)]`` holds it:
-/// the code alone rules it out, so its branch goes to the other arm; ``ran_accesses`` ``[(pc, store, addresses)]`` with
-/// ``ran`` the addresses each access site reached, its proven bound; ``guarded`` the store
-/// instructions made only inside their table objects, none forwarded into a load;
+/// the code alone rules it out, so its branch goes to the other arm; ``ran_accesses``
+/// ``[(pc, store, addresses)]`` with
+/// ``ran`` the addresses each access site reached, its proven bound; ``ran_data``
+/// ``[(pc, addresses)]`` those the data access of a load through a pointer took, apart from
+/// the pointer's bytes; ``ran_states`` those of
+/// each start state's own runs, in the order of ``free``'s values; ``ran_fetches``
+/// ``[(addr, values)]`` ascending the values the runs fetch of patched code bytes; ``guarded``
+/// the store instructions made only inside their table objects, none forwarded into a load;
 /// ``fields`` ``[(addr, field)]`` the field of each byte of the fields the translation
-/// decides: copies whose cells lie in different fields are no instance class.
+/// decides: copies whose cells lie in different fields are no instance class; ``unproven`` the
+/// instructions left out of ``ran`` that ran where a class pairs them with one of
+/// ``proving``.
 /// ``bank`` is a bank map: ``dir``/``data`` port
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], guarded=vec![], fields=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], ran_data=vec![], ran_states=vec![], ran_fetches=vec![], guarded=vec![], fields=vec![], unproven=vec![], proving=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1595,8 +1620,13 @@ pub fn lift_program(
     ran_edges: Vec<(u16, u16)>,
     unreachable: Vec<(u16, u16)>,
     ran_accesses: Vec<(u16, bool, Vec<u16>)>,
+    ran_data: Vec<(u16, Vec<u16>)>,
+    ran_states: Vec<Vec<(u16, bool, Vec<u16>)>>,
+    ran_fetches: Vec<(u16, Vec<u8>)>,
     guarded: Vec<u16>,
     fields: Vec<(u16, u32)>,
+    unproven: Vec<u16>,
+    proving: Vec<u16>,
 ) -> PyResult<Program> {
     let img = self::image(image)?;
     let es = self::entries(entries);
@@ -1624,8 +1654,13 @@ pub fn lift_program(
         ran_edges,
         unreachable,
         ran_accesses,
+        ran_data,
+        ran_states,
+        ran_fetches,
         guarded,
         fields,
+        unproven,
+        proving,
     };
     Ok(Program::new(py.detach(|| {
         di_lift::lift_banked(&img, &es, &volatile, &f, opts, bank.as_ref())

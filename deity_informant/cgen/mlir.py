@@ -6,6 +6,7 @@ The tools come from ``PATH``, else the ``di-mlir`` Docker image (``docker/mlir.D
 
 from __future__ import annotations
 
+import functools
 import re
 import shutil
 import subprocess
@@ -122,11 +123,7 @@ class Op:  # pylint: disable=too-many-instance-attributes
 
     def prop(self, key):
         """The text of property ``key`` (quotes stripped), or None."""
-        for item in _types(self.props.replace("->", "\u2192")):
-            k, _, v = item.partition(" = ")
-            if k.strip() == key:
-                return v.strip().replace("\u2192", "->").strip('"')
-        return None
+        return _props(self.props).get(key)
 
     def int_prop(self, key):
         """The integer value of property ``key`` (``value = 5 : i8``)."""
@@ -186,6 +183,13 @@ def _types(text):
         else:
             cur += ch
     return [t for t in [*out, cur.strip()] if t]
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def _props(text):
+    """``{key: text}`` of printed properties ``text``, quotes stripped, a key's first."""
+    items = (x.partition(" = ") for x in reversed(_types(text.replace("->", "\u2192"))))
+    return {k.strip(): v.strip().replace("\u2192", "->").strip('"') for k, _, v in items}
 
 
 def _results(name, count):

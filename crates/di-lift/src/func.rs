@@ -16,10 +16,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// Stack height relative to the function entry (pushes are negative).
+/// Stack height relative to the function entry (pushes are negative); of an instance function's
+/// exit, at the entry's height, which exit it is.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum H {
     Known(i32),
+    Exit(u32),
     Unknown,
 }
 
@@ -27,7 +29,7 @@ impl H {
     fn add(self, d: i32) -> H {
         match self {
             H::Known(x) => H::Known(x + d),
-            H::Unknown => H::Unknown,
+            H::Exit(_) | H::Unknown => H::Unknown,
         }
     }
     fn merge(old: Option<H>, new: H) -> H {
@@ -569,7 +571,7 @@ impl Walk<'_> {
             let mut t: BTreeSet<u16> = facts.iter().copied().collect();
             match h2 {
                 H::Known(x) => t.extend(rets.get(&x).into_iter().flatten()),
-                H::Unknown => t.extend(all_rets),
+                H::Exit(_) | H::Unknown => t.extend(all_rets),
             }
             let t: Vec<u16> = t.into_iter().collect();
             s.succ = at(&t, h2);
@@ -683,6 +685,13 @@ impl<'a> Seen<'a> {
     }
 }
 
+impl Seen<'_> {
+    /// Whether the facts saw `t` executed.
+    fn ran(&self, t: u16) -> bool {
+        self.starts.contains(&t) || self.heights.contains_key(&t)
+    }
+}
+
 struct Planner<'a, 'b> {
     g: &'a Graph,
     top: bool,
@@ -775,7 +784,7 @@ impl Planner<'_, '_> {
                     vec![h]
                 }
                 Some(&o) if H::merge(Some(o), h) == o => vec![o],
-                Some(&o) if self.seen.starts.contains(&t) => {
+                Some(&o) if self.seen.ran(t) => {
                     let old: Vec<Key> = self
                         .nodes
                         .range((t, o, 0)..=(t, o, u8::MAX))
@@ -892,7 +901,7 @@ pub fn plan(
         // A computed `JSR` calls its dispatch function, whose entry jumps through the operand.
         if let (Flow::Jsr { ret, .. }, Some((key, ts))) = (&v.flow, g.dispatch.get(&p)) {
             let hh = s.ret.map_or(h_of(&s.succ), |r| r.0);
-            if p == pc && !top && hh == H::Known(0) {
+            if p == pc && *key == pc && !top && hh == H::Known(0) {
                 let h0 = hh;
                 s.ctl = Ctl::JmpOp(ts.clone());
                 s.succ = ts.iter().map(|&t| (t, h0)).collect();
@@ -977,7 +986,7 @@ pub fn plan(
             if let Some((hr, r)) = s.ret {
                 let new = match hr {
                     H::Known(x) => w.rets.entry(x).or_default().insert(r),
-                    H::Unknown => false,
+                    H::Exit(_) | H::Unknown => false,
                 } | w.all_rets.insert(r);
                 if new {
                     work.extend(pulls.iter().copied());
@@ -1166,7 +1175,9 @@ fn plan_inst(g: &Graph, ci: u32, c: &Arc<Class>) -> Plan {
     };
     let key = |s: Succ| match s {
         Succ::Node(i) => (rep(i), H::Known(hs[i as usize]), cf),
-        Succ::Exit(j) => (c.exits[j as usize][0], H::Known(0), cf),
+        // Exits are told apart by their index: copies whose exits share an address in one copy
+        // need not in the others.
+        Succ::Exit(j) => (c.exits[j as usize][0], H::Exit(j), cf),
     };
     let copy_at: FxHashMap<u16, (u32, usize)> = (c.nodes.iter().enumerate())
         .flat_map(|(i, n)| {

@@ -10,7 +10,7 @@ import collections
 import copy
 import itertools
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Callable
 
@@ -96,6 +96,17 @@ def jump_facts(facts, image):
         and dst != image[(src + 1) & 0xFFFF] | image[(src + 2) & 0xFFFF] << 8
     }
     return Facts(edges=sorted(edges))
+
+
+def run_evidence(facts, given, paths):
+    """The jump facts ``facts`` (or None) with what the run facts show of the code itself: the
+    opcodes the runs of ``paths`` fetch at an instruction they store over (``writes``), and
+    the stack heights the runs of ``given`` execute each at (``heights``)."""
+    return Facts(
+        edges=[] if facts is None else facts.edges,
+        writes={a: v for a, v in (paths.fetches or {}).items() if a in paths.executed},
+        heights=getattr(given, "heights", None) or {},
+    )
 
 
 def _slices(mem, used):
@@ -495,13 +506,32 @@ def _arrays(mem):
     return out | {f"C{j}": (a, z - a) for j, (a, z) in enumerate(mem.held)}
 
 
+def _pointer_reads(p):
+    """``{(pc, False): addresses}``: the pointer bytes the jumps the proven runs took read, by
+    the lift's address sets; the facts record no read of them."""
+    return {
+        k: {a for x, y in runs for a in range(x, y)}
+        for k, runs in (p.addr_sets or {}).items()
+        if not k[1] and k not in p.proof.accesses and p.proof.ran(k[0])
+    }
+
+
+def _fixed(mod, pcs, acc):
+    """The addresses of the sites ``pcs`` that no run of one state (``acc``) takes and the runs
+    of the others take at one address: the ``.c`` names it in every state."""
+    keys = {(q, s) for q in pcs - {None} for s in (False, True)} - acc.keys()
+    taken = [mod.proof.accesses.get(key, ()) for key in keys]
+    return {a for at in taken if len(at) == 1 for a in at}
+
+
 def _packs(mem, mod, text, acc):
     """``(packs, extents)``: per block the runs of one state's layout (:func:`packing.parts`;
     its accesses ``acc``, the ``.c`` ``text``), and per object base its extent: an array the
     ``.c`` names only by its sites' offsets is an object from its origin, any other whole; one
     a site of no instruction (operations the lift fused, whose reads no fact places) names
     also from its origin to the last byte such a site may reach (``view_ends``); one holding a
-    site's own operand, which no access records, also from its origin to that operand."""
+    site's own operand (``view_operands``), which no access records, also to that operand; one
+    a site no run of the state takes names at one address (:func:`_fixed`), to that byte."""
     names, packs, extents = packing.named(text), {}, {}
     arrays = [(x, o, n) for x, (o, n) in _arrays(mem).items()]
     for b in sorted(mem.blocks_used):
@@ -519,17 +549,24 @@ def _packs(mem, mod, text, acc):
         for x, o, n in arrays:
             if x in names and x in mod.view_pcs and x not in mod.whole_views and lo <= o < hi:
                 objs[o] = set(objs.get(o, ())) | mod.view_pcs[x] - {None}
-                sites = objs[o]
-                views += [(o, q + 1 - o) for p in sites for q in (p + 1, p + 2) if o <= q < o + n]
-        starts = {x: o for x, o, _ in arrays} | {n: o for o, (n, _, _) in mod.dobjs.items()}
+                views += [
+                    (o, q + 1 - o) for q in _fixed(mod, mod.view_pcs[x], acc) if o <= q < o + n
+                ]
+        starts = {x: (o, o + n) for x, o, n in arrays}
+        starts |= {x: (o, _span_end(mem, k)[1]) for o, (x, k, _) in mod.dobjs.items()}
+        for x, own in mod.view_operands.items():
+            o, end = starts[x]
+            if lo <= o < hi:
+                views += [(o, q + 1 - o) for q in own if o <= q < end]
         views += [
             (o, n)
             for o, n in mod.ext_len.items()
             if lo <= o < hi and any(o <= a < o + n for at in acc.values() for a in at)
         ]
         for x, end in mod.view_ends.items():
-            if lo <= starts[x] < hi:
-                views.append((starts[x], min(end + 1, hi) - starts[x]))
+            o = starts[x][0]
+            if lo <= o < hi:
+                views.append((o, min(end + 1, hi) - o))
         for j, span in enumerate(mod.block_objects(b)[0]):
             ext = packing.hull(span, mod.object_sites(b, j), acc)
             extents[("obj", b, j)] = ext
@@ -756,6 +793,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     constant: frozenset | None = None
     jumps: dict | None = None
     sets: dict | None = None
+    #: Per instruction start whose opcode is no constant byte, the opcodes lifted at it.
+    opcodes: dict | None = None
     written: list = ()
     bounds: dict | None = None
     addr_sets: dict | None = None
@@ -924,12 +963,10 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     kw = {"entry_sp": emit.ENTRY_REGS[3], "loaded": loaded, "fold": True, "devices": devices}
     if states:
         state = gather(image, list(states), volatile)
-        # Song data the states differ in is no constant of the code either.
-        other = state.with_states(state.states[1:])
-        image = state.states[0].tobytes()
+        image, other = _together(state)
     free = None if other is None else other.values()
     # The bytes init leaves, past what the entries' stores write: data the host holds.
-    holds = [] if other is None else [(a, a + n) for a, n in masks.runs(other.mask)]
+    holds = [] if other is None else _held(other)
 
     given = None if proof is None else _given(proof, image, state)
 
@@ -953,7 +990,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             image,
             [q for q, _ in played],
             volatile,
-            facts=facts,
+            facts=facts if paths is None else run_evidence(facts, given, paths),
             sensitive=sensitive,
             free=free,
             hold=other is not None,
@@ -969,8 +1006,13 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                 if paths is None
                 else sorted((*k, sorted(at)) for k, at in paths.accesses.items())
             ),
+            ran_data=() if paths is None else _pointed(paths),
+            ran_states=_state_accesses(given) if paths is not None and given.states else (),
+            ran_fetches=None if paths is None else paths.fetches,
             guarded=guarded,
             fields=fields,
+            unproven=() if paths is None else paths.executed & unproven,
+            proving=given.executed if unproven else (),
             **kw,
         )
 
@@ -986,14 +1028,16 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                 prog.starts,
                 prog.code,
                 prog.jumps,
-                prog.sets,
+                {**prog.sets, **prog.opcodes},
                 funcs,
                 [q for q, _ in played],
                 volatile,
             )
         )
         images = [image] if state is None else [x.tobytes() for x in state.states]
-        args = (given, images, [q for q, _ in played], volatile, _register_names(devices), code)
+        # The opcodes of code the start states differ in, which no store of the runs patches.
+        ran = replace(given, fetches={**prog.opcodes, **(given.fetches or {})})
+        args = (ran, images, [q for q, _ in played], volatile, _register_names(devices), code)
         got = (
             table_extents.layout(*args) if tables is None else table_extents.declared(*args, tables)
         )
@@ -1008,10 +1052,13 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     dead = _unreachable(synthetic) if given is not None else ()
     guarded = () if layout is None else sorted({r.pc for r in layout.overruns() if r.store})
     fields = () if layout is None else _fields(layout)
-    if paths is not given or guarded or fields:
-        prog = timed("native", entries_lift, paths, dead, guarded, fields)
-    unproven = _unproven(given, synthetic, paths, prog.functions)
-    if unproven:
+    unproven = _unproven(given, synthetic, paths)
+    ran = {} if state is None or paths is None else _only_run(prog, given, paths)
+    if ran:
+        state.states[:, list(ran)] = list(ran.values())
+        image, other = _together(state)
+        free, holds = other.values(), _held(other)
+    if paths is not given or guarded or fields or ran:
         prog = timed("native", entries_lift, paths, dead, guarded, fields)
     funcs, _ = _ranked([prog])
     fixed = frozenset(prog.held)
@@ -1020,11 +1067,16 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.constant, p.jumps, p.written = frozenset(prog.code), dict(prog.jumps), list(prog.written)
     vars(p).update(_raw(prog))
     p.ptr_sets = {pc: set(w) for pc, w in prog.ptr_sets.items()}
+    p.opcodes = dict(prog.opcodes)
     p.class_run = list(prog.class_run)
     p.classes = list(prog.classes)
     p.synthetic = synthetic if given is not None else None
     p.times = {k: spent[k] for k in ("tables", "synthetic", "native") if spent[k, "calls"]}
     p.lifts = spent["native", "calls"]
+    if state is not None:
+        p.init, p.fixed = (prologue, state), np.array(sorted(fixed), dtype=np.int64)
+        p.init_stored = other.mask
+        p.written += holds
     if given is not None:
         p.proof, p.paths = given, paths
         p.unreachable = dict(dead)
@@ -1033,10 +1085,6 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         p.data = _without(p.data, p.unrun)
     p.stores = {"entries": trapinfo.stores(prog)}
     p.names = None if devices is None else devices.names
-    if state is not None:
-        p.init, p.fixed = (prologue, state), np.array(sorted(fixed), dtype=np.int64)
-        p.init_stored = other.mask
-        p.written += holds
     return p, prog.stats
 
 
@@ -1064,22 +1112,17 @@ def _fields(layout):
     return sorted((a, i) for i, fam in enumerate(fams) for a in fam)
 
 
-def _unproven(given, synthetic, paths, funcs):
+def _unproven(given, synthetic, paths):
     """The store instructions only synthetic runs make (``synthetic``'s facts, none of the
     song set's facts ``given`` run) whose stores ``paths``, the joined facts, prove at no
-    address (awhbitahl's ``synth.unproven``) and of which no copy (``copy_pcs`` of the lifted
-    ``funcs``) runs in the song set: each is lowered as unrun, so a path to it deopts and it
-    stores no byte. A copy of an instruction the song set runs is its class's, which the
-    fold lowers as that instruction."""
+    address (awhbitahl's ``synth.unproven``): each is lowered as unrun, so a path to it deopts
+    and it stores no byte, but where the lift folds it as a copy of one the song set runs."""
     if synthetic is None or paths is given:
         return frozenset()
-    rows = {q: row for fn in funcs for row in fn.get("copy_pcs", ()) for q in row if q}
     return frozenset(
         pc
         for pc, store in synthetic.facts.accesses
-        if store
-        and not paths.accesses.get((pc, True))
-        and not any(given.ran(q) for q in rows.get(pc, [pc]) if q is not None)
+        if store and not paths.accesses.get((pc, True)) and not given.ran(pc)
     )
 
 
@@ -1138,7 +1181,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     top = mlir.parse(mlir.optimize(text, run, emit.procedures(funcs)))
     times["mlir"] = time.perf_counter() - t0
     t1 = time.perf_counter()
-    insn = code_bytes(p.image, p.starts)
+    insn = code_bytes(p.image, p.starts, p.opcodes)
     code, ran = insn.copy(), insn.copy()
     cells = np.zeros_like(code)
     tables = None
@@ -1163,7 +1206,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         return b
 
     data = p.image
-    mem = Memory(held(data), code, p.volatile, loaded, p.sensitive, pairs, tables, p.written)
+    mem = Memory(held(data), code, p.volatile, loaded, p.sensitive, pairs, tables, p.written, cells)
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
     mod.compact = compact
@@ -1187,9 +1230,11 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mod.opcodes = {
         int(a): sorted(v) for a, v in sorted((p.sets or {}).items()) if a in p.starts and cells[a]
     }
+    mod.forms = p.opcodes or {}
     mod.cells[lo:hi] |= ~mem.constant[lo:hi] & ~mem.vol[lo:hi]
     mod.lifted = {f"f{j}": (fn["pc"], list(fn.get("copies", ()))) for j, fn in enumerate(p.funcs)}
     mod.lifted.update({name: (pc, []) for pc, name in p.entries})
+    mod.served = {f"f{j}": fn["served"] for j, fn in enumerate(p.funcs) if fn.get("served")}
     mod.copy_pcs = printer.CopyRows(
         {
             f"f{j}": {q: pcs for pcs in fn.get("copy_pcs", ()) for q in pcs if q}
@@ -1221,7 +1266,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     c = [units.Part((runtime, PROLOGUE.format(header=header)), units.EVERY)]
     if mod.hw_names:
         c.append(units.Part((runtime, _hw_defines(mod.hw_names)), units.EVERY))
-    states = p.proof.states if p.proof is not None and not helpers & packing.FINDERS else ()
+    states = ()
+    if p.proof is not None and not helpers & packing.FINDERS:
+        states = [{**_pointer_reads(p), **at} for at in p.proof.states]
     mem.searched = mod.searched()
     for b in sorted(mem.blocks_used & mem.searched) if states else ():
         c.append(units.Part((runtime, packing.IX.format(b=b)), units.EVERY))
@@ -1418,6 +1465,42 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     return (files if split else c_text), h_text, info
 
 
+def _together(state):
+    """``(image, starts)`` the start states ``state`` are lifted as: the first one's memory, and
+    they with the bytes the others hold otherwise free, song data being no constant of the
+    code either."""
+    return state.states[0].tobytes(), state.with_states(state.states[1:])
+
+
+def _held(starts):
+    """The ``[lo, hi)`` runs of the bytes ``starts`` leave free."""
+    return [(a, a + n) for a, n in masks.runs(starts.mask)]
+
+
+def _only_run(prog, given, paths):
+    """``{addr: value}``: the bytes the runs of ``given`` only execute where the start states
+    differ in them (``prog.ran_code``), but for those the runs only ``paths`` holds take."""
+    ran = prog.ran_code
+    if not ran:
+        return ran
+    taken = {(pc + i) & 0xFFFF for pc in paths.executed - given.executed for i in range(3)}
+    return {a: v for a, v in ran.items() if a not in taken.union(*paths.accesses.values())}
+
+
+def _state_accesses(given):
+    """Per value of a start state's byte the lift takes (``free``: every state's, then every
+    one's but the first's again) the accesses of the state's own runs in the song set's facts
+    ``given``."""
+    each = [[(*k, at) for k, at in state.items()] for state in given.states]
+    return each + each[1:]
+
+
+def _pointed(paths):
+    """``[(pc, addresses)]``: the data addresses of each load of ``paths`` through a pointer, its
+    access after the pointer's two (:attr:`awhbitahl.facts.Facts.slots`)."""
+    return [(pc, at) for (pc, store, i), at in (paths.slots or {}).items() if i == 2 and not store]
+
+
 def orbit_values(given, free, image):
     """``{addr: values}``: per byte of ``free`` the certified runs store (the song set's facts
     ``given``), every value it holds at any call over the runs: the facts' ``cells``;
@@ -1459,11 +1542,15 @@ def _paths(p):
 
 def unrun_code(p):
     """The instruction bytes of the code no run of ``p``'s paths takes (cloudchaymber's
-    ``frontier``) that no access of them takes: code, constant, though never lifted."""
+    ``frontier``) that no access of them takes and the start states hold alike: code,
+    constant, though never lifted."""
     paths = _paths(p)
     sides = frontier.frontier(p.image, paths.executed, paths.edges, paths.fetches)
     got = code_bytes(p.image, {pc for s in sides for pc in s.unrun})
     got[[a for at in paths.accesses.values() for a in at]] = False
+    if p.init is not None:
+        states = p.init[1].states
+        got[(states != states[:1]).any(axis=0)] = False
     return got
 
 
@@ -1517,7 +1604,7 @@ def scratch_bytes(p, funcs):
                 return frozenset()
             for q in rows.get(op[4], (op[4],)):
                 if q is not None:
-                    keep -= paths.addresses([q]) - _pointer(p.image, q, fn, stored)
+                    keep -= paths.addresses([q]) - _pointer(p.image, q, fn, stored, paths)
     return frozenset(_whole_words(keep, pointer_pairs(p.image, p.starts)))
 
 
@@ -1635,14 +1722,19 @@ def _load_bytes(ops, kinds=("LOAD",)):
     return out
 
 
-def _pointer(image, pc, fn, stored):
+def _pointer(image, pc, fn, stored, paths):  # pylint: disable=too-many-arguments
     """The zero-page pointer bytes the ``(zp),Y`` at ``pc`` of a function no copies fold
-    reads at its operand, which no store of ``stored`` patches; none for any other
-    instruction."""
+    reads at its operand, which no store of ``stored`` patches, and nowhere as its data (the
+    accesses of ``paths`` after the pointer's two); none for any other instruction or where
+    ``paths`` does not tell its accesses apart."""
     if fn.get("copies") or OPCODES[image[pc]][1] != "indy" or (pc + 1) & 0xFFFF in stored:
         return set()
+    slots = paths.slots or {}
+    if (pc, False, 1) not in slots:
+        return set()
     zp = image[(pc + 1) & 0xFFFF]
-    return {zp, (zp + 1) & 0xFF}
+    data = slots.get((pc, False, 2), frozenset()) | paths.accesses.get((pc, True), frozenset())
+    return {zp, (zp + 1) & 0xFF} - data
 
 
 def _files(funcs, parts, entries, unit_of, split):

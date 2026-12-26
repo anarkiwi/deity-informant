@@ -168,7 +168,9 @@ the program, and checks it against the reference.
    goes to the return sites of its calls and, once the code gives targets for the address it
    pulls (pushed so on every path, *Computed jumps*), jumps through it to those targets: its
    successors grow with the fixpoint, in the same pass. Which transfers stay unresolved is
-   decided on a converged program, and the fixpoint is recomputed until that does not change,
+   decided on a converged program (an `RTS`/`RTI` the certified runs take to the return site
+   of a call whose routine never reaches it is no return from that call: the program carried
+   the address and pushed it back, so the runs' targets are its own), and the fixpoint is recomputed until that does not change,
    nor the index guards (*Table extents*) the resolved transfers and cell values need, which
    only narrow their registers. All other code bytes are constants of the entry state, so code generated
    by an earlier routine is constant. With a bank map each start is decoded in the configuration
@@ -287,7 +289,9 @@ the program, and checks it against the reference.
    SP is specialized to it when that keeps more slots: an interval dataflow over its nodes,
    with SP the entry SP plus the node height, then locates each access, and an unguarded
    access the facts saw whose interval is wider than the page-1 range it reached is guarded
-   to that range, which is then all it may hit. The stack is private
+   to that range, which is then all it may hit. With `entry_sp` and no bank map, a store the
+   certified accesses show in the *Stack extent*, clear of the host's return address, is such
+   an access: the bytes it takes stay in memory. The stack is private
    when every plan node's height is known, no volatile range, code cell or reached
    instruction lies in page 1, and no callee has an unguarded access. Then `CALL`s push no
    return address, pushes and pulls of slots are copies, and `RTS` jumps through return
@@ -431,7 +435,7 @@ entry per value they may hold, joined with discovery's rounds.
 | A callee's `TXS` restoring a saved stack pointer sets SP to its saved height | `X` compared with SP plus the height difference | deopt before the instruction |
 | After an SP-setting instruction, SP is at a height the facts saw the next start at | SP dispatch: `SP - E` compared per height without wrapping (`stats["sp_dispatch"]`), SP restated as `E + height - 2`; a function with a dispatch loads its stack slots from memory at entry | deopt at the next start |
 | A store may hit constant code | `codechk(addr, value)` after the store, when the address interval (*Static proofs*) meets constant code or a table the lift read (*Computed jumps*, *Stores*) and its address set, when it has one, does too | deopt after the instruction; the program stays invalid until its constant code matches again |
-| An access that may reach page 1 (by its address interval) does not, while stack bytes are kept out of memory | the address's page is compared with 1 before the access (`stats["stack_guards"]`); with `entry_sp`, only a store that may hit the *Stack extent*, against it | deopt before the instruction |
+| An access that may reach page 1 (by its address interval) does not, while stack bytes are kept out of memory | the address's page is compared with 1 before the access (`stats["stack_guards"]`); with `entry_sp`, only a store that may hit the *Stack extent*, against it, or against the bytes the certified runs show it take there | deopt before the instruction |
 | A store through a pointer that may reach a volatile page does not (*Zones*) | the address's page is compared with the zone pages before the store (`stats["zone_guards"]`) | deopt before the instruction |
 | A callee that may store into page 1 returns to its caller (stack not private) | the return-address bytes are compared after `CALL` | deopt at the address the `RTS` pulled |
 | Entry register value (its declared values) | compare at entry: one value, a range check for a run of values, else a test of each; none for `A`, `X`, `Y` with `checked` (the host's) | deopt at the entry |
@@ -569,7 +573,8 @@ the facts, so a proof holds on every execution that stays in lifted code.
   memory: in cgen, `rd`). None is made where an address set, or every page a constant or
   closed operand names (with the next when indexed), lies outside the zones. A pointer whose
   high byte some store sets to a value naming only zone pages, or an operand whose high byte
-  names one in the image, means the device or the stack and is left as it is. Pushes are
+  names one in the image, means the device or the stack and is left as it is, as is a store
+  whose address set holds a zone's byte. Pushes are
   stored to memory only for loads that may still reach page 1.
 - **Induction variables.** `scev.rs` finds, per loop head entered only at its head, each index
   register and each byte a loop instruction loads and stores back (`INC`/`DEC`) that changes by
@@ -700,7 +705,8 @@ the facts, so a proof holds on every execution that stays in lifted code.
   `ran_accesses`). The addresses the certified runs take at an instruction
   ([certified](certified.md#consumers)) bound its accesses: an indexed access has their hull
   as its interval (`Program.proven`), and one through a pointer or a patched operand has them
-  as its address set (`Program.addr_sets`). Where the *data block* holds them all, the access
+  as its address set (`Program.addr_sets`), a load through a pointer those of `ran_data`, told
+  apart from the pointer's bytes, where given. Where the *data block* holds them all, the access
   is a plain access into it (`Program.data`: its hull where one run of the block holds it,
   else the block's runs). The data block is the data bytes the host holds of the program (its
   image, the bytes past it its stores or `holds` write), none an instruction of the entries, a
@@ -802,8 +808,8 @@ the facts, so a proof holds on every execution that stays in lifted code.
   range gives.
 - **Stack extent** (`lib.rs`). With `entry_sp` declared, the stack bytes the program can hold
   are `[$100 + s + 1 - D, $1FF]`, `D` the deepest byte a push or an elided `CALL`'s return
-  address reaches through the plans' call chains (all of page 1 for a recursive plan or an
-  unknown height). While the stack is private every push
+  address reaches through the plans' call chains (for a recursive plan or an unknown height,
+  the lowest height the facts give, else all of page 1). While the stack is private every push
   and every `CALL` also stores its bytes where a load may reach page 1, so loads read the
   stack exactly and need no check, and only a store that may hit the extent is checked
   against it before the instruction. A pointer into zero page or elsewhere in page 1 is
@@ -848,7 +854,15 @@ leave the block, become one wide store. Loads move up only past stores that cann
 bytes (by base and offset, else by address interval), never past a `CALL`. The fused chain is
 kept when dead-code elimination (by the function's liveness) would then leave fewer ops in its
 block, which it does when the intermediate carries flow only into the next link. Fusion runs
-once the other passes have converged, and they run again after it.
+once the other passes have converged, and they run again after it. A wide access keeps the
+instruction of each of its bytes (`LOp::bytes`), so what the facts prove of an instruction
+stays with its byte.
+
+A word is the widest value fusion makes, as it is the widest the C computes in: a longer chain
+is fused a word at a time from its low byte, an odd top byte left as it is, and the carry between
+two words is the lower one's carry-out, a bit like any other. A word's carry-out is computed in
+the word: an addition's by comparing the sum with its operands, a subtraction's borrow by
+`y + borrow <= x`, where a `y + borrow` that wrapped is below `y`.
 
 A carry branch over a block that only increments or decrements one byte (`BCC`/`BNE` over
 `INC hi`, `BNE`/`BCS` over `DEC hi`) is if-converted into its predecessor as `hi ± carry` when
@@ -893,7 +907,7 @@ aux]` with varnodes `[space, offset, size]` (`c` constant, `r` register, `u` tem
 
 | Op | Inputs | `aux` |
 |---|---|---|
-| `COPY` ... `INT_CARRY`, `LOAD`, `STORE` | as `lift()`; a `LOAD` with no output is a throw-away read, made when its second input (if any) is nonzero; a `LOAD` with an output of `n > 1` bytes (a `STORE` of such a value) accesses the `n` bytes from the address up, least significant first, never past `$FFFF` (fused chains); a `COPY` to fewer bytes truncates | `LOAD`/`STORE`: `"volatile"` when the address may be volatile; with a bank map the access's backing in its node's configuration (`ram`: RAM under any device; `rom`: the bank map's ROM image; `bank<c>`: resolved per address in configuration `c` at run time; device otherwise). A ROM byte at a constant address is a constant, a read of the port's data cell is computed from its registers. |
+| `COPY` ... `INT_CARRY`, `LOAD`, `STORE` | as `lift()`; a `LOAD` with no output is a throw-away read, made when its second input (if any) is nonzero; a `LOAD` with an output of `n > 1` bytes (a `STORE` of such a value) accesses the `n` bytes from the address up, least significant first, never past `$FFFF` (fused chains); a `COPY` to fewer bytes truncates | `LOAD`/`STORE`: `"volatile"` when the address may be volatile; of a wide access, the instruction of each byte; with a bank map the access's backing in its node's configuration (`ram`: RAM under any device; `rom`: the bank map's ROM image; `bank<c>`: resolved per address in configuration `c` at run time; device otherwise). A ROM byte at a constant address is a constant, a read of the port's data cell is computed from its registers. |
 | `BRANCH` | | target block |
 | `CBRANCH` | condition | target block (falls through to the next op) |
 | `BRANCHIND` | address | table `[(address, block)]`; an address outside it deopts there |

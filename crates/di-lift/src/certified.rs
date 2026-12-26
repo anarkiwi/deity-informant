@@ -6,12 +6,23 @@
 //! that never ran where another of its class did traps before its access, so it needs no check
 //! either.
 
-use crate::analysis::{is_stack_op, AccessKey, Graph, Iv, Var, Vars};
+use crate::analysis::{is_stack_op, Access, AccessKey, Flow, Graph, Iv, Var, Vars};
 use crate::steps::OwnAccesses;
 use crate::Opts;
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
+
+/// The addresses of `at`, and `of`, inside the interval of access `a`.
+fn inside<'a>(
+    a: &'a Access,
+    at: &'a [u16],
+    of: Option<&'a BTreeSet<u16>>,
+) -> impl Iterator<Item = u16> + 'a {
+    (at.iter().copied())
+        .filter(move |x| of.is_none_or(|of| of.contains(x)))
+        .filter(|&x| (a.addr.lo..=a.addr.hi).contains(&(x as u32)))
+}
 
 /// The addresses access `i` of `v` takes among `at`, those its instruction takes: the ones
 /// inside its interval that no other access of the instruction names (a pointer's bytes).
@@ -21,10 +32,7 @@ fn own(v: &Var, i: usize, at: &[u16], of: Option<&BTreeSet<u16>>) -> BTreeSet<u1
         (v.acc.iter().enumerate())
             .any(|(j, b)| j != i && b.store == a.store && b.addr.value() == Some(x))
     };
-    (at.iter().copied())
-        .filter(|x| of.is_none_or(|of| of.contains(x)))
-        .filter(|&x| (a.addr.lo..=a.addr.hi).contains(&(x as u32)) && !named(x as u32))
-        .collect()
+    inside(a, at, of).filter(|&x| !named(x as u32)).collect()
 }
 
 /// Gives each of the analysis' `stores` of `vars` with facts the addresses the certified runs
@@ -65,15 +73,21 @@ pub(crate) fn bind(
     let ran: FxHashMap<(u16, bool), &[u16]> = (opts.ran_accesses.iter())
         .map(|(pc, store, at)| ((*pc, *store), &at[..]))
         .collect();
+    let data: FxHashMap<u16, &[u16]> = (opts.ran_data.iter())
+        .map(|(pc, at)| (*pc, &at[..]))
+        .collect();
     let in_block = |x: u16| (block.iter()).any(|&(lo, hi)| (lo..hi).contains(&(x as u32)));
     let mut bound: Vec<(AccessKey, bool, BTreeSet<u16>)> = Vec::new();
     let mut idle: Vec<(AccessKey, bool)> = Vec::new();
     for (&pc, vs) in (g.vars.iter()).filter(|e| executed.contains(*e.0 as usize)) {
         for v in vs.iter().filter(|v| !is_stack_op(v.op)) {
             for (i, a) in v.acc.iter().enumerate().filter(|(_, a)| !a.dummy) {
-                let at = ran
-                    .get(&(pc, a.store))
-                    .map(|at| own(v, i, at, g.ran_ops.get(&(pc, v.op, a.store))));
+                let of = g.ran_ops.get(&(pc, v.op, a.store));
+                let loaded = data.get(&pc).filter(|_| a.ptr.is_some() && !a.store);
+                let at = match loaded {
+                    Some(at) => Some(inside(a, at, of).collect()),
+                    None => ran.get(&(pc, a.store)).map(|at| own(v, i, at, of)),
+                };
                 match at.filter(|at| !at.is_empty()) {
                     Some(at) => bound.push(((pc, v.op, i), a.store, at)),
                     None if !ran_at.contains(pc as usize) => idle.push(((pc, v.op, i), a.store)),
@@ -81,6 +95,26 @@ pub(crate) fn bind(
                 }
             }
         }
+    }
+    let fetched = |a: u16| {
+        let i = opts.ran_fetches.binary_search_by_key(&a, |f| f.0).ok()?;
+        Some(opts.ran_fetches[i].1.iter().copied().collect())
+    };
+    let formed: Vec<(u16, BTreeSet<u16>)> = (g.vars.iter())
+        .filter(|(pc, vs)| {
+            let ind = vs.iter().any(|v| matches!(v.flow, Flow::JmpInd(_)));
+            ind && !g.vectors.contains_key(*pc) && patched(g, **pc, 0x6c)
+        })
+        .filter_map(|(&pc, _)| Some((pc, operand_words(g, pc, &fetched)?)))
+        .collect();
+    g.vectors.extend(formed);
+    for (&pc, ws) in g
+        .vectors
+        .iter()
+        .filter(|e| executed.contains(*e.0 as usize))
+    {
+        let at = ws.iter().flat_map(|&w| [w, di_pcode::ind_hi(w)]);
+        g.addr_sets.entry((pc, false)).or_default().extend(at);
     }
     g.nocode.extend(idle.iter().filter(|k| k.1).map(|k| k.0));
     for (key, store, at) in bound {
@@ -126,6 +160,27 @@ pub(crate) fn bind(
         }
         g.addr_sets.entry((pc, store)).or_default().extend(at);
     }
+}
+
+/// The words the operand bytes at `pc` make: each constant, a closed cell's values, else those
+/// the runs `fetched` of it.
+fn operand_words(
+    g: &Graph,
+    pc: u16,
+    fetched: &dyn Fn(u16) -> Option<BTreeSet<u8>>,
+) -> Option<BTreeSet<u16>> {
+    let byte = |d: u16| {
+        let a = pc.wrapping_add(d);
+        match g.cells.contains(a as usize) {
+            true => g.vals.get(&a).cloned().or_else(|| fetched(a)),
+            false => Some(BTreeSet::from([g.img[a as usize]])),
+        }
+    };
+    let (lo, hi) = (byte(1)?, byte(2)?);
+    let words = lo
+        .iter()
+        .flat_map(|&l| hi.iter().map(move |&h| u16::from_le_bytes([l, h])));
+    (lo.len() * hi.len() <= crate::vsa::CAP).then(|| words.collect())
 }
 
 /// Whether an operand byte of the instruction `op` at `pc` is a cell of `g`.

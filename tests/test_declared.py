@@ -32,11 +32,8 @@ def translations(prefix, src, *tables):
 def stores_tables(lb):
     """STORES' two arrays as detection finds them, with their overrunning sites."""
     return {
-        "tables": [table(lb["src"], lb["dst"]), table(lb["dst"], lb["after"])],
-        "overruns": [
-            {"pc": lb["rd"], "store": False, "table": lb["src"]},
-            {"pc": lb["wr"], "store": True, "table": lb["dst"]},
-        ],
+        "tables": [table(lb["src"], lb["dst"]), table(lb["dst"], lb["after"] + 1)],
+        "overruns": [{"pc": lb["rd"], "store": False, "table": lb["src"]}],
     }
 
 
@@ -83,13 +80,13 @@ def test_a_shorter_declared_table_reads_on_into_its_overrun_entries(prefix, tmp_
 
 
 def test_no_detection_lifts_with_no_extent_objects(prefix):
-    """With no table detection the lift with run facts makes no extent object: the ``.c`` of
-    no declared tables, none of detection's guarded stores, no ``info["extents"]``."""
-    _, _, [(c0, _, i0), (c1, h1, i1), (c2, h2, _)] = translations(
+    """With no table detection the lift with run facts makes no extent object: the ``.c`` and
+    header of no declared tables, none of detection's overrun entries, no ``info["extents"]``."""
+    _, _, [(_, h0, i0), (c1, h1, i1), (c2, h2, _)] = translations(
         prefix, TE.STORES, None, extents.NONE, {"tables": []}
     )
-    assert c1 == c2 and h1 == h2 and c1 != c0
-    assert "_END" in c0 and "_END" not in c1 and "extents" not in i1 and "extents" in i0
+    assert c1 == c2 and h1 == h2
+    assert "_OVERRUN" in h0 and "_OVERRUN" not in h1 and "extents" not in i1 and "extents" in i0
     assert not any(o.get("extent") for o in i1["overruns"])
 
 

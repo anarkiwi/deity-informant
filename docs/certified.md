@@ -29,6 +29,11 @@ any other side no run takes is a deopt.
 
 ## Consumers
 
+A song set is the songs of one player. Songs whose runs are of different players are for the
+caller to lift apart, each player with the facts of its own songs (gravity-inversion's
+[players](https://github.com/anarkiwi/gravity-inversion/blob/main/docs/players.md)); a byte init
+sets by the song in one player's code is a variable of the lift.
+
 The facts are of one program's runs over its song set: the union of the certified runs of
 every start state of the set, every song and every variant's songs. The `.c` is the set's:
 one `.c` serves every song of the set, and only their `.h` differs (see
@@ -38,7 +43,7 @@ packing, placement and the overrun bounds).
 
 The C generator (`printer.Module.proven_set`) gives an access the addresses its instructions
 (every copy's) take, of its kind, met with its address interval, kept to its table's proven
-extent ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md): a store past it is none; a read past it reads the table's
+extent ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md): it holds every byte the runs store, and a store past a declared table is none; a read past it reads the table's
 overrun entries, those of its addresses no promoted cell holds).
 Where an access has them:
 
@@ -57,21 +62,29 @@ declared and memory is not banked:
 - a store's addresses decide the bytes it may write, so what is a code cell and what is
   constant; a store none of whose addresses is constant code has no `codechk`, and code the
   runs do store to is checked where it runs (`opcode`);
+- a store through a pointer or a patched operand with a volatile or stack address among its
+  addresses takes that page as meant: no zone check;
+- an opcode byte the runs store has the opcodes they fetch there as its variants, any other
+  a deopt; where the facts give stack `heights` (awhbitahl's length mode), an instruction is
+  planned at each height it ran at, and a stack no plan bounds lies above the lowest;
 - an access through a pointer or a patched operand has its addresses as its address set, and
   is served by the data block where that holds them all: it has no `zone` check;
+- a load through a pointer has the addresses its data access takes (the facts' `slots`), which
+  may be the pointer's own bytes, as its addresses;
 - a plain indexed access has the hull of its addresses as its interval;
 - a class copy that never ran traps before its access, which needs no check; an instruction
   that ran with no addresses keeps its static ones.
 
 A byte the start states of the set differ in is a variable of the lift, whatever the runs
-store. What a song outside the set reads is no bound on it: a song whose runs leave these
-addresses belongs in the set.
+store, but for one the runs only execute (*Start states of different code*). What a song
+outside the set reads is no bound on it: a song whose runs leave these addresses belongs in
+the set.
 
 A scratch byte lives in no memory (`cgen.scratch_bytes`) where the code alone shows it:
 every path through each entry, callees followed, stores it at a constant address before any
 load there (`cgen.stored_first`), it is no instruction byte, and every access
 the facts have reach it takes it at a constant address (the pointer bytes of a `(zp),Y`
-outside an instance function count as such). Its loads and stores are a register of the
+outside an instance function count as such, unless the runs also take one as its data). Its loads and stores are a register of the
 functions, which pass it as they pass `A`, `X` and `Y`, so it is an SSA value of each
 function, a parameter or result where a call carries it, and no global.
 
@@ -83,8 +96,8 @@ A different song of the set may change only extents, sizes, packing and placemen
 - **What no run took is a deopt.** A branch arm, a computed jump's target, a copy's
   instruction or a function no run of the set reached is a deopt (kind `unrun`; a computed
   jump's other targets `ind`), its bytes constant code (the instructions cloudchaymber's
-  `frontier` decodes past the sides no run takes, but for a byte some access takes; no data
-  block run holds them): a set holding a song that takes it keeps its code. A store past its table's extent doing nothing is a separate mechanism
+  `frontier` decodes past the sides no run takes, but for a byte some access takes or the
+  start states differ in; no data block run holds them): a set holding a song that takes it keeps its code. A store past a declared table's extent doing nothing is a separate mechanism
   ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md)).
 - **What no path can take is dropped.** A side the synthetic facts find unreachable
   (`Synthesized.sides`, outcome `unreachable`) is no deopt: the branch goes to its other arm
@@ -95,8 +108,9 @@ A different song of the set may change only extents, sizes, packing and placemen
   bounds from it.
 - **A store only synthetic runs make is unrun.** The join proves no address of a store only
   synthetic calls make (awhbitahl's `synth.unproven`). Where the joined facts prove the store's
-  instruction at no address and the song set runs no copy of it (`copy_pcs` of the joined lift),
-  it is lowered as unrun: a path to it is a deopt, and it makes no byte a variable or a mirror.
+  instruction at no address and the song set runs no copy of it (`unproven` and `proving` of the
+  lift), it is lowered as unrun: a path to it is a deopt, and it makes no byte a variable or a
+  mirror.
   Its instruction stays among `info["paths"]`. A copy of an instruction the song set runs is
   its class's, and the fold lowers it as that instruction.
 - **Objects are the code's.** An indexed access at a constant base plus a byte index is a
@@ -152,14 +166,24 @@ leaves out code past a store only synthetic runs make).
 
 Start states may hold different code at one address (overlays init copies there), and the run
 facts record the transfers and accesses of every state's runs together. `steps::Steps` tells
-them apart by each state's own bytes, where no recorded store writes them:
+them apart by each state's own bytes, where no store of the state's own runs (`Facts.states`)
+writes them:
 
 - from the entries, a state's runs follow the recorded transfers that the instruction the
   state holds can make. One that can make none, leads only to such, or whose loads and stores
-  are not among the recorded ones did not run in the state;
+  are not among the state's recorded ones did not run in the state. A return goes past a call
+  the state holds, where that reaches all its accesses, or leaves the entry;
 - an instruction start is decoded only as the opcodes the states that reach it hold, each with
   its own transfers and its own addresses;
 - the value analysis keeps with each state of the machine the start states it may be in, and
   carries it only to instructions one of them runs, so no path passes from one state's code
   into another's;
-- a recorded transfer that no state's bytes make is taken to be any state's.
+- a recorded transfer that no state's bytes make is taken to be any state's;
+- a byte the states differ in that the runs only execute, no access of any run takes and every
+  state that executes it holds one value of, is a constant of that value (`Program.ran_code`):
+  what the other states hold there is no code of theirs and nothing reads it.
+
+A `JMP (ind)` whose operand bytes are cells reads its pointer at the words those bytes make
+(`Graph::vectors`): the ones the states that ran it hold there, else every pair of values of
+the operand cells, a closed one's its set, another's those the runs fetched (`Facts.fetches`).
+They bound its two reads, which the facts do not record, and a state's header holds them.

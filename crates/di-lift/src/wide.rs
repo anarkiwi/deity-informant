@@ -615,6 +615,15 @@ fn operand(v: &View, ops: &[R]) -> Option<Result<R, u32>> {
     (adjacent && top <= 0xffff).then_some(Ok(a0))
 }
 
+/// The words of a chain, each with the spec its carry-in enters at: C and the 6502 have no
+/// wider integer, and the carry between two words is the lower one's carry-out.
+fn word_links(links: &[Link]) -> impl Iterator<Item = (Spec, &[Link])> {
+    links.as_chunks::<2>().0.iter().map(|w| {
+        let first = (w[0].spec.kind == Kind::Shr) as usize;
+        (w[first].spec, w.as_slice())
+    })
+}
+
 fn pos(r: R) -> Option<u32> {
     match r {
         R::Op(i) => Some(i),
@@ -754,17 +763,20 @@ fn rewrite(blk: &Block, base: Spec, links: &[Link], tmps: &mut Temps) -> Option<
         ops: Vec::new(),
         tmps,
     };
-    let wide = |pre: &mut Pre, o: Result<R, u32>| -> Option<Vn> {
+    let wide = |pre: &mut Pre, o: Result<R, u32>, list: &[R]| -> Option<Vn> {
         match o {
             Ok(a0) => {
                 let a = v.holds(a0, p, 2)?;
-                Some(pre.op(Opc::Load, n, a, Vn::NONE))
+                let out = pre.op(Opc::Load, n, a, Vn::NONE);
+                let load = pre.ops.last_mut()?;
+                *load = load.joining(v.op(list[0])?.0, v.op(list[1])?.0);
+                Some(out)
             }
             Err(c) => Some(k(c, n as u8)),
         }
     };
-    let wx = wide(&mut pre, x)?;
-    let wy = wide(&mut pre, y)?;
+    let wx = wide(&mut pre, x, &xs)?;
+    let wy = wide(&mut pre, y, &ys)?;
     let c1 = if cin == K0 {
         None
     } else {
@@ -794,16 +806,12 @@ fn rewrite(blk: &Block, base: Spec, links: &[Link], tmps: &mut Temps) -> Option<
             let m = z.map_or(wy, |z| pre.op(Opc::IntAdd, n, wy, z));
             wr = pre.op(Opc::IntSub, n, wx, m);
             if top_cout.is_some() {
-                wc = match zc(&mut pre, n + 1) {
-                    Some(_) if n == 4 => return None,
-                    Some(z) => {
-                        let ey = pre.op(Opc::IntZext, n + 1, wy, Vn::NONE);
-                        let ex = pre.op(Opc::IntZext, n + 1, wx, Vn::NONE);
-                        let m = pre.op(Opc::IntAdd, n + 1, ey, z);
-                        pre.op(Opc::IntLessEqual, 1, m, ex)
-                    }
-                    None => pre.op(Opc::IntLessEqual, 1, wy, wx),
-                };
+                // `y + z` as it is without a borrow: it did not wrap.
+                wc = pre.op(Opc::IntLessEqual, 1, m, wx);
+                if z.is_some() {
+                    let whole = pre.op(Opc::IntLessEqual, 1, wy, m);
+                    wc = pre.op(Opc::IntAnd, 1, whole, wc);
+                }
             }
         }
         Kind::Shl => {
@@ -869,7 +877,8 @@ fn rewrite(blk: &Block, base: Spec, links: &[Link], tmps: &mut Temps) -> Option<
             drop[s as usize] = true;
         }
         drop[last as usize] = false;
-        new[last as usize] = LOp::new(Opc::Store, Vn::NONE, a0, wr, 0);
+        new[last as usize] = LOp::new(Opc::Store, Vn::NONE, a0, wr, 0)
+            .joining(&ops[st[0] as usize], &ops[st[1] as usize]);
     }
     let mut out = Vec::with_capacity(new.len() + pre.len());
     for (i, op) in new.into_iter().enumerate() {
@@ -1099,7 +1108,8 @@ pub fn words(f: &mut Function) -> usize {
             if dead.len() > 1 {
                 new.push((
                     i as usize,
-                    LOp::new(Opc::Load, v.ops[i as usize].out, at, Vn::NONE, 0),
+                    LOp::new(Opc::Load, v.ops[i as usize].out, at, Vn::NONE, 0)
+                        .joining(&v.ops[parts[3] as usize], &v.ops[parts[4] as usize]),
                 ));
             }
         }
@@ -1127,8 +1137,9 @@ fn straight(f: &mut Function, costs: &Costs, only: Option<u16>, tmps: &mut Temps
                 continue;
             }
             let own = cands.len();
-            for (spec, links) in chains(&View::new(&blk.ops)) {
-                if let Some((ops, chain)) = rewrite(blk, spec, &links, tmps) {
+            let found = chains(&View::new(&blk.ops));
+            for (spec, links) in found.iter().flat_map(|c| word_links(&c.1)) {
+                if let Some((ops, chain)) = rewrite(blk, spec, links, tmps) {
                     if cands.len() == own {
                         cands.push((b, blk.ops.clone()));
                         info.push(None);
@@ -1169,12 +1180,12 @@ pub fn fuse(f: &mut Function, costs: &Costs, round: &mut dyn FnMut(&mut Function
         // The converted block itself must hold a chain through the update, rewritable with a
         // wide store, before the function is re-optimized to cost it.
         let conv = conv.filter(|(blk, _, upd)| {
-            chains(&View::new(&blk.ops))
-                .into_iter()
-                .any(|(spec, links)| {
-                    links.iter().any(|l| l.r == Some(*upd))
-                        && rewrite(blk, spec, &links, &mut tmps).is_some_and(|c| !c.1.r.is_empty())
-                })
+            let found = chains(&View::new(&blk.ops));
+            let mut words = found.iter().flat_map(|c| word_links(&c.1));
+            words.any(|(spec, links)| {
+                links.iter().any(|l| l.r == Some(*upd))
+                    && rewrite(blk, spec, links, &mut tmps).is_some_and(|c| !c.1.r.is_empty())
+            })
         });
         if let Some((blk, at, _)) = conv {
             let mut g = f.clone();
