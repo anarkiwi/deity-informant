@@ -13,6 +13,13 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
     def __init__(self, c):
         self.c, self.f, self.blocks = c, c.f, c.owned_blocks()
         self.memo, self.at, self.edge, self.uses = {}, {}, {}, {}
+        #: Per block composed into a branch the tests before its own, which print after it.
+        self.held = {}
+        for n in c.g.composed & c.g.items.keys():
+            tests = []
+            for b in (it[1] for it in c.g.items[n] if it[0] == "ops"):
+                self.held[b.name] = tuple(tests)
+                tests += [a for k, a in enumerate(b.ops[-1].args) if k not in _edge_args(b.ops[-1])]
         for b in self.blocks:
             self._block(b)
         self.live_in, self.live_out = self._liveness()
@@ -54,6 +61,7 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
             at.append((i, used, frozenset(res)))
         term = b.ops[-1]
         cond = [a for k, a in enumerate(term.args) if k not in _edge_args(term)]
+        cond += self.held.get(b.name, ())
         at.append((len(b.ops) - 1, frozenset().union(*map(self.reads, cond)), frozenset()))
         self.at[b.name] = at
         for succ, idx, _ in term.edges():

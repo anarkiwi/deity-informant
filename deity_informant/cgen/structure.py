@@ -94,11 +94,6 @@ class Conds:
             return self.var(("e", fam, k))
         return self.none.get(fam, self.bdd.true)
 
-    def implies(self, f, g):
-        """Whether ``f`` implies ``g``: ``f & ~g`` has no satisfying assignment, found with
-        every variable quantified away (no conjunction is built)."""
-        return cudd.and_exists(f, ~g, self.names) == self.bdd.false
-
     def cover(self, f, ctx):
         """An irredundant sum of products (Minato-Morreale ISOP) equal to ``f`` where ``ctx``
         holds: ``[[(key, polarity), ...], ...]``, literals and cubes in the order the
@@ -413,7 +408,7 @@ def ending_tails(g, keep):
 def copy_tail(g, x, t, region):
     """Redirect the edge from ``x`` into tail ``t`` (its ``region``) to a copy of the tail;
     the copy's nodes."""
-    m = {u: next(g.ids) for u in sorted(region)}
+    m = {u: next(g.ids) for u in sorted(region & g.items.keys())}
     for u, n in m.items():
         g.items[n] = [
             ("site", m.get(it[1], x if u == t else it[1]), n) if it[0] == "site" else it
@@ -514,7 +509,7 @@ class Structurer:
         self.conds, self.quiet, self.hoistable, self.falls = conds, quiet, hoistable, falls
         self.place, self.tail, self.exprable, self.latchable = place, tail, exprable, latchable
         self.shared = shared
-        self.latch, self.cases = {}, {}
+        self.latch, self.cases, self.known = {}, {}, {}
         self.g = self.kids = self.loops = self.back = self.rank = None
         self.at, self.after, self.follows, self.idom = {}, {}, set(), {}
 
@@ -536,12 +531,15 @@ class Structurer:
             gotos = set(_walk(out, lambda it: it[1:] if it[0] == "goto" else None))
             preds = g.preds()
             hits = sorted(
-                (t, x)
-                for t, x in gotos
-                if t in tails
-                or len(preds[t]) > 1
-                and copies.get(t, (t,))[-1] not in copies.get(x, (x,))
-                and self.calls_into(t)
+                (
+                    (t, x)
+                    for t, x in gotos
+                    if t in tails
+                    or len(preds[t]) > 1
+                    and copies.get(t, (t,))[-1] not in copies.get(x, (x,))
+                    and self.calls_into(t)
+                ),
+                key=lambda e: (self.rank[e[0]], e[1]),
             )
             if not hits:
                 return out
@@ -572,11 +570,14 @@ class Structurer:
     def place_all(self):
         """The placed statements of the graph."""
         g = self.g
-        pre, _, back = g.dfs(key=self.place)
-        g.remove(set(g.items) - set(pre))
+        while True:
+            pre, _, back = g.dfs(key=self.place)
+            g.remove(set(g.items) - set(pre))
+            self.kids = g.dominators(pre)
+            idom = {k: n for n, ks in self.kids.items() for k in ks}
+            if not self.decided(pre, idom):
+                break
         self.rank = _layout(g, pre, back, self.place)
-        self.kids = g.dominators(pre)
-        idom = {k: n for n, ks in self.kids.items() for k in ks}
         self.back = g.back = back
         fwd, latches, dg = dict.fromkeys(pre, 0), {}, nx.DiGraph()
         dg.add_nodes_from(pre)
@@ -619,6 +620,25 @@ class Structurer:
         for y in sorted(self.at, key=self.rank.__getitem__):
             self.after.setdefault(self.at[y], []).append(y)
         return self.simplify(self.tree(g.entry), frozenset(), None)
+
+    def decided(self, pre, idom):
+        """Drop the edges that contradict :attr:`known`, per node the condition every path to
+        it takes: its immediate dominator's, and that of the edge from it where nothing else
+        leads to the node; whether any was dropped."""
+        g, preds, false = self.g, self.g.preds(), self.conds.bdd.false
+        self.known, dropped = {g.entry: self.conds.care}, False
+        for n in pre:
+            if n != g.entry:
+                d = idom[n]
+                alone = [g.cond(c) for t, c in g.succ[d] if t == n and preds[n] == [d]]
+                self.known[n] = alone[0] & self.known[d] if alone else self.known[d]
+        for n in pre:
+            es = g.succ[n]
+            if len(es) > 1 and n not in g.effects and self.known[n] != false:
+                keep = [e for e in es if g.cond(e[1]) & self.known[n] != false]
+                if len(keep) < len(es):
+                    g.succ[n], dropped = keep if len(keep) > 1 else [[keep[0][0], None]], True
+        return dropped
 
     def _latch(self, h, lp, back, fwd):
         """The latch of the loop headed by ``h`` printed as its ``do``/``while`` condition
@@ -749,9 +769,13 @@ class Structurer:
                 self.place(e[0]) if len(es) > 2 else 0,
             ),
         )
+        ctx, tests = self.known[x], []
+        for t, c in es[:-1]:
+            tests.append((t, c, self.conds.bdd.true if x in self.g.effects else ctx))
+            ctx &= ~c
         out = self.branch(x, es[-1][0])
-        for t, c in reversed(es[:-1]):
-            out = [("if", c, self.conds.care, self.branch(x, t), out, x)]
+        for t, c, known in reversed(tests):
+            out = [("if", c, known, self.branch(x, t), out, x)]
         return out
 
     def branch(self, x, t):
@@ -807,37 +831,12 @@ class Structurer:
         return fam, [k for k in [*conds.families[fam], None] if selected.get(k, default)]
 
     def finish(self, items):
-        """The statements of a function: tests its enclosing tests decide dropped, then
-        :meth:`chains`, the labels no ``goto`` names dropped."""
-        out = self.decide(items, self.conds.care)
+        """The statements of a function through :meth:`chains`, the labels no ``goto`` names
+        dropped."""
+        out = items
         for step in (lambda x: x, lambda x: self.chains(x, frozenset())):
             out = step(out)
             out = _unlabel(out, set(_walk(out, lambda it: it[1] if it[0] == "goto" else None)))
-        return out
-
-    def decide(self, items, path):
-        """``items`` where ``path`` holds: an ``if`` that ``path`` and its own context decide
-        is replaced by the branch taken; the others print where both hold."""
-        out, conds = [], self.conds
-        for it in items:
-            if it[0] == "if" and it[5] in self.g.effects:
-                then = self.decide(it[3], path & it[1])
-                els = self.decide(it[4], path & ~it[1])
-                out.append(("if", it[1], conds.bdd.true, then, els, it[5]))
-            elif it[0] == "if":
-                f, known = it[1], path & it[2]
-                if conds.implies(known, f):
-                    out += self.decide(it[3], path)
-                elif conds.implies(known, ~f):
-                    out += self.decide(it[4], path)
-                else:
-                    then = self.decide(it[3], known & f)
-                    els = self.decide(it[4], known & ~f)
-                    out.append(("if", f, it[2] & path, then, els, it[5]))
-            elif it[0] == "loop":
-                out.append(("loop", self.decide(it[1], path), *it[2:]))
-            else:
-                out.append(it)
         return out
 
     def chains(self, items, nxt):

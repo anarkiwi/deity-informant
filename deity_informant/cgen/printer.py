@@ -3807,7 +3807,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             sel = cn.marked(sel, self.mod.marks.add(("pc", self.f.name, *self.visit, got)))
         labels = [[None if k is None else self.label(fam, k).node for k in ks] for ks, _ in it[2]]
         bodies, tail = [self.convert(b) for _, b in it[2]], []
-        if any(None in ks for ks in labels):
+        if any(None in ks for ks in labels) and not any(
+            isinstance(st, c_ast.Break)
+            for b in bodies
+            for st in cs.walk(b, (*cs.LOOPS, c_ast.Switch))
+        ):
             bodies, tail = _shared_jump(bodies)
         cases = []
         for ks, body in zip(labels, bodies):
@@ -4484,7 +4488,7 @@ def _merge_tails(items):
     out = []
     for st in reversed(items):
         n = len(out)
-        if isinstance(st, c_ast.If) and not cs.block(st.iffalse) and n:
+        if isinstance(st, c_ast.If) and not cs.block(st.iffalse) and cs.ends_in_jump(out[:1]):
             then = cs.block(st.iftrue)
             if cn.key(then[-n:]) == cn.key(out[::-1]):
                 if len(then) == n:

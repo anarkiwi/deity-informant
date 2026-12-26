@@ -4477,6 +4477,100 @@ tlo:""",
 )
 
 
+#: A jump through a table on ``A & 3``.
+DISPATCHED = """
+entry:  AND #$03
+        TAX
+        LDA tlo,X
+        STA $F0
+        LDA thi,X
+        STA $F1
+        JMP ($00F0)
+{}
+tlo:    .byte lo(h0),lo(h1),lo(h2),lo(h3)
+thi:    .byte hi(h0),hi(h1),hi(h2),hi(h3)
+end:
+"""
+
+
+def test_switch_arm_others_run_into_keeps_its_test_of_the_index(prefix, tmp_path):
+    arms = """
+h0:     STX $C005
+        RTS
+h1:
+h3:     STX $C004
+h2:     STX $C001
+        CPX #$03
+        BEQ four
+        LDA #$33
+        STA $C002
+        RTS
+four:   LDA #$44
+        STA $C003
+        RTS
+"""
+    placed(prefix, tmp_path, entry_calls(range(4)), [DISPATCHED.format(arms)])
+
+
+@pytest.mark.parametrize("branch", ["BEQ", "BNE", "BMI", "BPL"])
+def test_switch_arms_leaving_for_what_runs_into_their_shared_jump(prefix, tmp_path, branch):
+    arms = f"""
+h0:     LDA $C080
+        STA $C001
+        {branch} join
+        JMP past
+h1:     LDA $C081
+        STX $C002
+        {branch} join
+        JMP past
+h2:     STX $C003
+        JMP past
+h3:     STX $C004
+        JMP past
+join:   STX $C005
+past:   STX $C006
+        RTS
+"""
+    placed(prefix, tmp_path, entry_calls(range(4), 8), [DISPATCHED.format(arms)])
+
+
+def test_a_write_repeated_where_no_jump_follows_is_made_twice(prefix, tmp_path):
+    src = """
+entry:  AND #$03
+        BEQ other
+        TAX
+        LDA $C080
+        BMI skip
+        STX $C001
+skip:   STX $C001
+        JMP both
+other:  STA $C002
+both:   STA $C003
+        RTS
+end:
+"""
+    placed(prefix, tmp_path, entry_calls(range(4), 8), [src])
+
+
+def test_a_value_the_first_of_two_joined_tests_reads_keeps_its_variable(prefix, tmp_path):
+    src = """
+entry:  TAX
+loop:   CPX #$0B
+        BEQ done
+        TXA
+        AND #$0F
+        TAX
+        CPX #$05
+        BEQ done
+        STX $C001
+        LDA $C080
+        BMI loop
+done:   RTS
+end:
+"""
+    placed(prefix, tmp_path, entry_calls(range(40), 2), [src])
+
+
 def test_switch_arm_running_into_another_is_followed_by_it(prefix, tmp_path):
     """The arms print in the order of their targets in the machine code, the case labels the
     index's values: the handler of index 0 runs into the default's after it, no ``goto``."""
