@@ -27,7 +27,7 @@ from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpe
 from wayward_eagle.c import query as cq, stmt as cs
 from wayward_eagle.c.reduce import declarators, fallthrough
 
-from . import arithmetic, booleans, llvmopt, mlir, playloop
+from . import arithmetic, booleans, llvmopt, lookaside, mlir, playloop
 from .mlir import Op, _types
 from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa, uses
 from .structure import Conds, Graph, Structurer, new_ids
@@ -6385,11 +6385,35 @@ class Module:  # pylint: disable=too-many-instance-attributes
             {"base": a, "anchor": b, "name": self.dobjs[b][0]}
             for a, b in sorted(self.shared_views.items())
         ]
+        words = {} if self.compact else self.word_arrays(nodes)
         nodes = out + heads + nodes
         views = {name: k for name, k, _ in self.dobjs.values()}
         self.uses = uses.of([*nodes, *self.block_c()], views)
+        nodes = lookaside.access(nodes, words) if words else nodes
+        self.uses.symbols |= uses.of(nodes, views).symbols
         self.mem.blocks_used = self.uses.blocks
         return nodes
+
+    def word_arrays(self, nodes):
+        """The arrays ``nodes`` join as words (:func:`lookaside.pairs`) as ``{low: high}``, each
+        renamed there and wherever its name is kept for its word."""
+        views = {name for name, _, _ in self.dobjs.values()}
+        words = lookaside.pairs(nodes, views)
+        to = lookaside.names(words)
+        if not to:
+            return {}
+        cn.rename(nodes, to)
+        self.dobjs = {a: (to.get(x, x), k, pcs) for a, (x, k, pcs) in self.dobjs.items()}
+        for kept in (self.arrays, self.mirrored, self.whole_views):
+            moved = {to.get(x, x) for x in kept}
+            kept.clear()
+            kept.update(moved)
+        for kept in (self.view_pcs, self.view_ends, self.view_operands):
+            moved = {to.get(x, x): v for x, v in kept.items()}
+            kept.clear()
+            kept.update(moved)
+        self.mirror_made = {pc: (m, to.get(x, x)) for pc, (m, x) in self.mirror_made.items()}
+        return {to[l]: to[h] for l, h in words.items()}
 
     def var_spans(self):
         """The held spans whose bounds-checked readers find promoted cells' variables, and

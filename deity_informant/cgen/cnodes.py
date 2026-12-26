@@ -34,7 +34,8 @@ class Prov(Coord):
     ``pure`` an assignment of a value with no effect, droppable when nothing reads it,
     ``edges`` a ``goto``'s machine-code edges, ``neg`` an ``if``'s condition negated,
     ``inner`` the record of the node ``rec`` was put around, ``sited`` an array's name at an
-    access whose reach is recorded (:meth:`printer.CFunc.sited`)."""
+    access whose reach is recorded (:meth:`printer.CFunc.sited`), ``halves`` the names of the
+    arrays a word's accessor reads or writes (:mod:`lookaside`)."""
 
     rec: int | None = None
     pure: bool = False
@@ -43,6 +44,7 @@ class Prov(Coord):
     inner: int | None = None
     access: tuple = ((), False)
     sited: bool = False
+    halves: tuple = ()
 
 
 def prov(node):
@@ -412,6 +414,9 @@ class Printer(Generator):
             self.calls.append((self.fn, len(self.order), n.name.name))
             if n.name.name == "io_write":
                 self._access(n.name)
+            for name in n.coord.halves if isinstance(n.coord, Prov) else ():
+                self._access(name)
+                self.visit_ID(name)
         return super().visit_FuncCall(n)
 
     def flow(self, pieces):

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from pycparser import c_ast
 
-from . import cnodes as cn
+from . import cnodes as cn, lookaside
 
 #: The runtime's functions the ``.c`` calls by name.
 HELPERS = frozenset({"rd", "wr", "oob_rd", "oob_wr", "io_touch", "codechk"})
@@ -14,7 +14,7 @@ HELPERS = frozenset({"rd", "wr", "oob_rd", "oob_wr", "io_touch", "codechk"})
 NUMBERED = re.compile(r"(R|C|rdC|B)(\d+)(r|_IX)?|(O)(\d+)_(\d+)(?:_\w+)?")
 #: The symbols of the ``.h`` defined where the ``.c`` reads them or a constant placed by them.
 SYMBOLS = {"CODE_": "CODE_ORG", "IMG_": "IMG_ORG"}
-MACROS = frozenset({"CGEN_IX", "CGEN_WORD"})
+MACROS = frozenset({"CGEN_IX", "CGEN_WORD", *lookaside.MACROS})
 
 
 @dataclass

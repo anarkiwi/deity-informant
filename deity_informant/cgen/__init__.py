@@ -30,7 +30,7 @@ from pycparser import c_ast
 
 from .. import wholeprog
 
-from . import cnodes as cn, cost, emit, mlir, packing, playloop, printer
+from . import cnodes as cn, cost, emit, lookaside, mlir, packing, playloop, printer
 from . import constructs, folds, infojson, structure, traps as trapinfo, units
 from .infojson import info_json
 from .cnodes import hexes
@@ -1389,7 +1389,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         store += mod.state_h()
         store += _block_objects_h(mem, mod, mem.packs, extents)
         store += ([] if writes is None else _io_h(writes)) + unheld
-        for name, text in (("CGEN_IX", IX), ("CGEN_WORD", WORD)):
+        for name, text in (("CGEN_IX", IX), ("CGEN_WORD", WORD), *lookaside.MACROS.items()):
             store += text.splitlines() if name in used else []
         traps_h = [key[1] for key in traps]
         return cn.format_h(_header(mem, used, traps_h, mod.konsts, store + extern, set(regions)))

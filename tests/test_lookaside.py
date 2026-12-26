@@ -1,0 +1,92 @@
+"""Words kept as two byte arrays: which arrays pair, and the accessors that read and write them."""
+
+import pytest
+import test_cgen as T
+from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_playloop import VOICES
+from awhbitahl import runfacts
+from pycparser import CParser
+from deity_informant import cgen
+from deity_informant.cgen import cnodes as cn, lookaside
+
+TYPES = "typedef unsigned short uint16_t; typedef unsigned char uint8_t; "
+
+
+def rewritten(text, arrays):
+    """The statements of ``text`` after the pass over its ``arrays``, without white space."""
+    nodes = [CParser().parse(f"{TYPES}void f(void) {{{text}}}").ext[-1]]
+    words = lookaside.pairs(nodes, set(arrays))
+    to = lookaside.names(words)
+    cn.rename(nodes, to)
+    (out,) = lookaside.access(nodes, {to[l]: to[h] for l, h in words.items()})
+    return ["".join(cn.Printer([]).visit(s).split()) for s in out.body.block_items]
+
+
+JOIN = "x = ((uint16_t)b[i] << 8) | a[i];"
+WORD = "x=word(a0,i)"
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        (JOIN, [WORD]),
+        (JOIN + "a[i] = x; b[i] = x >> 8;", [WORD, "word_set(a0,i,x)"]),
+        (JOIN + "b[i] = x >> 8; a[i] = x;", [WORD, "word_set(a0,i,x)"]),
+        (JOIN + "uint8_t h = x >> 8; a[i] = x; b[i] = h;", [WORD, "word_set(a0,i,x)"]),
+        (JOIN + "a[i] = x; b[j] = x >> 8;", [WORD, "a0_lo[i]=x", "a0_hi[j]=x>>8"]),
+        (JOIN + "a[i] = x; b[i] = y >> 8;", [WORD, "a0_lo[i]=x", "a0_hi[i]=y>>8"]),
+        (JOIN + "a[i] = x; g(); b[i] = x >> 8;", [WORD, "a0_lo[i]=x", "g()", "a0_hi[i]=x>>8"]),
+        ("x = ((uint16_t)b[i] << 8) | a[j];", ["x=((uint16_t)b[i]<<8)|a[j]"]),
+        ("x = ((uint16_t)b[g()] << 8) | a[g()];", ["x=((uint16_t)b[g()]<<8)|a[g()]"]),
+    ],
+)
+def test_only_the_two_halves_of_one_entry_are_a_word(text, want):
+    """Halves at one index with nothing between are an access of the word; any others stay
+    the byte accesses they are."""
+    assert rewritten(text, "ab") == want
+
+
+def test_a_high_byte_read_again_keeps_its_variable():
+    """The variable a stored high byte is held in goes only where nothing else reads it."""
+    text = JOIN + "uint8_t h = x >> 8; a[i] = x; b[i] = h; y = h;"
+    assert rewritten(text, "ab") == [WORD, "uint8_th=x>>8", "word_set(a0,i,x)", "y=h"]
+
+
+def test_an_array_with_two_partners_is_no_half():
+    """An array joined with two others is a half of neither; nor is one not given."""
+    text = JOIN + "y = ((uint16_t)c[i] << 8) | a[i];"
+    assert not any("word" in s for s in rewritten(text, "abc"))
+    assert rewritten(JOIN, "a") == ["x=((uint16_t)b[i]<<8)|a[i]"]
+
+
+def test_words_take_the_name_either_half_has():
+    """A register's name on either half names the word, then any role, numbered by stem."""
+    got = lookaside.names({"array1": "freq_hi0", "acc0": "array2", "table1": "table2", "acc1": "x"})
+    assert [got[x] for x in ("array1", "freq_hi0")] == ["freq0_lo", "freq0_hi"]
+    assert [got[x] for x in ("acc0", "array2", "acc1")] == ["acc0_lo", "acc0_hi", "acc1_lo"]
+    assert got["table1"] == "table0_lo"
+
+
+def test_a_sweep_replays_through_its_accessors(prefix, tmp_path):
+    """The voices' sweeps read and write words, their bytes where the program has them, and
+    each half's accesses are recorded at its instructions."""
+    T.check(prefix, tmp_path, VOICES, T.entry_calls([0], 40), gotos=2)
+    img, labels, loaded = T.assemble(VOICES)
+    c, h, info = cgen.translate(
+        img,
+        [(labels["entry"], "entry")],
+        [T.W.IO],
+        loaded=loaded,
+        prefix=prefix,
+        proof=runfacts.certify([bytes(img)], labels["entry"], [T.W.IO]),
+    )
+    assert "word(sweep0, " in c and "word_set(sweep0, " in c and "<< 8" not in c
+    assert {info["arrays"][f"sweep0_{x}"] for x in ("lo", "hi")} == {labels["lo"], labels["hi"]}
+    for name in (*lookaside.MACROS, "sweep0_lo", "sweep0_hi"):
+        assert h.count(f"#define {name}{'(' if name in lookaside.MACROS else ' '}") == 1
+    parsed = [
+        x for x in info["provenance"]["constructs"] if x.get("c") in ("sweep0_lo", "sweep0_hi")
+    ]
+    assert {(x["c"], x["construct"]) for x in parsed} == {
+        (f"sweep0_{x}", f"table-{k}") for x in ("lo", "hi") for k in ("read", "write")
+    }

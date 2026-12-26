@@ -854,6 +854,15 @@ its `role`:
 It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no
 loop fixes may reach. The C is not printed from this view.
 
+### Words in two arrays
+
+A 6502 program keeps an array of words as two byte arrays. Where the finished C joins two
+arrays only with each other, at one index, they are the halves `<w>_lo` and `<w>_hi` of word
+array `w` (`deity_informant/cgen/lookaside.py`), and the C reads an entry as `word(w, i)` and
+writes one as `word_set(w, i, x)`, macros of the header; an access of one half stays
+`<w>_hi[i]`. No byte moves: each half is a data object of its own at its own address, so
+song data, extents and overruns are as they are without it. The compact form has none.
+
 ### Data objects
 
 Where a state's data lies, and how long it is, is in the header and never changes the `.c`:

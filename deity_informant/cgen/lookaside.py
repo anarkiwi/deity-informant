@@ -1,0 +1,162 @@
+"""The words the finished C keeps as two byte arrays, read and written by one accessor.
+
+An array read at one index as the low byte of a word and another as its high byte are the
+halves ``<w>_lo`` and ``<w>_hi`` of word array ``w``: ``word(w, i)`` reads an entry and
+``word_set(w, i, x)`` writes one. The bytes stay where the header puts each array.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+
+from pycparser import c_ast
+from wayward_eagle.c import query as cq
+
+from . import cnodes as cn
+
+READ, WRITE = "word", "word_set"
+HALVES = ("_lo", "_hi")
+MACROS = {
+    READ: "#define word(w, i) ((uint16_t)((uint16_t)w##_hi[i] << 8 | w##_lo[i]))",
+    WRITE: "#define word_set(w, i, x) \\\n"
+    "  do { uint16_t w##_x = (x); w##_lo[i] = (uint8_t)w##_x; \\\n"
+    "    w##_hi[i] = (uint8_t)(w##_x >> 8); } while (0)",
+}
+
+
+def element(x):
+    """``(array, index)`` of the element ``x`` of a named array, its index calling nothing."""
+    if not isinstance(x, c_ast.ArrayRef) or not isinstance(x.name, c_ast.ID):
+        return None
+    calls = any(isinstance(y, (c_ast.FuncCall, c_ast.Assignment)) for y in cq.walk(x.subscript))
+    return None if calls else (x.name.name, x.subscript)
+
+
+def shifted(x, op):
+    """What ``x`` shifts by 8 with ``op``, through a cast, or None."""
+    x = x.expr if isinstance(x, c_ast.Cast) else x
+    if isinstance(x, c_ast.BinaryOp) and x.op == op and cn.key(x.right) == cn.key(cn.const(8)):
+        return x.left
+    return None
+
+
+def joined(x):
+    """The elements ``(low, high)`` expression ``x`` joins as a word at one index, or None."""
+    if not isinstance(x, c_ast.BinaryOp) or x.op != "|":
+        return None
+    for up, low in ((x.left, x.right), (x.right, x.left)):
+        high = shifted(up, "<<")
+        high = high.expr if isinstance(high, c_ast.Cast) else high
+        low = low.expr if isinstance(low, c_ast.Cast) else low
+        a, b = element(low), element(high)
+        if a and b and a[0] != b[0] and cn.key(a[1]) == cn.key(b[1]):
+            return low, high
+    return None
+
+
+def pairs(nodes, arrays):
+    """``{low: high}`` of the ``arrays`` that ``nodes`` join as words, each always with the
+    other."""
+    found = Counter()
+    for x in (y for n in nodes for y in cn.walk(n)):
+        if got := joined(x):
+            found[tuple(e.name.name for e in got)] += 1
+    used = Counter(a for pair in found for a in pair)
+    return {l: h for l, h in found if used[l] == used[h] == 1 and {l, h} <= arrays}
+
+
+def names(words):
+    """``{array: name}`` of the arrays of ``words`` (:func:`pairs`), numbered by stem in
+    order of their low bytes' first use."""
+    out, seen = {}, Counter()
+    for low, high in words.items():
+        kinds = [x.rstrip("0123456789") for x in (low, high)]
+        whole = [k[:-3] for k, h in zip(kinds, HALVES) if k.endswith(h)]
+        stem = (whole or [k for k in kinds if k != "array"] or kinds)[0]
+        out |= {a: f"{stem}{seen[stem]}{h}" for a, h in zip((low, high), HALVES)}
+        seen[stem] += 1
+    return out
+
+
+def call(name, low, high, *args):
+    """The accessor ``name`` of the word whose halves are ``low`` and ``high``."""
+    word = low.name.name.removesuffix(HALVES[0])
+    out = cn.call(name, cn.ident(word), low.subscript, *args)
+    cn.prov(out).halves = (low.name, high.name)
+    return out
+
+
+def access(nodes, words):
+    """Read and write each word of ``words`` (``{low: high}``, named) in ``nodes`` by its
+    accessor, in place."""
+
+    def whole(x):
+        got = joined(x)
+        if got and words.get(got[0].name.name) == got[1].name.name:
+            return call(READ, *got)
+        return None
+
+    for fn in (n for n in nodes if isinstance(n, c_ast.FuncDef)):
+        blocks = [b for b in cn.walk(fn.body) if isinstance(b, (c_ast.Compound, c_ast.Case))]
+        unread = set()
+        for b in blocks + [b for b in cn.walk(fn.body) if isinstance(b, c_ast.Default)]:
+            key = "block_items" if isinstance(b, c_ast.Compound) else "stmts"
+            setattr(b, key, _written(getattr(b, key) or [], words, unread))
+        reads = Counter(x.name for x in cn.walk(fn.body) if isinstance(x, c_ast.ID))
+        for b in (b for b in cn.walk(fn.body) if isinstance(b, c_ast.Compound)):
+            b.block_items = [
+                s
+                for s in b.block_items or ()
+                if not (isinstance(s, c_ast.Decl) and s.name in unread and not reads[s.name])
+            ]
+    return [cq.replaced(n, whole) for n in nodes]
+
+
+def _written(items, words, unread):
+    """``items`` with each two assignments of one word's halves as its accessor; ``unread``
+    gains the variables a high half was held in."""
+    out = []
+    for st in items:
+        got = _halves(out, st, words) if out else None
+        if got is None:
+            out.append(st)
+            continue
+        low, high, value, held = got
+        unread |= held
+        out[-1] = call(WRITE, low, high, value)
+    return out
+
+
+def _halves(before, st, words):
+    """``(low, high, value, held)`` of the word the last statement of ``before`` and ``st``
+    store, ``held`` the variables its high byte is read from; or None."""
+    pair = [before[-1], st]
+    if not all(isinstance(s, c_ast.Assignment) and s.op == "=" for s in pair):
+        return None
+    at = [element(s.lvalue) for s in pair]
+    if None in at or cn.key(at[0][1]) != cn.key(at[1][1]):
+        return None
+    if words.get(at[0][0]) != at[1][0]:
+        pair, at = pair[::-1], at[::-1]
+    if words.get(at[0][0]) != at[1][0]:
+        return None
+    low, high = pair
+    value, top = low.rvalue, high.rvalue
+    held = {top.name} if isinstance(top, c_ast.ID) else set()
+    top = _made(before[:-1], top.name) if held else top
+    same = top is not None and shifted(top, ">>")
+    if not same or cn.key(same) != cn.key(value) or not isinstance(value, c_ast.ID):
+        return None
+    return low.lvalue, high.lvalue, value, held
+
+
+def _made(items, name):
+    """The value the declaration of ``name`` among ``items`` gives it, where only
+    declarations and assignments of elements follow it, or None."""
+    for st in reversed(items):
+        if isinstance(st, c_ast.Decl):
+            if st.name == name:
+                return st.init
+        elif not isinstance(st, c_ast.Assignment) or element(st.lvalue) is None:
+            return None
+    return None
