@@ -804,31 +804,6 @@ def _signed(f):
     return done
 
 
-def _overwritten(f):
-    """Drop each store the next store to its byte overwrites with nothing reading between;
-    how many."""
-    dropped = 0
-    for blk in f.blocks:
-        last, keep = {}, []
-        for op in blk.ops:
-            if op.name == "memref.store":
-                key = tuple(op.args[1:])
-                if key in last and not _volatile(f, op):
-                    keep.remove(last[key])
-                    dropped += 1
-                last = {k: o for k, o in last.items() if _disjoint(f, o, op)}
-                last[key] = op
-            elif op.name == "memref.load":
-                last = {k: o for k, o in last.items() if _disjoint(f, o, op)}
-            elif not op.name.startswith("arith.") and op.prop("callee") != "@io_write":
-                last = {}
-            keep.append(op)
-        blk.ops = keep
-    if dropped:
-        f.reindex()
-    return dropped
-
-
 class _Words:
     """The word operations of one function and where they replace its byte values."""
 
@@ -1188,5 +1163,4 @@ def recover(f, *, compact=False):
         words.apply()
     if not compact:
         _signed(f)
-        words.counts["store"] = _overwritten(f)
     f.mod.idioms.update(words.counts + Counter(kind for kind, *_ in words.words))

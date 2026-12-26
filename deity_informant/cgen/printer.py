@@ -4440,6 +4440,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for f in self.funcs:
             f.fold_flags()
             f.fold_known_addresses()
+        entries = [f.name for f in self.funcs if not f.private]
+
+        def view(low, reach):
+            if len(entries) == 1:
+                self.calls_do = playloop.analyse(low, entries[0], reach, prefix)
+
+        self.optimize(view=view)
+
+    def optimize(self, **kw):
+        """Replace the functions by LLVM's of them (:func:`llvmopt.combined`)."""
         ivs = {
             f.name: [f.code_iv(o) for o in f.walk() if o.name == "memref.load"] for f in self.funcs
         }
@@ -4454,14 +4464,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
             fixed = o.name == "memref.load" and not written[lo : hi + 1].any()
             tag = ".d" if self.apart(f, o) else ".s" if fixed else ""
             device[f.name].append((tag, lo, hi))
-        entries = [f.name for f in self.funcs if not f.private]
-
-        def view(low, reach):
-            if len(entries) == 1:
-                self.calls_do = playloop.analyse(low, entries[0], reach, prefix)
-
         text = mlir.generic(self.top)
-        self.load(mlir.parse(llvmopt.combined(text, prefix, ivs, device, view)))
+        self.load(mlir.parse(llvmopt.combined(text, self.prefix, ivs, device, **kw)))
 
     @staticmethod
     def is_access(o):
@@ -4985,15 +4989,17 @@ class Module:  # pylint: disable=too-many-instance-attributes
         bytes one value to it (:func:`arithmetic.hide`)."""
         for f in self.funcs:
             arithmetic.hide(f)
-        ivs = {
-            f.name: [f.code_iv(o) for o in f.walk() if o.name == "memref.load"] for f in self.funcs
-        }
-        text = mlir.generic(self.top)
-        self.load(mlir.parse(llvmopt.simplified(text, self.prefix, arithmetic.CALLS, ivs)))
+        self.idioms["store"] += self.stores()
+        self.optimize(pure=arithmetic.CALLS)
+        self.idioms["store"] -= self.stores()
         ops = self.top.regions[0][0].ops
         ops[:] = [o for o in ops if o.prop("sym_name") not in arithmetic.CALLS]
         for f in self.funcs:
             arithmetic.show(f)
+
+    def stores(self):
+        """The number of stores the functions make."""
+        return sum(o.name == "memref.store" for f in self.funcs for o in f.walk())
 
     def prune(self):
         """Keep the values something observable needs, over the whole module: a store, an

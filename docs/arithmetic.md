@@ -11,7 +11,7 @@ unchanged wherever the proof below does not hold, and `info["idioms"]` counts wh
 | `sub` | `SBC` chain; `BCS skip; DEC hi`; `CMP lo; SBC hi` compare | `(hi:lo) - (h:l)`, `(hi:lo) < (h:l)` |
 | `shl` | `ASL lo; ROL hi`, repeated or not; a byte shifted into two | `(hi:lo) << n`, `b << n` |
 | `shr` | `LSR hi; ROR lo`, repeated or not, of bytes or of a word already read | `(hi:lo) >> n` |
-| `store` | a store the next store to the same byte overwrites, nothing reading between (`INC x; INC x`) | the last store |
+| `store` | a store another overwrites before anything reads it (`INC x; INC x`), dropped by LLVM | the last store |
 
 A word counts once however many of its bytes and tests read it. `compact` output keeps the
 bytes of everything but a chained addition whose low sum has no other use.
@@ -20,10 +20,11 @@ bytes of everything but a chained addition whose low sum has no other use.
 
 LLVM sees the lift's bytes before the words are read, so it simplifies no arithmetic of theirs.
 Once they are, the functions go through its scalar passes again (`printer.Module.simplify`,
-`llvmopt.simplified`), with no memory pass: every access stays, in order, at its instruction.
+`llvmopt.combined`), and stores overwritten before anything reads them go (`OVERWRITTEN`):
+GVN is not run again, since it reads a named constant as the value found equal to it.
 For that trip each word joined of two bytes of memory is the 16-bit result of a call, and each
 byte of a word that is stored or written to a device is a call's of the word
-(`arithmetic.hide`); LLVM knows nothing of the calls, so it neither takes a word apart into
+(`arithmetic.hide`); LLVM knows only that the calls touch no memory, so it neither takes a word apart into
 bytes nor moves its halves. Afterwards they are the operations on the bytes again
 (`arithmetic.show`). `compact` output takes no such trip.
 

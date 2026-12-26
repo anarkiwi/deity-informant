@@ -48,7 +48,8 @@ LOWER = (
     ),
     ("mlir-translate", "--mlir-to-llvmir"),
 )
-REDUCE = (("opt", f"-passes={MEMORY}", "-S"),)
+#: What of :data:`MEMORY` words take, their loads each read once already.
+OVERWRITTEN = "early-cse<memssa>,dse"
 RAISE = (
     ("opt", f"-passes={PASSES}", "-S"),
     ("mlir-translate", "--import-llvm", *mlir.PRINT),
@@ -105,7 +106,7 @@ _AT = re.compile(r"@(\w+)(?:, i64 (-?\d+))?")
 _RANGE = re.compile(r", !range (!\d+)")
 _FIXED = re.compile(r", !invariant\.load !\d+")
 _BOUNDS = re.compile(r"^(!\d+) = !\{i8 (-?\d+), i8 (-?\d+)\}$", re.M)
-_DECLARE = re.compile(r"^declare .*@(__ld|__st|io_read|io_write)\.(\S+)\(.*$", re.M)
+_DECLARE = re.compile(r"^declare .*@(?:(__ld|__st|io_read|io_write)\.(\S+)|(\w+))\(.*$", re.M)
 #: What a call that may reach a device does to memory, by what it is of.
 EFFECTS = {
     "__ld": "read, inaccessiblemem: readwrite",
@@ -676,9 +677,10 @@ def recover(text, table):
     return "\n".join(out) + "\n"
 
 
-def expose(text):
+def expose(text, pure=()):
     """LLVM IR ``text`` with each access that reaches memory alone a load or store of its
-    global, and what every other does to memory declared (:data:`EFFECTS`)."""
+    global, and what every other does to memory declared (:data:`EFFECTS`), and that the
+    functions named in ``pure`` do nothing to it."""
     count = iter(range(len(text)))
 
     def pointer(g, at):
@@ -698,7 +700,9 @@ def expose(text):
         return f"{line}  store i8 {v}, ptr {p}, align 1{rest}"
 
     def declare(m):
-        if not m.group(2).endswith("d"):
+        if m.group(3) in pure:
+            return f"{m.group(0)} nounwind willreturn memory(none)"
+        if not (m.group(2) or "").endswith("d"):
             return m.group(0)
         return f"{m.group(0)} nounwind willreturn memory({EFFECTS[m.group(1)]})"
 
@@ -743,30 +747,24 @@ def hide(text):
     return text + "".join(decls)
 
 
-def simplified(text, prefix, calls, ranges=None):
-    """Generic-form MLIR ``text`` after LLVM's :data:`PASSES` alone, its accesses all kept in
-    order; ``calls``: the types ``(ins, out)`` of the functions it calls and does not declare."""
-    head, rest = text.split("\n", 1)
-    text = "\n".join([head, *(_declare(n, *t) for n, t in calls.items()), rest])
-    low, table = lower(text, ranges)
-    out = recover(_run(prefix, (*LOWER, *RAISE), low), table)
-    return mlir.run(prefix, list(TIDY), out)
-
-
 def _run(prefix, stages, text):
     """``text`` through the tools ``stages`` under ``prefix``."""
     script = " | ".join(shlex.join(s) for s in stages)
     return mlir.run(prefix, ["bash", "-o", "pipefail", "-c", script], text)
 
 
-def combined(text, prefix, ranges=None, device=None, view=None):
+def combined(text, prefix, ranges=None, device=None, view=None, pure=()):
     """Generic-form MLIR ``text`` after LLVM's :data:`MEMORY` and :data:`PASSES` given the
     loads' ``ranges`` and what may reach a ``device`` (:func:`lower`), in the same dialects
     with the same locations and attributes; the tools run under ``prefix``
     (:func:`mlir.runner`). ``view`` is called with the LLVM IR after the memory passes and
-    each access's address interval by location number."""
+    each access's address interval by location number. ``pure``: the types ``(ins, out)`` by
+    name of functions of their arguments alone it calls and does not declare."""
+    head, rest = text.split("\n", 1)
+    text = "\n".join([head, *(_declare(n, *t) for n, t in dict(pure).items()), rest])
     low, table = lower(text, ranges, device)
-    low = _run(prefix, REDUCE, expose(_run(prefix, LOWER, low)))
+    reduce = ("opt", f"-passes={OVERWRITTEN if pure else MEMORY}", "-S")
+    low = _run(prefix, [reduce], expose(_run(prefix, LOWER, low), pure))
     if view:
         view(low, table.reach)
     low = hide(low)
