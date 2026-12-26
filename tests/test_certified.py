@@ -1320,10 +1320,10 @@ def test_an_indirect_reads_own_addresses_are_its_last_slots():
     mod = types.SimpleNamespace(
         proof=types.SimpleNamespace(accesses=acc, slots=slots),
         mem=types.SimpleNamespace(image=image),
-        last_slot=None,
+        last_slot={},
         forms={},
     )
-    mod.last_slots = lambda: printer.Module.last_slots(mod)
+    mod.last_slots = lambda facts: printer.Module.last_slots(mod, facts)
     mod.modes = lambda pc: printer.Module.modes(mod, pc)
     own = printer.Module.own_accesses
     assert own(mod, 0x10, False) == {0x1A13}
@@ -2615,6 +2615,112 @@ def test_adjacent_reads_share_a_table(prefix, tmp_path):
     assert "table1" in small and not meta["provenance"]["shared_views"]
 
 
+@pytest.mark.parametrize("src", ["INDXREC", "INDXREC_SITES"])
+def test_zero_page_pairs_index_a_view_of_their_records(prefix, tmp_path, src):
+    """``(zp,X)`` through pairs init leaves is a constant plus a byte: with the run facts it
+    reads and writes its records by that byte, in no block array found by address."""
+    labels, img, (c, _, info) = translated(prefix, getattr(T, src), {})
+    plays(tmp_path, img, labels, c, info, 4)
+    assert not re.search(r"\bB\d+(_IX|r)?\b|\bO\d+_\d+\b", T.body_of(c, "play"))
+    assert labels["rec"] in {org for org, _ in info["regions"]} | set(
+        info["state"]["vars"].values()
+    )
+
+
+#: Three records 7 bytes apart, their index the loop's, passed down two calls: only the record
+#: whose flag is set runs the inner routine's stores. No load reads what is stored at ``rec+2``,
+#: between bytes that are read.
+PASSED = """
+init:   LDA #0
+        STA $D418
+        RTS
+play:   LDX #14
+pl:     JSR outer
+        INC rec,X
+        LDA rec,X
+        STA $C000,X
+        STA rec+2,X
+        JSR outer
+        TXA
+        SEC
+        SBC #7
+        TAX
+        BPL pl
+        RTS
+outer:  JSR inner
+        LDA rec+3,X
+        STA $C001,X
+        JSR inner
+        RTS
+inner:  LDA flag,X
+        BEQ id
+        LDA rec+1,X
+        STA rec,X
+        INC rec+3,X
+id:     RTS
+flag:   .byte 0,0,0,0,0,0,0,1,0,0,0,0,0,0,0
+rec:    .byte 1,0,0,4,0,0,0,2,0,0,5,0,0,0,3,0,0,6,0,0,0
+end:
+"""
+
+
+def test_an_index_passed_down_calls_keeps_its_records_fields(prefix, tmp_path):
+    """A store one record alone runs, two calls below the loop whose counter indexes it, takes
+    the counter's values, not the one address its runs take: the records stay fields. Compact
+    output indexes them by the offset, with no division, and drops the store no load reads."""
+    labels, img, (c, _, info), (small, _, meta) = translated(prefix, PASSED, {}, {"compact": True})
+    plays(tmp_path, img, labels, c, info, 4)
+    assert "indexed" not in info["provenance"]["field_reasons"].values()
+    rec = labels["rec"]
+    assert {rec + 7 * k for k in range(3)} <= set(info["state"]["vars"].values())
+    (tmp_path / "small").mkdir()
+    plays(tmp_path / "small", img, labels, small, meta, 4)
+    assert "/ 7" not in small
+    stores = [n for n in re.findall(r"(\w+)\[[^]]*\] = ", small) if n[0] != "V"]
+    orgs = [int(re.search(rf"{n}_ORG 0x(\w+)$", meta["headers"][0], re.M)[1], 16) for n in stores]
+    assert rec in orgs and rec + 2 not in orgs
+
+
+#: A zero-page pointer the entry reads through, then points at the other of two tables.
+WORDPTR = """
+init:   LDA #0
+        STA sel
+        LDA #lo(t0)
+        STA $FB
+        LDA #hi(t0)
+        STA $FC
+        RTS
+play:   LDY #1
+        LDA ($FB),Y
+        STA $C000
+        LDA sel
+        EOR #1
+        STA sel
+        TAX
+        LDA plo,X
+        STA $FB
+        LDA phi,X
+        STA $FC
+        RTS
+sel:    .byte 0
+plo:    .byte lo(t0),lo(t1)
+phi:    .byte hi(t0),hi(t1)
+t0:     .byte 2,4
+t1:     .byte 6,8
+end:
+"""
+
+
+def test_compact_reads_a_pointer_as_one_word(prefix, tmp_path):
+    """Compact output reads a pointer's adjacent bytes as one word; the readable one as bytes."""
+    labels, img, (c, _, info), (small, _, meta) = translated(prefix, WORDPTR, {}, {"compact": True})
+    plays(tmp_path, img, labels, c, info, 6)
+    (tmp_path / "small").mkdir()
+    plays(tmp_path / "small", img, labels, small, meta, 6)
+    assert "CGEN_WORD(" in small and "CGEN_WORD" not in c
+    assert all(h.count("#define CGEN_WORD(") == 2 for h in meta["headers"].values())
+
+
 def test_strided_load_without_pc_uses_all_call_offsets(prefix, tmp_path, monkeypatch):
     """A load stripped of its PC still indexes the field by the callee's byte argument."""
     promote = printer.Module.promote
@@ -2638,7 +2744,11 @@ def test_strided_load_without_pc_uses_all_call_offsets(prefix, tmp_path, monkeyp
 def folded(iv, per=None):
     """A function whose accesses all lie in ``iv``, or at each copy in its interval of ``per``."""
     return types.SimpleNamespace(
-        name="play", address=lambda _: None, addr_iv=lambda _: iv, kivs=lambda _: per
+        name="play",
+        address=lambda _: None,
+        split=lambda _: (0, None),
+        addr_iv=lambda _: iv,
+        kivs=lambda _: per,
     )
 
 
