@@ -297,11 +297,11 @@ entry:  AND #$07
 
 
 def test_word_stepped_twice(prefix, tmp_path):
-    """A word stepped again, its low byte read between, is one sum: nothing reads the first."""
+    """A word stepped again, its low byte read between, is a sum of it each time."""
     body = COUNTER["inc"].replace("skip", "next") + "next:   LDA lo\n        STA $C002\n"
     src = body + COUNTER["inc"].replace("entry:", "") + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0], 300))
-    assert idioms(info, add=1), info["idioms"]
+    assert idioms(info, add=2), info["idioms"]
     assert "if (" not in T.body_of(c, "entry"), c
 
 

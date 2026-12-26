@@ -20,46 +20,54 @@ bytes of everything but a chained addition whose low sum has no other use.
 
 Processor flags do not survive the lift: each is forwarded to its uses as an SSA truth value,
 and LLVM rewrites those freely (`a + b < a`, `b > (a ^ 0xFF)`, `v > 0xFD`, conjunctions,
-sign-extended negations). The pass therefore does not match their spelling. It classifies
-each by what it computes:
+sign-extended negations). The pass therefore does not match their spelling. Every carry or
+borrow is bit 8 of an integer sum `S` of bytes, and the pass finds the sum (`Sum`):
 
 1. **Cut.** The value's expression is read down to at most two bytes and one truth value
-   (`_reads`): through logic, compares, masks with constants, and the sums of bytes.
+   (`_reads`): through logic, compares, masks with constants, and the sums of bytes, a
+   complement among them (`~x` is `-1 - x`).
 2. **Table.** `Func.evaluate` computes the value for every assignment of the cut,
    256 x 256 x 2 points, as one numpy expression (`_table`).
-3. **Fit.** The table is compared with the carry (or borrow, or low byte) of `a + b + c` and
-   `a - b - c` over the same grid, for either operand order, either polarity of the carry in,
-   and the constants the expression holds (`_fits`). A fit is exact: every point agrees.
+3. **Threshold.** Each term has the sign the table grows with, and the constant puts the
+   least sum the table holds for at 256 (`_threshold`). The reading is exact: every point
+   must agree, and `S` stays in 0 to 511.
 
-A byte `R` that fits the low byte of `x ± y ± g`, with `g` fitting the carry of `a ± b`, is
-the high byte of `(x:a) ± (y:b)`; the values that fit the low byte of `a ± b` are its low
-byte. A test that fits the carry out of `x ± y ± g` is the word's carry, a comparison.
+A subtracted carry is one less plus its inverse, and several carries of one byte added
+together are one sum's where their total is (`_under`, `_carries`), as where a word is
+stepped twice. No kind of operation is told apart: subtraction, comparison and negation are
+sums with other signs.
+
+A byte `H + (S >> 8)`, `H` any sum of bytes, is the high byte of the word `256 * H + S`, and
+the values computed as `S` modulo 256 (`_Forms.lows`) are its low byte. A test that is bit 8
+of `H + (S >> 8)` compares the word (`_Words.compare`).
 
 ## Which bytes make a word
 
-A fit is algebra, and algebra pairs any two bytes. A word is read only where the program
-shows the bytes belong together (`_Words.low`, `_sound`):
+The sum is algebra, and algebra pairs any two bytes. A word is read only where the program
+shows the bytes belong together (`_pairs`):
 
-- the carry is read as the kind of operation whose result is computed with it, where one
-  is: the carry of a computed sum is never taken as the borrow of a difference nobody
-  computed;
-- with no computed result (a compare), the low operation takes no carry in;
-- a high byte with no second operand (`INC hi`, `ADC #0`) is read beside its low byte, at
-  the same index from a different base, unless the low byte's result is computed;
-- a byte is not paired with itself, nor a value with a constant.
+- each high byte has a low byte of its sign;
+- a lone high byte (`INC hi`, `ADC #0`) is read beside its low byte, at the same index from a
+  different base, unless the low byte's result is computed;
+- with no computed result (a compare), the low sum takes no carry in;
+- two low bytes leave no constant but a carry in;
+- a byte taking its own carry (`x + (x >> 8)`) is a byte (`_Forms.around`).
 
-Where a byte joins more than one truth value, each is tried as the carry and the rest are
-its bytes (`_Words.link`).
+Of several pairings the one whose bytes lie closest is taken (adjacent addresses or the
+halves of an earlier word, then one index from two bases, both stored back or neither), then
+the one in operand order, since programs add both halves in one order.
 
-Commuting high addends are ordered by the low byte each is read beside (adjacent addresses,
-or the two halves of an earlier word).
+A branch on a byte's sign that steps the high byte before the byte is added is the byte sign
+extended (`_signed`).
 
 ## Placement
 
 The word is computed where its low byte was, so both bytes read one value
 (`uint16_t v = ...; lo = v; hi = v >> 8;`). The high operands move up to it when they are
-nonvolatile reads in the same block that no store between writes (`_hoist`); otherwise the
-word is computed at the high byte and the low byte keeps its own operation. Only uses the new
+nonvolatile reads that no store on a path between may write (`_hoist`), across blocks too.
+Otherwise an addition's low byte is computed as a nine-bit sum and the high byte adds its bit
+8, and any other word is computed at the high byte while the low byte keeps its own
+operation. Only uses the new
 operation dominates read it.
 
 A carry branch that steps the high byte (`_unbranch`) is first made unconditional: the block
