@@ -81,6 +81,70 @@ def test_a_field_pair_is_named_for_its_kind():
     assert got == {"V0_f00": "acc0_lo", "V0_f01": "acc0_hi"}
 
 
+@pytest.mark.parametrize(
+    "low, high, want",
+    [
+        ("0", "1", "word_at(a,0)"),
+        ("0x0F", "0x10", "word_at(a,0x0F)"),
+        ("i", "1 + i", "word_at(a,i)"),
+        ("i + 2", "3 + i", "word_at(a,i+2)"),
+        ("i - 1", "i", "word_at(a,i-1)"),
+        ("1", "0", None),
+        ("0", "2", None),
+        ("i", "1 + j", None),
+        ("i", "(uint8_t)(i + 1)", None),
+        ("1 - i", "2 + i", None),
+        ("g()", "1 + g()", None),
+    ],
+)
+def test_two_neighbours_low_first_are_a_word(low, high, want):
+    """In either order of the join; not where the index may wrap, nor in an array kept apart."""
+    for text in (
+        f"((uint16_t)a[{high}] << 8) | a[{low}]",
+        f"a[{low}] | ((uint16_t)a[{high}] << 8)",
+    ):
+        node = CParser().parse(f"{TYPES}void f(void) {{ x = {text}; }}").ext[-1]
+        (out,) = lookaside.adjacent([node])
+        got = "".join(cn.Printer([]).visit(out.body.block_items[0]).split())
+        assert got == "x=" + (want or "".join(text.split()))
+        (out,) = lookaside.adjacent([node], {"a"})
+        assert "word_at" not in cn.Printer([]).visit(out)
+
+
+@pytest.mark.parametrize("between, reads", [("STA $C002", 1), ("INC ptr", 2)])
+def test_a_pointer_used_twice_is_read_once(prefix, tmp_path, between, reads):
+    """Two loads through a pointer read it once, or again where a store between changes it."""
+    src = f"""
+ptr = $20
+init:   LDA #lo(data)
+        STA ptr
+        LDA #hi(data)
+        STA ptr+1
+        RTS
+entry:  LDY #0
+        LDA (ptr),Y
+        STA $C000
+        {between}
+        INY
+        LDA (ptr),Y
+        STA $C001
+        INC ptr
+        RTS
+data:   .byte 1,2,3,4,5,6,7,8,9,10,11,12
+end:
+"""
+    img, labels, loaded = T.assemble(src)
+    c, _, _ = cgen.translate(
+        img,
+        [(labels["init"], "init"), (labels["entry"], "entry")],
+        [T.W.IO],
+        loaded=loaded,
+        prefix=prefix,
+    )
+    body = T.body_of(c, "entry")
+    assert body.count("<< 8") + body.count("word_at(") == reads, body
+
+
 def test_a_sweep_replays_through_its_accessors(prefix, tmp_path):
     """The voices' sweeps read and write words, their bytes where the program has them, and
     each half's accesses are recorded at its instructions."""
@@ -96,8 +160,9 @@ def test_a_sweep_replays_through_its_accessors(prefix, tmp_path):
     )
     assert "word(sweep0, " in c and "word_set(sweep0, " in c and "<< 8" not in c
     assert {info["arrays"][f"sweep0_{x}"] for x in ("lo", "hi")} == {labels["lo"], labels["hi"]}
-    for name in (*lookaside.MACROS, "sweep0_lo", "sweep0_hi"):
-        assert h.count(f"#define {name}{'(' if name in lookaside.MACROS else ' '}") == 1
+    for name in ("word(", "word_set(", "sweep0_lo ", "sweep0_hi "):
+        assert h.count(f"#define {name}") == 1
+    assert "word_at" not in c + h
     parsed = [
         x for x in info["provenance"]["constructs"] if x.get("c") in ("sweep0_lo", "sweep0_hi")
     ]

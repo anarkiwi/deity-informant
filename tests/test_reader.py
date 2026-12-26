@@ -84,5 +84,7 @@ def test_accessors_are_found_by_token():
         "#define X word(w, 1)\nx = t[(((uint16_t)b[i] << 8) | a[i])\n];\n"
         "a[f(1, 2)] = x; b[f(1, 2)] = x >> 8;\n"
     )
+    one = reader.Lift("y = word_at(R0, 1 + i);", lift.info)
+    assert one.bytewise == "y = (((uint16_t)R0[(1 + i) + 1] << 8) | R0[1 + i]);"
     nested = reader.Lift("y = word(w, word(w, 0));", lift.info).bytewise
     assert "word" not in nested and nested.count("a[0]") == 2

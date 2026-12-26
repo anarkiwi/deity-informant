@@ -97,7 +97,7 @@ class Lift:
         out, last = [], 0
         for start, end, name, args in _calls(text, lookaside.MACROS):
             rest = map(self._bytes, args[1:])
-            made = lookaside.spelled(name, *self.words[args[0]], *rest)
+            made = lookaside.spelled(name, *self.words.get(args[0], args[:1] * 2), *rest)
             lines = text.count("\n", start, end) - made.count("\n")
             out += text[last:start], made, "\n" * lines
             last = end

@@ -6367,7 +6367,8 @@ def test_block_copy_indexes_the_blocks_directly(blocks):
     assert any(store for _, store in p.addr_sets)
     assert " wr(" not in c and "CGEN_IX(" in c
     tests = re.findall(
-        r"if \(\(uint16_t\)\(([^;]*?)\) <\s*0x[0-9A-F]+\)\s*\{?\s*CGEN_IX\(R\d+, [^,]*, (v\d+)\)", c
+        r"if \(\(uint16_t\)\(([^;]*?)\) <\s*0x[0-9A-F]+\)\s*\{?\s*CGEN_IX\(R\d+, [^;]*?, (v\d+)\)",
+        c,
     )
     assert tests and all(not re.search(rf"\b{v}\b", t) for t, v in tests)
 

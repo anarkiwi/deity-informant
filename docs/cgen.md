@@ -808,7 +808,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   the program is held: that store is residue to bound in the lift, not a cache's to absorb.
   `oob_rd` and `oob_wr` are weak: a host linking its own replaces them. The `.c` holds no
   preprocessor conditional: what a song or a target decides is the `.h`'s (`CGEN_IO_INIT`,
-  `CGEN_OOB_EXACT`, `CGEN_IX` and `CGEN_WORD` by the target's pointer width). `trap` is declared `noreturn`
+  `CGEN_OOB_EXACT`, `CGEN_IX` and `word_at` by the target's pointer width). `trap` is declared `noreturn`
   and `leaf`: a host compiles it apart from the `.c`, and it calls back into nothing there.
   A store the lift found may hit constant code or a table it read is followed by `codechk`,
   which traps when a constant byte of a span would change.
@@ -863,7 +863,7 @@ its `role`:
 It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no
 loop fixes may reach. The C is not printed from this view.
 
-### Words in two arrays
+### Words in the C
 
 A 6502 program keeps an array of words as two byte arrays. Where the finished C joins two
 arrays, of data or of a field over the state's copies, only with each other, at one index, they are the halves `<w>_lo` and `<w>_hi` of word
@@ -871,6 +871,10 @@ array `w` (`deity_informant/cgen/lookaside.py`), and the C reads an entry as `wo
 writes one as `word_set(w, i, x)`, macros of the header; an access of one half stays
 `<w>_hi[i]`. No byte moves: each half is a data object of its own at its own address, so
 song data, extents and overruns are as they are without it. The compact form has none.
+
+A word joined of two neighbours in one array, low byte first, reads as `word_at(a, i)`, in the
+compact form too: a pointer in zero page is `word_at(R0, 2)`. The second index has to be the
+first plus one with no wrap between, and the array memory no device answers in.
 
 ### Reading a lift
 
@@ -1302,7 +1306,7 @@ or go unread, `field_reasons` maps the byte address to the exclusion reason.
 Use `compact=True` with `translate` or `render` for byte-oriented targets.
 It preserves byte arithmetic and
 independent view bases, and divides no offset: the bytes one it would divide indexes stay arrays. A pointer read from two adjacent bytes is one
-word (`CGEN_WORD`), which the compiler adds to whole. This choice is independent of splitting
+word (`word_at`), which the compiler adds to whole. This choice is independent of splitting
 the generated source into translation units.
 
 ### Pointer reuse

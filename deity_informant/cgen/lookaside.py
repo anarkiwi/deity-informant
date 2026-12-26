@@ -1,8 +1,9 @@
-"""The words the finished C keeps as two byte arrays, read and written by one accessor.
+"""The words the finished C keeps as bytes, read and written by one accessor.
 
 An array read at one index as the low byte of a word and another as its high byte are the
 halves ``<w>_lo`` and ``<w>_hi`` of word array ``w``: ``word(w, i)`` reads an entry and
-``word_set(w, i, x)`` writes one. The bytes stay where the header puts each array.
+``word_set(w, i, x)`` writes one; ``word_at(a, i)`` reads elements ``i`` and ``i + 1`` of one
+array, low byte first. The bytes stay where the header puts each array.
 """
 
 from __future__ import annotations
@@ -11,16 +12,24 @@ from collections import Counter
 
 from pycparser import c_ast
 from wayward_eagle.c import query as cq
+from wayward_eagle.c.ints import literal
 
 from . import cnodes as cn
 
-READ, WRITE = "word", "word_set"
+READ, WRITE, NEXT = "word", "word_set", "word_at"
 HALVES = ("_lo", "_hi")
 MACROS = {
     READ: "#define word(w, i) ((uint16_t)((uint16_t)w##_hi[i] << 8 | w##_lo[i]))",
     WRITE: "#define word_set(w, i, x) \\\n"
     "  do { uint16_t w##_x = (x); w##_lo[i] = (uint8_t)w##_x; \\\n"
     "    w##_hi[i] = (uint8_t)(w##_x >> 8); } while (0)",
+    # With 16-bit pointers one load, which the compiler adds to as a word.
+    NEXT: """#if UINTPTR_MAX == 0xFFFF
+typedef uint16_t __attribute__((may_alias, aligned(1))) cgen_word;
+#define word_at(a, i) (*(const cgen_word *)((a) + (i)))
+#else
+#define word_at(a, i) ((uint16_t)((a)[i] | (a)[(i) + 1] << 8))
+#endif""",
 }
 
 
@@ -28,6 +37,8 @@ def spelled(name, low, high, index, value=None):
     """What accessor ``name`` of the word in arrays ``low`` and ``high`` stands for, in bytes."""
     if name == READ:
         return f"(((uint16_t){high}[{index}] << 8) | {low}[{index}])"
+    if name == NEXT:
+        return f"(((uint16_t){high}[({index}) + 1] << 8) | {low}[{index}])"
     return f"{low}[{index}] = {value}; {high}[{index}] = {value} >> 8"
 
 
@@ -47,8 +58,31 @@ def shifted(x, op):
     return None
 
 
-def joined(x):
-    """The elements ``(low, high)`` expression ``x`` joins as a word at one index, or None."""
+def _offset(x):
+    """``(key, k)`` of index ``x`` as an expression plus the constant ``k``."""
+    if isinstance(x, c_ast.Constant) and (got := literal(x, 16)) is not None:
+        return None, got[0]
+    if isinstance(x, c_ast.BinaryOp) and x.op in ("+", "-"):
+        (a, m), (b, n) = _offset(x.left), _offset(x.right)
+        if b is None or a is None and x.op == "+":
+            return (b if a is None else a), m + (n if x.op == "+" else -n)
+    return cn.key(x), 0
+
+
+def _follows(low, high):
+    """Whether element ``high`` (:func:`element`) is the one after ``low`` of its array."""
+    (a, m), (b, n) = _offset(low[1]), _offset(high[1])
+    return low[0] == high[0] and a == b and n == m + 1
+
+
+def _at_one(low, high):
+    """Whether elements ``low`` and ``high`` are those of two arrays at one index."""
+    return low[0] != high[0] and cn.key(low[1]) == cn.key(high[1])
+
+
+def joined(x, how=_at_one):
+    """The elements ``(low, high)`` expression ``x`` joins as a word, placed as ``how`` tells
+    (:func:`_at_one`, :func:`_follows`), or None."""
     if not isinstance(x, c_ast.BinaryOp) or x.op != "|":
         return None
     for up, low in ((x.left, x.right), (x.right, x.left)):
@@ -56,7 +90,7 @@ def joined(x):
         high = high.expr if isinstance(high, c_ast.Cast) else high
         low = low.expr if isinstance(low, c_ast.Cast) else low
         a, b = element(low), element(high)
-        if a and b and a[0] != b[0] and cn.key(a[1]) == cn.key(b[1]):
+        if a and b and how(a, b):
             return low, high
     return None
 
@@ -91,6 +125,22 @@ def call(name, low, high, *args):
     out = cn.call(name, cn.ident(word), low.subscript, *args)
     cn.prov(out).halves = (low.name, high.name)
     return out
+
+
+def adjacent(nodes, apart=()):
+    """``nodes`` with each word joined of two neighbours in an array, none of ``apart``, read
+    by its accessor."""
+
+    def whole(x):
+        got = joined(x, _follows)
+        if got is None or got[0].name.name in apart:
+            return None
+        low, high = got
+        out = cn.call(NEXT, low.name, low.subscript)
+        cn.prov(out).halves = (low.name, high.name)
+        return out
+
+    return [cq.replaced(n, whole) for n in nodes]
 
 
 def access(nodes, words):

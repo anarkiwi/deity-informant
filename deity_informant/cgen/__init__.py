@@ -70,15 +70,6 @@ IX = """#if UINTPTR_MAX == 0xFFFF
 #define CGEN_IX(a, b, y) (a)[(uint16_t)((uint16_t)(b) + (y))]
 #endif"""
 
-#: The ``.h``'s little-endian word at element ``i`` of array ``a``: with 16-bit pointers one
-#: load, which the compiler adds to as a word and not byte by byte.
-WORD = """#if UINTPTR_MAX == 0xFFFF
-typedef uint16_t __attribute__((may_alias, aligned(1))) cgen_word;
-#define CGEN_WORD(a, i) (*(const cgen_word *)((a) + (i)))
-#else
-#define CGEN_WORD(a, i) ((uint16_t)((a)[i] | (a)[(i) + 1] << 8))
-#endif"""
-
 
 def _hw_defines(named):
     """The ``#define`` of each register name of ``named`` (``devices.Named`` by name): a
@@ -1417,7 +1408,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         store += mod.state_h()
         store += _block_objects_h(mem, mod, mem.packs, extents)
         store += ([] if writes is None else _io_h(writes)) + unheld
-        for name, text in (("CGEN_IX", IX), ("CGEN_WORD", WORD), *lookaside.MACROS.items()):
+        for name, text in (("CGEN_IX", IX), *lookaside.MACROS.items()):
             store += text.splitlines() if name in used else []
         traps_h = [key[1] for key in traps]
         return cn.format_h(_header(mem, used, traps_h, mod.konsts, store + extern, set(regions)))

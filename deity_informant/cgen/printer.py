@@ -33,7 +33,6 @@ from . import (
     cnodes as cn,
     flags,
     marks,
-    pointers,
     records,
     recompute,
     regions,
@@ -5609,22 +5608,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.konsts[lo[0]] = lo[1] | hi[1] << 8
         return lo[0]
 
-    def whole_words(self, nodes):
-        """``nodes`` with each little-endian read of two adjacent bytes of a nonvolatile region
-        as one ``CGEN_WORD(Rk, i)``."""
-        sizes = {
-            f"R{k}": n
-            for k, (org, n) in enumerate(self.mem.regions)
-            if not self.mem.vol[org : org + n].any()
-        }
-        words = pointers.words(pointers.region_words(nodes, sizes))
-
-        def whole(x):
-            pair = words.get(cn.key(x)) if isinstance(x, c_ast.BinaryOp) else None
-            return pair and cn.call("CGEN_WORD", cn.ident(pair[0]), cn.const(pair[1]))
-
-        return [cq.replaced(x, whole) for x in nodes] if words else nodes
-
     def base_object(self, k, base, pcs=(), iv=None):
         """``(name, origin, length)`` of the data object at 16-bit address ``base`` in
         region ``k`` (or held span ``j``, ``k`` ``("held", j)``; ``table<n>``, numbered by
@@ -5794,8 +5777,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
             for row in records.rows(names[c.name], c.f.takes, c.params, self.counts)
         }
         self.prov["indices"] = [counted[k] for k in sorted(counted)]
-        if self.compact:
-            nodes = self.whole_words(nodes)
         self.signed_words = _signed_words(nodes)
         self.words = words = {} if self.compact else self.word_arrays(nodes)
         self.prov["field_reasons"] = self.field_reasons
@@ -5808,6 +5789,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         views = {name: k for name, k, _ in self.dobjs.values()}
         self.uses = uses.of([*nodes, *self.block_c()], views)
         nodes = lookaside.access(nodes, words) if words else nodes
+        volatile = {
+            f"R{k}" for k, (a, n) in enumerate(self.mem.regions) if self.mem.vol[a : a + n].any()
+        }
+        nodes = lookaside.adjacent(nodes, volatile)
         self.uses.symbols |= uses.of(nodes, views).symbols
         self.mem.blocks_used = self.uses.blocks
         return nodes

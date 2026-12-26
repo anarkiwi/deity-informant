@@ -1676,8 +1676,8 @@ def test_a_scratch_byte_is_memory_only_where_its_value_crosses_a_call(
     """The byte every call stores before loading it: where play hands its value to a
     subroutine and the subroutine hands it back, it lives across those calls and stays
     memory, never an argument or a result; where the subroutine is inlined, or each function
-    stores it before its own loads, it is a local and no access reads or writes it. The counter stays
-    memory either way, and both states replay."""
+    stores it before its own loads, it is a local and no access reads or writes it. The
+    counter stays memory either way, and both states replay."""
     labels, img, _, (c, h, info) = both(prefix, src)
     assert _held(c, h, labels["tmp"]) == memory and _held(c, h, labels["cnt"])
     plays(tmp_path, img, labels, c, info, 9)
@@ -2123,7 +2123,7 @@ def test_a_header_keeps_the_operands_merged_copies_store_through(prefix, tmp_pat
         prefix=prefix,
         proof=proof(img, labels, ("init", "play"), accs=[0, 1]),
     )
-    assert re.search(r"io_write\(\(\(uint16_t\)table\d+\[", c)
+    assert re.search(r"io_write\(word_at\(table\d+, ", c)
     for h in info["headers"].values():
         at = re.findall(r"#define (table\d+)_ORG (0x\w+)", h)
         assert len(at) > 1 and len({a for _, a in at}) == len(at)
@@ -2712,14 +2712,15 @@ end:
 """
 
 
-def test_compact_reads_a_pointer_as_one_word(prefix, tmp_path):
-    """Compact output reads a pointer's adjacent bytes as one word; the readable one as bytes."""
+def test_a_pointer_is_read_as_one_word(prefix, tmp_path):
+    """Either output reads a pointer's adjacent bytes as one word."""
     labels, img, (c, _, info), (small, _, meta) = translated(prefix, WORDPTR, {}, {"compact": True})
     plays(tmp_path, img, labels, c, info, 6)
     (tmp_path / "small").mkdir()
     plays(tmp_path / "small", img, labels, small, meta, 6)
-    assert "CGEN_WORD(" in small and "CGEN_WORD" not in c
-    assert all(h.count("#define CGEN_WORD(") == 2 for h in meta["headers"].values())
+    assert "word_at(" in small and "word_at(" in c
+    for found in (info, meta):
+        assert all(h.count("#define word_at(") == 2 for h in found["headers"].values())
 
 
 def test_strided_load_without_pc_uses_all_call_offsets(prefix, tmp_path, monkeypatch):
