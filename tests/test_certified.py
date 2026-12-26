@@ -2353,18 +2353,21 @@ def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp
 UNRUN = bytes.fromhex("a520f001608d00d460")
 
 
-@pytest.mark.parametrize("taken", [(), (0x1006,)])
-def test_unrun_code_is_code_no_access_takes(taken):
+@pytest.mark.parametrize("taken, apart", [((), False), ((0x1006,), False), ((0x1006,), True)])
+def test_unrun_code_is_code_no_access_takes(taken, apart):
     """The instructions no run takes past an executed branch are code bytes, but for a byte
-    some access takes; data block runs lose them."""
+    some access takes or two start states hold apart; data block runs lose them."""
     image = bytearray(0x10000)
     image[0x1000 : 0x1000 + len(UNRUN)] = UNRUN
+    states = np.tile(np.frombuffer(bytes(image), np.uint8), (2, 1))
+    states[1, list(taken)] ^= apart
     facts = cfacts.Facts(
-        {(0x1000, False): frozenset({0x20, *taken})},
+        {(0x1000, False): frozenset({0x20, *(() if apart else taken)})},
         frozenset({0x1000, 0x1002, 0x1004}),
         frozenset({(0x1000, 0x1002), (0x1002, 0x1004)}),
     )
-    p = types.SimpleNamespace(image=bytes(image), proof=facts, paths=None)
+    init = (None, types.SimpleNamespace(states=states))
+    p = types.SimpleNamespace(image=bytes(image), proof=facts, paths=None, init=init)
     got = cgen.unrun_code(p)
     assert np.flatnonzero(got).tolist() == sorted({0x1005, 0x1006, 0x1007, 0x1008} - set(taken))
     data = {(0x1010, False): [(0x1000, 0x1010)], (0x1012, False): [(0x1006, 0x1007)]}
@@ -2628,3 +2631,140 @@ def test_an_operand_patched_for_some_voices_is_a_variable(prefix, tmp_path, src)
     labels, img, _, (c, _, info) = both(prefix, src)
     assert labels["c0"] + 1 in info["state"]["vars"].values()
     plays(tmp_path, img, labels, c, info, 12)
+
+
+#: Two `JSR`s through patched operands take the same targets; the second starts a routine called
+#: elsewhere, so it is no dispatch function's own site.
+PATCHED_CALL_FIRST = """
+init:   STA $C010
+        RTS
+play:
+c0:     LDA #$00
+        INC c0+1
+        AND #$01
+        TAX
+        LDA lo,X
+        STA sj+1
+        STA rt+1
+        LDA hi,X
+        STA sj+2
+        STA rt+2
+sj:     JSR $1000
+        JSR rt
+        RTS
+rt:     JSR $1000
+        LDA c0+1
+        STA $C002
+        RTS
+ta:     LDA #$11
+        STA $C000
+        RTS
+tb:     LDA #$22
+        STA $C001
+        RTS
+lo:     .byte lo(ta),lo(tb)
+hi:     .byte hi(ta),hi(tb)
+end:
+"""
+#: The routine starting with the patched `JSR`, called from elsewhere, is that one's only site.
+PATCHED_CALL_ALONE = PATCHED_CALL_FIRST.replace("sj:     JSR $1000\n", "sj:     JMP go\ngo:\n")
+
+
+#: Start state 0's player never takes its branch; the side starts inside an instruction the other
+#: state's player runs, whose operand bytes no store writes.
+OVERLAID_SIDE = """
+init:   AND #$01
+        TAX
+        LDA lo,X
+        STA $FB
+        LDA hi,X
+        STA $FC
+        LDY #$0F
+cp:     LDA ($FB),Y
+        STA buf,Y
+        DEY
+        BPL cp
+        RTS
+play:
+c0:     LDA #$00
+        STA $C000
+        INC c0+1
+buf:    .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        RTS
+lo:     .byte lo(p0),lo(p1)
+hi:     .byte hi(p0),hi(p1)
+p0:     .byte $A9,$01,$F0,$05,$8D,$01,$C0,$60,$EA,$EA,$EA,$EA,$EA,$EA,$EA,$EA
+p1:     .byte $A2,$02,$D0,$04,$EA,$EA,$EA,$EA,$AD
+        .byte lo(tab),hi(tab),$8D,$02,$C0,$EA,$EA
+tab:    .byte $77
+end:
+"""
+
+#: Each start state holds its own player at one address, one of them ending in a `JMP (ind)`.
+OVERLAID_VECTOR = """
+init:   AND #$01
+        TAX
+        LDA lo,X
+        STA $FB
+        LDA hi,X
+        STA $FC
+        LDY #$0F
+cp:     LDA ($FB),Y
+        STA buf,Y
+        DEY
+        BPL cp
+        LDA #lo(done)
+        STA $20
+        LDA #hi(done)
+        STA $21
+        RTS
+play:
+c0:     LDA #$00
+        STA $C000
+        INC c0+1
+buf:    .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+done:   RTS
+lo:     .byte lo(p0),lo(p1)
+hi:     .byte hi(p0),hi(p1)
+p0:     .byte $A9,$01,$8D,$01,$C0,$EA,$EA,$6C,$20,$00,0,0,0,0,0,0
+p1:     .byte $A2,$02,$8E,$02,$C0,$E8,$8E,$03,$C0,$EA,$60,0,0,0,0,0
+end:
+"""
+
+#: Play patches both operand bytes of its `JMP (ind)`.
+PATCHED_VECTOR = """
+init:   STA $C010
+        RTS
+play:
+c0:     LDA #$00
+        STA $C000
+        INC c0+1
+        AND #$02
+        TAX
+        LDA vecs,X
+        STA jm+1
+        LDA vecs+1,X
+        STA jm+2
+jm:     JMP ($1000)
+va:     LDA #$11
+        STA $C001
+        RTS
+vb:     LDA #$22
+        STA $C002
+        RTS
+vecs:   .byte lo(wa),hi(wa),lo(wb),hi(wb)
+wa:     .byte lo(va),hi(va)
+wb:     .byte lo(vb),hi(vb)
+end:
+"""
+
+
+@pytest.mark.parametrize(
+    "src",
+    [PATCHED_CALL_FIRST, PATCHED_CALL_ALONE, OVERLAID_SIDE, OVERLAID_VECTOR, PATCHED_VECTOR],
+    ids=["call-first", "call-alone", "side", "vector", "patched-vector"],
+)
+def test_players_the_states_and_play_patch_play_from_every_state(prefix, tmp_path, src):
+    labels, img, _, (c, _, info) = both(prefix, src)
+    plays(tmp_path, img, labels, c, info, 12)
+    assert labels["c0"] + 1 in info["state"]["vars"].values()

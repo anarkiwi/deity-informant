@@ -209,7 +209,7 @@ fn inst_index(plans: &[func::Plan]) -> Vec<u32> {
 /// a code cell.
 fn ind_ptr(img: &[u8; 0x10000], g: &analysis::Graph, pc: u16) -> (Iv, bool) {
     if (1..3).any(|i| g.cells.contains(pc.wrapping_add(i) as usize)) {
-        return (Iv::full(2), true);
+        return (g.vector(pc).unwrap_or(Iv::full(2)), true);
     }
     let w = u16::from_le_bytes([
         img[pc.wrapping_add(1) as usize],

@@ -4848,6 +4848,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         lo, hi = f.addr_iv(o)
         store = is_write(o)
         got = sorted(a for q in pcs for a in self.own_accesses(q, store) if lo <= a <= hi)
+        if not any((q, store) in self.proof.accesses for q in pcs):
+            # The facts record no read of a jump's pointer: its address set holds it.
+            runs = [r for q in pcs for r in self.addr_sets.get((q, store), ())]
+            got = sorted({a for x, y in runs for a in range(max(x, lo), min(y, hi + 1))})
         ext = self.site_extent(f, o)
         if ext is not None and got:
             start, end, _ = ext

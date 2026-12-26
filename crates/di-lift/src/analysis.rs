@@ -574,6 +574,9 @@ pub struct Graph {
     /// The addresses the certified runs' accesses take, apart per opcode where the start
     /// states hold different code ([`crate::steps`]).
     pub(crate) ran_ops: crate::steps::OwnAccesses,
+    /// The words a `JMP (ind)` of cell operand bytes jumps through: those the start states hold
+    /// ([`crate::steps`]), else those its closed cells make ([`crate::certified::bind`]).
+    pub(crate) vectors: crate::steps::Vectors,
     /// Instruction starts the run facts show never ran, each a [`CUT_OP`] stop in `vars`.
     pub cut: FixedBitSet,
     /// The transfers the run facts record between instructions that ran
@@ -693,6 +696,19 @@ pub struct Graph {
     pub ptr_sets: FxHashMap<u16, BTreeSet<u16>>,
     /// The field of each byte of a decided field ([`crate::Opts::fields`]).
     pub fields: FxHashMap<u16, u32>,
+}
+
+impl Graph {
+    /// The hull of the pointers the `JMP (ind)` at `pc` jumps through, where the start states
+    /// give them.
+    pub(crate) fn vector(&self, pc: u16) -> Option<Iv> {
+        let ws = self.vectors.get(&pc)?;
+        let ivs = ws.iter().map(|&w| crate::dispatch::ind_iv(w));
+        ivs.reduce(|a, b| Iv {
+            lo: a.lo.min(b.lo),
+            hi: a.hi.max(b.hi),
+        })
+    }
 }
 
 /// Stack-pointer effect of a `Next` instruction: pushes and pulls by count, `None` for an
@@ -1786,6 +1802,7 @@ impl Fixpoint<'_> {
                 let mut extents: FxHashMap<u16, Vec<crate::why::Extent>> = FxHashMap::default();
                 let g = Graph {
                     ran_ops: self.steps.own().clone(),
+                    vectors: self.steps.vectors().clone(),
                     reach: FxHashMap::default(),
                     bases: FxHashMap::default(),
                     proven: FxHashMap::default(),

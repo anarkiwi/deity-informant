@@ -29,7 +29,13 @@ pub(crate) struct Steps {
     /// Per start and opcode whose states' bytes give it, and kind, the addresses of `at` its
     /// accesses in those states may be.
     own: OwnAccesses,
+    /// Per `JMP (ind)` whose operand no store may change, the words the states that ran it hold
+    /// there.
+    vectors: Vectors,
 }
+
+/// Per `JMP (ind)` start the pointers' addresses.
+pub(crate) type Vectors = FxHashMap<u16, BTreeSet<u16>>;
 
 /// Per instruction start and kind (store or load) the addresses the runs access, of every
 /// access but the stack's; empty: not recorded.
@@ -229,6 +235,20 @@ impl Steps {
                     }
                 }
             }
+            let mut vectors = Vectors::default();
+            for &(pc, op) in by.keys() {
+                if !matches!(Template::of(op).ctrl, CtrlKind::JmpInd) {
+                    continue;
+                }
+                let held = (0..states).filter(|&i| runs.byte(i, pc) == op);
+                let words = held.map(|i| match runs.operands(i, pc) {
+                    [Some(lo), Some(hi)] => Some(u16::from_le_bytes([lo, hi])),
+                    _ => None,
+                });
+                if let Some(ws) = words.collect() {
+                    vectors.insert(pc, ws);
+                }
+            }
             let vector = |i: usize| [0xfffe, 0xffff].map(|a| runs.byte(i, a));
             let one = (0..states).all(|i| vector(i) == vector(0))
                 && [0xfffe, 0xffff].iter().all(|&a| !runs.stored.contains(a));
@@ -239,8 +259,14 @@ impl Steps {
                 brk: one.then(|| u16::from_le_bytes(vector(0))),
                 at: runs.at.clone(),
                 own,
+                vectors,
             };
         }
+    }
+
+    /// The words each `JMP (ind)` the states hold apart jumps through.
+    pub(crate) fn vectors(&self) -> &Vectors {
+        &self.vectors
     }
 
     /// The opcodes the runs executed at `pc`, ascending, where the states' bytes give them.

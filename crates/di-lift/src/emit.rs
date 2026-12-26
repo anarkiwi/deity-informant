@@ -1930,7 +1930,8 @@ impl<'a> Em<'a, '_> {
                         let page = self.op(Opc::IntAnd, 2, w, k(0xff00, 2));
                         let inc = self.op(Opc::IntAdd, 2, w, k(1, 2));
                         let inc = self.op(Opc::IntAnd, 2, inc, k(0xff, 2));
-                        (w, self.op(Opc::IntOr, 2, page, inc), Iv::full(2))
+                        let iv = self.sh.g.vector(pc).unwrap_or(Iv::full(2));
+                        (w, self.op(Opc::IntOr, 2, page, inc), iv)
                     }
                 };
                 if self.kept(iv) {

@@ -1025,6 +1025,10 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.synthetic = synthetic if given is not None else None
     p.times = {k: spent[k] for k in ("tables", "synthetic", "native") if spent[k, "calls"]}
     p.lifts = spent["native", "calls"]
+    if state is not None:
+        p.init, p.fixed = (prologue, state), np.array(sorted(fixed), dtype=np.int64)
+        p.init_stored = other.mask
+        p.written += holds
     if given is not None:
         p.proof, p.paths = given, paths
         p.unreachable = dict(dead)
@@ -1033,10 +1037,6 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         p.data = _without(p.data, p.unrun)
     p.stores = {"entries": trapinfo.stores(prog)}
     p.names = None if devices is None else devices.names
-    if state is not None:
-        p.init, p.fixed = (prologue, state), np.array(sorted(fixed), dtype=np.int64)
-        p.init_stored = other.mask
-        p.written += holds
     return p, prog.stats
 
 
@@ -1459,11 +1459,15 @@ def _paths(p):
 
 def unrun_code(p):
     """The instruction bytes of the code no run of ``p``'s paths takes (cloudchaymber's
-    ``frontier``) that no access of them takes: code, constant, though never lifted."""
+    ``frontier``) that no access of them takes and the start states hold alike: code,
+    constant, though never lifted."""
     paths = _paths(p)
     sides = frontier.frontier(p.image, paths.executed, paths.edges, paths.fetches)
     got = code_bytes(p.image, {pc for s in sides for pc in s.unrun})
     got[[a for at in paths.accesses.values() for a in at]] = False
+    if p.init is not None:
+        states = p.init[1].states
+        got[(states != states[:1]).any(axis=0)] = False
     return got
 
 

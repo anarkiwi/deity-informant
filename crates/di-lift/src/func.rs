@@ -894,7 +894,7 @@ pub fn plan(
         // A computed `JSR` calls its dispatch function, whose entry jumps through the operand.
         if let (Flow::Jsr { ret, .. }, Some((key, ts))) = (&v.flow, g.dispatch.get(&p)) {
             let hh = s.ret.map_or(h_of(&s.succ), |r| r.0);
-            if p == pc && !top && hh == H::Known(0) {
+            if p == pc && *key == pc && !top && hh == H::Known(0) {
                 let h0 = hh;
                 s.ctl = Ctl::JmpOp(ts.clone());
                 s.succ = ts.iter().map(|&t| (t, h0)).collect();

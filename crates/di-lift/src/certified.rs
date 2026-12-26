@@ -6,7 +6,7 @@
 //! that never ran where another of its class did traps before its access, so it needs no check
 //! either.
 
-use crate::analysis::{is_stack_op, AccessKey, Graph, Iv, Var, Vars};
+use crate::analysis::{is_stack_op, AccessKey, Flow, Graph, Iv, Var, Vars};
 use crate::steps::OwnAccesses;
 use crate::Opts;
 use fixedbitset::FixedBitSet;
@@ -82,6 +82,22 @@ pub(crate) fn bind(
             }
         }
     }
+    let formed: Vec<(u16, BTreeSet<u16>)> = (g.vars.iter())
+        .filter(|(pc, vs)| {
+            let ind = vs.iter().any(|v| matches!(v.flow, Flow::JmpInd(_)));
+            ind && !g.vectors.contains_key(*pc) && patched(g, **pc, 0x6c)
+        })
+        .filter_map(|(&pc, _)| Some((pc, operand_words(g, pc)?)))
+        .collect();
+    g.vectors.extend(formed);
+    for (&pc, ws) in g
+        .vectors
+        .iter()
+        .filter(|e| executed.contains(*e.0 as usize))
+    {
+        let at = ws.iter().flat_map(|&w| [w, di_pcode::ind_hi(w)]);
+        g.addr_sets.entry((pc, false)).or_default().extend(at);
+    }
     g.nocode.extend(idle.iter().filter(|k| k.1).map(|k| k.0));
     for (key, store, at) in bound {
         let (pc, op, _) = key;
@@ -126,6 +142,22 @@ pub(crate) fn bind(
         }
         g.addr_sets.entry((pc, store)).or_default().extend(at);
     }
+}
+
+/// The words the operand bytes at `pc` make, where each is constant or a closed cell.
+fn operand_words(g: &Graph, pc: u16) -> Option<BTreeSet<u16>> {
+    let byte = |d: u16| {
+        let a = pc.wrapping_add(d);
+        match g.cells.contains(a as usize) {
+            true => g.vals.get(&a).cloned(),
+            false => Some(BTreeSet::from([g.img[a as usize]])),
+        }
+    };
+    let (lo, hi) = (byte(1)?, byte(2)?);
+    let words = lo
+        .iter()
+        .flat_map(|&l| hi.iter().map(move |&h| u16::from_le_bytes([l, h])));
+    (lo.len() * hi.len() <= crate::vsa::CAP).then(|| words.collect())
 }
 
 /// Whether an operand byte of the instruction `op` at `pc` is a cell of `g`.

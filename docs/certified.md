@@ -83,8 +83,8 @@ A different song of the set may change only extents, sizes, packing and placemen
 - **What no run took is a deopt.** A branch arm, a computed jump's target, a copy's
   instruction or a function no run of the set reached is a deopt (kind `unrun`; a computed
   jump's other targets `ind`), its bytes constant code (the instructions cloudchaymber's
-  `frontier` decodes past the sides no run takes, but for a byte some access takes; no data
-  block run holds them): a set holding a song that takes it keeps its code. A store past its table's extent doing nothing is a separate mechanism
+  `frontier` decodes past the sides no run takes, but for a byte some access takes or the
+  start states differ in; no data block run holds them): a set holding a song that takes it keeps its code. A store past its table's extent doing nothing is a separate mechanism
   ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md)).
 - **What no path can take is dropped.** A side the synthetic facts find unreachable
   (`Synthesized.sides`, outcome `unreachable`) is no deopt: the branch goes to its other arm
@@ -163,3 +163,7 @@ them apart by each state's own bytes, where no recorded store writes them:
   carries it only to instructions one of them runs, so no path passes from one state's code
   into another's;
 - a recorded transfer that no state's bytes make is taken to be any state's.
+
+A `JMP (ind)` whose operand bytes are cells reads its pointer at the words those bytes make
+(`Graph::vectors`): the ones the states that ran it hold there, else every pair of values of
+closed operand cells. They bound its two reads, which the facts do not record.
