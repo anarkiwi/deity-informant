@@ -161,6 +161,72 @@ class Op:  # pylint: disable=too-many-instance-attributes
         return []
 
 
+#: The bits of a type's values, an ``index`` an address.
+WIDTH = {"i1": 1, "i8": 8, "i16": 16, "i64": 16, "index": 16}
+
+
+class Values:
+    """What makes, types and reads each value of a function's ``blocks``.
+
+    ``arg_src``: ``{argument of a block: [(terminator, operand, case)]}`` that pass it one."""
+
+    def __init__(self, blocks):
+        self.blocks = blocks
+        self.index()
+
+    def index(self):
+        """Record definitions, types, uses and positions, and the edges into block arguments."""
+        self.defs, self.types, self.uses, self.where = {}, {}, {}, {}
+        self.users, self.arg_src, self.arg_block = {}, {}, {}
+        block_of = {b.name: b for b in self.blocks}
+        for blk in self.blocks:
+            for n, t in blk.args:
+                self.types[n], self.arg_block[n] = t, blk
+            for i, o in enumerate(blk.ops):
+                self.where[id(o)] = (blk, i)
+                for r, t in zip(o.res, o.types[1]):
+                    self.defs[r], self.types[r] = o, t
+                for a in o.args:
+                    self.uses[a] = self.uses.get(a, 0) + 1
+                    self.users.setdefault(a, []).append(o)
+                for succ, idx, case in o.edges():
+                    for (a, _), i in zip(block_of[succ].args, idx):
+                        self.arg_src.setdefault(a, []).append((o, i, case))
+
+    def walk(self):
+        """Every operation, in order."""
+        for blk in self.blocks:
+            yield from blk.ops
+
+    def width(self, v):
+        """The bit width of value ``v``."""
+        return WIDTH[self.types[v]]
+
+    def defining(self, v, *kinds):
+        """The defining operation of value v when its opcode is among the requested kinds."""
+        op = self.defs.get(v)
+        return op if op is not None and op.name in kinds else None
+
+    def const_of(self, v):
+        """The value of constant ``v``, or None."""
+        d = self.defining(v, "arith.constant")
+        return d.int_prop("value") if d is not None else None
+
+    def is_flag(self, v, seen):
+        """Whether value ``v`` is a truth value: an ``i1``, its zero extension, or a block
+        argument every edge gives one."""
+        if v in seen:
+            return True
+        seen.add(v)
+        if self.types.get(v) == "i1":
+            return True
+        d = self.defs.get(v)
+        if d is not None:
+            return d.name == "arith.extui" and self.types.get(d.args[0]) == "i1"
+        srcs = self.arg_src.get(v)
+        return bool(srcs) and all(self.is_flag(o.args[i], seen) for o, i, _ in srcs)
+
+
 _HEAD = re.compile(
     r'^\s*(?:(%[\w$.-]+)(?::(\d+))? = )?"([\w.]+)"\(([^)]*)\)'
     r"(?:\[([^\]]*)\])?\s*(<\{.*?\}>)?\s*(.*)$"

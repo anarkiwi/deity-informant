@@ -306,20 +306,13 @@ def _line(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     )
 
 
-class _Func:  # pylint: disable=too-many-instance-attributes
+class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
     """The recovery of one ``llvm.func``."""
 
     def __init__(self, fn, table, name):
         self.fn, self.table, self.name = fn, table, name
-        self.defs, self.users, self.types = {}, {}, {}
-        for b in fn.regions[0]:
-            for n, t in b.args:
-                self.types[n] = _ty(t)
-            for o in b.ops:
-                for r, t in zip(o.res, o.types[1]):
-                    self.defs[r], self.types[r] = o, _ty(t)
-                for a in o.args:
-                    self.users.setdefault(a, []).append(o)
+        super().__init__(fn.regions[0])
+        self.types = {v: _ty(t) for v, t in self.types.items()}
         self.fields_of, self.prelude, self.lines, self.fresh = {}, {}, [], 0
         self.terms = {b.name: _number(b.ops[-1]) for b in fn.regions[0] if b.ops}
 
