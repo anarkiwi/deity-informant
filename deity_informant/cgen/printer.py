@@ -189,7 +189,7 @@ def _range(sym, a, b):
 def binary(sym, a, b, width):
     """``a sym b`` with its exact range; an operand becomes unsigned where the result would
     overflow a 16-bit ``int``."""
-    if sym == ">>" or (sym in ("&", "|", "^") and min(a.lo, b.lo) < 0):
+    if sym in (">>", "/", "%") or (sym in ("&", "|", "^") and min(a.lo, b.lo) < 0):
         a, b = clean(a, width), clean(b, width)
     rng = _range(sym, a, b)
     uns = a.uns or (b.uns and sym not in ("<<", ">>"))
@@ -3040,7 +3040,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             if w0 == 1:
                 neg = E(c_ast.UnaryOp("-", args[0].node), -1, 0, **join(args[0]))
                 return cast(neg, CTYPE[w], w)
-            return cast(cast(args[0], f"int{w0}_t", w0, True), CTYPE[w], w)
+            return cast(args[0], f"int{w0}_t", w0, True)
         if name in ("arith.extui", "arith.index_castui", "arith.index_cast"):
             return clean(args[0], self.f.width(o.args[0]))
         if name == "arith.trunci":
@@ -3827,14 +3827,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             _drop_unread(_forward_results(body)), self.new_var, set(self.types)
         )
         self.types.update(dict.fromkeys(words, "uint16_t"))
-        if not self.mod.compact:
-            body = _signed_words(
-                body,
-                self.new_var,
-                self.types,
-                self.mod.arrays | self.mod.outer.keys(),
-                self.mod.signed_words,
-            )
         gone = before - cs.names_in(list(cs.walk(body)))
         structured = _goto_edges(body)
         locals_ = [
@@ -4187,115 +4179,15 @@ def _holding(items, e, arrays, cells, local):
     return got and got[0]
 
 
-def _byte_step(branch, op):
-    """The byte array element updated by one on a branch with an empty other arm."""
-    if not isinstance(branch, c_ast.If) or cs.block(branch.iffalse):
-        return None
-    match cs.block(branch.iftrue):
-        case [c_ast.Assignment(op="=", lvalue=c_ast.ArrayRef() as lhs, rvalue=rhs)]:
-            if cn.key(rhs) == cn.key(cn.binop(op, lhs, cn.const(1))):
-                return lhs
-    return None
-
-
-def _signed_step(sign, add, store, carry, types, arrays):
-    """Recognize high -= sign(delta), low += delta, high += carry(low)."""
-    high = _byte_step(sign, "-")
-    if high is None or cn.key(_byte_step(carry, "+")) != cn.key(high):
-        return None
-    if not isinstance(add, c_ast.Assignment) or not isinstance(store, c_ast.Assignment):
-        return None
-    low, result = store.lvalue, add.lvalue
-    if not isinstance(low, c_ast.ArrayRef) or not isinstance(result, c_ast.ID):
-        return None
-    if not isinstance(add.rvalue, c_ast.BinaryOp) or not isinstance(add.rvalue.left, c_ast.ID):
-        return None
-    delta = add.rvalue.left
-    if result.name == delta.name or any(types.get(x.name) != "uint8_t" for x in (delta, result)):
-        return None
-    idx = low.subscript
-    if isinstance(idx, c_ast.BinaryOp) and idx.op == "/" and isinstance(idx.right, c_ast.Constant):
-        idx = idx.left
-    if not isinstance(idx, c_ast.ID) or idx.name == result.name:
-        return None
-    names = {x.name.name for x in (low, high) if isinstance(x.name, c_ast.ID)}
-    if len(names) != 2 or not names <= arrays or cn.key(low.subscript) != cn.key(high.subscript):
-        return None
-    negative = cn.binop("<=", cn.cast("int8_t", delta), c_ast.UnaryOp("-", cn.const(1)))
-    if (
-        cn.key(sign.cond) == cn.key(negative)
-        and cn.key(add) == cn.key(cn.assign(result, cn.binop("+", delta, low)))
-        and cn.key(store) == cn.key(cn.assign(low, result))
-        and cn.key(carry.cond) == cn.key(cn.binop("<", result, delta))
-    ):
-        return high, low, delta
-    return None
-
-
-def _signed_total(sign, total, store, upper, types, arrays):
-    """Recognize high -= sign(delta), word = (high:low) + delta, low = word, high = word >> 8:
-    the word with its delta sign-extended, or None."""
-    high = _byte_step(sign, "-")
-    if high is None or not all(isinstance(x, c_ast.Assignment) for x in (total, store, upper)):
-        return None
-    word, low, sum_ = total.lvalue, store.lvalue, total.rvalue
-    if not isinstance(word, c_ast.ID) or types.get(word.name) != "uint16_t":
-        return None
-    if (
-        not isinstance(low, c_ast.ArrayRef)
-        or not isinstance(sum_, c_ast.BinaryOp)
-        or sum_.op != "+"
-    ):
-        return None
-    names = {x.name.name for x in (low, high) if isinstance(x.name, c_ast.ID)}
-    if len(names) != 2 or not names <= arrays or cn.key(low.subscript) != cn.key(high.subscript):
-        return None
-    pack = cn.binop("|", cn.binop("<<", cn.cast("uint16_t", high), cn.const(8)), low)
-    for pair, delta in ((sum_.left, sum_.right), (sum_.right, sum_.left)):
-        if not isinstance(delta, c_ast.ID) or types.get(delta.name) != "uint8_t":
-            continue
-        negative = cn.binop("<=", cn.cast("int8_t", delta), c_ast.UnaryOp("-", cn.const(1)))
-        if (
-            cn.key(sign.cond) == cn.key(negative)
-            and _word_key(pair, {}) == _word_key(pack, {})
-            and cn.key(store) == cn.key(cn.assign(low, word))
-            and cn.key(upper) == cn.key(cn.assign(high, cn.binop(">>", word, cn.const(8))))
-        ):
-            return cn.binop("+", pair, cn.cast("int8_t", delta))
-    return None
-
-
-def _signed_words(items, name, types, arrays, records=None):
-    """Add signed byte deltas to split words held in separate nonvolatile byte arrays."""
-
-    for block, i, st in cs.positions(items):
-        if not isinstance(st, c_ast.If) or i + 4 > len(block):
-            continue
-        total = _signed_total(*block[i : i + 4], types, arrays)
-        if total is not None:
-            if records is not None:
-                low, high = block[i + 2].lvalue, block[i + 3].lvalue
-                records.append({"low": low.name.name, "high": high.name.name})
-            block[i + 1].rvalue = total
-            del block[i]
-            continue
-        pair = _signed_step(*block[i : i + 4], types, arrays)
-        if pair is None:
-            continue
-        high, low, delta = pair
-        if records is not None:
-            records.append({"low": low.name.name, "high": high.name.name})
-        tmp = name()
-        types[tmp] = "uint16_t"
-        word = cn.binop("|", low, cn.binop("<<", cn.cast("uint16_t", high), cn.const(8)))
-        _, add, store, carry = block[i : i + 4]
-        total = cn.binop("+", word, cn.cast("int8_t", delta))
-        block[i] = cn.marked(cn.assign(tmp, total), cn.rec_of(add))
-        block[i + 1] = cn.assign(add.lvalue, cn.ident(tmp), pure=True)
-        block[i + 2] = cn.marked(cn.assign(low, cn.ident(tmp)), cn.rec_of(store))
-        upper = cn.binop(">>", cn.ident(tmp), cn.const(8))
-        block[i + 3] = cn.marked(cn.assign(high, upper), cn.rec_of(cs.block(carry.iftrue)[0]))
-    return items
+def _signed_words(nodes):
+    """The arrays ``{"low", "high"}`` of each word of ``nodes`` a signed byte is added to."""
+    out = []
+    for x in (x for node in nodes for x in cn.walk(node)):
+        if isinstance(x, c_ast.BinaryOp) and x.op == "+" and cn.cast_type(x.right) == "int8_t":
+            cells = [y.name for y in cn.walk(x.left) if isinstance(y, c_ast.ArrayRef)]
+            if len(cells) == 2 and all(isinstance(y, c_ast.ID) for y in cells):
+                out.append({"low": cells[1].name, "high": cells[0].name})
+    return out
 
 
 def _reuse_pointer_reads(nodes, pairs, fields):
@@ -6400,6 +6292,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     noreturn=NORETURN,
                 )
             booleans.simplify([*heads, *nodes])
+        self.signed_words = _signed_words(nodes)
         self.field_names = indices.field_names(nodes, self.prov["indices"], fields)
         if self.field_names:
             cn.rename(nodes, self.field_names)

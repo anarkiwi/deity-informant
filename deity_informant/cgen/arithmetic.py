@@ -339,9 +339,17 @@ def _bits(f, v, found, under):
             _bits(f, a, found, under)
 
 
+def _place(f, access):
+    """The address of ``access`` as a constant and the value added to it, a byte as itself
+    however often it is widened."""
+    c, i = f.split(f.address(access))
+    d = f.defining(i, "arith.extui") if i is not None else None
+    return c, d.args[0] if d else i
+
+
 def _disjoint(f, store, load):
     """Whether ``store`` leaves the byte ``load`` reads alone."""
-    (c, i), (d, j) = f.split(f.address(store)), f.split(f.address(load))
+    (c, i), (d, j) = _place(f, store), _place(f, load)
     if i == j:
         return c != d
     (lo, hi), (x, y) = f.addr_iv(store), f.addr_iv(load)
@@ -473,6 +481,72 @@ def _unbranch(f):
     if done:
         f.reindex()
         f.idom = f.dominators()
+
+
+def _halves(f, word):
+    """The bytes ``(high, low)`` word ``word`` is packed from, or None."""
+    d = f.defining(word, "arith.ori")
+    for up, low in (d.args, d.args[::-1]) if d else ():
+        s, b = f.defining(up, "arith.shli"), f.defining(low, "arith.extui")
+        a = s and f.const_of(s.args[1]) == 8 and f.defining(s.args[0], "arith.extui")
+        if a and b:
+            return a.args[0], b.args[0]
+    return None
+
+
+def _summed(f, join, store):
+    """``(sum, word, byte)`` of the word sum of block ``join`` of a byte and the word whose high
+    byte it reads where ``store`` writes and then writes back, nothing else reaching it."""
+    load, found, at = None, None, _place(f, store)
+    for o in join.ops[:-1]:
+        same = o.name in STEPS and _place(f, o) == at
+        if same and o.name == "memref.load" and load is None:
+            load = o
+        elif same and o.name == "memref.store":
+            return found
+        elif o.name in STEPS:
+            if not _disjoint(f, o, store):
+                return None
+        elif o.name == "arith.addi" and load and f.types[o.res[0]] == "i16" and not found:
+            for word, v in (o.args, o.args[::-1]):
+                byte, pair = f.defining(v, "arith.extui"), _halves(f, word)
+                if byte and pair and pair[0] == load.res[0]:
+                    found = o, word, byte.args[0]
+        elif not o.name.startswith(("arith.", "memref.")) and o.prop("callee") != "@io_write":
+            return None
+    return None
+
+
+def _signed(f):
+    """Add a byte sign-extended to a word whose high byte a branch on its sign steps down
+    first (:func:`_steps`); how many."""
+    done = 0
+    for term, step, join, taken, passed in list(_steps(f)):
+        up, store = _stepped(f, term, step), step.ops[-2] if len(step.ops) > 1 else None
+        if up is None or store.name != "memref.store" or f.pred_counts()[join] != 2:
+            continue
+        found = _summed(f, f.block_of[join], store)
+        if step.ops[-1].args != passed or found is None:
+            continue
+        total, word, byte = found
+        sign = f.values(term.args[0], {byte: U})
+        if sign is None or not np.all((sign == taken) == (U > 127)):
+            continue
+        if not np.all(f.values(up[0].res[0], {up[1]: U}) == (U - 1) & 255):
+            continue
+        ops, done = {}, done + 1
+        new = f.kop(ops, "arith.extsi", [byte], "i16", total.pc, prefix=f"%e{done}.")
+        total.args = [word, new]
+        block, at = f.where[id(total)]
+        block.ops[at:at] = ops.values()
+        jump = replace(term, name="cf.br", args=passed, props="", succs=[join])
+        jump.types = (tuple(f.types[a] for a in passed), ())
+        term.parent.ops[-1] = jump
+        f.blocks.remove(step)
+        del f.block_of[step.name]
+        f.reindex()
+        f.idom = f.dominators()
+    return done
 
 
 def _overwritten(f):
@@ -880,5 +954,6 @@ def recover(f, *, compact=False):
         words.apply()
     if not compact:
         _settle(f)
+        _signed(f)
         words.counts["store"] = _overwritten(f)
     f.mod.idioms.update(words.counts + Counter(kind for kind, *_ in words.words))
