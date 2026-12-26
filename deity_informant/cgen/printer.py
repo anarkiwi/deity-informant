@@ -2557,10 +2557,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         return None if bi is None else (self.addr(bi[0]).node, self.byte_index(o, bi[1]).node)
 
     def byte_index(self, o, v):
-        """The expression of the byte ``v`` that indexes access ``o``, reduced to it but where the
-        run facts' index values of its instruction (every copy's) show it never wraps."""
+        """The expression of the byte ``v`` that indexes access ``o`` from its base
+        (:meth:`Func.base_index`), reduced to it but where the values the run facts give it (at
+        every copy of the instruction) show it never wraps."""
         e = self.ex(v)
-        ys = self.mod.run_indices(self.f, o)
+        ys = self.mod.run_indices(self.f, o, self.f.const_of(self.f.base_index(o)[0]))
         if ys and max(e.hi - 0x100, -1) < min(ys) and max(ys) < min(e.lo, 0) + 0x100:
             return e
         return clean(e, 8)
@@ -2814,12 +2815,16 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def sited(self, o, name):
         """The identifier of array ``name`` access ``o`` indexes from its origin, its reach
-        there recorded: the bytes a state's header keeps of the array."""
+        there recorded: the bytes a state's header keeps of the array, the operands of its
+        own instruction's copies among them."""
         pcs = self.mod.copy_pcs.get(self.f.name, {}).get(o.pc, [o.pc])
         self.mod.view_pcs.setdefault(name, set()).update(pcs)
+        v = o.res[0] if o.res else o.args[0]
+        lo, end = self.f.addr_iv(o)
+        end += self.f.width(v) // 8 - 1
+        own = {q + i for q in pcs if q is not None for i in (1, 2) if lo <= q + i <= end}
+        self.mod.view_operands.setdefault(name, set()).update(own)
         if None in pcs:
-            v = o.res[0] if o.res else o.args[0]
-            end = self.f.addr_iv(o)[1] + self.f.width(v) // 8 - 1
             self.mod.view_ends[name] = max(end, self.mod.view_ends.get(name, end))
         node = cn.ident(name)
         cn.prov(node).sited = True
@@ -4730,7 +4735,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.view_pcs, self.whole_views = {}, set()
         #: Per array or object a site of no instruction names (operations the lift fused),
         #: the last byte such a site may reach.
-        self.view_ends = {}
+        self.view_ends, self.view_operands = {}, {}
         self.read_only = None
         #: Per indexed base whether a store takes it (:meth:`view_bases`); the views written.
         self.ix_bases, self.arrays = None, set()
@@ -5166,15 +5171,17 @@ class Module:  # pylint: disable=too-many-instance-attributes
         pcs = self.copies_of(f.name, o.pc)
         return sorted(set().union(*(self.own_accesses(q, False) for q in pcs)))
 
-    def run_indices(self, f, o):
-        """The values the proven runs index access ``o``'s instruction by, at every copy, or an
-        empty set where a copy that ran has none recorded."""
+    def run_indices(self, f, o, base):
+        """The values the proven runs index access ``o`` by, at every copy of its instruction, or
+        an empty set where a copy that ran has none recorded: its addresses less its constant
+        ``base``, which may hold the index and a pointer's high byte, the pointer's low byte
+        then indexing it; the instruction's own index where the base is none (None)."""
         out, st = set(), is_write(o)
         for q in self.copies_of(f.name, o.pc) if self.proof is not None else ():
             got = self.proof.bases.get((q, st, self.last_slots().get((q, st), -1)))
             if not got and self.proof.ran(q):
                 return set()
-            out |= {y for _, y in got or ()}
+            out |= {y if base is None else (b + y - base) & 0xFFFF for b, y in got or ()}
         return out
 
     def last_slots(self):

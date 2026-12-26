@@ -1997,6 +1997,141 @@ def test_a_header_keeps_the_operands_its_code_fetches(prefix, tmp_path):
     plays(tmp_path, img, labels, c, info, 7)
 
 
+#: Three voices' unrolled code, which init writes outside the loaded image: one instruction
+#: sequence at three addresses, each storing to its own registers.
+UNROLLED = """
+init:   TAX
+        LDA lows,X
+        STA $FB
+        LDA highs,X
+        STA $FC
+        LDA #1
+        STA c0
+        STA c1
+        STA c2
+        LDX #0
+        STX cur
+place:  LDA play,X
+        STA play,X
+        INX
+        CPX #done-play
+        BNE place
+        RTS
+c0:     .byte 0
+c1:     .byte 0
+c2:     .byte 0
+cur:    .byte 0
+lows:   .byte lo(d0),lo(d1)
+highs:  .byte hi(d0),hi(d1)
+        .org $1100
+d0:     .byte 1,2,3,4,5,6
+d1:     .byte 6,5,4,3,2,1
+        .org $2000
+next:   LDY cur
+        LDA ($FB),Y
+        INY
+        CPY #6
+        BNE keep
+        LDY #0
+keep:   STY cur
+        RTS
+play:   DEC c0
+        BNE v1
+        JSR next
+        STA $C000
+        ASL A
+        STA $C001
+        AND #3
+        CLC
+        ADC #1
+        STA c0
+v1:     DEC c1
+        BNE v2
+        JSR next
+        STA $C007
+        ASL A
+        STA $C008
+        AND #3
+        CLC
+        ADC #1
+        STA c1
+v2:     DEC c2
+        BNE done
+        JSR next
+        STA $C00E
+        ASL A
+        STA $C00F
+        AND #3
+        CLC
+        ADC #1
+        STA c2
+done:   RTS
+end:
+"""
+
+
+def test_a_header_keeps_the_operands_merged_copies_store_through(prefix, tmp_path):
+    """The operands of copies printed once are tables of the ``.c`` no data access of the run
+    reads: each state's header holds every copy's. Both states replay."""
+    img, labels, _ = T.assemble(UNROLLED)
+    ents, states, name = started(img, labels, ("init", "play"), [0, 1])
+    c, _, info = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        (),
+        loaded=(0x1000, labels["d1"] + 6),
+        header="t.h",
+        states=states,
+        prologue=name,
+        prefix=prefix,
+        proof=proof(img, labels, ("init", "play"), accs=[0, 1]),
+    )
+    assert re.search(r"io_write\(\(\(uint16_t\)table\d+\[", c)
+    for h in info["headers"].values():
+        at = re.findall(r"#define table\d+ \(\(const uint8_t \*\)\(B0 \+ (\d+)\)\)", h)
+        assert len(at) > 1 and len(set(at)) == len(at)
+    plays(tmp_path, img, labels, c, info, 12)
+
+
+#: Two bytes read through a pointer of a constant high byte, its low byte a sum past 128.
+POINTED = """
+init:   LDA #0
+        STA cur
+        RTS
+play:   LDA cur
+        CLC
+        ADC #2
+        AND #6
+        STA cur
+        CLC
+        ADC #lo(tab)
+        STA $FB
+        LDA #hi(tab)
+        ADC #0
+        STA $FC
+        LDY #0
+        LDA ($FB),Y
+        STA $C010
+        INY
+        LDA ($FB),Y
+        STA $C011
+        RTS
+cur:    .byte 0
+        .org $11CE
+tab:    .byte 1,2,3,4,5,6,7,8
+end:
+"""
+
+
+def test_a_pointers_low_byte_is_no_index_of_its_reads(prefix, tmp_path):
+    """The low byte of a pointer indexes its constant high byte's page: the run facts' own
+    index of the instruction says nothing of its wrap."""
+    labels, img, c, info = objects_of(POINTED, prefix)
+    assert re.search(r"\(uint8_t\)\(\w+ - 0x32\)", c)
+    plays(tmp_path, img, labels, c, info, 9)
+
+
 #: Each of two voices takes its pointer from per-voice bytes play itself stores there.
 RELOADED = """
 init:   LDA #0

@@ -501,7 +501,7 @@ def _packs(mem, mod, text, acc):
     ``.c`` names only by its sites' offsets is an object from its origin, any other whole; one
     a site of no instruction (operations the lift fused, whose reads no fact places) names
     also from its origin to the last byte such a site may reach (``view_ends``); one holding a
-    site's own operand, which no access records, also from its origin to that operand."""
+    site's own operand (``view_operands``), which no access records, also to that operand."""
     names, packs, extents = packing.named(text), {}, {}
     arrays = [(x, o, n) for x, (o, n) in _arrays(mem).items()]
     for b in sorted(mem.blocks_used):
@@ -519,17 +519,21 @@ def _packs(mem, mod, text, acc):
         for x, o, n in arrays:
             if x in names and x in mod.view_pcs and x not in mod.whole_views and lo <= o < hi:
                 objs[o] = set(objs.get(o, ())) | mod.view_pcs[x] - {None}
-                sites = objs[o]
-                views += [(o, q + 1 - o) for p in sites for q in (p + 1, p + 2) if o <= q < o + n]
-        starts = {x: o for x, o, _ in arrays} | {n: o for o, (n, _, _) in mod.dobjs.items()}
+        starts = {x: (o, o + n) for x, o, n in arrays}
+        starts |= {x: (o, _span_end(mem, k)[1]) for o, (x, k, _) in mod.dobjs.items()}
+        for x, own in mod.view_operands.items():
+            o, end = starts[x]
+            if lo <= o < hi:
+                views += [(o, q + 1 - o) for q in own if o <= q < end]
         views += [
             (o, n)
             for o, n in mod.ext_len.items()
             if lo <= o < hi and any(o <= a < o + n for at in acc.values() for a in at)
         ]
         for x, end in mod.view_ends.items():
-            if lo <= starts[x] < hi:
-                views.append((starts[x], min(end + 1, hi) - starts[x]))
+            o = starts[x][0]
+            if lo <= o < hi:
+                views.append((o, min(end + 1, hi) - o))
         for j, span in enumerate(mod.block_objects(b)[0]):
             ext = packing.hull(span, mod.object_sites(b, j), acc)
             extents[("obj", b, j)] = ext
