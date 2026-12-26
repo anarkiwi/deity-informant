@@ -864,11 +864,14 @@ indexes, by a variable offset, from more than 32 bytes below its start or from a
 its origin: llvm-mos reduces such a place to a byte for an array it puts in zero page. The 32
 bytes are its imaginary registers, which lie there below any array.
 
-With run facts, each reader site of a block reads its own object, numbered by site in code
-order (`Ob_j[(uint16_t)(p - Ob_j_ORG)]`), whatever packing saves: each state's header gives
-it `Ob_j_ORG` and `Ob_j_LEN` (its proven hull in that state, its first byte where it has
-none) and `Ob_j` as a view into the packed `Bb`. A site's offset is always 16-bit: how far
-a state's read reaches is song data. The index byte of a `(zp),Y` read is reduced to a byte
+With run facts, the reader sites of a block that go through one *stream* read one object,
+numbered in code order (`Ob_j[(uint16_t)(p - Ob_j_ORG)]`), whatever packing saves: each
+state's header gives it `Ob_j_ORG` and `Ob_j_LEN` (the hull of its sites' proven addresses in
+that state, its first byte where it has none) and `Ob_j` as a view into the packed `Bb`. A
+stream is what the pointer comes from: the tables and cells its two bytes are loaded from,
+whatever byte is added as the position (`Func.stream`), so a pattern read at several sites or
+in several functions is one object. A site's offset is always 16-bit: how far a state's read
+reaches is song data. The index byte of a `(zp),Y` read is reduced to a byte
 (`(uint8_t)(v1 + 1)`) unless the index values of the certified runs (of the synthetic ones, for a
 read no certified run takes) show that it never wraps.
 

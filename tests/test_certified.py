@@ -906,13 +906,11 @@ TWICE = WHOLE.replace(
 )
 
 
-@pytest.mark.parametrize("src, block", [(WHOLE, False), (TWICE, True)])
-def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
-    prefix, tmp_path, src, block
-):
-    """With the facts, a block of one run each state reads whole is still a block: each read
-    site reads its own object, by its offset, whatever packing saves, and no reader is
-    called."""
+@pytest.mark.parametrize("src, reads", [(WHOLE, 1), (TWICE, 2)])
+def test_the_reads_through_one_pointer_share_an_object(prefix, tmp_path, src, reads):
+    """With the facts, a block of one run each state reads whole is still a block: the
+    reads through one pointer read one object, by their offsets, whatever packing saves, and
+    no reader is called."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0])
     facts = proof(img, labels, ("init", "play"), accs=[0])
@@ -930,7 +928,7 @@ def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
     )
     assert info["blocks"] and "B0r(" not in c
     [h] = info["headers"].values()
-    assert ("O0_1_ORG" in h) == block
+    assert "O0_1_ORG" not in h and len(re.findall(r"\bO0_0\[", c)) == reads
     assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) <= labels["end"] - labels["plo"]
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 

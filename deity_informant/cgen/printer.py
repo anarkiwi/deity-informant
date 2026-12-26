@@ -2152,6 +2152,28 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
                     return self.const_of(x) & top, y
         return 0, a
 
+    def stream(self, o):
+        """Where the 16-bit pointer access ``o`` goes through comes from: the constants the
+        loads making it add to their index, and this function's own values it is made of. The
+        bytes added to the pointer, its position, are no part of it."""
+        found, seen, todo = set(), set(), [(self.address(o), True)]
+        while todo:
+            v, outer = todo.pop()
+            d = self.defs.get(v)
+            if v in seen or self.const_of(v) is not None:
+                continue
+            seen.add(v)
+            if d is None and self.arg_src.get(v):
+                todo += [(t.args[i], outer) for t, i, _ in self.arg_src[v]]
+            elif d is None or not d.name.startswith(("arith.", "memref.load")):
+                found.add((self.name, v))
+            elif d.name == "memref.load":
+                found.add(self.split(self.address(d))[0])
+            elif not (outer and d.name == "arith.extui" and self.types[d.args[0]] == "i8"):
+                outer = outer and d.name in ("arith.addi", "arith.index_castui", "arith.select")
+                todo += [(a, outer) for a in d.args if self.types[a] != "i1"]
+        return frozenset(found)
+
     def reads(self, o):
         """The values printing operation ``o`` reads: an access reads its address through
         :meth:`address` less a constant offset, not the ``index`` value."""
@@ -5860,13 +5882,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return len(runs) > 1 or self.proof is not None
 
     def block_objects(self, b):
-        """``(extents, at)`` of block array ``b`` with the proven facts: one object per reader
-        site, in the order of the functions and their accesses, so the code alone decides
-        them; its extent the hull of its proven addresses in the block (its first byte twice
-        where it has none), and per site ``(function, op id)`` its object."""
+        """``(extents, at)`` of block array ``b`` with the proven facts: one object per stream
+        (:meth:`Func.stream`), in the order of the functions and their accesses, so the code
+        alone decides them; its extent the hull of its sites' proven addresses in the block
+        (its first byte twice where they have none), and per site ``(function, op id)`` its
+        object."""
         if b not in self.block_objs:
             lo, hi = self.mem.blocks[b]
-            extents, at = [], {}
+            extents, at, streams = [], {}, {}
             for f in self.funcs if self.proof is not None else ():
                 for o, _, _ in f.accesses():
                     runs = self.block(f, o) if o.name == "memref.load" else None
@@ -5877,8 +5900,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     got = [a for a in self.proven_set(f, o) or () if lo <= a < hi]
                     key = (f.name, id(o))
                     self.object_pcs[key] = self.copies_of(f.name, o.pc)
-                    at[key] = len(extents)
-                    extents.append((got[0], got[-1] + 1) if got else (lo, lo))
+                    at[key] = j = streams.setdefault(f.stream(o) or key, len(extents))
+                    if j == len(extents):
+                        extents.append(None)
+                    if got:
+                        had = extents[j] or (got[0], got[-1] + 1)
+                        extents[j] = min(had[0], got[0]), max(had[1], got[-1] + 1)
+            extents = [e or (lo, lo) for e in extents]
             self.block_objs[b] = (extents, at)
         return self.block_objs[b]
 
