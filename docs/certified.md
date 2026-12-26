@@ -69,6 +69,8 @@ declared and memory is not banked:
   planned at each height it ran at, and a stack no plan bounds lies above the lowest;
 - an access through a pointer or a patched operand has its addresses as its address set, and
   is served by the data block where that holds them all: it has no `zone` check;
+- a load through a pointer has the addresses its data access takes (the facts' `slots`), which
+  may be the pointer's own bytes, as its addresses;
 - a plain indexed access has the hull of its addresses as its interval;
 - a class copy that never ran traps before its access, which needs no check; an instruction
   that ran with no addresses keeps its static ones.

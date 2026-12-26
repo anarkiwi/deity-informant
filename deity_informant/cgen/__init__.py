@@ -1006,6 +1006,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                 if paths is None
                 else sorted((*k, sorted(at)) for k, at in paths.accesses.items())
             ),
+            ran_data=() if paths is None else _pointed(paths),
             ran_states=_state_accesses(given) if paths is not None and given.states else (),
             ran_fetches=None if paths is None else paths.fetches,
             guarded=guarded,
@@ -1233,6 +1234,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mod.cells[lo:hi] |= ~mem.constant[lo:hi] & ~mem.vol[lo:hi]
     mod.lifted = {f"f{j}": (fn["pc"], list(fn.get("copies", ()))) for j, fn in enumerate(p.funcs)}
     mod.lifted.update({name: (pc, []) for pc, name in p.entries})
+    mod.served = {f"f{j}": fn["served"] for j, fn in enumerate(p.funcs) if fn.get("served")}
     mod.copy_pcs = printer.CopyRows(
         {
             f"f{j}": {q: pcs for pcs in fn.get("copy_pcs", ()) for q in pcs if q}
@@ -1491,6 +1493,12 @@ def _state_accesses(given):
     ``given``."""
     each = [[(*k, at) for k, at in state.items()] for state in given.states]
     return each + each[1:]
+
+
+def _pointed(paths):
+    """``[(pc, addresses)]``: the data addresses of each load of ``paths`` through a pointer, its
+    access after the pointer's two (:attr:`awhbitahl.facts.Facts.slots`)."""
+    return [(pc, at) for (pc, store, i), at in (paths.slots or {}).items() if i == 2 and not store]
 
 
 def orbit_values(given, free, image):

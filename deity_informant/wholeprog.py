@@ -84,6 +84,7 @@ def lift(
     ran_edges=(),
     unreachable=(),
     ran_accesses=(),
+    ran_data=(),
     ran_states=(),
     ran_fetches=None,
     guarded=(),
@@ -129,6 +130,8 @@ def lift(
     ``[(from, to)]`` holds it (awhbitahl synth's sides the code alone rules out): its branch
     goes to the other arm; and ``ran_accesses``
     ``[(pc, store, addresses)]`` the addresses each access site reached, its proven bound;
+    ``ran_data`` ``[(pc, addresses)]`` those the data access of a load through a pointer took,
+    where the facts tell it from the pointer's bytes;
     ``ran_states`` those each start state's own runs reached, a state per value of ``free``'s
     (one in none of them any state's runs may reach),
     and ``ran_fetches`` ``{addr: values}`` the values the runs fetched of the code bytes their
@@ -171,6 +174,7 @@ def lift(
         ran_edges=sorted((int(a), int(b)) for a, b in ran_edges),
         unreachable=sorted((int(a), int(b)) for a, b in unreachable),
         ran_accesses=_sites(ran_accesses),
+        ran_data=sorted((int(pc), sorted(map(int, at))) for pc, at in ran_data),
         ran_states=[_sites(state) for state in ran_states],
         ran_fetches=sorted((int(a), sorted(map(int, v))) for a, v in (ran_fetches or {}).items()),
         guarded=sorted({int(pc) for pc in guarded}),

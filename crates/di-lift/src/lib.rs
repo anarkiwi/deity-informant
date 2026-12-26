@@ -124,6 +124,9 @@ pub struct Opts {
     /// proven bound. With [`Opts::entry_sp`] and no bank they are every access the runs make,
     /// and bound the data accesses in place of the static pointer model ([`certified`]).
     pub ran_accesses: Vec<(u16, bool, Vec<u16>)>,
+    /// Per instruction loading through a pointer whose accesses the facts tell apart, those of
+    /// its [`Opts::ran_accesses`] its data access takes: a pointer's own bytes may be data.
+    pub ran_data: Vec<(u16, Vec<u16>)>,
     /// Per start state (as `free` orders them) those of [`Opts::ran_accesses`] its own runs
     /// may make: another state's stores leave its code as it holds it ([`steps`]); none: any.
     pub ran_states: Vec<Vec<(u16, bool, Vec<u16>)>>,
@@ -191,6 +194,7 @@ impl Default for Opts {
             unproven: Vec::new(),
             proving: Vec::new(),
             ran_accesses: Vec::new(),
+            ran_data: Vec::new(),
             ran_states: Vec::new(),
             ran_fetches: Vec::new(),
             guarded: Vec::new(),

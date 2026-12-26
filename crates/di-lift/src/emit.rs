@@ -213,6 +213,11 @@ pub fn emit(
             copies: plan.inst.as_ref().map_or(Vec::new(), |x| {
                 (0..x.c.copies()).map(|k| x.c.entry(k)).collect()
             }),
+            served: if plan.top {
+                Vec::new()
+            } else {
+                sh.g.served(plan.pc)
+            },
             copy_pcs: plan.inst.as_ref().map_or(Vec::new(), |x| {
                 x.c.nodes
                     .iter()
@@ -1265,10 +1270,9 @@ impl<'a> Em<'a, '_> {
     fn op_hi(&self, key: u16) -> Option<u8> {
         let g = self.sh.g;
         let his: std::collections::BTreeSet<Option<u8>> = g
-            .dispatch
-            .iter()
-            .filter(|e| e.1 .0 == key)
-            .map(|(&s, _)| {
+            .served(key)
+            .into_iter()
+            .map(|s| {
                 let a = s.wrapping_add(2) as usize;
                 (!g.cells.contains(a)).then(|| self.sh.img[a])
             })

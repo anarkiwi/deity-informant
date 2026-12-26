@@ -6,12 +6,23 @@
 //! that never ran where another of its class did traps before its access, so it needs no check
 //! either.
 
-use crate::analysis::{is_stack_op, AccessKey, Flow, Graph, Iv, Var, Vars};
+use crate::analysis::{is_stack_op, Access, AccessKey, Flow, Graph, Iv, Var, Vars};
 use crate::steps::OwnAccesses;
 use crate::Opts;
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
+
+/// The addresses of `at`, and `of`, inside the interval of access `a`.
+fn inside<'a>(
+    a: &'a Access,
+    at: &'a [u16],
+    of: Option<&'a BTreeSet<u16>>,
+) -> impl Iterator<Item = u16> + 'a {
+    (at.iter().copied())
+        .filter(move |x| of.is_none_or(|of| of.contains(x)))
+        .filter(|&x| (a.addr.lo..=a.addr.hi).contains(&(x as u32)))
+}
 
 /// The addresses access `i` of `v` takes among `at`, those its instruction takes: the ones
 /// inside its interval that no other access of the instruction names (a pointer's bytes).
@@ -21,10 +32,7 @@ fn own(v: &Var, i: usize, at: &[u16], of: Option<&BTreeSet<u16>>) -> BTreeSet<u1
         (v.acc.iter().enumerate())
             .any(|(j, b)| j != i && b.store == a.store && b.addr.value() == Some(x))
     };
-    (at.iter().copied())
-        .filter(|x| of.is_none_or(|of| of.contains(x)))
-        .filter(|&x| (a.addr.lo..=a.addr.hi).contains(&(x as u32)) && !named(x as u32))
-        .collect()
+    inside(a, at, of).filter(|&x| !named(x as u32)).collect()
 }
 
 /// Gives each of the analysis' `stores` of `vars` with facts the addresses the certified runs
@@ -65,15 +73,21 @@ pub(crate) fn bind(
     let ran: FxHashMap<(u16, bool), &[u16]> = (opts.ran_accesses.iter())
         .map(|(pc, store, at)| ((*pc, *store), &at[..]))
         .collect();
+    let data: FxHashMap<u16, &[u16]> = (opts.ran_data.iter())
+        .map(|(pc, at)| (*pc, &at[..]))
+        .collect();
     let in_block = |x: u16| (block.iter()).any(|&(lo, hi)| (lo..hi).contains(&(x as u32)));
     let mut bound: Vec<(AccessKey, bool, BTreeSet<u16>)> = Vec::new();
     let mut idle: Vec<(AccessKey, bool)> = Vec::new();
     for (&pc, vs) in (g.vars.iter()).filter(|e| executed.contains(*e.0 as usize)) {
         for v in vs.iter().filter(|v| !is_stack_op(v.op)) {
             for (i, a) in v.acc.iter().enumerate().filter(|(_, a)| !a.dummy) {
-                let at = ran
-                    .get(&(pc, a.store))
-                    .map(|at| own(v, i, at, g.ran_ops.get(&(pc, v.op, a.store))));
+                let of = g.ran_ops.get(&(pc, v.op, a.store));
+                let loaded = data.get(&pc).filter(|_| a.ptr.is_some() && !a.store);
+                let at = match loaded {
+                    Some(at) => Some(inside(a, at, of).collect()),
+                    None => ran.get(&(pc, a.store)).map(|at| own(v, i, at, of)),
+                };
                 match at.filter(|at| !at.is_empty()) {
                     Some(at) => bound.push(((pc, v.op, i), a.store, at)),
                     None if !ran_at.contains(pc as usize) => idle.push(((pc, v.op, i), a.store)),

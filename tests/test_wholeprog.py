@@ -783,15 +783,36 @@ th{k}:  .byte hi(a{k}),hi({"a" if k == odd else "b"}{k})
 n{k}:""" for k in range(3))
 
 
+def _four_ways(odd):
+    """Copies leaving by four exits, all to one address but ``odd``'s, which acts on each."""
+    acts = "".join(
+        f"{w}{odd}:  LDY #${i + 5}\n STY $C01{i}\n JMP n{odd}\n" for i, w in enumerate("abcd")
+    )
+    return _copies(f"""        LDA ${0x40 + 9 * k:02X}
+        CLC
+        ADC #$01
+        AND #$03
+        STA ${0x40 + 9 * k:02X}
+        BEQ {"a" if k == odd else "n"}{k}
+        CMP #$01
+        BEQ {"b" if k == odd else "n"}{k}
+        CMP $30
+        BEQ {"c" if k == odd else "n"}{k}
+        INC $31
+        JMP {"d" if k == odd else "n"}{k}
+{acts if k == odd else ""}
+n{k}:""" for k in range(3))
+
+
 @pytest.mark.parametrize("odd", [None, 0, 1, 2])
-@pytest.mark.parametrize("source", [_count_down, _empty_branch, _same_entries])
+@pytest.mark.parametrize("source", [_four_ways, _count_down, _empty_branch, _same_entries])
 def test_copies_whose_successors_share_an_address_in_one_only(source, odd):
     img, labels = W.assemble(source(odd))
     at = labels["entry"]
     prog = wholeprog.lift(
         img, [at], [W.IO], entry_sp=0xFD, loaded=(0x1000, labels["end"]), fold=True
     )
-    if source is _count_down:
+    if source in (_four_ways, _count_down):
         assert prog.stats["instances"] == 1
     calls = [(at, a) for a in range(4)] * 6
     assert wholeprog.check(img, prog, calls, [W.IO], progress=False) is None

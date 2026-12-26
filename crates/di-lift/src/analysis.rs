@@ -702,6 +702,15 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// The `JSR`s the dispatch function `key` serves, ascending.
+    pub fn served(&self, key: u16) -> Vec<u16> {
+        let mut out: Vec<u16> = (self.dispatch.iter())
+            .filter(|e| e.1 .0 == key)
+            .map(|(&s, _)| s)
+            .collect();
+        out.sort_unstable();
+        out
+    }
     /// The hull of the pointers the `JMP (ind)` at `pc` jumps through, where the start states
     /// give them.
     pub(crate) fn vector(&self, pc: u16) -> Option<Iv> {

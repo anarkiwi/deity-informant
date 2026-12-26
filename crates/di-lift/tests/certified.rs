@@ -169,3 +169,55 @@ fn a_table_only_the_runs_store_to_is_no_constant() {
     let constant = |a: u16| p.code.iter().any(|c| c.0 == a);
     assert!(!constant(0x1040) && !constant(0x1041));
 }
+
+/// A load through the pointer the device gives, whose data is a byte of the pointer itself in
+/// some runs: told apart from the pointer's bytes, those runs' addresses are the access's.
+#[test]
+fn a_pointers_own_bytes_are_data_where_the_facts_tell_them_apart() {
+    let code: &[u8] = &[
+        0xad, 0x00, 0xc0, // LDA $C000
+        0x85, 0xfb, // STA $FB
+        0xad, 0x01, 0xc0, // LDA $C001
+        0x85, 0xfc, // STA $FC
+        0xa0, 0x00, // LDY #0
+        0xb1, 0xfb, // LDA ($FB),Y
+        0x8d, 0x02, 0xc0, // STA $C002
+        0x60, // RTS
+    ];
+    let pcs = [
+        0x1000, 0x1003, 0x1005, 0x1008, 0x100a, 0x100c, 0x100e, 0x1011,
+    ];
+    let set = |at: &[u16], data: Vec<(u16, Vec<u16>)>| {
+        let opts = Opts {
+            entry_sp: Some(0xfd),
+            ran: Some(pcs.to_vec()),
+            ran_edges: pcs.windows(2).map(|w| (w[0], w[1])).collect(),
+            ran_accesses: vec![
+                (0x1000, false, vec![0xc000]),
+                (0x1003, true, vec![0xfb]),
+                (0x1005, false, vec![0xc001]),
+                (0x1008, true, vec![0xfc]),
+                (0x100c, false, [&[0xfb, 0xfc], at].concat()),
+                (0x100e, true, vec![0xc002]),
+            ],
+            ran_data: data,
+            ..Opts::default()
+        };
+        let p = lift_with(
+            &image(&[(0x1000, code)]),
+            &entries(&[0x1000]),
+            &[(0xc000, 0xc100)],
+            &Facts::default(),
+            opts,
+        );
+        let found = p.addr_sets.iter().find(|s| s.0 == 0x100c && !s.1);
+        found.map(|s| s.2.clone())
+    };
+    let data = |at: &[u16]| vec![(0x100c, at.to_vec())];
+    assert_eq!(set(&[], Vec::new()), None);
+    assert_eq!(set(&[], data(&[0xfb])), Some(vec![(0xfb, 0xfc)]));
+    assert_eq!(
+        set(&[0x3000], data(&[0xfc, 0x3000])),
+        Some(vec![(0xfc, 0xfd), (0x3000, 0x3001)])
+    );
+}

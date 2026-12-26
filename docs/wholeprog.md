@@ -705,7 +705,8 @@ the facts, so a proof holds on every execution that stays in lifted code.
   `ran_accesses`). The addresses the certified runs take at an instruction
   ([certified](certified.md#consumers)) bound its accesses: an indexed access has their hull
   as its interval (`Program.proven`), and one through a pointer or a patched operand has them
-  as its address set (`Program.addr_sets`). Where the *data block* holds them all, the access
+  as its address set (`Program.addr_sets`), a load through a pointer those of `ran_data`, told
+  apart from the pointer's bytes, where given. Where the *data block* holds them all, the access
   is a plain access into it (`Program.data`: its hull where one run of the block holds it,
   else the block's runs). The data block is the data bytes the host holds of the program (its
   image, the bytes past it its stores or `holds` write), none an instruction of the entries, a

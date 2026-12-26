@@ -3241,3 +3241,50 @@ def test_an_operand_only_its_own_copy_patches_is_a_variable(prefix, tmp_path, pa
     cells = {labels[v] + d for v in ("v0", "v1") for d in (1, 6)}
     assert cells <= set(info["state"]["vars"].values())
     plays(tmp_path, img, labels, c, info, 12)
+
+
+#: Play patches its operand, and on a command the song never holds loads through a pointer whose
+#: bytes the code alone does not bound: its data address is the pointer's own low byte.
+OWN_POINTER = """
+play:   INC op+1
+        INC n
+        LDA op+1
+        SEC
+        SBC n
+        STA $FB
+        STA $FC
+        LDA cmd
+        BEQ op
+        LDY #$FB
+at:     LDA ($FB),Y
+        STA $C001
+op:     LDA #$05
+        STA $C000
+        RTS
+cmd:    .byte 0
+n:      .byte 5
+end:
+"""
+
+
+def test_a_synthetic_load_of_its_own_pointer_reaches_no_cell(prefix, tmp_path):
+    """The joined facts tell the load's data address from its pointer's bytes, so it is a read
+    of the pointer and reaches no code cell."""
+    img, labels, loaded = T.assemble(OWN_POINTER)
+    facts = proof(img, labels, ("play",))
+    syn = synth.synth([bytes(img)], labels["play"], [T.W.IO], facts, quiet=True)
+    assert syn.facts.slots[labels["at"], False, 2] == {0xFB}
+    ents = [(labels["play"], "play")]
+    c, h, info = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        (),
+        header="t.h",
+        loaded=loaded,
+        prefix=prefix,
+        proof=facts,
+        synthetic=syn,
+    )
+    assert labels["op"] + 1 in info["state"]["vars"].values() and "cgen_var" not in c
+    T.play(tmp_path, c, h, img, labels, [("play", 0)] * 9)

@@ -813,6 +813,27 @@ h3:     LDA #$13
 tlo:    .byte lo(h0),lo(h1),lo(h2),lo(tail)
 end:
 """
+OPDISPATCHX = """
+entry:  TAY
+        LDA tlo,Y
+        STA s1+1
+        STA s2+1
+        LDX #$02
+s1:     JSR h0
+        LDX #$00
+s2:     JSR h0
+        RTS
+h0:     LDA vars,X
+        STA $C000,X
+        INC vars,X
+        RTS
+h1:     LDA vars,X
+        STA $C010,X
+        RTS
+tlo:    .byte lo(h0),lo(h1)
+vars:   .byte 1,2,3
+end:
+"""
 CMDFX = """
 entry:  STA arg
         STA vars+2
@@ -3013,6 +3034,14 @@ def test_computed_jsr_is_one_dispatch_function(prefix, tmp_path):
         entries = {f["entry"] for f in prov["functions"].values()}
         assert labels["s1"] in entries and labels["s1"] in prov["switches"]
         assert not entries & ({labels[f"h{i}"] for i in range(4)} | {labels["tail"]})
+
+
+def test_dispatch_function_enters_with_the_registers_of_every_call(prefix, tmp_path):
+    """A dispatch function's index is the one of any `JSR` it serves, not the first's."""
+    calls = [("entry", a) for a in (0, 1, 0, 0, 1)]
+    for labels, _, _, info in placed(prefix, tmp_path, calls, [OPDISPATCHX], (0x1000, 0x2300)):
+        entries = {f["entry"] for f in info["provenance"]["functions"].values()}
+        assert labels["s1"] in entries
 
 
 def test_call_through_an_operand_written_earlier(prefix, tmp_path):

@@ -4679,6 +4679,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.order, self.edges, self.ids, self.entries = [], {}, new_ids(), []
         self.sites, self.made, self.lifted, self.prov = {}, Counter(), {}, {}
         self.copy_pcs, self.sets, self.kpos, self.tables = {}, {}, None, {}
+        #: Per dispatch function, the ``JSR``s it serves.
+        self.served = {}
         self.compact = False
         #: How many of each arithmetic idiom were read as one operation (:mod:`.arithmetic`).
         self.idioms = Counter()
@@ -5425,9 +5427,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def entry_iv(self, name, j):
         """The interval of register-file position ``j`` at the entry of lifted function
-        ``name`` (every copy's), from the lift's register sets, or None."""
+        ``name`` (every copy's; a dispatch function's, at every ``JSR`` it serves), from the
+        lift's register sets, or None."""
         pc, copies = self.lifted.get(name, (None, ()))
-        return None if pc is None else self.reg_iv(name, [pc, *copies], j)
+        return None if pc is None else self.reg_iv(name, self.served.get(name) or [pc, *copies], j)
 
     def result_iv(self, name, j):
         """The interval of result ``j`` of lifted function ``name``: the hull of what each of

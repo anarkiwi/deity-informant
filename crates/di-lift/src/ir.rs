@@ -161,6 +161,15 @@ impl LOp {
     pub fn plain(&self) -> bool {
         self.aux & (mem::VOLATILE | mem::ROM | mem::BANK | mem::IO | mem::GUARD) == 0
     }
+    /// The blocks a branch goes to, none of any other op.
+    pub fn succs<'a>(&self, tables: &'a [Vec<(u16, u32)>]) -> impl Iterator<Item = u32> + 'a {
+        let (one, many): (Option<u32>, &[(u16, u32)]) = match self.opc {
+            Opc::Branch | Opc::CBranch => (Some(self.aux), &[]),
+            Opc::BranchInd => (None, &tables[self.aux as usize]),
+            _ => (None, &[]),
+        };
+        one.into_iter().chain(many.iter().map(|&(_, b)| b))
+    }
     /// Has an effect beyond writing `out`.
     pub fn effectful(&self) -> bool {
         match self.opc {
@@ -218,14 +227,7 @@ pub struct Block {
 impl Block {
     /// Successor blocks of the terminator and any `CBRANCH`es.
     pub fn succs<'a>(&'a self, tables: &'a [Vec<(u16, u32)>]) -> impl Iterator<Item = u32> + 'a {
-        self.ops.iter().flat_map(move |op| {
-            let (one, many): (Option<u32>, &[(u16, u32)]) = match op.opc {
-                Opc::Branch | Opc::CBranch => (Some(op.aux), &[]),
-                Opc::BranchInd => (None, &tables[op.aux as usize]),
-                _ => (None, &[]),
-            };
-            one.into_iter().chain(many.iter().map(|&(_, b)| b))
-        })
+        self.ops.iter().flat_map(|op| op.succs(tables))
     }
     /// The block after a `CALL` terminator.
     pub fn call_return(&self) -> Option<u32> {
@@ -269,6 +271,9 @@ pub struct Function {
     pub chains: Vec<crate::wide::Chain>,
     /// An instance function ([`crate::inst`]): the entries of the copies it merges, by index.
     pub copies: Vec<u16>,
+    /// The `JSR`s through cell operands a dispatch function is called by
+    /// ([`crate::analysis::Graph::dispatch`]): its entry state is any one's.
+    pub served: Vec<u16>,
     /// Per merged instruction of an instance function, each copy's instruction start (0: a copy
     /// without it).
     pub copy_pcs: Vec<Vec<u16>>,
