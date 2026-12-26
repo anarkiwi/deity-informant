@@ -1,8 +1,11 @@
-"""Forward constant word slices across disjoint writes and helper calls."""
+"""Words read of two adjacent bytes: which they are, and that one read twice is read once."""
 
 import pytest
+
 from pycparser import c_ast, c_parser
-from pycparser.c_generator import CGenerator
+
+import test_cgen as T
+from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 
 from deity_informant.cgen import pointers
 
@@ -16,13 +19,6 @@ def _program(body):
     return [n for n in c_parser.CParser().parse(src).ext if isinstance(n, c_ast.FuncDef)]
 
 
-def _render(src):
-    nodes = _program(src)
-    pairs = pointers.region_words(nodes, {"R0": 6})
-    pointers.propagate(nodes, pairs, set())
-    return CGenerator().visit(nodes[-1])
-
-
 def test_only_little_endian_in_bounds():
     nodes = _program(
         f"void f(void) {{ sink={_word(2)}; sink={_word(5)}; "
@@ -32,29 +28,35 @@ def test_only_little_endian_in_bounds():
     assert not pointers.region_words(nodes, {})
 
 
-@pytest.mark.parametrize(
-    "index,first,second",
-    [
-        ("0", True, True),
-        ("2", False, True),
-        ("3", False, False),
-        ("4", True, False),
-        ("i", False, False),
-    ],
-)
-def test_intersecting_writes(index, first, second):
-    text = _render(
-        f"static void write(int i) {{ R0[{index}]++; }}"
-        f"void f(int i) {{ uint16_t a={_word(2)}; uint16_t b={_word(3)}; "
-        f"write(i); sink={_word(2)}; sink={_word(3)}; }}"
+@pytest.mark.parametrize("between, reads", [("STA $C002", 1), ("INC ptr", 2)])
+def test_a_pointer_used_twice_is_read_once(prefix, tmp_path, between, reads):
+    """Two loads through a pointer read it once, or again where a store between changes it."""
+    src = f"""
+ptr = $20
+init:   LDA #lo(data)
+        STA ptr
+        LDA #hi(data)
+        STA ptr+1
+        RTS
+entry:  LDY #0
+        LDA (ptr),Y
+        STA $C000
+        {between}
+        INY
+        LDA (ptr),Y
+        STA $C001
+        INC ptr
+        RTS
+data:   .byte 1,2,3,4,5,6,7,8,9,10,11,12
+end:
+"""
+    img, labels, loaded = T.assemble(src)
+    c, _, _ = T.cgen.translate(
+        img,
+        [(labels["init"], "init"), (labels["entry"], "entry")],
+        [T.W.IO],
+        loaded=loaded,
+        prefix=prefix,
     )
-    assert ("sink = a;" in text) == first
-    assert ("sink = b;" in text) == second
-
-
-def test_two_words_cross_private_call():
-    text = _render(
-        f"static void use(void) {{ uint16_t x={_word(1)}; uint16_t y={_word(3)}; sink=x+y; }}"
-        f"void start(void) {{ uint16_t a={_word(1)}; uint16_t b={_word(3)}; R0[5]=0; use(); }}"
-    )
-    assert "use(a, b);" in text
+    body = T.body_of(c, "entry")
+    assert body.count("<< 8") + body.count("word(") == reads, body

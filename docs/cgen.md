@@ -1300,27 +1300,12 @@ the generated source into translation units.
 
 ### Pointer reuse
 
-Readable C reuses proven pointer words by default. Pass
-`pointer_flow=False` to `translate` or `render` to disable this pass.
-Compact output ignores this option. The printer tracks equalities between
-immutable local words and adjacent bytes in nonvolatile regions. For larger
-regions it tracks only fixed pairs actually assembled by a little-endian
-read. A word can come from such a read, an immutable 16-bit local stored
-as consecutive low and high bytes, or a sum stored in two parts. The
-printer introduces a local for the sum only when a later use needs it.
-At a branch join or loop header, an equality must hold
-on every incoming path and the declaration must remain in scope.
-
-A fixed store invalidates every tracked word containing its byte, including
-overlapping pairs. A variable index invalidates the whole region. Unknown aliases
-and opaque calls invalidate all words. Direct calls used as conditions
-carry separate may-write sets on their true and false edges. Literal
-returns of zero or one contribute only to the corresponding edge. All
-other results contribute to both. The analysis closes write sets over
-the call graph, including recursive helpers. Only paths that reach an
-exit can affect the caller after a call returns. Before C emission the same
-closure over address intervals lets a fixed byte load be recomputed
-across a helper call if no reachable store can touch it.
+A pointer or word read again with no store between that may reach its bytes is read once:
+LLVM's memory passes find it before the bytes are joined, and its scalar passes share the word
+([words through LLVM](arithmetic.md#words-through-llvm)). A call may write whatever the
+functions it reaches store to; before the C is emitted those sets, closed over the call graph
+as address intervals, let a fixed byte load be recomputed across a helper call when no
+reachable store can touch it.
 
 The `deity_informant.effects.Effects` API compares sets of disjoint storage
 cells. `conflicts` identifies shared cells with a possible write and
@@ -1328,15 +1313,3 @@ cells. `conflicts` identifies shared cells with a possible write and
 control independence and classify observable operations as barriers.
 As in the device model, host I/O callbacks
 must leave ordinary lifted RAM untouched. A trap cannot return.
-
-The same analysis tracks an incoming word until a possible write.
-A private helper called directly can take the word as a `uint16_t`
-argument. Existing immutable parameters are reused where every caller
-already passes the word. Public and address-taken functions keep their
-signatures. Calls that cannot forward a known word can assemble it at
-the call site from the two nonvolatile bytes.
-
-A minimum cut on the call graph minimizes the number of word assemblies
-in the source, breaking ties in favor of fewer helpers taking the word.
-This cost does not predict executed instructions or the cost of additional
-arguments on an 8-bit target.

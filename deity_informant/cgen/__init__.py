@@ -1171,10 +1171,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     *,
     placed=False,
     compact=False,
-    pointer_flow=True,
 ):
     """``(c, h_text, info)`` of :class:`Program` ``p``: MLIR, structured and printed;
-    Set ``pointer_flow=False`` to disable pointer reuse in noncompact output.
     ``compact`` retains byte offsets, separate table bases and byte arithmetic for 8-bit targets.
     ``lines``: with ``#line`` markers (*Translation cost*); ``split``: ``c`` the translation
     units ``{file: text}`` (:mod:`.units`), else one text; ``placed``: each data block at its
@@ -1227,7 +1225,6 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
     mod.compact = compact
-    mod.pointer_flow = pointer_flow
     mod.proof, mod.placing = p.proof, placed
     if p.proof is not None:
         mod.paths = _paths(p)
@@ -1809,7 +1806,6 @@ def translate(  # pylint: disable=too-many-arguments
     synthetic=None,
     info_path=None,
     compact=False,
-    pointer_flow=True,
     live=(),
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
@@ -1820,7 +1816,6 @@ def translate(  # pylint: disable=too-many-arguments
     (:class:`awhbitahl.provenance.State`; none: from ``image``), one ``.c`` for all, the ``.h``
     each state's by its label (``info["headers"]``, ``h_text`` the first's), ``prologue`` the
     name of the function replaying its volatile accesses;
-    Set ``pointer_flow=False`` to disable pointer reuse in noncompact output.
     ``compact`` retains byte offsets, separate table bases and byte arithmetic for 8-bit targets.
     ``live`` ``[(lo, hi)]`` are the bytes the caller reads between calls, whose stores are kept
     though no entry reads them back (*Live bytes*; not with ``proof``);
@@ -1869,7 +1864,6 @@ def translate(  # pylint: disable=too-many-arguments
         split,
         placed=placed,
         compact=compact,
-        pointer_flow=pointer_flow,
     )
     parts = {f"lift.{k}": v for k, v in (p.times or {}).items()}
     info["times"] = {"lift": lift_time, **parts, **info["times"]}

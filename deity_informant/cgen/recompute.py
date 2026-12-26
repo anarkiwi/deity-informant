@@ -113,7 +113,7 @@ class Recompute:
                 return False
             if callee != "@io_write":
                 mod = self.c.mod
-                if mod.compact or not mod.pointer_flow or callee[1:] not in mod.by_name:
+                if mod.compact or callee[1:] not in mod.by_name:
                     return True
                 if mod.write_spans is None:
                     mod.write_spans = _summaries(mod.by_name)

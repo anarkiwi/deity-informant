@@ -40,7 +40,6 @@ def test_recompute_across_recursive_calls():
             "c": function(call("unknown")),
         },
         compact=False,
-        pointer_flow=True,
         write_spans=None,
     )
     check = recompute.Recompute(SimpleNamespace(f=root, mod=mod, owned_blocks=list))

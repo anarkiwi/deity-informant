@@ -27,7 +27,7 @@ from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpe
 from wayward_eagle.c import query as cq, stmt as cs
 from wayward_eagle.c.reduce import declarators, fallthrough
 
-from . import arithmetic, booleans, llvmopt, lookaside, mlir, playloop
+from . import arithmetic, llvmopt, lookaside, mlir, playloop
 from .mlir import Op, _types
 from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa, uses
 from .structure import Conds, Graph, Structurer, new_ids
@@ -3845,10 +3845,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             while body and isinstance(body[-1], c_ast.Return) and body[-1].expr is None:
                 body.pop()
         before = cs.names_in(list(cs.walk(body)))
-        body, words = _hold_words(
-            _drop_unread(_forward_results(body)), self.new_var, set(self.types)
-        )
-        self.types.update(dict.fromkeys(words, "uint16_t"))
+        body = _drop_unread(_forward_results(body))
         gone = before - cs.names_in(list(cs.walk(body)))
         structured = _goto_edges(body)
         locals_ = [
@@ -4088,119 +4085,6 @@ def _without(items, gone):
     return out
 
 
-def _cells_of(e):
-    """The ``(array, index)`` cells expression ``e`` reads when it is built only of array
-    reads at constant indexes, casts, operators and constants; else None."""
-    if isinstance(e, c_ast.ArrayRef):
-        ok = isinstance(e.name, c_ast.ID) and isinstance(e.subscript, c_ast.Constant)
-        return {(e.name.name, cn.key(e.subscript))} if ok else None
-    if isinstance(e, c_ast.Constant):
-        return set()
-    if isinstance(e, (c_ast.Cast, c_ast.BinaryOp)):
-        parts = [e.expr] if isinstance(e, c_ast.Cast) else [e.left, e.right]
-        got = [_cells_of(x) for x in parts]
-        return None if None in got else set().union(*got)
-    return None
-
-
-def _writes_cells(st, arrays, cells):
-    """Whether statement ``st`` (outside its nested lists) may write one of ``cells``: an
-    assignment to it, or to an element of one of ``arrays`` at an index not constant, or a
-    call that returns."""
-    for n in cs.heads(st):
-        for x in cq.walk(n):
-            if isinstance(x, c_ast.FuncCall):
-                if not (isinstance(x.name, c_ast.ID) and x.name.name in NORETURN):
-                    return True
-            lv = None
-            if isinstance(x, c_ast.Assignment):
-                lv = x.lvalue
-            elif isinstance(x, c_ast.UnaryOp) and x.op in ("++", "--", "p++", "p--"):
-                lv = x.expr
-            if isinstance(lv, c_ast.ArrayRef) and isinstance(lv.name, c_ast.ID):
-                if lv.name.name in arrays and (
-                    not isinstance(lv.subscript, c_ast.Constant)
-                    or (lv.name.name, cn.key(lv.subscript)) in cells
-                ):
-                    return True
-    return False
-
-
-def _prints(st, k):
-    """Whether statement ``st``, nested ones included, prints the expression keyed ``k``."""
-    return any(cn.key(x) == k for s in cs.walk([st]) for h in cs.heads(s) for x in cq.walk(h))
-
-
-def _hold(items, k, e, cells, v, local):
-    """``items`` with expression ``e`` (keyed ``k``, reading ``cells``) held in ``v``, or the
-    ``local`` already holding it, in the innermost statement list holding every print of it,
-    from the first statement printing it where nothing from there on writes the cells."""
-    tops = [i for i, st in enumerate(items) if _prints(st, k)]
-    first = tops[0]
-    st = items[first]
-    if len(tops) == 1 and not any(cn.key(x) == k for h in cs.heads(st) for x in cq.walk(h)):
-        subs = cs.children(st)
-        inner = [j for j, sub in enumerate(subs) if any(_prints(x, k) for x in sub)]
-        if len(inner) == 1:
-            got = _hold(subs[inner[0]], k, e, cells, v, local)
-            if got is not None:
-                subs = list(subs)
-                subs[inner[0]] = got
-                return [*items[:first], cs.rebuild(st, subs), *items[first + 1 :]]
-    arrays = {a for a, _ in cells}
-    if any(_writes_cells(s, arrays, cells) for s in cs.walk(items[first:])):
-        return None
-    have = _holding(items[:first], e, arrays, cells, local)
-    rest = cs.exprs_replaced(
-        items[first:], lambda x: cn.ident(have or v) if cn.key(x) == k else None
-    )
-    return [*items[:first], *([] if have else [cn.assign(v, e)]), *rest]
-
-
-def _word_key(e, keys):
-    """A key of expression ``e`` equal for the same value: each cell read as the key of what
-    ``keys`` gives for it, either order of a ``|``."""
-    if isinstance(e, c_ast.ArrayRef) and isinstance(e.subscript, c_ast.Constant):
-        got = keys.get((getattr(e.name, "name", None), cn.key(e.subscript)))
-        if got is not None:
-            return got
-    if isinstance(e, c_ast.BinaryOp):
-        parts = (_word_key(e.left, keys), _word_key(e.right, keys))
-        return ("|", frozenset(parts)) if e.op == "|" else (e.op, *parts)
-    if isinstance(e, c_ast.Cast):
-        return ("cast", cn.key(e.to_type), _word_key(e.expr, keys))
-    return cn.key(e)
-
-
-def _holding(items, e, arrays, cells, local):
-    """A ``local`` variable ``items`` assign once, top level, the value word read ``e`` has
-    after them (through the ``local`` variables they store in its cells), neither it nor what
-    it reads written again; else None."""
-    held, got = {}, None
-    for i, st in enumerate(items):
-        lv = st.lvalue if isinstance(st, c_ast.Assignment) and st.op == "=" else None
-        wrote = cs.writes([st])
-        held = {c: v for c, v in held.items() if v.name not in wrote}
-        if got is not None and wrote & got[1]:
-            got = None
-        if isinstance(lv, c_ast.ArrayRef) and isinstance(st.rvalue, c_ast.ID):
-            cell = (getattr(lv.name, "name", None), cn.key(lv.subscript))
-            if cell in cells and st.rvalue.name in local:
-                held[cell] = st.rvalue
-                continue
-        if any(_writes_cells(s, arrays, cells) for s in cs.walk([st])):
-            held, got = {}, None
-            continue
-        if not isinstance(lv, c_ast.ID) or lv.name not in local:
-            continue
-        keys = {c: cn.key(v) for c, v in held.items()}
-        read = {x.name for x in cq.walk(st.rvalue) if isinstance(x, c_ast.ID)} - arrays
-        if read <= local and _word_key(st.rvalue, keys) == _word_key(e, keys):
-            if lv.name not in cs.writes(items[:i]) | cs.writes(items[i + 1 :]):
-                got = (lv.name, read | {v.name for v in held.values()} | {lv.name})
-    return got and got[0]
-
-
 def _signed_words(nodes):
     """The arrays ``{"low", "high"}`` of each word of ``nodes`` a signed byte is added to."""
     out = []
@@ -4210,114 +4094,6 @@ def _signed_words(nodes):
             if len(cells) == 2 and all(isinstance(y, c_ast.ID) for y in cells):
                 out.append({"low": cells[1].name, "high": cells[0].name})
     return out
-
-
-def _reuse_pointer_reads(nodes, pairs, fields):
-    """Move a word declaration before an adjacent use writing only disjoint promoted state."""
-    words = pointers.words(pairs)
-    if not words or not fields:
-        return
-    for fn in nodes:
-        if not isinstance(fn, c_ast.FuncDef):
-            continue
-        for block in cn.walk(fn.body):
-            if isinstance(block, c_ast.Compound) and block.block_items:
-                _reuse_adjacent(block.block_items, words, fields)
-
-
-def _reuse_adjacent(items, words, fields):
-    """Reuse the following declaration in a side-effect-free field store's expression."""
-    for i in range(1, len(items)):
-        store, decl = items[i - 1 : i + 1]
-        if not isinstance(store, c_ast.Assignment) or store.op != "=":
-            continue
-        lhs = store.lvalue
-        if not isinstance(lhs, c_ast.ArrayRef) or getattr(lhs.name, "name", None) not in fields:
-            continue
-        if not isinstance(decl, c_ast.Decl) or not isinstance(decl.init, c_ast.BinaryOp):
-            continue
-        if (
-            decl.storage
-            or decl.quals
-            or cn.key(decl.type) != cn.key(cn.type_decl("uint16_t", decl.name))
-        ):
-            continue
-        key = cn.key(decl.init)
-        if key not in words:
-            continue
-        if any(
-            isinstance(x, (c_ast.FuncCall, c_ast.UnaryOp, c_ast.Assignment))
-            or isinstance(x, c_ast.ID)
-            and x.name == decl.name
-            for expr in (lhs, store.rvalue)
-            for x in cq.walk(expr)
-        ):
-            continue
-        matches = {
-            x: cn.ident(decl.name)
-            for x in cq.walk(store.rvalue)
-            if isinstance(x, c_ast.BinaryOp) and x.op == "|" and cn.key(x) == key
-        }
-        if matches:
-            store.rvalue = cq.replaced(store.rvalue, matches.get)
-            items[i - 1], items[i] = decl, store
-
-
-def _hold_words(items, name, local):
-    """``(items, held)``: ``items`` with each word read of two or more memory cells at
-    constant indexes that they print more than once held in a new variable (the ``k``-th
-    named ``name(k)``, or a ``local`` holding it) where nothing after its assignment writes
-    the cells (:func:`_hold`)."""
-    held = []
-    if any(isinstance(st, (c_ast.Label, c_ast.Goto)) for st in cs.walk(items)):
-        return items, held
-    count, expr = Counter(), {}
-    for st in cs.walk(items):
-        for h in cs.heads(st):
-            for x in cq.walk(h):
-                if isinstance(x, c_ast.BinaryOp) and x.op == "|":
-                    got = _cells_of(x)
-                    if got is not None and len(got) > 1:
-                        count[cn.key(x)] += 1
-                        expr[cn.key(x)] = (x, got)
-    for k, n in count.items():
-        got = _hold(items, k, *expr[k], name(len(held)), local) if n > 1 else None
-        if got is not None:
-            items = got
-            if name(len(held)) in cs.names_in(list(cs.walk(items))):
-                held.append(name(len(held)))
-    return _fold_copies(items, local), held
-
-
-def _fold_copies(items, local):
-    """``items`` without each ``x = y;`` of ``local`` variables each assigned once, ``x`` read as
-    ``y``, where no loop or label runs a statement twice."""
-    loops = (c_ast.While, c_ast.DoWhile, c_ast.For, c_ast.Label)
-    if any(isinstance(st, loops) for st in cs.walk(items)):
-        return items
-    sets = Counter(
-        n.lvalue.name
-        for st in cs.walk(items)
-        for h in cs.heads(st)
-        for n in cq.walk(h)
-        if isinstance(n, c_ast.Assignment) and isinstance(n.lvalue, c_ast.ID)
-    )
-    pairs = (_copy_of(st) for st in cs.walk(items))
-    sub = {
-        x: y
-        for x, y in (p for p in pairs if p is not None)
-        if {x, y} <= local and sets[x] == 1 and sets[y] == 1
-    }
-    if not sub:
-        return items
-
-    def copied(lst, k):
-        return isinstance(lst[k], c_ast.Assignment) and getattr(lst[k].lvalue, "name", None) in sub
-
-    return cs.exprs_replaced(
-        _without(items, copied),
-        lambda x: cn.ident(sub[x.name]) if isinstance(x, c_ast.ID) and x.name in sub else None,
-    )
 
 
 def _drop(items, read):
@@ -4545,7 +4321,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.prefix = ()
         #: The arrays that are words' halves, ``{low: high}`` (:meth:`word_arrays`).
         self.words = {}
-        self.pointer_flow = True
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
         self.path_accesses = {}
@@ -4564,7 +4339,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The bytes init stores (``starts.Starts.mask``), and those no store may write
         #: (:meth:`unwritten`, None until found or when a store of unknown address may).
         self.init_stored, self.free = np.zeros(0x10000, dtype=bool), None
-        self.word_lows = {}
         self.reach, self.proven, self.konsts = {}, {}, {}
         #: What the finished C names (:class:`uses.Uses`), once :meth:`functions` made it.
         self.uses = uses.Uses()
@@ -6177,8 +5951,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         if lo[2] is not None and self.mem.base(addr)[0] != self.mem.base(addr + 1)[0]:
             return None
-        if self.pointer_flow and not self.compact:
-            self.word_lows[lo[0]] = self.konst_of(addr)[0]
         self.konsts[lo[0]] = lo[1] | hi[1] << 8
         return lo[0]
 
@@ -6363,30 +6135,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         fields = {self.field_name(s, d) for s, (_, ds) in enumerate(self.state.structs) for d in ds}
         if self.compact:
             nodes = self.whole_words(nodes)
-        else:
-            pairs = {
-                f"R{k}"
-                for k, (org, n) in enumerate(self.mem.regions)
-                if n == 2 and not self.mem.vol[org : org + n].any()
-            }
-            _reuse_pointer_reads(nodes, pairs, fields)
-            if self.pointer_flow:
-                larger = {
-                    f"R{k}": n
-                    for k, (org, n) in enumerate(self.mem.regions)
-                    if n > 2 and not self.mem.vol[org : org + n].any()
-                }
-                tracked = pointers.region_words(nodes, larger) if larger else set()
-                names = set(map(self.var_name, self.state.scalars)) | self.konsts.keys()
-                pointers.propagate(
-                    [*heads, *nodes],
-                    tracked | {(name, 0) for name in pairs},
-                    fields | {f"R{k}" for k in range(len(self.mem.regions))} - pairs,
-                    {name: self.word_lows.get(name, name) for name in names},
-                    preserves={"io_read", "io_touch", "io_write", *self.hw_names},
-                    noreturn=NORETURN,
-                )
-            booleans.simplify([*heads, *nodes])
         self.signed_words = _signed_words(nodes)
         self.field_names = indices.field_names(nodes, self.prov["indices"], fields)
         if self.field_names:
