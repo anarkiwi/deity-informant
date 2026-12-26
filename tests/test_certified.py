@@ -2768,3 +2768,40 @@ def test_players_the_states_and_play_patch_play_from_every_state(prefix, tmp_pat
     labels, img, _, (c, _, info) = both(prefix, src)
     plays(tmp_path, img, labels, c, info, 12)
     assert labels["c0"] + 1 in info["state"]["vars"].values()
+
+
+#: A counter between the code and an array: the certified hull of the array's store holds the
+#: constant byte read there, which no other constant byte follows.
+CELL_BEFORE_ARRAY = """
+init:   STA $C010
+        RTS
+play:   DEC cnt
+        BPL go
+        LDA #2
+        STA cnt
+go:     LDX #0
+        JSR voice
+        LDX #1
+        JSR voice
+        LDX #3
+voice:  LDA cnt
+        CLC
+        ADC arr,X
+        STA arr,X
+        STA $C000,X
+        LDA arr+2
+        STA $C001,X
+        RTS
+cnt:    .byte 2
+arr:    .byte 0,0,7,0
+end:
+"""
+
+
+def test_a_cell_past_the_last_constant_byte_stays_in_the_code_span(prefix, tmp_path):
+    """The constant bytes a store's certified hull holds are data; a cell between them and
+    the code is still named from the code span's origin."""
+    labels, img, _, (c, _, info) = both(prefix, CELL_BEFORE_ARRAY)
+    plays(tmp_path, img, labels, c, info, 9)
+    lo, hi = info["code_span"]
+    assert labels["cnt"] in info["state"]["vars"].values() and lo <= labels["cnt"] < hi

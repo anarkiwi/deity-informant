@@ -6272,6 +6272,13 @@ def test_copies_provenance():
     pcs = {1: [1, 11, 21], 2: [2, 12, 0]}
     assert printer._copies([1, [1, 2]], pcs) == [1, [1, 2], 11, [11, 12], 21]
     assert printer._copies([5], {}) == [5]
+    mixed = {1: [1, 11], 3: [3, 13, 23]}
+    assert printer._copies([[5, 1], [5, 3], [1, 3]], mixed) == [
+        *([5, 1], [5, 3], [1, 3]),
+        *([5, 11], [5, 13], [11, 13]),
+        [5, 23],
+    ]
+    assert printer._copies([3], mixed) == [3, 13, 23]
 
 
 def _body(src):
@@ -8521,3 +8528,45 @@ def test_a_loop_head_that_calls_an_instance_is_its_copys_entry(prefix, tmp_path)
     _, labels, _ = assemble(FOLDED_HEAD)
     assert "for (;;)" in c and info["stats"]["instance_copies"] == 3
     assert info["provenance"]["loops"] == [labels[k] for k in ("c0", "c1", "c2")]
+
+
+#: A loop of four routines alike but for their counters and one of three, each loop's head a
+#: call of the function its routines fold into.
+FOLDED_HEADS = (
+    "entry:  AND #$03\n        STA n0\n        STA n1\n"
+    + "".join(
+        f"        LDX #0\ntop{p}:\n"
+        + "".join(f"""
+c{p}{k}:   LDA f{p}{k}
+        BEQ {f"c{p}{k + 1}" if k + 1 < m else f"e{p}"}
+        DEC f{p}{k}
+        TXA
+        {op}
+        ADC d{p}{k}
+        TAX
+        STX $C00{p}
+        JMP out{p}
+""" for k in range(m))
+        + f"e{p}:     LDA n{p}\n        BEQ out{p}\n        DEC n{p}\n        LDA #2\n"
+        + "".join(f"        STA f{p}{k}\n" for k in range(m))
+        + f"        JMP top{p}\nout{p}:\n"
+        for p, (m, op) in enumerate(((4, "CLC"), (3, "SEC")))
+    )
+    + "        RTS\nn0:     .byte 0\nn1:     .byte 0\n"
+    + "".join(
+        f"f{p}{k}:    .byte 1\nd{p}{k}:    .byte {2 * k + 3}\n"
+        for p, m in enumerate((4, 3))
+        for k in range(m)
+    )
+    + "end:\n"
+)
+
+
+def test_classes_of_unlike_numbers_of_copies_name_their_own(prefix, tmp_path):
+    """The constructs of a function calling a class of four copies and one of three name
+    each class's own copies."""
+    _, _, info = check(prefix, tmp_path, FOLDED_HEADS, entry_calls(range(4), 2))
+    _, labels, _ = assemble(FOLDED_HEADS)
+    heads = {labels[f"c{p}{k}"] for p, m in enumerate((4, 3)) for k in range(m)}
+    assert info["stats"]["instance_copies"] == 7
+    assert set(info["provenance"]["loops"]) == heads

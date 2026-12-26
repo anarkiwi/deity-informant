@@ -245,7 +245,8 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         ``writes`` (the bounded stores' ``(lo, hi)``) a byte past the loaded image that no
         store writes is in no region: a read of it is out of bounds (``oob_rd``). The bytes
         of ``state`` (a mask: cells held as C variables) are in a region only where one of
-        the ``accesses`` touches them. The regions only stores with address sets (``written``:
+        the ``accesses`` touches them; the code span keeps those it held, which are named by
+        their offset from its origin. The regions only stores with address sets (``written``:
         init's among them) touch are numbered after the others, so the ``.c`` names the same
         regions whatever start states it is given. The
         ``blocks`` runs (a data block's, ``hi`` exclusive) are regions, tables or not. Each of
@@ -282,7 +283,10 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         self.regions = sorted(found, key=lambda r: not played[r[0] : r[0] + r[1]].any())
         for k, (org, n) in enumerate(self.regions):
             self.owner[org : org + n] = k
-        self.code_span = self._span(constant)
+        named, (lo, hi) = constant.copy(), self.code_span
+        if state is not None:
+            named[lo:hi] |= state[lo:hi]
+        self.code_span = self._span(named)
         self.held = self._spans(need)
         self.blocks = self._blocks(hulls)
 

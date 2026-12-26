@@ -4592,23 +4592,23 @@ def _numbered(n):
 
 
 def _copies(items, pcs):
-    """Provenance ``items`` (addresses, or lists of them) of an instance function, with each
-    copy's instructions for those ``pcs`` (``{pc: [pc per copy]}``) maps."""
-    if not pcs:
-        return list(items)
+    """Provenance ``items`` (addresses, or lists of them) of a function, with each copy's
+    instructions for those ``pcs`` (``{pc: [pc per copy]}``) maps: the rows of the instances
+    inlined into it may differ in length, and an item has the copies all its rows have."""
 
     def at(x, k):
         if isinstance(x, list):
             got = [at(y, k) for y in x]
             return None if None in got else got
         row = pcs.get(x)
-        return x if row is None else (row[k] or None)
+        if row is None:
+            return x
+        return (row[k] or None) if k < len(row) else None
 
-    n = len(next(iter(pcs.values())))
     out = []
-    for k in range(n):
+    for k in range(max(map(len, pcs.values()), default=0)):
         out += [y for y in (at(x, k) for x in items) if y is not None and y not in out]
-    return out
+    return out if pcs else list(items)
 
 
 class CopyRows(dict):
