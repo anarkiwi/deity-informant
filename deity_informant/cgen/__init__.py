@@ -379,8 +379,8 @@ def _displaced(mem, mod, fns):
     """The arrays (``Rk``, ``Cj``) the functions ``fns`` or a span's reader index, themselves or
     through a view, from a place more than :data:`ZP_SLACK` below their start."""
     views = {name: k for name, k, _ in mod.dobjs.values()}
-    slices = _slices(mem, mod.used)
-    out = {f"C{j}" for j in mod.checked}
+    slices = _slices(mem, mod.uses.symbols)
+    out = {f"C{j}" for j in mod.uses.checked}
     for name in cn.displaced(fns, ZP_SLACK):
         k = views.get(name, name)
         out.add(k if isinstance(k, str) else f"C{k[1]}" if isinstance(k, tuple) else f"R{k}")
@@ -611,7 +611,7 @@ def placement(mem, mod, packs, extents):
     where the block would not fit the address space."""
     out = {}
     for b in sorted(mem.blocks_used):
-        keys = sorted(k for k in mod.objects_read if k[0] == b and len(k) == 2)
+        keys = sorted(k for k in mod.uses.objects if k[0] == b and len(k) == 2)
         if not keys:
             continue
         sites = collections.Counter(mod.block_objects(b)[1].values())
@@ -623,7 +623,7 @@ def placement(mem, mod, packs, extents):
         if addr < 0 or addr + size > 0x10000:
             raise ValueError(f"block {b} placed at its object's origin wraps: ${addr:X}+{size}")
         unfolded = {}
-        for key in sorted(k for k in mod.objects_read if k[0] == b and k != best):
+        for key in sorted(k for k in mod.uses.objects if k[0] == b and k != best):
             org, at = _object_place(mem, mod, packs, extents, key)
             unfolded["O" + "_".join(map(str, key))] = org - (addr + at)
         name = "O" + "_".join(map(str, best))
@@ -659,7 +659,7 @@ def _block_objects_h(mem, mod, packs, extents):
     origin, length and place in its block, as one state lays it out (its extent in
     ``extents``) where ``packs`` does, else whole."""
     out = []
-    for key in sorted(k for k in mod.objects_read if k[0] in mem.blocks_used):
+    for key in sorted(k for k in mod.uses.objects if k[0] in mem.blocks_used):
         b, name = key[0], "O" + "_".join(map(str, key))
         lo, hi = _object_extent(mod, packs, extents, key)
         out += [f"#define {name}_ORG 0x{lo:04X}", f"#define {name}_LEN {hi - lo}"]
@@ -1263,12 +1263,13 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     times["structure"] = time.perf_counter() - t2
     t1 = time.perf_counter()
     fns = mod.functions()
-    used, helpers = set(mod.used), mod.helpers
-    helpers |= {"oob_rd"} if mod.checked else set()
+    used, helpers = set(mod.uses.symbols), set(mod.uses.helpers)
+    var_spans, mapped = mod.var_spans()
+    helpers |= ({"oob_rd"} if mod.uses.checked else set()) | ({"cgen_var"} if mapped else set())
     if helpers & {"oob_rd", "rd", "codechk"} and mem.held:
         used.add("CODE")
     regions = sorted(
-        mod.regions_used
+        mod.uses.regions
         | (set(range(len(mem.regions))) if helpers & {"oob_rd", "rd", "wr", "oob_wr"} else set())
     )
     mem.displaced = _displaced(mem, mod, fns)
@@ -1303,8 +1304,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         c.append(units.Part((access, runtime_c), units.CODE, given, frozenset(), protos))
     c += [units.part(_tagged(x, access)) for x in mod.block_c()]
     c += [
-        units.part(_tagged(_checked_reader(j, j in mod.var_spans), access))
-        for j in sorted(mod.checked)
+        units.part(_tagged(_checked_reader(j, j in var_spans), access))
+        for j in sorted(mod.uses.checked)
     ]
     if _prologue(p) is not None:
         name, _ = p.init
@@ -1336,7 +1337,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         funcs,
         traps,
         whys,
-        mod.traps,
+        mod.uses.traps,
         {
             "stores": p.stores or {},
             "jumps": p.jumps or {},
@@ -1370,7 +1371,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         placements[k] = at
         store = _storage(mem, used, helpers, regions, at)
         if at is not None:
-            objects = {key for key in mod.objects_read if len(key) == 2 and key[0] in at}
+            objects = {key for key in mod.uses.objects if len(key) == 2 and key[0] in at}
             store += placed_h(at, objects)
         run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
         store += _objects_h(
@@ -1420,7 +1421,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             }
             for b in sorted(mem.blocks_used)
         },
-        "traps": {k: key for key, k in traps.items() if k in mod.traps},
+        "traps": {k: key for key, k in traps.items() if k in mod.uses.traps},
         "trap_info": trap_info,
         "trap_kinds": trapinfo.count_kinds(trap_info),
         "overruns": sorted(mod.extent_sites(), key=lambda o: o["pc"]),

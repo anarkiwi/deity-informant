@@ -1111,7 +1111,7 @@ def placing(spans, sites, runs, block):
     ``spans`` read by ``sites`` (``{site: object}``)."""
     mem = types.SimpleNamespace(blocks_used={0}, blocks={0: block})
     mod = types.SimpleNamespace(
-        objects_read={(0, j) for j in range(len(spans))},
+        uses=types.SimpleNamespace(objects={(0, j) for j in range(len(spans))}),
         block_objects=lambda b: (spans, sites),
     )
     return cgen.placement(mem, mod, {0: runs}, {})

@@ -29,7 +29,7 @@ from wayward_eagle.c.reduce import declarators, fallthrough
 
 from . import arithmetic, booleans, llvmopt, mlir
 from .mlir import Op, _types
-from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa
+from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa, uses
 from .structure import Conds, Graph, Structurer, new_ids
 
 WIDTH = {"i1": 1, "i8": 8, "i16": 16, "i64": 16, "index": 16}
@@ -2327,7 +2327,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """Decide how each access reaches memory (:attr:`places`), then structure the graph
         into statements."""
         kept = (x for x in self.f.accesses() if id(x[0]) not in self.f.dropped)
-        self.places = {id(o): self.decide(o, iv, per) for o, iv, per in kept}
+        for o, iv, per in kept:
+            how = self.decide(o, iv, per)
+            found = self.mapped(o) and how[0] not in ("checked", "io", "var")
+            self.places[id(o)] = ("any",) if found else how
         s = Structurer(
             self.f.conds,
             self.f.quiet,
@@ -2562,7 +2565,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         sym, off = self.mod.mem.base(c)
         if sym is None:
             return lit(c, 16)
-        self.mod.used.add(sym)
         node = cn.binop("+", cn.ident(sym), lit(off, 16).node) if off else cn.ident(sym)
         return E(node, c, c, True)
 
@@ -2672,6 +2674,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """How access ``o`` reaches memory, as :meth:`structure` decided it."""
         return self.places[id(o)]
 
+    def mapped(self, o):
+        """Whether access ``o`` may reach a promoted cell, whose variable it then finds."""
+        return id(o) in self.f.aware and bool(self.mod.var_at)
+
     def decide(self, o, iv, per):
         """How access ``o`` (address interval ``iv``, per copy ``per``) reaches memory:
         ``("region", k)``, ``("held", j)``, ``("io",)``,
@@ -2772,11 +2778,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         sub = clean(sub, 16) if sub.lo < 0 else sub
         if view is not None:
             sub, self.guard = self.mod.view_access(self.f, o, sub, view)
-        if held:
-            self.mod.used.add("CODE")
-            self.mod.spans_used.add(k)
-        else:
-            self.mod.regions_used.add(k)
         node = cn.index(self.sited(o, name), sub.node)
         if view is not None or iv[0] != iv[1] or is_write(o):
             cn.prov(node.name).access = (tuple(pcs), is_write(o))
@@ -2801,8 +2802,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def block_ref(self, o, b):
         """The element ``Bb[...]`` of block array ``b`` access ``o`` addresses."""
-        self.mod.mem.blocks_used.add(b)
-        self.mod.block_writes.add(b)
         a = self.addr(self.f.address(o))
         return E(_element(f"B{b}", a.node), 0, 255, False, True, a.refs)
 
@@ -2878,10 +2877,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return named(self.mod.konst(self.f.iv(self.f.address(o))[0]))
         if id(o) in self.f.promoted:
             return self.var(o)
-        how = self.target(o)
-        if id(o) in self.f.aware and self.mod.var_at and how[0] != "checked":
-            how = ("any",)
-        return self.read(o, how)
+        return self.read(o, self.target(o))
 
     def read(self, o, how):
         """The C expression of memory load ``o`` reaching memory as ``how`` has it
@@ -2889,7 +2885,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if how[0] in ("region", "held"):
             return self.mem_ref(o, how[-1], how[0] == "held")
         if how[0] == "barray":
-            self.mod.mem.blocks_used.add(how[1])
             bi = self.f.base_index(o)
             if bi is not None:
                 at, idx = bi[0], self.byte_index(o, bi[1])
@@ -2901,12 +2896,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             if j is not None:
                 at = p.node if bi is None else cn.binop("+", p.node, idx.node)
                 name = f"O{how[1]}_{j}"
-                self.mod.objects_read.add((how[1], j))
                 if self.mod.placing:
                     return E(self.placed_read(o, bi, idx, name), 0, 255, False, True, refs)
                 off = cn.cast("uint16_t", cn.binop("-", at, cn.ident(f"{name}_ORG")))
                 return E(cn.index(name, off), 0, 255, False, True, refs)
-            self.mod.block_readers.add(how[1])
             return E(cn.call(f"B{how[1]}r", p.node, idx.node), 0, 255, False, True, refs)
         a = self.addr(self.f.address(o))
         if how[0] == "checked":
@@ -2916,7 +2909,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             if not how[1] and self.f.base_index(o) is not None:
                 return self.checked(o, how[2][0], a)
             ((test, el),) = self.mod.choices(how[1], how[2], a.node, self.indexed(o))
-            self.mod.helpers.add("oob_rd")
             test = self.check("bounded", o, test)
             node = c_ast.TernaryOp(test, el, self.arm(cn.call("oob_rd", a.node)))
             return E(node, 0, 255, False, True, a.refs)
@@ -2932,9 +2924,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             name = self.mod.block_fn("rd", how[1], how[2])
             return E(cn.call(name, a.node), 0, 255, False, True, a.refs)
         fn = "oob_rd" if how[0] == "code" else "rd"
-        self.mod.helpers.add(fn)
-        if id(o) in self.f.aware and self.mod.var_at:
-            self.mod.helpers.add("cgen_var")
         node = self.check("oob" if how[0] == "code" else "rd", o, cn.call(fn, a.node))
         return E(node, 0, 255, False, True, a.refs)
 
@@ -2942,10 +2931,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """Marks the loads printed as a base indexed by a byte, which read the base and the
         index (``split_reads``)."""
         f = self.f
-        aware = self.mod.var_at and f.aware
         for x in (x for x in f.walk() if x.name == "memref.load" and id(x) in self.places):
             how = self.target(x)[0]
-            sure = how == "checked" and id(x) in f.sure and not (aware and id(x) in f.aware)
+            sure = how == "checked" and id(x) in f.sure and not self.mapped(x)
             if how == "barray" or sure:
                 f.split_reads.add(id(x))
 
@@ -2986,15 +2974,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         bounds-checked reader ``rdCj(base, index)``: the address as a 16-bit base plus a byte
         (an index value, or a constant below 256), as ``(zp),Y`` forms it; the span's element
         there where the lift proves the address inside it."""
-        self.mod.used.add("CODE")
-        self.mod.spans_used.add(j)
-        mapped = id(o) in self.f.aware and bool(self.mod.var_at)
-        sure = id(o) in self.f.sure and not mapped
-        if mapped:
-            self.mod.helpers.add("cgen_var")
-            self.mod.var_spans.add(j)
-        if not sure:
-            self.mod.checked.add(j)
+        sure = id(o) in self.f.sure and not self.mapped(o)
         bi = self.f.base_index(o)
         c, rest = self.f.split(self.f.address(o))
         if bi is not None:
@@ -3004,7 +2984,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         else:
             at, idx = self.f.address(o), lit(0, 8)
         if sure:
-            self.mod.used.add("CGEN_IX")
             off = self.sub(o, at, j, True)
             node = cn.call("CGEN_IX", self.sited(o, f"C{j}"), off.node, clean(idx, 8).node)
             return E(node, 0, 255, False, True, join(off, idx)["refs"])
@@ -3028,7 +3007,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return self.kfam(o)
         if name == "func.call":
             a, v = self.addr(o.args[0]), self.ex(o.args[1])
-            self.mod.helpers.add("codechk")
             node = self.check("codechk", o, cn.call("codechk", a.node, v.node), self.trap_after(o))
             return E(node, 0, 1, **join(a, v))
         if name == "arith.ori" and w == 16 and (k := self.konst_pair(o)) is not None:
@@ -3355,9 +3333,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         val = o.args[1] if o.name == "func.call" else o.args[0]
         how, v = self.target(o), (o.name != "func.call" and self.halves(o)) or self.ex(val)
         v = stored(v, 8).node
-        if id(o) in self.f.aware and self.mod.var_at:
-            how = ("any",)
-            self.mod.helpers.add("cgen_var")
         got = []
         self.write(o, how, val, v, got)
         out += got + self.mirrors(o, how, got)
@@ -3463,7 +3438,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             out.append(st)
             return
         fn = "oob_wr" if how[0] == "code" else "wr"
-        self.mod.helpers.add(fn)
         out.append(self.check("oob" if how[0] == "code" else "wr", o, cn.call(fn, a.node, v)))
 
     def call(self, o, out):
@@ -3472,7 +3446,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         callee = o.prop("callee")[1:]
         if callee == "trap":
             k = f.const_of(o.args[0])
-            self.mod.traps.add(k)
             st = cn.call("trap", self.ex(o.args[0]).node)
             cn.prov(st).rec = self.mod.marks.add(("trap", k, f.name))
             out.append(st)
@@ -3514,7 +3487,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         elif how[0] == "io":
             out.append(e.node)
         elif how[0] == "any":
-            self.mod.helpers.add("io_touch")
             out.append(cn.call("io_touch", self.addr(o.args[0]).node))
 
     def assign(self, pairs, out):
@@ -4640,11 +4612,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def __init__(self, top, mem):
         self.results_ivs = {}
         self.found = Found()
-        self.mem, self.used, self.helpers, self.regions_used = mem, set(), set(), set()
-        self.addr_sets, self.data, self.spans_used = {}, {}, set()
+        self.mem = mem
+        self.addr_sets, self.data = {}, {}
         #: The readers and writers of data blocks of several regions, by kind and places.
         self.block_fns = {}
-        self.traps, self.funcs, self.mains, self.structs = set(), [], {}, {}
+        self.funcs, self.mains, self.structs = [], {}, {}
         self.marks = marks.Marks()
         self.order, self.edges, self.ids, self.entries = [], {}, new_ids(), []
         self.sites, self.made, self.lifted, self.prov = {}, Counter(), {}, {}
@@ -4674,15 +4646,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: (:meth:`unwritten`, None until found or when a store of unknown address may).
         self.init_stored, self.free = np.zeros(0x10000, dtype=bool), None
         self.word_lows = {}
-        self.reach, self.proven, self.checked, self.konsts = {}, {}, set(), {}
-        #: The block arrays read through their reader ``Bbr(base, index)``.
-        self.block_readers = set()
-        #: The block arrays an access writes by address (``Bb[Bb_IX(a)]``).
-        self.block_writes = set()
+        self.reach, self.proven, self.konsts = {}, {}, {}
+        #: What the finished C names (:class:`uses.Uses`), once :meth:`functions` made it.
+        self.uses = uses.Uses()
         #: Per block array its objects (:meth:`block_objects`); per reader site its instructions.
         self.block_objs, self.object_pcs = {}, {}
-        #: The block objects and their tables (``(b, j[, t])``) the ``.c`` reads.
-        self.objects_read = set()
         #: Print each block object's reads as its ``Ob_j_AT(X, K)`` (``translate(placed=)``).
         self.placing = False
         #: The table extents of the run facts (:mod:`darc_cyty.extents`); per object
@@ -4703,8 +4671,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.ext_seen = set()
         #: Per indexed access asked about (:meth:`clamped`) whether it is clamped.
         self.clamps, self.contra, self.overrun_sites = {}, None, None
-        #: The held spans whose bounds-checked readers find promoted cells' variables.
-        self.var_spans, self.var_at = set(), []
+        #: The promoted cells an access may find by address (:meth:`var_cases`).
+        self.var_at = []
         self.offsets, self.insn = {}, np.zeros(0x10000, dtype=bool)
         #: The bytes the caller reads between calls: no store of them is unread.
         self.live = np.zeros(0x10000, dtype=bool)
@@ -5053,11 +5021,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
             reach = ext[1] if is_write(o) else ext[2]
             self.ext_len[anchor] = max(self.ext_len.get(anchor, 0), reach - anchor)
             self.ext_end[anchor] = max(self.ext_end.get(anchor, 0), ext[1] - anchor)
-        if isinstance(k, tuple):
-            self.used.add("CODE")
-            self.spans_used.add(k[1])
-        else:
-            self.regions_used.add(k)
         return name, anchor, org + n - anchor
 
     def view_access(self, f, o, sub, view):
@@ -6015,7 +5978,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def searched(self):
         """The block arrays an access finds bytes of by address (``Bb_IX``): read through
         their reader, or written."""
-        return self.block_readers | self.block_writes
+        return self.uses.readers | self.uses.written
 
     def one_run_blocks(self):
         """The block arrays the ``.c`` uses that no load's data block of several runs lies in:
@@ -6071,10 +6034,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         regions ``regs`` and held spans ``spans`` (an address in one of them): its element
         there, chosen by the address."""
         key = (kind, tuple(regs), tuple(spans))
-        self.regions_used.update(regs)
-        self.spans_used.update(spans)
-        if spans:
-            self.used.add("CODE")
         if key not in self.block_fns:
             self.block_fns[key] = f"{kind}B{sum(k[0] == kind for k in self.block_fns)}"
         return self.block_fns[key]
@@ -6124,7 +6083,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     name, "void", [("a", "uint16_t"), ("v", "uint8_t")], ("static",), noinline
                 )
                 out.append(cn.define(head, [*find, cn.assign(el, cn.ident("v"))]))
-        for b in sorted(self.block_readers):
+        for b in sorted(self.uses.readers):
             head = cn.function(
                 f"B{b}r", "uint8_t", [("p", "uint16_t"), ("y", "uint8_t")], ("static",), noinline
             )
@@ -6140,16 +6099,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         the address's tests."""
         names = [f"R{k}" for k in regs] + [f"C{j}" for j in spans]
         self.whole_views.update(names)
-        self.regions_used.update(regs)
-        if spans:
-            self.used.add("CODE")
         out = []
         for n in names:
             org = cn.ident(n + "_ORG")
             off = cn.cast("uint16_t", cn.binop("-", addr, org))
             if indexed:
                 el = cn.call("CGEN_IX", cn.ident(n), cn.binop("-", indexed[0], org), indexed[1])
-                self.used.add("CGEN_IX")
             else:
                 el = cn.index(n, off)
             out.append((cn.binop("<", off, cn.ident(n + "_LEN")), el))
@@ -6210,10 +6165,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         relative to it, a fixed machine address's ``MEM_K`` and the address; of a byte init
         leaves constant (:attr:`folded`) ``K_`` and the offset its variable would be named by
         (:meth:`var_name`)."""
-        name, v, sym = self.konst_of(addr)
+        name, v, _ = self.konst_of(addr)
         self.konsts[name] = v
-        if sym in ("CODE_ORG", "IMG_ORG"):
-            self.used.add(sym)
         return name
 
     def konst_of(self, addr, k="K"):
@@ -6240,8 +6193,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if self.pointer_flow and not self.compact:
             self.word_lows[lo[0]] = self.konst_of(addr)[0]
         self.konsts[lo[0]] = lo[1] | hi[1] << 8
-        if lo[2] in ("CODE_ORG", "IMG_ORG"):
-            self.used.add(lo[2])
         return lo[0]
 
     def whole_words(self, nodes):
@@ -6253,8 +6204,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if not self.mem.vol[org : org + n].any()
         }
         words = pointers.words(pointers.region_words(nodes, sizes))
-        if words:
-            self.used.add("CGEN_WORD")
 
         def whole(x):
             pair = words.get(cn.key(x)) if isinstance(x, c_ast.BinaryOp) else None
@@ -6285,11 +6234,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         k = self.dobjs[base][1]
         org, n = span_of(self.mem, k)
         self.dobjs[base][2].update(pcs)
-        if isinstance(k, tuple):
-            self.used.add("CODE")
-            self.spans_used.add(k[1])
-        else:
-            self.regions_used.add(k)
         return self.dobjs[base][0], base, org + n - base
 
     def placed(self, addr, org):
@@ -6324,11 +6268,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         ``place``, named on first use."""
         kind, j = place
         if kind == "held":
-            self.used.add("CODE")
-            self.spans_used.add(j)
             name, org = f"C{j}", self.mem.held[j][0]
         else:
-            self.regions_used.add(j)
             name, org = f"R{j}", self.mem.regions[j][0]
         offs = [int(a) - org for a in addrs]
         self.whole_views.add(name)
@@ -6479,7 +6420,22 @@ class Module:  # pylint: disable=too-many-instance-attributes
             {"base": a, "anchor": b, "name": self.dobjs[b][0]}
             for a, b in sorted(self.shared_views.items())
         ]
-        return out + heads + nodes
+        nodes = out + heads + nodes
+        views = {name: k for name, k, _ in self.dobjs.values()}
+        self.uses = uses.of([*nodes, *self.block_c()], views)
+        self.mem.blocks_used = self.uses.blocks
+        return nodes
+
+    def var_spans(self):
+        """The held spans whose bounds-checked readers find promoted cells' variables, and
+        whether any access does (:meth:`CFunc.mapped`)."""
+        found = [
+            c.places[id(o)]
+            for c in self.mains.values()
+            for o, _, _ in (c.f.accesses() if self.var_at else ())
+            if id(o) in c.places and c.mapped(o)
+        ]
+        return {how[2] for how in found if how[0] == "checked"}, bool(found)
 
     def provenance(self, cfuncs, names):
         """:attr:`prov`: where each printed construct comes from in the machine code, the C
