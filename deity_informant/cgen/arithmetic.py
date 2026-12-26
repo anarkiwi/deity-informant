@@ -8,7 +8,7 @@ a byte ``H + (S >> 8)`` is the high byte of the word ``256 * H + S`` for any sum
 from collections import Counter
 from dataclasses import dataclass, replace
 from functools import partial
-from itertools import chain, permutations, product
+from itertools import permutations, product
 
 import numpy as np
 
@@ -322,6 +322,19 @@ def _paired(f, high, low):
     return i == j and c != d
 
 
+def _looped(f, high, low):
+    """Whether bytes ``high`` and ``low`` are values of one loop's head, each of which some
+    way back to it passes on changed."""
+    head = f.arg_block.get(high)
+    if head is None or f.arg_block.get(low) is not head or high == low:
+        return False
+    back = [{id(o) for o, i, _ in f.arg_src.get(v, ()) if o.args[i] != v} for v in (high, low)]
+    return any(
+        id(o) in back[0] & back[1] and f.dominates(head.name, o.parent.name)
+        for o, *_ in f.arg_src.get(high, ())
+    )
+
+
 def _updated(f, v):
     """Whether byte ``v`` is read from where the function stores one."""
     d = f.defining(v, "memref.load")
@@ -347,7 +360,7 @@ def _pairs(f, high, low, computed, halved=lambda h, l: False):
             return None
         if _adjacent(f, l[0], h[0]) or halved(h[0], l[0]):
             return 3
-        if _paired(f, h[0], l[0]):
+        if _paired(f, h[0], l[0]) or _looped(f, h[0], l[0]):
             return 1 + (_updated(f, h[0]) == _updated(f, l[0]))
         return 0 if computed or len(high.terms) > 1 else None
 
@@ -519,13 +532,55 @@ def _steps(f):
                 yield term, step, join, taken, [term.args[k] for k in other]
 
 
-def _before(f, block):
-    """The operations that run before the end of ``block`` on every path to it, last
-    first, as far back as each block has one way in."""
-    yield from block.ops[::-1]
-    while f.pred_counts()[block.name] == 1:
-        block = f.block_of[f.idom[block.name]]
-        yield from block.ops[::-1]
+def _found(f, store, block, i):
+    """The byte the last access of what ``store`` writes among the first ``i`` operations of
+    ``block`` read or stored; None where one of them may write it, "" where none reaches it."""
+    for o in block.ops[:i][::-1]:
+        if o.name.startswith("memref.") and o.args[-2:] == store.args[1:]:
+            return (o.res or o.args)[0]
+        calm = o.name.startswith(("arith.", "memref.load", "memref.get_global", "cf."))
+        calm |= o.name == "memref.store" and _disjoint(f, o, store)
+        if not calm and not (o.name == "func.call" and o.prop("callee") in IO):
+            return None
+    return ""
+
+
+def _enters(f, block):
+    """The terminators with an edge to ``block``, one per edge."""
+    return [b.ops[-1] for b in f.blocks for s in b.ops[-1].succs if s == block.name]
+
+
+def _held(f, store, block, i):
+    """The byte what ``store`` writes holds before operation ``i`` of ``block``, where the one
+    way there read or stored it; else None."""
+    while (v := _found(f, store, block, i)) == "":
+        ways = _enters(f, block)
+        if len(ways) != 1:
+            return None
+        block = ways[0].parent
+        i = len(block.ops)
+    return v
+
+
+def _holds(f, store, v, block, i):
+    """Whether the byte ``store`` writes holds ``v`` before operation ``i`` of ``block``: every
+    path there last read it from the byte or stored it, around a loop by induction."""
+    seen, todo = set(), [(block, i, v)]
+    while todo:
+        block, i, v = todo.pop()
+        if got := _found(f, store, block, i):
+            if got != v:
+                return False
+            continue
+        ends, own = _enters(f, block), f.arg_block.get(v) is block
+        if got is None or not ends or v in f.defs and f.defs[v].parent is block:
+            return False
+        ways = [(o, o.args[k]) for o, k, _ in f.arg_src[v]] if own else [(o, v) for o in ends]
+        for o, passed in ways:
+            if (id(o), passed) not in seen:
+                seen.add((id(o), passed))
+                todo.append((o.parent, len(o.parent.ops), passed))
+    return True
 
 
 def _stepped(f, term, step):
@@ -543,17 +598,12 @@ def _stepped(f, term, step):
         return (up, base) if f.defs.get(base) is None or f.defs[base].parent is not step else None
     if store.args[0] != up.res[0] or _volatile(f, store):
         return None
-    i, held = step.ops.index(store), False
-    for o in chain(step.ops[:i][::-1], _before(f, term.parent)):
-        if o.name == "memref.load" and o.res == [base] and o.args == store.args[1:]:
-            held = True
-        elif o.name == "memref.store" and o.args[1:] == store.args[1:]:
-            return (up, o.args[0]) if held or o.args[0] == base else None
-        calm = o.name.startswith(("arith.", "memref.load", "cf."))
-        calm |= o.name == "memref.store" and _disjoint(f, o, store)
-        if not calm and not (o.name == "func.call" and o.prop("callee") in IO):
-            break
-    return (up, base) if held else None
+    if not _holds(f, store, base, step, step.ops.index(store)):
+        return None
+    load = f.defining(base, "memref.load")
+    if load in loads:
+        base = _held(f, store, step, step.ops.index(load)) or base
+    return up, base
 
 
 def _stepped_word(f, forms, base, by, truth, taken):
@@ -614,6 +664,11 @@ def _unbranched(f, done):
             op.parent = block
         f.blocks.remove(step)
         del f.block_of[step.name]
+        after = f.block_of[join]
+        if len(_enters(f, after)) == 1:
+            sub = {a: v for (a, _), v in zip(after.args, args)}
+            after.args, jump.args, jump.types = [], [], ((), ())
+            f.substitute(sub)
         f.reindex()
         f.idom = f.dominators()
         return True

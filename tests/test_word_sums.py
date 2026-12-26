@@ -130,3 +130,32 @@ def test_operands_pair_in_the_order_both_halves_add_them(prefix, tmp_path):
     body, _ = lifted(prefix, tmp_path, code)
     words = re.findall(r"\(\(uint16_t\)(\w+)\[[^]]*\] << 8\) \| (\w+)\[", body)
     assert len(words) == 2 and words[0][0][0] == words[0][1][0], body
+
+
+@pytest.mark.parametrize("stray", ["", "        STA hi,Y\n"])
+def test_a_high_byte_kept_in_memory_across_a_loop(prefix, tmp_path, stray):
+    """The high byte a loop steps in memory on a carry is a word with the low byte in a
+    register, whether or not another store in the loop may write it."""
+    src = f"""
+entry:  TAY
+        LDX #7
+        LDA #0
+        STA hi
+loop:   CLC
+        ADC deltas,X
+        BCC skip
+        INC hi
+skip:
+{stray}        DEX
+        BPL loop
+        STA $C000
+        LDA hi
+        STA $C001
+        RTS
+deltas: .byte 200,100,250,3,90,255,128,77
+hi:     .byte 0,0
+end:
+"""
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0, 1], 2))
+    assert info["idioms"]["add"] == 1, T.body_of(c, "entry")
+    assert ("R0[0]" in T.body_of(c, "entry")) == bool(stray), c

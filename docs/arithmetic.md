@@ -74,9 +74,10 @@ A carry branch that steps the high byte (`_unbranch`) is first made unconditiona
 holding the `± 1` runs always and adds the carry instead, and a value the join takes
 differently from the two sides becomes a select. It then links as any chain. The stepped
 byte is a value the block only passes on (a register), or the byte its one store writes
-back where the stored-to byte provably still holds it: read from it or stored to it
-earlier, on the way every path takes to the branch, with nothing between that could write
-it (`_stepped`).
+back where the stored-to byte provably still holds it: every path to the branch last read
+it from the byte or stored it there, with nothing between that could write it, around a loop
+by induction (`_holds`). Two bytes a loop passes on, each changed on the way back, belong
+together as two read at one index do (`_looped`).
 
 A carry with no word to join (a sum indexing a table, a carry added to an unrelated byte)
 is read as bit 8 of its nine-bit sum, `(a + b) >> 8`, where the sum is computed anyway.

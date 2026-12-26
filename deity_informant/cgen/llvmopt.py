@@ -33,7 +33,7 @@ PASSES = ",".join(
 #: LLVM's memory passes: the no-wrap flags that tell two offsets of an index apart, loads of
 #: what is already loaded or stored, and stores nothing reads. They drop accesses and keep
 #: every other one as it is, so each still has the location of its instruction.
-MEMORY = "correlated-propagation,early-cse<memssa>,dse"
+MEMORY = "correlated-propagation,early-cse<memssa>,gvn<no-pre;no-load-pre>,dse"
 #: To LLVM IR; :data:`MEMORY`; :data:`PASSES` and back.
 LOWER = (
     (

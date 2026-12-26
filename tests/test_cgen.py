@@ -2808,8 +2808,9 @@ def test_smc_operand_cells(prefix, tmp_path):
 
 
 def test_smc_opcode_cell(prefix, tmp_path):
+    """An opcode the same call stores is decided where it is stored: each arm's operation."""
     c, _, _ = check(prefix, tmp_path, SMCOP, entry_calls([0, 1, 1, 0, 1], 4))
-    assert "0xE9" in c and "0x69" in c
+    assert "0xE9" not in c and "0x69" not in c and "? 0x14 : 0xD;" in c
 
 
 OPFLAGS = """
@@ -4479,7 +4480,7 @@ def test_operand_stores_of_a_switched_jump_are_dead(prefix, tmp_path):
     c, h, info = translate(prefix, img, labels, loaded, entries=("entry", "reset"))
     [k] = [k for k, (org, _) in enumerate(info["regions"]) if org == labels["site"] + 1]
     storage = re.search(r"^#define CGEN_STORAGE (.*)$", h, re.M)[1]
-    assert re.search(r"switch \(v\d+\)", c) and f"R{k}" not in storage + c
+    assert re.search(r"switch \((v\d+|a & 3)\)", c) and f"R{k}" not in storage + c
     assert info["state"]["cells"]["bytes"].get("indexed", 0) == 0
     assert re.search(r"void reset\(uint8_t a\) \{ \(void\)a; \}", c)
     play(tmp_path, c, h, img, labels, [(n, a) for a in range(8) for n in ("entry", "reset")])

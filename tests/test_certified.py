@@ -1459,14 +1459,15 @@ end:
 
 
 def test_an_untaken_arm_is_a_deopt_and_the_flag_read_once(prefix, tmp_path):
-    """Without the facts the count's arm keeps its store and the flag is read again where
-    the arm rejoins; with them the arm no run takes is a deopt, the flag song data no proof
+    """Without the facts the count's arm keeps its store and hands the flag it stored to
+    where the arm rejoins; with them the arm no run takes is a deopt, the flag song data no proof
     holds constant, so nothing stores the flag and its one read serves the output."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, RELOAD)
     plain, body = T.body_of(c0, "play"), T.body_of(c, "play")
     read = re.search(r"(\w+) = (\w+\[\w+\]);\n\s*if \(\(\1 & 0x20\) != 0\)", plain)
     assert read, plain
-    assert f"{read[2]} = {read[1]} + 1;" in plain and plain.count(read[2]) == 3
+    assert {f"{read[k]} = {read[1]} + 1;" in plain for k in (1, 2)} == {True}, plain
+    assert plain.count(read[2]) == 2
     read = re.search(r"(\w+) = (\w+\[\w+\]);\n\s*if \(\(\1 & 0x20\) != 0\)", body)
     assert read, body
     assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]
