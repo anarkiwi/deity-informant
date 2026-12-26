@@ -3087,6 +3087,8 @@ def test_intervals_found_before_the_rewrites_are_found_again(prefix, tmp_path, m
     folded, carries joined) is found again after: the checks printed are the rewritten
     module's whatever was asked of it before."""
 
+    asked = []
+
     def warm(mod, unwritten):
         free = unwritten(mod)
         for f in mod.funcs:
@@ -3095,10 +3097,12 @@ def test_intervals_found_before_the_rewrites_are_found_again(prefix, tmp_path, m
                     f.addr_iv(o)
                 for r in (r for r in o.res if f.types.get(r) in ("i1", "i8", "i16")):
                     f.iv(r)
-        assert mod.results_ivs
+        assert mod.results_ivs or not any(f.private and f.results() for f in mod.funcs)
+        asked.append(len(mod.results_ivs))
         return free
 
     assert "oob_rd" not in warmed(prefix, tmp_path, monkeypatch, CMDFX, "unwritten", warm)[0]
+    assert asked[0]
 
 
 #: Three copies, each storing at its own base plus a byte its own constant table entry holds.

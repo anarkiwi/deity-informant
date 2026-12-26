@@ -179,22 +179,25 @@ naming its address in `stored`.
    casts, `min`/`max` as a compare and select of operands it names when not cheap, a
    select of a literal and zero as the product of its condition and the literal, a
    truncation below a byte as a mask.
-4. **Liveness** (`printer.Module.prune`). An optimistic liveness over the whole module: a
-   store some load may read back (outside the code span, a byte no load of any entry may read
-   by its address interval, nor init's copies, nor is `live`, is never observed: such a store is dropped, as
-   a return address pulled into a pointer whose reads the lift forwarded), an I/O write, a trap, a read that may meet a read-sensitive address and a branch
-   need their operands; a used result of a function needs the values its returns give; a used
-   parameter needs its call sites' arguments. A result a function returns unchanged from a
+4. **Liveness** (`printer.Module.prune`). MLIR's `--remove-dead-values` keeps what something
+   observable needs, over the whole module (`unused.py`); what it has to be told is what is
+   observable. A store no load may read back (outside the code span, a byte no load of any
+   entry may read by its address interval, nor init's copies, nor is `live`) is dropped before
+   it, as a return address pulled into a pointer whose reads the lift forwarded
+   (`unread_stores`). A read that may meet no read-sensitive address and a table over the copies
+   stand as `arith` operations while it runs, so an unused one goes. An entry returns nothing.
+   Each parameter and result carries its place in the register file as an attribute
+   (`cgen.at`), which names those left. In LLVM 22 the pass rewrites a `cf.cond_br` passing one
+   value to both successors into an invalid branch, and drops the operands of calls in blocks
+   it finds unreachable: a branch passes copies made for it alone and decides on an operation
+   the pass cannot evaluate, both undone after. A result a function returns unchanged from a
    parameter (on every return, through block arguments and calls forwarding theirs) is read as
    the argument its call passes, as a register the callee leaves alone (before the round trip,
    which folds the offsets that leaves), and a function left
-   with no effect and no loop is not called. Calls pass only used parameters and functions
+   with no effect and no loop is not called where its results are unused. Functions
    return only used results (none: `void`, one: its type; more: `void`, each result left in
    the static variable `rvJ` of its register-file position `J`, read into locals right after
-   the call, as the 6502 leaves its registers across `RTS`). Upstream `--remove-dead-values` would do this, but in LLVM 22 it rewrites a
-   `cf.cond_br` passing one value to both successors into an invalid branch, so it is not
-   used; LLVM's `deadargelim` and `function-attrs` see neither the address sets that make a
-   store unread nor the register-file positions the parameters are named by.
+   the call, as the 6502 leaves its registers across `RTS`).
    The arithmetic pass ([arithmetic](arithmetic.md)) reads byte operations joined by a carry
    as one word operation: an `ADC` or `SBC` chain, a carry branch that steps the high byte, a
    two-byte shift, and a store the next store to its byte overwrites.

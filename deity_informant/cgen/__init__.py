@@ -1441,7 +1441,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         "unmirrored": sorted(mod.unmirrored),
         "certified": None if p.proof is None else p.proof.summary(),
         "runtime_traps": {OOB_TRAP: "unheld"} if helpers & OOB_HELPERS else {},
-        "status": sorted(c.name for c in mod.entries if 1 in c.f.live_args),
+        "status": sorted(c.name for c in mod.entries if c.f.reads_status()),
         "emission": emission,
         "unknown_access": mem.unknown,
         "jumps": p.jumps or {},

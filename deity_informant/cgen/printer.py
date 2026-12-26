@@ -28,7 +28,7 @@ from wayward_eagle.c.reduce import declarators, fallthrough
 
 from . import arithmetic, llvmopt, lookaside, mlir, playloop
 from .mlir import Op, _types
-from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa, uses
+from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa, unused, uses
 from .structure import Conds, Graph, Structurer, new_ids
 
 WIDTH = {"i1": 1, "i8": 8, "i16": 16, "i64": 16, "index": 16}
@@ -423,24 +423,40 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         self.users, self.dropped, self.globals = {}, set(), set()
         self.found = Found() if mod is None else mod.found
         self.ivs = self.ivs0 = {}
-        self.unread = set()
         #: The loads printed as their base and index (a block's checked read).
         self.split_reads = set()
-        self.addr_edges, self.arg_src, self.arg_block, self.dead = set(), {}, {}, set()
+        self.addr_edges, self.arg_src, self.arg_block = set(), {}, {}
         self.flags = set()
         self.kparam, self.kvals, self.ktabs, self.kmemo, self.kiv = None, None, {}, {}, {}
         self.kptrs, self.wide, self.promoted, self.aware = {}, {}, {}, set()
         self.steps, self.elements, self.knowns, self.symbols = {}, {}, {}, None
         self.index()
         self.idom = self.dominators()
-        self.live_args = list(range(len(self.blocks[0].args)))
-        self.live_res = list(range(len(self.results())))
+        #: The places in the register file of its parameters and results.
+        self.takes, self.gives = (
+            list(range(len(x))) for x in (self.blocks[0].args, self.results())
+        )
         self.conds = Conds()
 
     @property
     def private(self):
         """Whether this is a lifted function kept as a call, not an entry."""
         return self.op.prop("sym_visibility") == "private"
+
+    def reads_status(self):
+        """Whether an entry uses its second parameter, the processor status."""
+        args = self.blocks[0].args
+        return len(args) > 1 and bool(self.users.get(args[1][0]))
+
+    def yields(self):
+        """Make an entry return nothing: its caller takes no register."""
+        for o in self.walk():
+            if o.name == "func.return":
+                o.args, o.types = [], ((), ())
+        self.op.props = re.sub(
+            r"(function_type = \(.*?\) -> )(\(.*?\)|[^,]+)", r"\1()", self.op.props
+        )
+        self.reindex()
 
     def results(self):
         """The result types of the function."""
@@ -1210,7 +1226,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         sites = self.mod.sites.get(self.name) if self.private and v in names else None
         if not sites:
             return full
-        self.ivs[v] = lift = self.mod.entry_iv(self.name, names.index(v)) or full
+        self.ivs[v] = lift = self.mod.entry_iv(self.name, self.takes[names.index(v)]) or full
         ivs = [f.iv0(o.args[names.index(v)]) for f, o in sites]
         return meet((min(lo for lo, _ in ivs), max(hi for _, hi in ivs)), lift)
 
@@ -1371,7 +1387,6 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             )
         o.args.insert(at, val)
         o.types = (tuple(o.types[0][:at]) + ("i8",) + tuple(o.types[0][at:]), o.types[1])
-        self.dead = {(x, i + (x == id(o) and i >= at)) for x, i in self.dead}
         for srcs in self.arg_src.values():
             srcs[:] = [(x, i + (x is o and i >= at), c) for x, i, c in srcs]
         self.uses[val] = self.uses.get(val, 0) + 1
@@ -1736,66 +1751,6 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             out.append((o, self.addr_iv(o), self.kivs(a)))
         return out
 
-    def root(self, o):
-        """Whether operation ``o`` is observable by itself: a store some load may read back
-        (:meth:`Module.unread_stores`), an I/O write, a trap, or a read that may meet a
-        read-sensitive address."""
-        if o.name == "memref.store":
-            return id(o) not in self.unread
-        callee = o.prop("callee") if o.name == "func.call" else None
-        if callee in ("@io_write", "@trap"):
-            return True
-        return callee == "@io_read" and self.mod.mem.sensitive_in(*self.iv(o.args[0]))
-
-    def settle(self, live, funcs):
-        """Drop what ``live`` does not hold: pure operations and reads, the arguments of
-        unused parameters, unused returned values and the edges into unused block
-        arguments; count the uses left."""
-        self.uses = {}
-        for o in self.walk():
-            callee = o.prop("callee")[1:] if o.name == "func.call" else None
-            if (
-                callee in self.mod.inert
-                and not any(r in live for r in o.res)
-                or id(o) in self.unread
-            ):
-                self.dropped.add(id(o))
-                continue
-            if callee in funcs:
-                keep = set(funcs[callee].live_args)
-            elif o.name == "func.return":
-                keep = set(self.live_res)
-            elif o.name.startswith("cf."):
-                keep = {
-                    i
-                    for s, idx, _ in o.edges()
-                    for (a, _), i in zip(self.block_of[s].args, idx)
-                    if a in live
-                } | ({0} if o.name != "cf.br" else set())
-            elif callee in funcs or not o.res or any(r in live for r in o.res) or self.root(o):
-                keep = set(range(len(o.args)))
-            else:
-                self.dropped.add(id(o))
-                continue
-            for i, a in enumerate(o.args):
-                if i in keep:
-                    self.uses[a] = self.uses.get(a, 0) + 1
-                else:
-                    self.dead.add((id(o), i))
-
-    def inert(self):
-        """Whether this function has no effect: no loop, and nothing kept but pure operations,
-        branches, returns and calls of inert functions."""
-        if any(self.dominates(s, b.name) for b in self.blocks for s in b.ops[-1].succs):
-            return False
-        return all(
-            id(o) in self.dropped
-            or self.pure(o)
-            or o.name in TERMINATORS
-            or o.name == "memref.get_global"
-            for o in self.walk()
-        )
-
     def pure(self, o):
         """Whether ``o`` computes a value with no effect."""
         if o.name in ("memref.load",) or o.name.startswith("arith.") or o.name == "ub.poison":
@@ -1875,7 +1830,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
     def ret_vals(self, ret, sub):
         """The live values ``[(value, edge)]`` returned by ``ret``, its block's arguments
         replaced through ``sub``."""
-        return [sub.get(ret.args[j], (ret.args[j], (ret, j))) for j in self.live_res]
+        return [sub.get(ret.args[j], (ret.args[j], (ret, j))) for j in range(len(ret.args))]
 
     def lit_key(self, c):
         """``(key, polarity)`` of branch condition ``c``: an atom ``x == k`` of a comparison
@@ -2009,11 +1964,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             return False
         blk = items[0][1]
         term = blk.ops[-1]
-        passed = {
-            a
-            for i, a in enumerate(term.args)
-            if (i or term.name == "cf.br") and (id(term), i) not in self.dead
-        }
+        passed = {a for i, a in enumerate(term.args) if i or term.name == "cf.br"}
         for o in blk.ops[:-1]:
             if not (self.pure(o) or id(o) in self.dropped) and o.name != "memref.get_global":
                 return False
@@ -2147,7 +2098,7 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             addr = 0
         out = []
         for i, a in enumerate(o.args):
-            if (id(o), i) in self.dead or a in self.globals:
+            if a in self.globals:
                 continue
             if i == addr and id(o) in self.promoted:
                 e = self.promoted[id(o)][-1]
@@ -3437,15 +3388,15 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return
         if callee not in ("io_read", "io_write"):
             target = self.mod.mains[callee]
-            args = [self.ex(a, (o, i)) for i, a in enumerate(o.args) if (id(o), i) not in f.dead]
+            args = [self.ex(a, (o, i)) for i, a in enumerate(o.args)]
             node = cn.call(self.mod.name_of(target, self), *(a.node for a in args))
-            res = [o.res[j] for j in target.f.live_res]
+            res = o.res
             used = [r for r in res if self.uses.get(r)]
             if len(res) == 1 and used:
                 out.append(cn.assign(self.var_of(res[0], f.width(res[0])), node))
             elif len(res) > 1 and used:
                 out.append(node)
-                for j, r in zip(target.f.live_res, res):
+                for j, r in enumerate(res):
                     if self.uses.get(r):
                         rv = self.mod.reg_var(target.f, j)
                         self.define(r, named(rv, hi=(1 << f.width(r)) - 1), out)
@@ -3505,7 +3456,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         es = [self.ex(v, edge) for v, edge in vals]
         if len(es) == 1:
             return [cn.ret(stored(es[0], self.f.width(vals[0][0])).node)]
-        regs = [self.mod.reg_var(self.f, j) for j in self.f.live_res]
+        regs = [self.mod.reg_var(self.f, j) for j in range(len(es))]
         sets = [
             cn.assign(r, e.node)
             for r, e in zip(regs, es)
@@ -3782,11 +3733,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """The C declaration of the function and its parameters' names."""
         f = self.f
         if not f.private:
-            names = ["a", "p"][: 1 + (1 in f.live_args)]
+            names = ["a", "p"][: 1 + f.reads_status()]
             for (arg, _), n in zip(f.blocks[0].args, names):
                 self.names[self.classes.get(arg, arg)] = n
             return cn.function(self.name, "void", [(n, "uint8_t") for n in names]), names
-        params = [f.blocks[0].args[i][0] for i in f.live_args]
+        params = [a for a, _ in f.blocks[0].args]
         names = [self.var_of(p, f.width(p)) for p in params]
         ps = [(n, self.types.pop(n)) for n in names]
         return cn.function(self.name, self.mod.ret_type(f), ps, ("static",)), names
@@ -3804,7 +3755,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         self.classes = ssa.Coalescer(self).classes()
         head, _ = self.head()
         body = self.convert(self.body)
-        if len(self.f.live_res) != 1 or not self.f.private:
+        if len(self.f.gives) != 1:
             while body and isinstance(body[-1], c_ast.Return) and body[-1].expr is None:
                 body.pop()
         structured = _goto_edges(body)
@@ -4283,7 +4234,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.neighbors, self.shared_views = set(), {}
         self.field_reasons, self.signed_words = {}, []
         self.field_names = {}
-        self.inert, self.regs, self.regfile = set(), {}, []
+        self.regs, self.regfile = {}, []
         self.bounded, self.cells, self.state = {}, None, Cells()
         #: The cell decisions of darc-cyty (:func:`darc_cyty.cells.cells`), or None.
         self.decided = None
@@ -4323,9 +4274,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
             for o in f.walk():
                 if o.name == "func.call" and o.prop("callee")[1:] in self.sites:
                     self.sites[o.prop("callee")[1:]].append((f, o))
-        for f in self.funcs if self.kpos is not None else ():
-            if self.lifted.get(f.name, (0, ()))[1]:
-                f.instance(self.kpos)
+        for f in self.funcs:
+            if self.kpos in f.takes and self.lifted.get(f.name, (0, ()))[1]:
+                f.instance(f.takes.index(self.kpos))
 
     def combine(self, prefix):
         """Take the functions after LLVM's passes, its tools run under ``prefix``, the results
@@ -4852,7 +4803,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return self
 
     def unread_stores(self):
-        """Mark the stores no load reads back (``f.unread``): every byte they may write (the
+        """Drop the stores no load reads back: every byte they may write (the
         records of one that steps through them, :meth:`CFunc.strided_access`) lies
         outside the constant bytes of the code span (a store there is a code check), the
         addresses any load of the module may read, over every call, and the caller's
@@ -4878,9 +4829,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     stores.append((f, o, [(a, a) for a in step[0]] if step else per or [(lo, hi)]))
         lo, hi = self.mem.code_span
         read[lo:hi] |= True if self.cells is None else ~self.cells[lo:hi]
-        for f, o, ivs in stores:
-            if not any(read[x : y + 1].any() for x, y in ivs):
-                f.unread.add(id(o))
+        gone = {id(o) for _, o, ivs in stores if not any(read[x : y + 1].any() for x, y in ivs)}
+        for f in self.funcs if gone else ():
+            for b in f.blocks:
+                b.ops = [o for o in b.ops if id(o) not in gone]
+            f.reindex()
 
     def simplify(self):
         """Take the functions after LLVM's passes over their words, each of memory's two
@@ -4895,69 +4848,47 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for f in self.funcs:
             arithmetic.show(f)
 
+    def drop_unused(self):
+        """Keep of the functions what something observable needs (:func:`unused.drop`): an
+        entry's caller takes no register, and an I/O read is made for its value unless it may
+        meet a read-sensitive address."""
+
+        def discarded(f, o):
+            return o.prop("callee") == "@io_read" and not self.mem.sensitive_in(*f.iv(o.args[0]))
+
+        for f in self.funcs:
+            if not f.private:
+                f.yields()
+        again = True
+        while again:
+            top, kept = unused.drop(self.funcs, self.top, self.prefix, discarded)
+            self.load(top)
+            for f in self.funcs:
+                takes, gives, f.ktabs = kept[f.name]
+                if f.private:
+                    f.takes, f.gives = takes, gives
+            self.calls()
+            again = unused.uncall(self.funcs, discarded)
+
     def stores(self):
         """The number of stores the functions make."""
         return sum(o.name == "memref.store" for f in self.funcs for o in f.walk())
 
     def prune(self):
-        """Keep the values something observable needs, over the whole module: a store, an
-        I/O access, a trap or a branch needs its operands, a used result of a lifted function
-        its returned operands, a used parameter its call sites' arguments. Calls pass only the
-        parameters used, functions return only the results used, the rest is dropped. The
-        bytes no store writes (:meth:`unwritten`) are found first."""
+        """Read the words of the functions' bytes and the tables over their copies, and keep
+        what something observable needs, over the whole module. The bytes no store writes
+        (:meth:`unwritten`) are found first."""
         for f in self.funcs:
             arithmetic.recover(f, compact=self.compact)
         if not self.compact:
             self.simplify()
         self.unwritten()
         self.calls()
-        sites = self.sites
         for f in self.funcs:
             f.kfold()
         self.unread_stores()
-        live, work = {f.name: set() for f in self.funcs}, []
-
-        def mark(f, v):
-            if v not in live[f.name]:
-                live[f.name].add(v)
-                work.append((f, v))
-
-        for f in self.funcs:
-            f.live_args, f.live_res = [], []
-            for o in f.walk():
-                if o.name in ("cf.cond_br", "cf.switch") or f.root(o):
-                    for a in o.args[:1] if o.name.startswith("cf.") else o.args:
-                        mark(f, a)
-        while work:
-            f, v = work.pop()
-            d = f.defs.get(v)
-            if d is None and v in f.arg_src:
-                for o, i, _ in f.arg_src[v]:
-                    mark(f, o.args[i])
-            elif d is None:
-                i = [a for a, _ in f.blocks[0].args].index(v)
-                f.live_args.append(i)
-                for g, o in sites.get(f.name, ()):
-                    mark(g, o.args[i])
-            elif d.name == "func.call" and d.prop("callee")[1:] in sites:
-                h, j = self.by_name[d.prop("callee")[1:]], d.res.index(v)
-                if j not in h.live_res:
-                    h.live_res.append(j)
-                    for ret in (o for o in h.walk() if o.name == "func.return"):
-                        mark(h, ret.args[j])
-            else:
-                for a in d.args:
-                    mark(f, a)
-        for f in self.funcs:
-            f.live_args.sort()
-            f.live_res = sorted(f.live_res) if f.private else []
-        while True:
-            for f in self.funcs:
-                f.settle(live[f.name], self.by_name)
-            inert = {f.name for f in self.funcs if f.private and f.inert()}
-            if inert <= self.inert:
-                break
-            self.inert |= inert
+        self.drop_unused()
+        self.unwritten()
 
     def forward(self):
         """Read each result a lifted function returns unchanged from a parameter (on every
@@ -5047,7 +4978,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for o in (o for o in f.walk() if o.name == "func.return"):
             pcs = self.copies_of(name, o.pc)
             rts = pcs and all(self.fixed[q] and self.mem.image[q] in (0x40, 0x60) for q in pcs)
-            r = self.reg_iv(name, pcs, j) if rts else None
+            r = self.reg_iv(name, pcs, f.gives[j]) if rts else None
             d = f.defs.get(o.args[j])
             out.append(r if r or d is not None and d.name == "ub.poison" else f.iv0(o.args[j]))
         out = [r for r in out if r is not None]
@@ -5939,16 +5870,17 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return self.table("ptr", [(name, d) for d in offs])
 
     def ret_type(self, f):
-        """The C return type of function ``f``'s live results: none, its one result, or with
+        """The C return type of function ``f``'s results: none, its one result, or with
         several none, the results being left in the register variables (:meth:`reg_var`)."""
-        ws = [WIDTH[t] for j, t in enumerate(f.results()) if j in f.live_res]
+        ws = [WIDTH[t] for t in f.results()]
         return CTYPE[ws[0]] if len(ws) == 1 else "void"
 
     def reg_var(self, f, j):
         """The static variable result ``j`` of function ``f`` (a register of the register
         file) is left in when ``f`` returns several, as the 6502 leaves its registers."""
-        self.structs[j] = WIDTH[f.results()[j]]
-        return f"rv{j}"
+        r = f.gives[j]
+        self.structs[r] = WIDTH[f.results()[j]]
+        return f"rv{r}"
 
     def name_of(self, target, caller):
         """The name of C function ``target``, named on its first call."""
