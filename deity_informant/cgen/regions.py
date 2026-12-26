@@ -242,8 +242,9 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         Each of the ``joined`` intervals (the addresses of an instance's copies) is held in one
         span, every non-volatile byte of it, so the copies index one array; each of the ``wide``
         runs (pointer loads', :meth:`pointer_run`) is touched whatever its width. With
-        ``writes`` (the bounded stores' ``(lo, hi)``) a byte past the loaded image that no
-        store writes is in no region: a read of it is out of bounds (``oob_rd``). The bytes
+        ``writes`` (the bounded stores' and the certified loads' ``(lo, hi)``) a byte past the
+        loaded image that none of them reaches is in no region: a read of it is out of bounds
+        (``oob_rd``). The bytes
         of ``state`` (a mask: cells held as C variables) are in a region only where one of
         the ``accesses`` touches them; the code span keeps those it held, which are named by
         their offset from its origin. The regions only stores with address sets (``written``:

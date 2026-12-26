@@ -1984,8 +1984,8 @@ fn reach(from: &[u16], next: &FxHashMap<u16, Vec<u16>>, avoid: u16) -> FxHashSet
 /// ([`rows`]: an index lost track of relates no two of them), or constants; per value of that
 /// index the chain runs exactly to the head, the loop's induction variables then start at
 /// known values ([`crate::scev`], their trip bound with them), and each pointer byte the loop
-/// advances takes its start plus the loop's changes to it over the trips, the others their
-/// value at the head. Stores through the pointer are taken
+/// advances takes its start plus the loop's changes to it over the trips, one the loop does
+/// not write its value at the head (any other gives none). Stores through the pointer are taken
 /// not to write its bytes, as the set found misses zero page and the stack.
 fn advanced_at(
     g: &Pointers,
@@ -2017,13 +2017,16 @@ fn advanced_at(
     else {
         return None;
     };
-    let writes = |n: u16| {
+    let writes = |n: u16, bs: &[u16]| {
         g.vars[&n].iter().flat_map(|v| &v.acc).any(|a| {
-            a.store && !through(a) && ptr.iter().any(|&b| a.addr.meets(b as u32, b as u32 + 1))
+            a.store && !through(a) && bs.iter().any(|&b| a.addr.meets(b as u32, b as u32 + 1))
         })
     };
     let between = &reach(&[h], succs, p) & &reach(&[pc], &sets.preds, p);
-    if between.iter().any(|&n| !body.contains(&n) && writes(n)) {
+    if between
+        .iter()
+        .any(|&n| !body.contains(&n) && writes(n, &ptr))
+    {
         return None;
     }
     let mut chain = vec![p];
@@ -2124,7 +2127,8 @@ fn advanced_at(
             let vals = |b: u16| -> Option<BTreeSet<u8>> {
                 let s0 = *mem.get(&b)?;
                 let Some(iv) = ivs.iter().find(|i| i.var == Place::Mem(b)) else {
-                    return Some(BTreeSet::from([s0]));
+                    let kept = !body.iter().any(|&n| writes(n, &[b]));
+                    return kept.then(|| BTreeSet::from([s0]));
                 };
                 let steps = (0..t).map(|j| (j * iv.step as u32) as u8);
                 let offs: BTreeSet<u8> = steps

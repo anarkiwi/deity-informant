@@ -4063,7 +4063,10 @@ pub fn analyze(
                 };
                 match xs.as_deref() {
                     Some([x]) if *x < 0x100 => {}
-                    Some(xs) => reads.extend(xs.iter().map(|&x| x as u16)),
+                    // A device's answer is no constant byte.
+                    Some(xs) => reads.extend(
+                        (xs.iter().filter(|&&x| !code.dev.contains(x as usize))).map(|&x| x as u16),
+                    ),
                     None => {}
                 }
             }

@@ -229,7 +229,8 @@ fn ind_ptr(img: &[u8; 0x10000], g: &analysis::Graph, pc: u16) -> (Iv, bool) {
 /// those through a pointer (a zero-page pair or operand cells) that may
 /// reach a zone. Each is checked before its instruction (when every such access of the
 /// instruction can be), unless its operand names only pages outside the zones (`zfree`).
-/// A pointer whose high byte some store sets to a zone's page means the device or stack.
+/// A pointer whose high byte some store sets to a zone's page, or whose store's address set
+/// holds a zone's byte, means the device or stack.
 fn zone_checks(g: &mut analysis::Graph, free: &FxHashMap<u16, Vec<u8>>) {
     let (zones, cells, addr_sets) = (&g.zones, &g.cells, &g.addr_sets);
     let mut meant = FixedBitSet::with_capacity(0x10000);
@@ -268,12 +269,16 @@ fn zone_checks(g: &mut analysis::Graph, free: &FxHashMap<u16, Vec<u8>>) {
             }
         };
         let named = if operand { pages(pc) } else { None };
+        // A store whose address set holds a zone's byte means the zone.
+        let aimed = (addr_sets.get(&(pc, true)))
+            .is_some_and(|at| at.iter().any(|&x| in_zone(x as u32 >> 8)));
         for v in vs.iter_mut().filter(|v| !is_stack_op(v.op)) {
             let pointer = |a: &analysis::Access| {
                 a.addr.hi - a.addr.lo >= 0x1ff
                     && (a.ptr.is_some() || operand)
                     && high(a)
                     && !a.zone
+                    && !(a.store && aimed)
                     && zones.iter().any(|&(lo, hi)| a.addr.meets(lo, hi))
             };
             // An indexed access may cross a page.
@@ -400,12 +405,14 @@ fn unguarded<'a>(
 /// The page-1 addresses `[lo, $1FF]` the stack may hold below and at the host's return
 /// address when every entry is called at SP `s` (*Stack extent*): from the deepest byte a
 /// push or an elided `CALL`'s return address reaches through the plans' call chains, all of
-/// page 1 when a plan is recursive or a height unknown.
+/// page 1 when a plan is recursive or a height unknown, unless the facts give the stack
+/// `heights` their runs reach: then from the lowest.
 fn extent(
     plans: &[func::Plan],
     fidx: &FxHashMap<(u16, u8), u32>,
     g: &analysis::Graph,
     s: u8,
+    heights: &[(u16, Vec<i16>)],
 ) -> Iv {
     struct Cg<'a> {
         plans: &'a [func::Plan],
@@ -473,6 +480,8 @@ fn extent(
     let d: Option<u32> = tops
         .map(|(i, _)| depth(i, &cg, &mut memo))
         .try_fold(0, |m, d| d.map(|d| m.max(d)));
+    let seen = || heights.iter().flat_map(|(_, hs)| hs).min();
+    let d = d.or_else(|| seen().map(|&h| h.min(0).unsigned_abs() as u32));
     let top = 0x100 + s as u32 + 1;
     Iv {
         lo: d
@@ -1468,7 +1477,7 @@ fn lift_holding(cx: &Cx, facts: &Facts, hold: Option<&mut analysis::Hold>) -> Op
         guarded: opts.guarded.iter().copied().collect(),
         stack: (opts.entry_sp)
             .filter(|_| private)
-            .map(|s| extent(plans, &l.fidx, g, s)),
+            .map(|s| extent(plans, &l.fidx, g, s, &facts.heights)),
         img,
         g,
         volatile,

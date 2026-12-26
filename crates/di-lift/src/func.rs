@@ -685,6 +685,13 @@ impl<'a> Seen<'a> {
     }
 }
 
+impl Seen<'_> {
+    /// Whether the facts saw `t` executed.
+    fn ran(&self, t: u16) -> bool {
+        self.starts.contains(&t) || self.heights.contains_key(&t)
+    }
+}
+
 struct Planner<'a, 'b> {
     g: &'a Graph,
     top: bool,
@@ -777,7 +784,7 @@ impl Planner<'_, '_> {
                     vec![h]
                 }
                 Some(&o) if H::merge(Some(o), h) == o => vec![o],
-                Some(&o) if self.seen.starts.contains(&t) => {
+                Some(&o) if self.seen.ran(t) => {
                     let old: Vec<Key> = self
                         .nodes
                         .range((t, o, 0)..=(t, o, u8::MAX))

@@ -2660,6 +2660,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         (``rd``/``wr``)."""
         if id(o) in self.f.promoted:
             return ("var",)
+        # An access through a per-copy pointer (:meth:`Func.kpointers`) lies in its array.
+        if (place := self.f.kptrs.get(self.f.split(self.f.address(o))[1])) is not None:
+            return place
         lo, hi = self.f.addr_iv(o)
         mem = self.mod.mem
         if o.name == "func.call":
@@ -2865,7 +2868,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         elif rest is None:
             sub = self.mod.offset(name, o.pc, c, org) if held else lit(c - org, 16)
         elif c == 0 and org:
-            sub = binary("-", self.ex(rest), sym, 16)
+            e = self.ex(rest)
+            sub = binary("-", clean(e, 8) if f.width(rest) == 8 else e, sym, 16)
         else:
             if lo + c <= top < hi + c:
                 rs, c = [clean(plus(lit(c, 16), *rs), f.width(a))], 0
@@ -5803,6 +5807,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
             ]
         return out
 
+    def certified_reads(self):
+        """The runs ``(lo, hi)`` of the bytes the certified runs' loads read: each holds a value
+        whether or not a store writes it."""
+        if self.proof is None:
+            return []
+        read = (a for (_, w), at in self.proof.accesses.items() if not w for a in at)
+        return held_runs(sorted(set(read)))
+
     def partition(self):
         """Partition memory by the accesses of every function but those of promoted cells
         (:meth:`promote`): a pointer load of unknown address whose hull the lift bounds reads
@@ -5913,7 +5925,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             unknown,
             joined + wide,
             wide + bound,
-            writes + bound,
+            writes + bound + self.certified_reads(),
             self.state.mask(),
             sorted({r for f in self.funcs for r in self.blocks(f)}),
             sorted({h for f in self.funcs for h in self.block_hulls(f)}),
@@ -6133,7 +6145,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             for o, iv, per in f.accesses():
                 if not is_write(o):
                     continue
-                aset = self.addr_set(f.name, o, calls=False)
+                aset = self.addr_set(f.name, o)
                 masks.mask(aset or (), out=may)
                 if aset:
                     continue

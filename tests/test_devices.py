@@ -140,6 +140,31 @@ def test_call_modifies_a_table_wrapping_the_zero_page():
     assert {0x05, 0x77} <= _held(prog, lab["entry"] + 15, 0)
 
 
+#: A device latch read back at an index: the lift knows its value, no byte of the program.
+LATCHED = """
+entry:  LDA #$35
+        STA $C801
+        LDY #$00
+        LDA $C801,Y
+        TAX
+        LDA tab,X
+        STA $C820
+        RTS
+tab:    .byte 0
+"""
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the native extension")
+def test_a_device_answer_is_no_constant_byte():
+    """The bytes the program holds constant are its own, never a register whose answer the
+    model gives a load's value from."""
+    img, lab = W.assemble(LATCHED, 0x1000)
+    kw = {"entry_sp": 0xFD, "loaded": (0x1000, 0x1100)}
+    prog = wholeprog.lift(img, [lab["entry"]], [(DISP, 0xCC00)], devices=MODEL, **kw)
+    assert _held(prog, lab["entry"] + 11, 1) == {0x35}
+    assert not [a for a in prog.code if DISP <= a < 0xCC00]
+
+
 def test_submasks_in_byte_order():
     for mask in range(256):
         assert D.submasks(mask) == [v for v in range(256) if v & mask == v]

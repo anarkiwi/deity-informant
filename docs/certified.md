@@ -57,6 +57,11 @@ declared and memory is not banked:
 - a store's addresses decide the bytes it may write, so what is a code cell and what is
   constant; a store none of whose addresses is constant code has no `codechk`, and code the
   runs do store to is checked where it runs (`opcode`);
+- a store through a pointer or a patched operand with a volatile or stack address among its
+  addresses takes that page as meant: no zone check;
+- an opcode byte the runs store has the opcodes they fetch there as its variants, any other
+  a deopt; where the facts give stack `heights` (awhbitahl's length mode), an instruction is
+  planned at each height it ran at, and a stack no plan bounds lies above the lowest;
 - an access through a pointer or a patched operand has its addresses as its address set, and
   is served by the data block where that holds them all: it has no `zone` check;
 - a plain indexed access has the hull of its addresses as its interval;

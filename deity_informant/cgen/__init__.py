@@ -98,6 +98,17 @@ def jump_facts(facts, image):
     return Facts(edges=sorted(edges))
 
 
+def run_evidence(facts, given, paths):
+    """The jump facts ``facts`` (or None) with what the run facts show of the code itself: the
+    opcodes the runs of ``paths`` fetch at an instruction they store over (``writes``), and
+    the stack heights the runs of ``given`` execute each at (``heights``)."""
+    return Facts(
+        edges=[] if facts is None else facts.edges,
+        writes={a: v for a, v in (paths.fetches or {}).items() if a in paths.executed},
+        heights=getattr(given, "heights", None) or {},
+    )
+
+
 def _slices(mem, used):
     """Per region, the held span it is a slice of (none unless ``used`` holds the code)."""
     return [mem.holding(org, org + n - 1) if "CODE" in used else None for org, n in mem.regions]
@@ -957,7 +968,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             image,
             [q for q, _ in played],
             volatile,
-            facts=facts,
+            facts=facts if paths is None else run_evidence(facts, given, paths),
             sensitive=sensitive,
             free=free,
             hold=other is not None,

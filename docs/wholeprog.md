@@ -569,7 +569,8 @@ the facts, so a proof holds on every execution that stays in lifted code.
   memory: in cgen, `rd`). None is made where an address set, or every page a constant or
   closed operand names (with the next when indexed), lies outside the zones. A pointer whose
   high byte some store sets to a value naming only zone pages, or an operand whose high byte
-  names one in the image, means the device or the stack and is left as it is. Pushes are
+  names one in the image, means the device or the stack and is left as it is, as is a store
+  whose address set holds a zone's byte. Pushes are
   stored to memory only for loads that may still reach page 1.
 - **Induction variables.** `scev.rs` finds, per loop head entered only at its head, each index
   register and each byte a loop instruction loads and stores back (`INC`/`DEC`) that changes by
@@ -802,8 +803,8 @@ the facts, so a proof holds on every execution that stays in lifted code.
   range gives.
 - **Stack extent** (`lib.rs`). With `entry_sp` declared, the stack bytes the program can hold
   are `[$100 + s + 1 - D, $1FF]`, `D` the deepest byte a push or an elided `CALL`'s return
-  address reaches through the plans' call chains (all of page 1 for a recursive plan or an
-  unknown height). While the stack is private every push
+  address reaches through the plans' call chains (for a recursive plan or an unknown height,
+  the lowest height the facts give, else all of page 1). While the stack is private every push
   and every `CALL` also stores its bytes where a load may reach page 1, so loads read the
   stack exactly and need no check, and only a store that may hit the extent is checked
   against it before the instruction. A pointer into zero page or elsewhere in page 1 is

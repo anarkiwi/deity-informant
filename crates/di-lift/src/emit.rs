@@ -1410,6 +1410,11 @@ impl<'a> Em<'a, '_> {
             self.insn(pc, &vars[0].op, &arms[0]);
             return;
         }
+        // Each `JSR` a dispatch function serves tested its own opcode before the call.
+        if let Some(i) = arms.iter().position(|a| matches!(a.ctl, Ctl::JmpOp(_))) {
+            self.insn(pc, &vars[i].op, &arms[i]);
+            return;
+        }
         let v = self.load(k(pc as u32, 2), Iv::exact(pc as u32), 0);
         let closed = sh.g.closed.contains(pc as usize);
         for (i, (var, arm)) in vars.iter().zip(arms).enumerate() {
