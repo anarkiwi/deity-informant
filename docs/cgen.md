@@ -876,6 +876,9 @@ A word joined of two neighbours in one array, low byte first, reads as `word_at(
 compact form too: a pointer in zero page is `word_at(R0, 2)`. The second index has to be the
 first plus one with no wrap between, and the array memory no device answers in.
 
+A byte read or stored at a 16-bit address, as one through a pointer, is `data_at(O1_0, a)`: the
+byte of the array at the program's own address `a`, the macro taking the origin off.
+
 ### Reading a lift
 
 A program that reads the C calls `deity_informant.cgen.reader` and depends on no name or

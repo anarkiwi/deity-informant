@@ -2791,7 +2791,7 @@ def test_table_inside_code_a_store_writes_is_data(prefix, tmp_path):
     src = INCODE.replace("        JMP next", "        INC tab,X\n        JMP next")
     c, _, info = check(prefix, tmp_path, src, entry_calls(range(8), 2))
     assert re.search(r"R0\[v1\] = v\d+ \+ 1;", c) and "R0[v1 ^ 7]" in c
-    assert "codechk" not in c and not re.search(r"\bC\d+\[", c) and not info["traps"]
+    assert "codechk" not in c and not re.search(r"\bC\d+[\[,]", c) and not info["traps"]
 
 
 def test_smc_operand_cells(prefix, tmp_path):
@@ -5294,7 +5294,7 @@ OPERAND_PTR = r"rdC\d+\(S_\w+ \| \(\(uint16_t\)S_\w+ << 8\), "
 #: A direct access of the span at an operand init leaves constant, named by the ``.h``.
 #: A byte variable: a cell init sets, promoted or in its region.
 BYTE = r"S_\w+|R\d+\[\w+\]"
-OPERAND_K = r"\b[CR]\d+\[\(uint16_t\)\(W_\w+ \+ "
+OPERAND_K = r"\bdata_at\([CR]\d+, W_\w+ \+ "
 
 
 @pytest.mark.parametrize("src", ["RUNREL", "RELOCATE"])
@@ -6984,7 +6984,7 @@ def test_operands_set_from_one_word_are_constants(  # pylint: disable=too-many-a
         assert ops <= set(info["fixed"]) and not ops & set(info["provenance"]["cells"])
         body = body_of(c, "play")
         assert not re.search(r"rdC|\brd\(|\bS_", body)
-        direct = re.findall(r"\bW_\w+ \+ v1 - C0_ORG", body)
+        direct = re.findall(r"\bdata_at\(C0, W_\w+ \+ v1\)", body)
         assert pairs is None or len(direct) == pairs
 
 

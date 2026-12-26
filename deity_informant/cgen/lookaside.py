@@ -3,7 +3,8 @@
 An array read at one index as the low byte of a word and another as its high byte are the
 halves ``<w>_lo`` and ``<w>_hi`` of word array ``w``: ``word(w, i)`` reads an entry and
 ``word_set(w, i, x)`` writes one; ``word_at(a, i)`` reads elements ``i`` and ``i + 1`` of one
-array, low byte first. The bytes stay where the header puts each array.
+array, low byte first. ``data_at(o, a)`` is the byte of array ``o`` at the program's address
+``a``. The bytes stay where the header puts each array.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from wayward_eagle.c.ints import literal
 
 from . import cnodes as cn
 
-READ, WRITE, NEXT = "word", "word_set", "word_at"
+READ, WRITE, NEXT, DATA = "word", "word_set", "word_at", "data_at"
 HALVES = ("_lo", "_hi")
 MACROS = {
     READ: "#define word(w, i) ((uint16_t)((uint16_t)w##_hi[i] << 8 | w##_lo[i]))",
@@ -30,6 +31,7 @@ typedef uint16_t __attribute__((may_alias, aligned(1))) cgen_word;
 #else
 #define word_at(a, i) ((uint16_t)((a)[i] | (a)[(i) + 1] << 8))
 #endif""",
+    DATA: "#define data_at(o, a) (o[(uint16_t)((a) - o##_ORG)])",
 }
 
 
@@ -39,6 +41,8 @@ def spelled(name, low, high, index, value=None):
         return f"(((uint16_t){high}[{index}] << 8) | {low}[{index}])"
     if name == NEXT:
         return f"(((uint16_t){high}[({index}) + 1] << 8) | {low}[{index}])"
+    if name == DATA:
+        return f"{low}[(uint16_t)(({index}) - {low}_ORG)]"
     return f"{low}[{index}] = {value}; {high}[{index}] = {value} >> 8"
 
 
@@ -136,8 +140,26 @@ def adjacent(nodes, apart=()):
         if got is None or got[0].name.name in apart:
             return None
         low, high = got
-        out = cn.call(NEXT, low.name, low.subscript)
+        out = cn.call(NEXT, low.name, cq.replaced(low.subscript, whole))
         cn.prov(out).halves = (low.name, high.name)
+        return out
+
+    return [cq.replaced(n, whole) for n in nodes]
+
+
+def addressed(nodes):
+    """``nodes`` with each element an address less its array's origin gives read by it."""
+
+    def whole(x):
+        if not isinstance(x, c_ast.ArrayRef) or not isinstance(x.name, c_ast.ID):
+            return None
+        at = x.subscript.expr if cn.cast_type(x.subscript) == "uint16_t" else None
+        if not isinstance(at, c_ast.BinaryOp) or at.op != "-":
+            return None
+        if cn.key(at.right) != cn.key(cn.ident(f"{x.name.name}_ORG")):
+            return None
+        out = cn.call(DATA, x.name, cq.replaced(at.left, whole))
+        cn.prov(out).halves = (x.name,)
         return out
 
     return [cq.replaced(n, whole) for n in nodes]

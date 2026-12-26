@@ -145,6 +145,25 @@ end:
     assert body.count("<< 8") + body.count("word_at(") == reads, body
 
 
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ("x = O[(uint16_t)(p + i - O_ORG)];", "x=data_at(O,p+i)"),
+        ("O[(uint16_t)(p - O_ORG)] = x;", "data_at(O,p)=x"),
+        ("x = O[(uint16_t)(t[(uint16_t)(i - t_ORG)] - O_ORG)];", "x=data_at(O,data_at(t,i))"),
+        ("x = O[(uint16_t)(p - t_ORG)];", None),
+        ("x = O[p - O_ORG];", None),
+        ("x = O[(uint8_t)(p - O_ORG)];", None),
+    ],
+)
+def test_an_element_at_an_address_names_the_address(text, want):
+    """Where the array's own origin is taken off modulo 2^16, in an address too."""
+    node = CParser().parse(f"{TYPES}void f(void) {{ {text} }}").ext[-1]
+    (out,) = lookaside.addressed([node])
+    got = "".join(cn.Printer([]).visit(out.body.block_items[0]).split())
+    assert got == (want or "".join(text.split()).rstrip(";"))
+
+
 def test_a_sweep_replays_through_its_accessors(prefix, tmp_path):
     """The voices' sweeps read and write words, their bytes where the program has them, and
     each half's accesses are recorded at its instructions."""

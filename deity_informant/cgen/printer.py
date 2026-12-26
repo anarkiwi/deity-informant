@@ -5792,7 +5792,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         volatile = {
             f"R{k}" for k, (a, n) in enumerate(self.mem.regions) if self.mem.vol[a : a + n].any()
         }
-        nodes = lookaside.adjacent(nodes, volatile)
+        nodes = lookaside.addressed(lookaside.adjacent(nodes, volatile))
         self.uses.symbols |= uses.of(nodes, views).symbols
         self.mem.blocks_used = self.uses.blocks
         return nodes

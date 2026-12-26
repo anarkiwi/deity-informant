@@ -86,5 +86,9 @@ def test_accessors_are_found_by_token():
     )
     one = reader.Lift("y = word_at(R0, 1 + i);", lift.info)
     assert one.bytewise == "y = (((uint16_t)R0[(1 + i) + 1] << 8) | R0[1 + i]);"
+    far = reader.Lift("y = data_at(O0_1, word_at(R0, 0) + v2);", lift.info)
+    assert far.bytewise == (
+        "y = O0_1[(uint16_t)(((((uint16_t)R0[(0) + 1] << 8) | R0[0]) + v2) - O0_1_ORG)];"
+    )
     nested = reader.Lift("y = word(w, word(w, 0));", lift.info).bytewise
     assert "word" not in nested and nested.count("a[0]") == 2

@@ -317,7 +317,7 @@ def test_states_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     hs = info["headers"]
     lens = {a: int(re.search(r"#define B0_LEN (\d+)", h)[1]) for a, h in hs.items()}
     assert all(n < 300 < whole for n in lens.values())
-    assert "O0_0[" in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
+    assert "data_at(O0_0, " in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
     plays(tmp_path, img, labels, c, info, 60)
 
 
@@ -787,7 +787,7 @@ def test_a_read_kept_to_one_run_of_the_block_packs_per_state(prefix, tmp_path):
         header="t.h",
     )
     assert not re.search(r"\bB\d+r\(|cgen_ix", c)
-    assert "O0_0[(uint16_t)(" in T.body_of(c, "play")
+    assert "data_at(O0_0, " in T.body_of(c, "play")
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
 
@@ -817,7 +817,7 @@ def test_a_block_of_one_run_packs_whatever_it_saves(prefix, tmp_path):
         proof=facts,
         header="t.h",
     )
-    assert info["blocks"] and "O0_0[(uint16_t)(" in c and not re.search(r"\bB\d+r\(", c)
+    assert info["blocks"] and "data_at(O0_0, " in c and not re.search(r"\bB\d+r\(", c)
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
 
@@ -882,7 +882,7 @@ def test_a_block_of_one_segment_per_state_is_indexed_directly(prefix, tmp_path):
     for a, org in ((0, labels["p0"]), (1, labels["q0"])):
         assert f"#define O0_0_ORG 0x{org:04X}" in hs[a]
         assert int(re.search(r"#define B0_LEN (\d+)", hs[a])[1]) == labels["plo1"] - labels["plo0"]
-    assert "O0_0[" in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
+    assert "data_at(O0_0, " in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
     plays(tmp_path, img, labels, c, info, 12)
 
 
@@ -923,7 +923,7 @@ def test_the_reads_through_one_pointer_share_an_object(prefix, tmp_path, src, re
     )
     assert info["blocks"] and "B0r(" not in c
     [h] = info["headers"].values()
-    assert "O0_1_ORG" not in h and len(re.findall(r"\bO0_0\[", c)) == reads
+    assert "O0_1_ORG" not in h and len(re.findall(r"\bdata_at\(O0_0,", c)) == reads
     assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) <= labels["end"] - labels["plo"]
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
@@ -1047,7 +1047,7 @@ def test_reads_of_separate_tables_are_objects_read_directly(prefix, tmp_path):
     indexed by the address less its origin in each state's header: no block reader and no part
     search. Both states replay."""
     labels, img, c, info = objects_of(SPLIT, prefix)
-    assert not re.search(r"\bB\d+r\(|cgen_ix", c) and len(re.findall(r"\bO\d+_\d+\[", c)) == 2
+    assert not re.search(r"\bB\d+r\(|cgen_ix", c) and c.count("data_at(O") == 2
     objs = [o for b in info["block_objects"].values() for o in b["objects"]]
     t1, t2 = labels["t1"], labels["t2"]
     assert sorted(objs) == [(t1, t1 + 6), (t2, t2 + 6)]
@@ -1062,8 +1062,8 @@ def test_a_pointer_read_through_a_block_reads_its_object_by_a_typed_pointer(pref
     constant bytes in every state's header, no slice of the block array: the ``.c`` reads
     ``O0_0[...]`` and ``O0_1[...]``, never the block itself. Both states replay."""
     labels, img, c, info = objects_of(SPLIT, prefix)
-    names = sorted(set(re.findall(r"\b(O\d+_\d+)\[", c)))
-    assert len(names) == 2 and not re.search(r"\bB\d+\[", c)
+    names = sorted(set(re.findall(r"\bdata_at\((O\d+_\d+),", c)))
+    assert len(names) == 2 and not re.search(r"\bB\d+[\[,]", c)
     for h in info["headers"].values():
         for n in names:
             assert re.search(rf"#define {n} \(\(const uint8_t \*\)\(B\d+ \+ \d+\)\)", h)
@@ -1077,7 +1077,7 @@ def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_
     builds placed."""
     _, _, _, (c0, _, _) = both(prefix, SPLIT)
     labels, img, _, (c, _, info) = both(prefix, SPLIT, placed=True)
-    reads = re.compile(r"\bO\d+_\d+\[")
+    reads = re.compile(r"\bdata_at\(O\d+_\d+,")
     assert len(re.findall(r"\bO\d+_\d+_AT\(", c)) == len(reads.findall(c0)) == 2
     assert not reads.search(c)
     for a, h in info["headers"].items():
@@ -1089,11 +1089,9 @@ def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_
             assert at["addr"] == org[o] - int(pos) and at["unfolded"] == {}
             assert f"#define B{b}_ADDR 0x{at['addr']:04X}" in h and h.count(f"B{b}[B{b}_LEN]") == 2
             assert f"#define B{b} ((uint8_t *)B{b}_ADDR)" in h
-            [t] = set(re.findall(rf"\b{o}\[\((\w+)\)", c0))
-            view = f"#define {o}_AT(X, K) ({o}[({t})((X) + (K) - {o}_ORG)])"
+            view = f"#define {o}_AT(X, K) ({o}[(uint16_t)((X) + (K) - {o}_ORG)])"
             folded = f"#define {o}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[K])"
-            assert h.count(view) == (2 if t == "uint8_t" else 1)
-            assert (folded in h) == (t == "uint16_t")
+            assert h.count(view) == 1 and folded in h
         (tmp_path / f"p{a}").mkdir()
         T.compiled(tmp_path / f"p{a}", c, "#define CGEN_PLACED\n" + h)
     plays(tmp_path, img, labels, c, info, 12)
@@ -1173,7 +1171,7 @@ def test_a_read_takes_a_16_bit_offset_whatever_its_reach(prefix, tmp_path):
     for src, frames in ((SPLIT, 12), (WIDE, 300)):
         labels, img, c, info = objects_of(src, prefix)
         body = T.body_of(c, "play")
-        assert "(uint8_t)((" not in body and ("(uint16_t)" in body or "CGEN_IX(" in body)
+        assert "(uint8_t)((" not in body and ("data_at(" in body or "CGEN_IX(" in body)
         plays(tmp_path, img, labels, c, info, frames)
 
 
@@ -1225,7 +1223,7 @@ def test_a_narrow_read_inside_a_wide_object_takes_no_byte_index(prefix, tmp_path
     t1 = labels["t1"]
     got = sorted(o for b in info["block_objects"].values() for o in b["objects"])
     assert got[0] == (t1, t1 + 270) and len(got) == 2 and t1 < got[1][0] < got[1][1] < t1 + 270
-    assert re.search(r"\bO0_0\[\(uint16_t\)", c) and re.search(r"\bO0_1\[\(uint16_t\)", c)
+    assert "data_at(O0_0, " in c and "data_at(O0_1, " in c
     assert "(uint8_t)((" not in c
     plays(tmp_path, img, labels, c, info, 300)
 
@@ -2310,8 +2308,8 @@ def test_an_objects_index_wraps_where_the_runs_wrap_it(prefix, tmp_path, first):
     """A byte one past another indexes an object as a byte, printed reduced to one only where
     an index the runs take has wrapped."""
     labels, img, c, info = objects_of(STEPPED.replace("first", first), prefix)
-    assert re.search(r"\bO\d+_\d+\[", c)
-    assert bool(re.search(r"\(uint8_t\)\(R0\[0\] \+ 1\) - O", c)) == (first == "$FF")
+    assert "data_at(O" in c
+    assert bool(re.search(r"\(uint8_t\)\(R0\[0\] \+ 1\)\)", c)) == (first == "$FF")
     plays(tmp_path, img, labels, c, info, 12)
 
 
@@ -2404,7 +2402,7 @@ def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"\brdC\d+\(", plain)
     assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\);", proven)
-    assert not re.search(r"\bC\d+\[", proven)
+    assert not re.search(r"\bC\d+[\[,]", proven)
     for h in info["headers"].values():
         assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
         assert re.search(r"#define table0 \(\(const uint8_t \*\)\([CR]\d+ \+ \(table0_ORG", h)
@@ -2540,7 +2538,7 @@ def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp
     name is no object of the code's. Both states replay."""
     labels, img, _, (c, _, info) = both(prefix, PATCHED_STORE)
     proven = T.body_of(c, "play")
-    assert re.search(r"(R\d+)\[\(uint16_t\)\(W_\w+ \+ v\d+ - \1_ORG\)\] = ", proven)
+    assert re.search(r"\bdata_at\(R\d+, W_\w+ \+ v\d+\) = ", proven)
     assert "array" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 
