@@ -6394,21 +6394,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
             for pair in self.signed_words:
                 for part, name in pair.items():
                     pair[part] = self.field_names.get(name, name)
-        if not self.compact:
-            adjacent = {
-                self.field_name(s, d): self.field_name(s, d + 1)
-                for s, (_, ds) in enumerate(self.state.structs)
-                for d in ds
-                if d + 1 in ds
-            }
-            self.prov["field_words"] = indices.field_words(nodes, adjacent)
+        self.words = words = {} if self.compact else self.word_arrays(nodes)
         self.prov["field_reasons"] = self.field_reasons
         self.prov["signed_words"] = self.signed_words
         self.prov["shared_views"] = [
             {"base": a, "anchor": b, "name": self.dobjs[b][0]}
             for a, b in sorted(self.shared_views.items())
         ]
-        self.words = words = {} if self.compact else self.word_arrays(nodes)
         nodes = out + heads + nodes
         views = {name: k for name, k, _ in self.dobjs.values()}
         self.uses = uses.of([*nodes, *self.block_c()], views)
@@ -6421,11 +6413,19 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """The arrays ``nodes`` join as words (:func:`lookaside.pairs`) as ``{low: high}``, each
         renamed there and wherever its name is kept for its word."""
         views = {name for name, _, _ in self.dobjs.values()}
-        words = lookaside.pairs(nodes, views)
-        to = lookaside.names(words)
+        fields = {
+            f"V{s}_f{d:02X}": (self.field_name(s, d), self.calls_do.get(int(bases[0]) + d))
+            for s, (bases, ds) in enumerate(self.state.structs)
+            for d in ds
+        }
+        words = lookaside.pairs(nodes, views | {name for name, _ in fields.values()})
+        kinds = {name: playloop.kind(cell) for name, cell in fields.values()}
+        to = lookaside.names(words, kinds)
         if not to:
             return {}
         cn.rename(nodes, to)
+        self.field_names |= {x: to[name] for x, (name, _) in fields.items() if name in to}
+        self.signed_words = [{h: to.get(x, x) for h, x in p.items()} for p in self.signed_words]
         self.dobjs = {a: (to.get(x, x), k, pcs) for a, (x, k, pcs) in self.dobjs.items()}
         for kept in (self.arrays, self.mirrored, self.whole_views):
             moved = {to.get(x, x) for x in kept}

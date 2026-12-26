@@ -1876,7 +1876,9 @@ def test_a_per_copy_pointer_pair_is_a_field_of_the_copies(prefix, tmp_path):
     plain, proven = T.body_of(c0, "f1"), T.body_of(c, "f1")
     assert re.search(r"R0\[1 \+ v\d+\]", plain) and "K0[v1]" in plain
     assert "R0[" not in proven and "K0[" not in proven
-    assert re.search(r"\(\(uint16_t\)V0_f01\[v1\] << 8\) \| V0_f00\[v1\]", proven)
+    (word,) = info["words"]
+    assert f"word({word}, v1)" in proven
+    assert [info["state"]["vars"][f"{half}[0]"] for half in info["words"][word]] == [0x20, 0x21]
     assert re.search(r"V1_f00\[v1\] \^ 1", proven)
     plays(tmp_path, img, labels, c, info, 9)
 

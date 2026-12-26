@@ -48,7 +48,8 @@ class Lift:
 
     @cached_property
     def arrays(self):
-        """``{name: Array}`` of the arrays named for their data."""
+        """``{name: Array}`` of the arrays named for their data, and of the state's fields,
+        an element a copy, each at its first copy's address."""
         cells = {int(a): m for a, m in self.info["state_moves"]["cells"].items()}
         halves = {a: (w, h) for w, pair in self.words.items() for h, a in zip(Word._fields, pair)}
         return {
@@ -58,8 +59,14 @@ class Lift:
                 cells.get(at["address"], {}).get("role", "") if at["state"] else "",
                 *halves.get(name, ("", "")),
             )
-            for name, at in self.info["objects"].items()
+            for name, at in (self.info["objects"] | self._fields).items()
         }
+
+    @cached_property
+    def _fields(self):
+        cells = ((x.partition("["), int(a)) for x, a in self.info["state"]["vars"].items())
+        firsts = {name: a for (name, _, at), a in cells if at == "0]"}
+        return {name: {"address": a, "state": True} for name, a in firsts.items()}
 
     @cached_property
     def words(self):

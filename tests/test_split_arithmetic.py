@@ -10,7 +10,7 @@ import test_cgen as T
 import test_wholeprog as W
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import wholeprog
-from deity_informant.cgen import emit
+from deity_informant.cgen import emit, reader
 
 pytestmark = T.pytestmark
 
@@ -217,8 +217,7 @@ delta:  .byte 1,0,1,0,255,0,255,0
 end:
 """
     c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8), n=2))
-    binary = _binary(c)
-    assert any(node.op == "<<" for node in binary) == (store == "state,X"), c
+    assert ("word(" in c) == (store == "state,X"), c
 
 
 def test_reversed_addends(prefix, tmp_path):
@@ -242,7 +241,8 @@ state:  .byte 0,1,255,0,128,255,1,128
 delta:  .byte 1,0,1,0,255,0,255,0
 end:
 """
-    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    c = reader.Lift(c, info).bytewise
     pairs = [
         {base.name for _, base, _ in query.subscripts(node)}
         for node in _binary(c)

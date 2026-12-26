@@ -44,6 +44,7 @@ def test_arrays_are_known_by_address_role_and_word(lifts):
 def test_each_name_has_a_kind(lifts):
     _, lift, _ = lifts[VOICES]
     kinds = {lift.kind(x) for x in lift.arrays}
+    assert {x.partition("[")[0] for x in lift.info["state"]["vars"] if "[" in x} <= set(lift.arrays)
     assert kinds == {"state", "table"} and lift.kind(next(iter(lift.words))) == "word"
     assert [lift.kind(x) for x in ("R3", "C0", "rdC0", "B1", "O0_2", "v1", "nothing")] == [
         "region",

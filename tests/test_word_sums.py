@@ -7,6 +7,7 @@ import pytest
 
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from deity_informant.cgen import reader
 
 pytestmark = T.pytestmark
 
@@ -77,7 +78,7 @@ def lifted(prefix, tmp_path, code):
     """``(body, idioms)`` of :data:`FRAME` running ``code``, replayed exactly."""
     code = "\n".join(x if ":" in x else f"        {x}" for x in code.splitlines() if x)
     c, _, info = T.check(prefix, tmp_path, FRAME.format(code.strip()), T.entry_calls([0], 40))
-    return T.body_of(c, "entry"), info["idioms"]
+    return T.body_of(reader.Lift(c, info).bytewise, "entry"), info["idioms"]
 
 
 def joined(body):

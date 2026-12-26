@@ -72,12 +72,12 @@ def pairs(nodes, arrays):
     return {l: h for l, h in found if used[l] == used[h] == 1 and {l, h} <= arrays}
 
 
-def names(words):
+def names(words, fields=()):
     """``{array: name}`` of the arrays of ``words`` (:func:`pairs`), numbered by stem in
-    order of their low bytes' first use."""
+    order of their low bytes' first use; ``fields``: ``{name: kind}`` of the state's fields."""
     out, seen = {}, Counter()
     for low, high in words.items():
-        kinds = [x.rstrip("0123456789") for x in (low, high)]
+        kinds = [dict(fields).get(x, x.rstrip("0123456789")) for x in (low, high)]
         whole = [k[:-3] for k, h in zip(kinds, HALVES) if k.endswith(h)]
         stem = (whole or [k for k in kinds if k != "array"] or kinds)[0]
         out |= {a: f"{stem}{seen[stem]}{h}" for a, h in zip((low, high), HALVES)}
@@ -158,12 +158,14 @@ def _halves(before, st, words):
 
 
 def _made(items, name):
-    """The value the declaration of ``name`` among ``items`` gives it, where only
-    declarations and assignments of elements follow it, or None."""
+    """The value the declaration of ``name`` among ``items`` gives it, where what follows it
+    neither writes it or what it is made of nor is jumped to, or None."""
+    after = []
     for st in reversed(items):
-        if isinstance(st, c_ast.Decl):
-            if st.name == name:
-                return st.init
-        elif not isinstance(st, c_ast.Assignment) or element(st.lvalue) is None:
+        if isinstance(st, c_ast.Decl) and st.name == name:
+            kept = {name} | (cq.reads(st.init) if st.init is not None else set())
+            return None if any(kept & (cq.writes(x) | cq.addressed(x)) for x in after) else st.init
+        if any(isinstance(x, c_ast.Label) for x in cn.walk(st)):
             return None
+        after.append(st)
     return None

@@ -33,6 +33,14 @@ WORD = "x=word(a0,i)"
         (JOIN + "a[i] = x; b[i] = x >> 8;", [WORD, "word_set(a0,i,x)"]),
         (JOIN + "b[i] = x >> 8; a[i] = x;", [WORD, "word_set(a0,i,x)"]),
         (JOIN + "uint8_t h = x >> 8; a[i] = x; b[i] = h;", [WORD, "word_set(a0,i,x)"]),
+        (
+            JOIN + "uint8_t h = x >> 8; g(x); a[i] = x; b[i] = h;",
+            [WORD, "g(x)", "word_set(a0,i,x)"],
+        ),
+        (
+            JOIN + "uint8_t h = x >> 8; x = y; a[i] = x; b[i] = h;",
+            [WORD, "uint8_th=x>>8", "x=y", "a0_lo[i]=x", "a0_hi[i]=h"],
+        ),
         (JOIN + "a[i] = x; b[j] = x >> 8;", [WORD, "a0_lo[i]=x", "a0_hi[j]=x>>8"]),
         (JOIN + "a[i] = x; b[i] = y >> 8;", [WORD, "a0_lo[i]=x", "a0_hi[i]=y>>8"]),
         (JOIN + "a[i] = x; g(); b[i] = x >> 8;", [WORD, "a0_lo[i]=x", "g()", "a0_hi[i]=x>>8"]),
@@ -65,6 +73,12 @@ def test_words_take_the_name_either_half_has():
     assert [got[x] for x in ("array1", "freq_hi0")] == ["freq0_lo", "freq0_hi"]
     assert [got[x] for x in ("acc0", "array2", "acc1")] == ["acc0_lo", "acc0_hi", "acc1_lo"]
     assert got["table1"] == "table0_lo"
+
+
+def test_a_field_pair_is_named_for_its_kind():
+    """The state's fields take the kind given for them, not their own numbered names."""
+    got = lookaside.names({"V0_f00": "V0_f01"}, {"V0_f00": "acc", "V0_f01": "array"})
+    assert got == {"V0_f00": "acc0_lo", "V0_f01": "acc0_hi"}
 
 
 def test_a_sweep_replays_through_its_accessors(prefix, tmp_path):
