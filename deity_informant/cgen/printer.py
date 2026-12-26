@@ -10,7 +10,6 @@ from __future__ import annotations
 import bisect
 import copy
 import re
-import math
 import operator
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
@@ -532,42 +531,6 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         finally:
             self.ivs = saved
         return out
-
-    def fold_flags(self):
-        """Read each truth value (:meth:`is_flag`) an arithmetic operation consumes as the
-        constant it is (:meth:`flag_value`), for LLVM's passes to fold forward."""
-        new, memo = {}, {}
-        for o in list(self.walk()):
-            if not o.name.startswith("arith.") or o.name == "arith.constant":
-                continue
-            for i, c in enumerate(o.args):
-                if (c in self.defs or c in self.arg_block) and self.types.get(c) in WIDTH:
-                    if c not in memo:
-                        memo[c] = self.flag_value(c)
-                    if memo[c] is not None:
-                        o.args[i] = self.constant(new, self.types[c], memo[c], o.pc, "%fc")
-        if new:
-            self.prepend(new)
-            self.reindex()
-
-    def flag_value(self, c):
-        """The one value truth value ``c`` (:meth:`is_flag`) takes, or None: its values over
-        every combination (at most :data:`FLAG_INPUTS`) of the values it is computed from,
-        each over every value of its type (an instance index over its copies). No interval,
-        so no byte of memory, decides it: the data does not shape the C."""
-        if self.iv(c) != (0, 1) or not self.is_flag(c, set()):
-            return None
-        used = sorted(self.free_values(c, set()))
-        doms = [
-            np.asarray(self.kvals) if x == self.kparam else np.arange(1 << self.width(x))
-            for x in used
-        ]
-        if math.prod(len(d) for d in doms) > FLAG_INPUTS:
-            return None
-        grid = np.meshgrid(*doms, indexing="ij")
-        vals = self.values(c, {x: g.ravel() for x, g in zip(used, grid)})
-        vals = () if vals is None else np.unique(vals)
-        return int(vals[0]) if len(vals) == 1 else None
 
     def values(self, v, env):
         """:meth:`evaluate` of ``v`` over the values ``env``, or None where it reads others."""
@@ -3844,13 +3807,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if len(self.f.live_res) != 1 or not self.f.private:
             while body and isinstance(body[-1], c_ast.Return) and body[-1].expr is None:
                 body.pop()
-        before = cs.names_in(list(cs.walk(body)))
-        body = _drop_unread(_forward_results(body))
-        gone = before - cs.names_in(list(cs.walk(body)))
         structured = _goto_edges(body)
-        locals_ = [
-            cn.decl(v, self.types[v]) for v in sorted(self.types, key=cs.order) if v not in gone
-        ]
+        locals_ = [cn.decl(v, self.types[v]) for v in sorted(self.types, key=cs.order)]
         self.head_decl = head
         got = reduce_function(
             cn.define(head, [*locals_, *body]),
@@ -4011,65 +3969,6 @@ def _goto_edges(nodes):
         if isinstance(n, c_ast.Goto) and isinstance(n.coord, cn.Prov) and n.coord.edges
         for e in n.coord.edges
     ]
-
-
-def _drop_unread(items):
-    """``items`` without the pure assignments (:class:`cnodes.Prov`) to variables nothing
-    reads, nor ``if`` statements left empty, until none is left."""
-    while True:
-        read = cs.reads_in(items)
-        out = _drop(items, read)
-        if cn.key(out) == cn.key(items):
-            return out
-        items = out
-
-
-def _copy_of(st):
-    """``(destination, source)`` of a copy statement ``dst = src;`` of variables, else None."""
-    if (
-        isinstance(st, c_ast.Assignment)
-        and st.op == "="
-        and isinstance(st.lvalue, c_ast.ID)
-        and isinstance(st.rvalue, c_ast.ID)
-    ):
-        return st.lvalue.name, st.rvalue.name
-    return None
-
-
-def _forward_results(items, reg=lambda name: name.startswith("rv")):
-    """``items`` without the copy of a variable back into the register variable (``reg``) it
-    was copied from, ``r = v`` after ``v = r`` in one statement list with only other copies
-    between that write neither: ``r`` still holds the value; then without ``v = r`` where
-    nothing reads ``v``. A call's results left in the register variables pass through a
-    function returning them as they are."""
-
-    backs = []
-
-    def back(lst, k):
-        pair = _copy_of(lst[k])
-        if pair is None or not reg(pair[0]) or reg(pair[1]):
-            return False
-        r, v = pair
-        for prev in reversed(lst[:k]):
-            p = _copy_of(prev)
-            if p is None or p == (v, r) or r == p[0] or v == p[0]:
-                break
-        else:
-            return False
-        if p == (v, r):
-            backs.append(r)
-        return p == (v, r)
-
-    out = _without(items, back)
-    if not backs:
-        return items
-    read = cs.reads_in(out)
-
-    def unread(lst, k):
-        pair = _copy_of(lst[k])
-        return pair is not None and reg(pair[1]) and not reg(pair[0]) and pair[0] not in read
-
-    return _without(out, unread)
 
 
 def _without(items, gone):
@@ -4429,16 +4328,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 f.instance(self.kpos)
 
     def combine(self, prefix):
-        """Take the functions after LLVM's passes (:func:`llvmopt.combined`, its tools under
-        ``prefix``), the results they forward read as the arguments first (:meth:`forward`)
-        and the truth values constant (:meth:`Func.fold_flags`), the intervals of loads of
-        opcode cells (:meth:`Func.code_iv`) and the loads of what no store reaches stated, and
-        find what a call of the one entry does to its state (:mod:`playloop`)."""
+        """Take the functions after LLVM's passes, its tools run under ``prefix``, the results
+        they forward read as the arguments first (:meth:`forward`), and find what a call of
+        the one entry does to its state (:mod:`playloop`)."""
         self.prefix = prefix
         self.forward()
         self.calls()
         for f in self.funcs:
-            f.fold_flags()
             f.fold_known_addresses()
         entries = [f.name for f in self.funcs if not f.private]
 
@@ -4449,7 +4345,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.optimize(view=view)
 
     def optimize(self, **kw):
-        """Replace the functions by LLVM's of them (:func:`llvmopt.combined`)."""
+        """Replace the functions by LLVM's of them (:func:`llvmopt.combined`), the intervals of
+        loads of opcode cells (:meth:`Func.code_iv`) and the loads of what no store reaches
+        stated."""
         ivs = {
             f.name: [f.code_iv(o) for o in f.walk() if o.name == "memref.load"] for f in self.funcs
         }

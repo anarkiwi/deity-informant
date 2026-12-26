@@ -137,8 +137,7 @@ naming its address in `stored`.
    `mlir-opt | mlir-translate | opt | mlir-translate` pipeline the printer's module runs
    (`printer.Module.combine`) on its functions printed back to generic form (`mlir.generic`),
    once it has read each result a lifted function returns unchanged from a parameter as the
-   argument its call passes and each truth value constant over all its inputs as the constant
-   (step 4). Lowering makes each `memref`
+   argument its call passes. Lowering makes each `memref`
    access a call of an external `@__ld.G`/`@__st.G`, numbers every location `loc("o":N:1)` (carried through LLVM IR
    as debug lines) and keeps each location's text, operation and discardable attributes in a
    table. A load of an opcode cell calls `@__ld.G.rLO_HI`, whose result's `range` is the hull
