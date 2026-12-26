@@ -29,6 +29,11 @@ any other side no run takes is a deopt.
 
 ## Consumers
 
+A song set is the songs of one player. Songs whose runs are of different players are for the
+caller to lift apart, each player with the facts of its own songs (gravity-inversion's
+[players](https://github.com/anarkiwi/gravity-inversion/blob/main/docs/players.md)); a byte init
+sets by the song in one player's code is a variable of the lift.
+
 The facts are of one program's runs over its song set: the union of the certified runs of
 every start state of the set, every song and every variant's songs. The `.c` is the set's:
 one `.c` serves every song of the set, and only their `.h` differs (see
