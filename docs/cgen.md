@@ -44,6 +44,7 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
 | `proof` | the certified run facts of every start state (`awhbitahl.facts.Facts`; default none) ([certified](certified.md)) |
 | `synthetic` | play's synthetic facts (`awhbitahl.synth.Synthesized`; default none): joined to `proof` for the code's paths only, its unreachable sides folded ([certified](certified.md)) |
+| `under` | the bank port that maps the devices, and where runs show it to (`underlay.Under`; default none: `volatile` addresses are always the devices'; needs `proof`) ([underlay](underlay.md)) |
 | `live` | `[(lo, hi)]` bytes the caller reads between calls: their stores are kept though no entry reads them back (*Live bytes*; default none; not with `proof`; CLI `--live LO-HI`) |
 
 `info` holds the stage times (`lift`, and of it `lift.tables` the table layout, `lift.synthetic`
@@ -1128,6 +1129,7 @@ cell, the pointer or the address), and as the kind has them:
 | `stack`, `zone` | an access (`addr`) reaching page 1 outside the bytes it may, or a pointer store reaching a zone |
 | `return`, `txs`, `decimal`, `sp`, `bank` | a callee returning elsewhere than its call pushed; a `TXS` off the saved height; a pulled status setting `D`; SP or the bank configuration at no planned node |
 | `transfer`, `ind` | a computed transfer to an address its table lacks; an unresolved transfer's switch default (`targets` the table's, `resolved` whether the code resolves it) |
+| `unmapped` | an access of a volatile address with a bank port nothing proves ([underlay](underlay.md)); it has no guard |
 | `path`, `jam` | a successor the plan has no node for; a `JAM` |
 
 `seen` is the runs of values the analysis finds the register holds at the guard (what the

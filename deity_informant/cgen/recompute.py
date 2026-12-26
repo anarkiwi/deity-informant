@@ -100,7 +100,7 @@ class Recompute:
         if rest is not None or self.c.target(o)[0] not in ("region", "held"):
             return None
         k &= 0xFFFF
-        return None if mod.mem.is_volatile(k, k) else k
+        return None if mod.mem.vol[k] else k
 
     def writes(self, x, cell):
         """Whether operation ``x`` may write ``cell``."""

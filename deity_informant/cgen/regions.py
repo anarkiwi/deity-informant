@@ -186,7 +186,10 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         self.pairs_to = {}
         for lo, hi in self.pairs.items():
             self.pairs_to.setdefault(hi, []).append(lo)
-        self.vol = masks.mask(volatile)
+        #: The addresses a device answers, and those no memory access takes: the RAM below a
+        #: device is no such one where the program uses it (:mod:`deity_informant.underlay`).
+        self.io = masks.mask(volatile)
+        self.vol = self.io.copy()
         self.volatile = [tuple(r) for r in volatile]
         self.loaded, self.sensitive = loaded, sorted(sensitive)
         self.regions, self.owner, self.unknown = [], np.full(0x10000, -1, dtype=np.int32), False
@@ -418,8 +421,8 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         return tuple(int(k) for k in ks), tuple(int(j) for j in js)
 
     def is_volatile(self, lo, hi):
-        """Whether all of ``[lo, hi]`` is volatile."""
-        return _covers(self.vol, lo, hi)
+        """Whether an I/O call in ``[lo, hi]`` reaches devices alone."""
+        return _covers(self.io, lo, hi)
 
     def is_code(self, lo, hi):
         """Whether all of ``[lo, hi]`` is constant code."""
