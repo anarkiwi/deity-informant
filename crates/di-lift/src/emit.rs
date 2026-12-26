@@ -60,7 +60,8 @@ pub struct Shared<'a> {
     /// The `[lo, hi]` page-1 addresses each instruction reached in the facts.
     pub seen: FxHashMap<u16, (u16, u16)>,
     /// With a declared entry SP and a private stack, the addresses the stack may hold: only
-    /// stores that may hit them are checked (loads read the shadowed bytes exactly).
+    /// stores that may hit them are checked (loads read the shadowed bytes exactly), one of
+    /// [`Self::seen`] against its own bytes, which no slot register holds.
     pub stack: Option<Iv>,
     /// The volatile addresses whose reads have effects (none: all).
     pub sensitive: Option<&'a [u16]>,
@@ -1558,7 +1559,13 @@ impl<'a> Em<'a, '_> {
                     (self.sh.stack, stack, page1_check(opc, ai), op.opc)
                 {
                     if ac.addr.meets(r.lo, r.hi + 1) && ac.page1() {
-                        self.range_guard(a, ac.addr, pc, r);
+                        if !self.sh.seen.contains_key(&pc) {
+                            self.range_guard(a, ac.addr, pc, r);
+                        } else if let Some(r) =
+                            self.plan.narrowed(&self.sh.seen, pc, opc, ai, ac.addr)
+                        {
+                            self.page1_guard(a, ac.addr, pc, Some(r));
+                        }
                     }
                 } else if self.sh.stack.is_none()
                     && !stack

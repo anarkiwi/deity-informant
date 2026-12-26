@@ -168,7 +168,9 @@ the program, and checks it against the reference.
    goes to the return sites of its calls and, once the code gives targets for the address it
    pulls (pushed so on every path, *Computed jumps*), jumps through it to those targets: its
    successors grow with the fixpoint, in the same pass. Which transfers stay unresolved is
-   decided on a converged program, and the fixpoint is recomputed until that does not change,
+   decided on a converged program (an `RTS`/`RTI` the certified runs take to the return site
+   of a call whose routine never reaches it is no return from that call: the program carried
+   the address and pushed it back, so the runs' targets are its own), and the fixpoint is recomputed until that does not change,
    nor the index guards (*Table extents*) the resolved transfers and cell values need, which
    only narrow their registers. All other code bytes are constants of the entry state, so code generated
    by an earlier routine is constant. With a bank map each start is decoded in the configuration
@@ -287,7 +289,9 @@ the program, and checks it against the reference.
    SP is specialized to it when that keeps more slots: an interval dataflow over its nodes,
    with SP the entry SP plus the node height, then locates each access, and an unguarded
    access the facts saw whose interval is wider than the page-1 range it reached is guarded
-   to that range, which is then all it may hit. The stack is private
+   to that range, which is then all it may hit. With `entry_sp` and no bank map, a store the
+   certified accesses show in the *Stack extent*, clear of the host's return address, is such
+   an access: the bytes it takes stay in memory. The stack is private
    when every plan node's height is known, no volatile range, code cell or reached
    instruction lies in page 1, and no callee has an unguarded access. Then `CALL`s push no
    return address, pushes and pulls of slots are copies, and `RTS` jumps through return
@@ -431,7 +435,7 @@ entry per value they may hold, joined with discovery's rounds.
 | A callee's `TXS` restoring a saved stack pointer sets SP to its saved height | `X` compared with SP plus the height difference | deopt before the instruction |
 | After an SP-setting instruction, SP is at a height the facts saw the next start at | SP dispatch: `SP - E` compared per height without wrapping (`stats["sp_dispatch"]`), SP restated as `E + height - 2`; a function with a dispatch loads its stack slots from memory at entry | deopt at the next start |
 | A store may hit constant code | `codechk(addr, value)` after the store, when the address interval (*Static proofs*) meets constant code or a table the lift read (*Computed jumps*, *Stores*) and its address set, when it has one, does too | deopt after the instruction; the program stays invalid until its constant code matches again |
-| An access that may reach page 1 (by its address interval) does not, while stack bytes are kept out of memory | the address's page is compared with 1 before the access (`stats["stack_guards"]`); with `entry_sp`, only a store that may hit the *Stack extent*, against it | deopt before the instruction |
+| An access that may reach page 1 (by its address interval) does not, while stack bytes are kept out of memory | the address's page is compared with 1 before the access (`stats["stack_guards"]`); with `entry_sp`, only a store that may hit the *Stack extent*, against it, or against the bytes the certified runs show it take there | deopt before the instruction |
 | A store through a pointer that may reach a volatile page does not (*Zones*) | the address's page is compared with the zone pages before the store (`stats["zone_guards"]`) | deopt before the instruction |
 | A callee that may store into page 1 returns to its caller (stack not private) | the return-address bytes are compared after `CALL` | deopt at the address the `RTS` pulled |
 | Entry register value (its declared values) | compare at entry: one value, a range check for a run of values, else a test of each; none for `A`, `X`, `Y` with `checked` (the host's) | deopt at the entry |

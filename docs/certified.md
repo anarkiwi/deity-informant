@@ -77,7 +77,7 @@ A scratch byte lives in no memory (`cgen.scratch_bytes`) where the code alone sh
 every path through each entry, callees followed, stores it at a constant address before any
 load there (`cgen.stored_first`), it is no instruction byte, and every access
 the facts have reach it takes it at a constant address (the pointer bytes of a `(zp),Y`
-outside an instance function count as such). Its loads and stores are a register of the
+outside an instance function count as such, unless the runs also take one as its data). Its loads and stores are a register of the
 functions, which pass it as they pass `A`, `X` and `Y`, so it is an SSA value of each
 function, a parameter or result where a call carries it, and no global.
 

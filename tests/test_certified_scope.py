@@ -260,6 +260,34 @@ a:      .byte 1,2,3,4,5,6,7,8
 b:      .byte 11,12,13,14,15,16,17,18
 end:
 """
+#: A routine writes the locals of a caller's frame through a frame pointer kept in memory.
+FRAMED = """
+init:   LDA #$00
+        STA n
+        RTS
+play:   LDA #$05
+        PHA
+        PHA
+        TSX
+        STX frame
+        JSR local
+        PLA
+        STA $C000
+        PLA
+        STA $C001
+        RTS
+local:  LDX frame
+        INC n
+        LDA n
+        STA $0101,X
+        CLC
+        ADC $0102,X
+        STA $0102,X
+        RTS
+n:      .byte 0
+frame:  .byte 0
+end:
+"""
 
 
 #: Copies counting in their own tables, further apart than a byte reaches.
@@ -288,8 +316,9 @@ FARCOPY = (
         (WRAPPED, 4),
         (ADVANCED, 6),
         (FARCOPY, 6),
+        (FRAMED, 4),
     ],
-    ids="pointed toggled pushed nested page1 unstored wrapped advanced farcopy".split(),
+    ids="pointed toggled pushed nested page1 unstored wrapped advanced farcopy framed".split(),
 )
 def test_a_certified_run_never_traps(prefix, tmp_path, src, calls):
     """Replayed for the calls its facts hold, the program writes what the 6502 does."""

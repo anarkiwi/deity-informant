@@ -533,6 +533,22 @@ fn continuations(
     out
 }
 
+/// The `[lo, hi]` page-1 addresses each store takes that the certified accesses `ran` show in
+/// the `stack` of entries called at SP `s`, at bytes the program pushes and none of the host's
+/// return address: those bytes are the store's as well as a push's.
+fn stack_stores<'a>(
+    ran: &'a [(u16, bool, Vec<u16>)],
+    s: u8,
+    stack: Iv,
+) -> impl Iterator<Item = (u16, (u16, u16))> + 'a {
+    let host = 0x100 + s as u16 + 1;
+    ran.iter().filter(|e| e.1).filter_map(move |(pc, _, at)| {
+        let page = || at.iter().copied().filter(|a| (0x100..0x200).contains(a));
+        let (lo, hi) = (page().min()?, page().max()?);
+        (hi < host && page().any(|a| a as u32 >= stack.lo)).then_some((*pc, (lo, hi)))
+    })
+}
+
 /// Slot indices the unguarded page-1 accesses of plan `p` may hit.
 fn exposed(
     img: &[u8; 0x10000],
@@ -1110,7 +1126,8 @@ struct Layout {
     reach: Vec<FixedBitSet>,
     /// Functions in a call-graph cycle.
     recursive: FixedBitSet,
-    /// The `[lo, hi]` page-1 addresses each instruction reached in the facts.
+    /// The `[lo, hi]` page-1 addresses each instruction reached in the facts; with a declared
+    /// entry SP, each store the certified runs show in the stack ([`stack_stores`]).
     seen: FxHashMap<u16, (u16, u16)>,
     /// Per function, the slot indices whose stack bytes it may keep in slot registers.
     slots: Vec<FixedBitSet>,
@@ -1148,9 +1165,13 @@ impl Layout {
         let reach = reachable(&callees);
         let mut recursive = FixedBitSet::with_capacity(plans.len());
         recursive.extend((0..plans.len()).filter(|&i| reach[i].contains(i)));
-        let seen: FxHashMap<u16, (u16, u16)> = (cx.inp.facts.page1.iter())
+        let mut seen: FxHashMap<u16, (u16, u16)> = (cx.inp.facts.page1.iter())
             .map(|&(p, lo, hi)| (p, (lo, hi)))
             .collect();
+        if let (Some(s), None) = (cx.opts.entry_sp, cx.inp.bank) {
+            let stack = extent(&plans, &fidx, &g, s, &cx.inp.facts.heights);
+            seen.extend(stack_stores(&cx.opts.ran_accesses, s, stack));
+        }
         for p in plans.iter_mut().take(entries) {
             specialize(cx, &g, &seen, p);
         }

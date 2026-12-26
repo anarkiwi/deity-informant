@@ -974,6 +974,7 @@ pub fn discover(
         idle,
         matched,
         edges,
+        carried: carried(img, &took),
         took,
         steps,
         failed: FxHashSet::default(),
@@ -1222,6 +1223,41 @@ fn indexed_writes(g: &Graph) -> FixedBitSet {
     out
 }
 
+/// The `(RTS or RTI, target)` transfers of the certified runs `took` that go to the return
+/// site of a `JSR` whose routine never reaches them, over every transfer the runs made: the
+/// program kept the address elsewhere (a routine that saves its caller's stack and one that
+/// pushes it back), so it is no return from that call.
+fn carried(img: &[u8; 0x10000], took: &FxHashMap<u16, Vec<u16>>) -> FxHashSet<(u16, u16)> {
+    let ctrl = |pc: u16| Template::of(img[pc as usize]).ctrl;
+    let mut reach: FxHashMap<u16, FixedBitSet> = FxHashMap::default();
+    let mut out = FxHashSet::default();
+    for (&pc, to) in took {
+        if !matches!(ctrl(pc), CtrlKind::Rts | CtrlKind::Rti) {
+            continue;
+        }
+        for &t in to {
+            let call = t.wrapping_sub(3);
+            if ctrl(call) != CtrlKind::Jsr || !took.contains_key(&call) {
+                continue;
+            }
+            let body = reach.entry(call).or_insert_with(|| {
+                let mut seen = FixedBitSet::with_capacity(0x10000);
+                let mut work = took[&call].clone();
+                while let Some(q) = work.pop() {
+                    if !seen.put(q as usize) {
+                        work.extend(took.get(&q).into_iter().flatten());
+                    }
+                }
+                seen
+            });
+            if !body.contains(pc as usize) {
+                out.insert((pc, t));
+            }
+        }
+    }
+    out
+}
+
 /// The inner fixpoint of [`discover`] for given unresolved transfers.
 struct Fixpoint<'a> {
     inp: &'a Input<'a>,
@@ -1229,6 +1265,8 @@ struct Fixpoint<'a> {
     edges: FxHashMap<u16, Vec<u16>>,
     /// Per site, the starts the certified runs went to from it ([`crate::Opts::ran_edges`]).
     took: FxHashMap<u16, Vec<u16>>,
+    /// The returns of the certified runs through an address memory carried ([`carried`]).
+    carried: FxHashSet<(u16, u16)>,
     /// What the runs executed at the starts their states hold different code at.
     steps: Steps,
     /// The transfers whose targets the code does not give, or gives without one the certified
@@ -1445,7 +1483,8 @@ pub fn observed(
 impl Fixpoint<'_> {
     /// The computed transfers of `g` the certified runs took to a target it leaves out: the
     /// code gives others (`jumps`), or takes an `RTS`/`RTI` to return to its calls alone, the
-    /// runs' calls the lift leaves out ([`crate::Opts::ran`]) included.
+    /// runs' calls the lift leaves out ([`crate::Opts::ran`]) included and those that never
+    /// reach it ([`carried`]) not.
     fn refuted(&self, g: &Graph, jumps: &FxHashMap<u16, crate::dispatch::Jump>) -> Vec<u16> {
         let rets: FxHashSet<u16> = (g.vars.iter())
             .flat_map(|(&pc, vs)| vs.iter().map(move |v| (pc, v)))
@@ -1468,7 +1507,7 @@ impl Fixpoint<'_> {
                 let returns = !jumps.contains_key(pc)
                     && (vs.iter()).any(|v| matches!(v.flow, Flow::Rts(_) | Flow::Rti(_)));
                 let known = |t: &u16| {
-                    returns && rets.contains(t)
+                    returns && rets.contains(t) && !self.carried.contains(&(**pc, *t))
                         || vs.iter().any(|v| flow_succs(&v.flow).contains(t))
                 };
                 (returns || jumps.contains_key(pc)) && !to.iter().all(known)
@@ -2254,6 +2293,27 @@ mod tests {
         let mut acc = Vec::new();
         absint(Template::of(op).ops(), b, &mut env, &mut acc);
         *acc.iter().rev().find(|a| !a.dummy).unwrap()
+    }
+
+    #[test]
+    fn a_return_through_an_address_pushed_back_is_no_return() {
+        let mut img = [0u8; 0x10000];
+        img[0x1000..0x1007].copy_from_slice(&[0x20, 0x00, 0x20, 0x20, 0x10, 0x20, 0x60]);
+        img[0x2000] = 0x60;
+        img[0x2010..0x2012].copy_from_slice(&[0xea, 0x60]);
+        img[0x3000] = 0x60;
+        let took: FxHashMap<u16, Vec<u16>> = [
+            (0x1000, vec![0x2000]),
+            (0x1003, vec![0x2010]),
+            (0x2000, vec![0x1003]),
+            (0x2010, vec![0x2011]),
+            (0x2011, vec![0x1006]),
+            (0x3000, vec![0x1003, 0x1006, 0x4000]),
+        ]
+        .into_iter()
+        .collect();
+        let want = FxHashSet::from_iter([(0x3000, 0x1003), (0x3000, 0x1006)]);
+        assert_eq!(carried(&img, &took), want);
     }
 
     #[test]

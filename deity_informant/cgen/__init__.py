@@ -1584,7 +1584,7 @@ def scratch_bytes(p, funcs):
                 return frozenset()
             for q in rows.get(op[4], (op[4],)):
                 if q is not None:
-                    keep -= paths.addresses([q]) - _pointer(p.image, q, fn, stored)
+                    keep -= paths.addresses([q]) - _pointer(p.image, q, fn, stored, paths)
     return frozenset(_whole_words(keep, pointer_pairs(p.image, p.starts)))
 
 
@@ -1702,14 +1702,19 @@ def _load_bytes(ops, kinds=("LOAD",)):
     return out
 
 
-def _pointer(image, pc, fn, stored):
+def _pointer(image, pc, fn, stored, paths):  # pylint: disable=too-many-arguments
     """The zero-page pointer bytes the ``(zp),Y`` at ``pc`` of a function no copies fold
-    reads at its operand, which no store of ``stored`` patches; none for any other
-    instruction."""
+    reads at its operand, which no store of ``stored`` patches, and nowhere as its data (the
+    accesses of ``paths`` after the pointer's two); none for any other instruction or where
+    ``paths`` does not tell its accesses apart."""
     if fn.get("copies") or OPCODES[image[pc]][1] != "indy" or (pc + 1) & 0xFFFF in stored:
         return set()
+    slots = paths.slots or {}
+    if (pc, False, 1) not in slots:
+        return set()
     zp = image[(pc + 1) & 0xFFFF]
-    return {zp, (zp + 1) & 0xFF}
+    data = slots.get((pc, False, 2), frozenset()) | paths.accesses.get((pc, True), frozenset())
+    return {zp, (zp + 1) & 0xFF} - data
 
 
 def _files(funcs, parts, entries, unit_of, split):

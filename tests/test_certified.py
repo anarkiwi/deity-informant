@@ -2441,6 +2441,31 @@ def test_the_two_cells_of_a_word_share_one_storage():
     assert not cgen.scratch_bytes(p, funcs)
 
 
+def test_a_pointer_byte_read_as_data_is_memory():
+    """A ``(zp),Y`` load's own pointer bytes are no memory access of it, but where the runs
+    also take one as its data the byte stays memory, as where the facts cannot tell."""
+    p, funcs = scratch_program([])
+    image = bytearray(p.image)
+    image[0x1006:0x1008] = bytes([0xB1, 0xFB])
+    p.image, p.starts = bytes(image), p.starts | {0x1006}
+    load = ["LOAD", ["u", 1, 1], [["u", 0, 2]], None, 0x1006]
+    funcs[0]["blocks"][1]["ops"].insert(3, load)
+
+    def held(data, told=True):
+        at = {**p.proof.accesses, (0x1006, False): frozenset({0xFB, 0xFC, *data})}
+        slots = {(0x1006, False, i): {a} for i, a in enumerate((0xFB, 0xFC))}
+        slots[(0x1006, False, 2)] = frozenset(data)
+        facts = cfacts.Facts(
+            at, p.proof.executed, scratch=p.proof.scratch, slots=slots if told else None
+        )
+        p.paths = facts
+        return cgen.scratch_bytes(p, funcs)
+
+    assert held({0x1945}) == {0xFB, 0xFC}
+    assert not held({0xFC, 0x1945})
+    assert not held({0x1945}, told=False)
+
+
 def test_a_byte_the_runs_do_not_hold_scratch_is_state():
     """A pair every path stores before loading stays memory where the run facts do not hold
     it scratch: some run reads a value an earlier call left there."""
