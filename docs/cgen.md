@@ -780,7 +780,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   the program is held: that store is residue to bound in the lift, not a cache's to absorb.
   `oob_rd` and `oob_wr` are weak: a host linking its own replaces them. The `.c` holds no
   preprocessor conditional: what a song or a target decides is the `.h`'s (`CGEN_IO_INIT`,
-  `CGEN_OOB_EXACT`, `CGEN_IX` by the target's pointer width). `trap` is declared `noreturn`
+  `CGEN_OOB_EXACT`, `CGEN_IX` and `CGEN_WORD` by the target's pointer width). `trap` is declared `noreturn`
   and `leaf`: a host compiles it apart from the `.c`, and it calls back into nothing there.
   A store the lift found may hit constant code or a table it read is followed by `codechk`,
   which traps when a constant byte of a span would change.
@@ -821,7 +821,9 @@ starts in the region its runs reach, whichever span the site that names it first
 through. The header defines `<name>_ORG`,
 `<name>_LEN` and `<name>` as a pointer into the storage holding it (a pointer to constant
 bytes for a `table<n>`). An access through a 16-bit address (a patched operand, a pointer)
-keeps the address the code computes, less its region's origin.
+keeps the address the code computes, less its region's origin. One that a pointer pair's constant
+bytes make a constant plus a byte (`(zp),X`, *Memory*) is such a view too, not an access of its
+data block.
 
 With run facts (*Certified facts*, `Facts.states`: each state's accesses), each state's
 header holds of a data block only the bytes that state needs, packed in address order
@@ -848,7 +850,8 @@ order (`Ob_j[(uint16_t)(p - Ob_j_ORG)]`), whatever packing saves: each state's h
 it `Ob_j_ORG` and `Ob_j_LEN` (its proven hull in that state, its first byte where it has
 none) and `Ob_j` as a view into the packed `Bb`. A site's offset is always 16-bit: how far
 a state's read reaches is song data. The index byte of a `(zp),Y` read is reduced to a byte
-(`(uint8_t)(v1 + 1)`) unless the index values of the certified runs show that it never wraps.
+(`(uint8_t)(v1 + 1)`) unless the index values of the certified runs (of the synthetic ones, for a
+read no certified run takes) show that it never wraps.
 
 `translate(..., placed=True)` prints each read of a block object as `Ob_j_AT(X, K)` (`K` the
 address's constant, `X` the rest) and gives each state's header a place per block whose objects
@@ -1195,6 +1198,10 @@ when the code uses the same index value for both in one function and their
 span and relocation agree. Each instruction keeps its original extent.
 The higher view reads the following element.
 
+The offsets a routine's parameter takes are those its calls pass: constants, the values of a loop's
+counter, or a caller's own such parameter. They bound a store some of the records' runs alone take,
+so a branch only one record enters does not keep the records in memory.
+
 A record a routine reaches by its byte offset can be fields, indexed by `offset / stride`, and
 bytes left in memory (a loop clears them one by one), indexed by the offset. Where the offset
 serves more accesses of bytes than it indexes fields, those fields stay bytes too, so the
@@ -1208,8 +1215,9 @@ or go unread, `field_reasons` maps the byte address to the exclusion reason.
 
 Use `compact=True` with `translate` or `render` for byte-oriented targets.
 It preserves the byte-offset calling convention, byte arithmetic and
-independent view bases, and restricts field promotion to the original
-stepped or multi-address evidence. This choice is independent of splitting
+independent view bases, and promotes no field whose element would be the offset divided by the
+stride: those bytes stay arrays the offset indexes. A pointer read from two adjacent bytes is one
+word (`CGEN_WORD`), which the compiler adds to whole. This choice is independent of splitting
 the generated source into translation units.
 
 ### Pointer reuse

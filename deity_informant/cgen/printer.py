@@ -1439,35 +1439,46 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         top = (1 << self.width(self.address(o))) - 1
         return ((c + ((vals + off) & 0xFF)) & top).tolist(), w, off
 
-    def argument_offsets(self, w):
-        """The byte offsets passed for parameter ``w`` if every call supplies a constant."""
+    def argument_offsets(self, w, seen=()):
+        """The ascending bytes parameter ``w`` takes where every call passes a constant, a value
+        of an arithmetic progression (:meth:`stepped`) or a parameter of its own such calls
+        bound; else none."""
         sites = self.mod.sites.get(self.name) if self.private else None
         names = [v for v, _ in self.blocks[0].args]
         if not sites or w not in names:
-            return ()
-        i = names.index(w)
-        values = {f.const_of(o.args[i]) for f, o in sites}
-        return () if None in values else sorted(v & 255 for v in values)
+            return []
+        i, seen, out = names.index(w), {*seen, (self.name, w)}, set()
+        for f, o in sites:
+            v = o.args[i]
+            if (f.name, v) in seen:
+                continue
+            if (k := f.const_of(v)) is not None:
+                vals = [k & 255]
+            elif (step := f.stepped(v)) is not None:
+                vals = step[0].tolist()
+            else:
+                vals = f.argument_offsets(v, seen)
+            if not vals:
+                return []
+            out.update(vals)
+        return sorted(out)
 
     def strided_access(self, o):
         """``(addresses, w, base, k)`` of load or store ``o`` at a constant ``c`` plus a byte
-        ``w`` whose address set from the lift is ``n >= 2`` addresses at a stride ``k >= 2``
-        from ``c + base``, none wrapping past ``c + 255``: the records of an object ``w``
-        indexes, element ``(w - base) / k``; else None."""
+        ``w`` where the values its calls pass (:meth:`argument_offsets`), else its address set
+        from the lift, make ``n >= 2`` addresses at a stride ``k >= 2`` from ``c + base``, none
+        wrapping past ``c + 255``: the records of an object ``w`` indexes, element
+        ``(w - base) / k``; else None."""
         if o.name not in ("memref.load", "memref.store") or o.pc in self.mod.copy_pcs.get(
             self.name, {}
         ):
             return None
         runs = self.mod.fx(self.name).addr_sets.get((o.pc, o.name == "memref.store"))
-        if not runs and self.mod.compact:
-            return None
         if (cw := self.byte_index(o)) is None:
             return None
         c, w = cw
-        addrs = (
-            sorted({a for lo, hi in runs for a in range(lo, hi)})
-            if runs
-            else [c + x for x in self.argument_offsets(w)]
+        addrs = [c + x for x in self.argument_offsets(w)] or sorted(
+            {a for lo, hi in runs or () for a in range(lo, hi)}
         )
         steps = set(np.diff(addrs).tolist())
         if len(addrs) < 2 or len(steps) != 1 or min(steps) < 2:
@@ -4690,8 +4701,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
         self.path_accesses = {}
+        #: The facts of every code path (the runs' and the synthetic ones'), or None.
+        self.paths = None
         #: Per instruction and kind, the index of its last slot in the proven facts.
-        self.last_slot = None
+        self.last_slot = {}
         #: The register named at an address (``devices.Model.names``), or None, and the
         #: names the ``.c`` prints (``devices.Named`` by name).
         self.names, self.hw_names = None, {}
@@ -5223,7 +5236,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         at = self.proof.accesses.get((pc, store), frozenset())
         if store or not self.modes(pc) <= {"indx", "indy"}:
             return at
-        i = self.last_slots().get((pc, False))
+        i = self.last_slots(self.proof).get((pc, False))
         return at if i is None else self.proof.slots[(pc, False, i)]
 
     def run_reads(self, f, o):
@@ -5233,31 +5246,34 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return sorted(set().union(*(self.own_accesses(q, False) for q in pcs)))
 
     def run_indices(self, f, o, base):
-        """The values the proven runs index access ``o`` by, at every copy of its instruction, or
+        """The values the proven runs (for a copy none of them takes, the synthetic ones) index
+        access ``o`` by, at every copy of its instruction, or
         an empty set where a copy that ran has none recorded: its addresses less its constant
         ``base``, which may hold the index and a pointer's high byte, the pointer's low byte
         then indexing it; the instruction's own index where the base is none (None)."""
         out, st = set(), is_write(o)
         for q in self.copies_of(f.name, o.pc) if self.proof is not None else ():
-            got = self.proof.bases.get((q, st, self.last_slots().get((q, st), -1)))
-            if not got and self.proof.ran(q):
+            facts = self.proof if self.proof.ran(q) or self.paths is None else self.paths
+            got = (facts.bases or {}).get((q, st, self.last_slots(facts).get((q, st), -1)))
+            if not got and facts.ran(q):
                 return set()
             out |= {y if base is None else (b + y - base) & 0xFFFF for b, y in got or ()}
         return out
 
-    def last_slots(self):
-        """``{(pc, store): i}``: the last access of each instruction the facts have slots of."""
-        if self.last_slot is None:
-            self.last_slot = {}
-            for q, st, i in self.proof.slots:
-                self.last_slot[(q, st)] = max(i, self.last_slot.get((q, st), i))
-        return self.last_slot
+    def last_slots(self, facts):
+        """``{(pc, store): i}``: the last access of each instruction ``facts`` have slots of."""
+        if id(facts) not in self.last_slot:
+            last = self.last_slot[id(facts)] = {}
+            for q, st, i in facts.slots or ():
+                last[(q, st)] = max(i, last.get((q, st), i))
+        return self.last_slot[id(facts)]
 
     def block(self, f, o):
         """The runs ``[(lo, hi)]`` (``hi`` exclusive) of the data block access ``o`` of function
         ``f`` may reach (one the runs keep in it at every copy: its runs inside the
-        interval of its address there, :meth:`copy_ivs`), else None."""
-        if o.name not in ("memref.load", "memref.store"):
+        interval of its address there, :meth:`copy_ivs`), else None: an indexed access
+        (:func:`indexed_base`) reaches its view, no block."""
+        if o.name not in ("memref.load", "memref.store") or indexed_base(f, o) is not None:
             return None
         data, runs, fixed = self.fx(f.name).data, [], []
         for q, iv in self.copy_ivs(f, o):
@@ -5278,11 +5294,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return self
 
     def unread_stores(self):
-        """Mark the stores no load reads back (``f.unread``): every byte they may write lies
+        """Mark the stores no load reads back (``f.unread``): every byte they may write (the
+        records of one that steps through them, :meth:`CFunc.strided_access`) lies
         outside the constant bytes of the code span (a store there is a code check), the
         addresses any load of the module may read, over every call, and the caller's
         (:attr:`live`). A load of an instruction's data reads what the proven runs read there
-        (:meth:`run_reads`), a table's overruns included, any other its interval. What they
+        (:meth:`run_reads`), a table's overruns included, one no run takes its data block's
+        runs (:meth:`block`), any other its interval. What they
         hold is never observed: a return address a callee pulls into a pointer whose reads are
         forwarded, a vector the lift resolved its transfers through, the operand cells of a
         computed jump that switches on its index."""
@@ -5295,9 +5313,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     if any(lo <= a <= hi for a in got):
                         read[got] = True
                     else:
-                        masks.mask(per or [(lo, hi)], True, out=read)
+                        blk = [(a, b - 1) for a, b in self.block(f, o) or ()]
+                        masks.mask(blk or per or [(lo, hi)], True, out=read)
                 elif o.name == "memref.store":
-                    stores.append((f, o, per or [(lo, hi)]))
+                    step = None if per else f.stepped_access(o) or f.strided_access(o)
+                    stores.append((f, o, [(a, a) for a in step[0]] if step else per or [(lo, hi)]))
         lo, hi = self.mem.code_span
         read[lo:hi] |= True if self.cells is None else ~self.cells[lo:hi]
         for f, o, ivs in stores:
@@ -5634,7 +5654,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                         found.append((f, o, one, None))
                         continue
                 step = None if per or o.name == "func.call" else f.stepped_access(o)
-                if step is None and not per and (sa := f.strided_access(o)) is not None:
+                sa = None if self.compact or step is not None or per else f.strided_access(o)
+                if sa is not None:
                     step = (sa[0], ("div", *sa[1:]))
                 if not self.compact and step is None and not per:
                     step = self.field_load(f, o, lo, hi)
@@ -5757,7 +5778,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 if per:
                     addrs = np.array(self.copy_bytes(per), dtype=np.int64)
                 else:
-                    step = f.stepped_access(o) or f.strided_access(o)
+                    step = f.stepped_access(o) or (None if self.compact else f.strided_access(o))
                     addrs = np.array(sorted(set(step[0])) if step else [], dtype=np.int64)
                     if len(addrs) < 2 or np.diff(addrs).min() < 2:
                         continue
@@ -6274,6 +6295,24 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.used.add(lo[2])
         return lo[0]
 
+    def whole_words(self, nodes):
+        """``nodes`` with each little-endian read of two adjacent bytes of a nonvolatile region
+        as one ``CGEN_WORD(Rk, i)``."""
+        sizes = {
+            f"R{k}": n
+            for k, (org, n) in enumerate(self.mem.regions)
+            if not self.mem.vol[org : org + n].any()
+        }
+        words = pointers.words(pointers.region_words(nodes, sizes))
+        if words:
+            self.used.add("CGEN_WORD")
+
+        def whole(x):
+            pair = words.get(cn.key(x)) if isinstance(x, c_ast.BinaryOp) else None
+            return pair and cn.call("CGEN_WORD", cn.ident(pair[0]), cn.const(pair[1]))
+
+        return [cq.replaced(x, whole) for x in nodes] if words else nodes
+
     def base_object(self, k, base, pcs=(), iv=None):
         """``(name, origin, length)`` of the data object at 16-bit address ``base`` in
         region ``k`` (or held span ``j``, ``k`` ``("held", j)``; ``table<n>``, numbered by
@@ -6445,7 +6484,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.provenance(post, names)
         self.prov["indices"] = [] if self.compact else indices.normalize(nodes, self.hw_names)
         fields = {self.field_name(s, d) for s, (_, ds) in enumerate(self.state.structs) for d in ds}
-        if not self.compact:
+        if self.compact:
+            nodes = self.whole_words(nodes)
+        else:
             pairs = {
                 f"R{k}"
                 for k, (org, n) in enumerate(self.mem.regions)
