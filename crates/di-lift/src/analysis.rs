@@ -922,7 +922,7 @@ pub fn entry_config(m: &BankMap, img: &[u8; 0x10000], facts: &Facts, pc: u16) ->
 /// host's init leaves: bytes of unknown value (their values over its runs, in run order), as the
 /// facts' writes are. With `once` each entry runs once from `img`: a store makes cells only of the
 /// code bytes of the instructions that may run after it ([`After`]) and needs no code check.
-/// The stores of the instructions `idle` write nothing. None where `extends` says of the graph,
+/// The stores of the instructions `idle` at other than one address write nothing. None where `extends` says of the graph,
 /// before its pointer reach is found, that it is to be found anew.
 pub fn discover(
     inp: &Input,
@@ -1692,7 +1692,11 @@ impl Fixpoint<'_> {
             let mut an = crate::vsa::analyze(&cimg, &cells, &mut vars, self.matched, &disp, &given);
             let facts_only =
                 crate::certified::aim(&mut an.stores, &vars, &inp.ran_at, self.steps.own());
-            for st in (an.stores.iter_mut()).filter(|s| self.idle.contains(s.pc as usize)) {
+            // An idle store at one address keeps it: its copies patch theirs there.
+            for st in (an.stores.iter_mut())
+                .filter(|s| self.idle.contains(s.pc as usize))
+                .filter(|s| s.addrs.as_ref().is_none_or(|a| a.len() != 1))
+            {
                 st.addrs = Some(Vec::new());
             }
             let mut written: FxHashMap<u16, BTreeSet<u8>> = FxHashMap::default();
