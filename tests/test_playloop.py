@@ -4,6 +4,9 @@ import pytest
 
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from awhbitahl import runfacts
+from deity_informant import cgen
+from deity_informant.cgen.playloop import Cell, kind
 
 pytestmark = T.pytestmark
 
@@ -100,6 +103,40 @@ def test_a_position_stepped_and_read_through_is_a_cursor(prefix, tmp_path):
     for voice in range(3):
         cell = got["cells"][labels["pos"] + voice]
         assert cell["role"] == "cursor" and cell["steps"] == [1] and cell["sets"] == [0], cell
+
+
+def test_a_cursor_names_its_array(prefix):
+    """With the run facts each voice's positions are one array, called for what they do."""
+    img, labels, loaded = T.assemble(CURSOR)
+    c, _, info = cgen.translate(
+        img,
+        [(labels["entry"], "entry")],
+        [T.W.IO],
+        loaded=loaded,
+        prefix=prefix,
+        proof=runfacts.certify([bytes(img)], labels["entry"], [T.W.IO]),
+    )
+    assert info["arrays"] == {"pos0": labels["pos"]} and "pos0[v1] = " in c
+
+
+@pytest.mark.parametrize(
+    "cell, name",
+    [
+        (None, "array"),
+        (Cell(sets={0}), "array"),
+        (Cell(steps={1}, reads=True, regs={0xD401}), "pos"),
+        (Cell(steps={-1}), "counter"),
+        (Cell(flips={1}), "flag"),
+        (Cell(rates={1}), "acc"),
+        (Cell(rates={1, -1}), "sweep"),
+        (Cell(rates={1, -1}, regs={0xD40A}), "pw_hi"),
+        (Cell(carries={1}, regs={0xD416}), "cutoff_hi"),
+        (Cell(rates={1}, regs={0xD400, 0xD402}), "acc"),
+    ],
+)
+def test_an_array_is_called_after_what_its_bytes_do(cell, name):
+    """A moved value goes by the one register it reaches, any other by its role."""
+    assert kind(cell) == name
 
 
 def test_a_word_moved_both_ways_is_a_sweep(prefix, tmp_path, monkeypatch):

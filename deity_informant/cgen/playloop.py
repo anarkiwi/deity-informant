@@ -15,6 +15,15 @@ from functools import cached_property
 from . import llvmopt, mlir
 
 SID = range(0xD400, 0xD419)
+#: The registers' names by offset from a voice's first, then from the chip's.
+REGISTERS = dict(enumerate(("freq_lo", "freq_hi", "pw_lo", "pw_hi", "ctrl", "ad", "sr"))) | {
+    21: "cutoff_lo",
+    22: "cutoff_hi",
+    23: "res_filt",
+    24: "mode_vol",
+}
+#: What an array of a role is called where that is not the role.
+KINDS = {"cursor": "pos", "accumulator": "acc"}
 #: Inline every call and unroll the loops over the voices.
 FLATTEN = (
     "always-inline,globaldce,function(instcombine<no-verify-fixpoint>,loop-simplify,"
@@ -199,6 +208,11 @@ class _Loop:
             return self.terms(a, sign) + self.terms(b, -sign if d.name == "llvm.sub" else sign)
         return [(v, sign)]
 
+    def base(self, address):
+        """The constant ``address`` adds to an index, itself where it is one."""
+        k = [s * self.const(x) for x, s in self.terms(address) if self.const(x) is not None]
+        return sum(k) & 0xFFFF
+
     def update(self, cell, head, v):
         """Add to ``cell`` what passing ``v`` back for the state byte ``head`` does to it."""
         d, k = self.defs.get(v), self.const(v)
@@ -248,9 +262,9 @@ def steps(text):
         if o.name == "llvm.load" or callee.startswith("__ld."):
             for c in loop.makes(o.args[0]):
                 out[loop.cells[c]].reads = True
-        elif callee.startswith("io_write") and (reg := loop.const(o.args[0])) is not None:
-            for c in loop.makes(o.args[1]) if reg & 0xFFFF in SID else ():
-                out[loop.cells[c]].regs.add(reg & 0xFFFF)
+        elif callee.startswith("io_write") and (reg := loop.base(o.args[0])) in SID:
+            for c in loop.makes(o.args[1]):
+                out[loop.cells[c]].regs.add(reg)
     return out
 
 
@@ -261,6 +275,17 @@ def analyse(text, entry, spans, prefix):
         return {}
     argv = ["mlir-translate", "--import-llvm", *mlir.PRINT]
     return steps(llvmopt.unscoped(mlir.run(prefix, argv, text)))
+
+
+def kind(cell):
+    """What an array is called after its first byte ``cell``: a value moved on its way to a
+    SID register after the register, else its role; ``array`` where nothing is known of it."""
+    if cell is None or cell.role == "latch":
+        return "array"
+    regs = {REGISTERS[r - SID[0] if r >= SID[21] else (r - SID[0]) % 7] for r in cell.regs}
+    if cell.role in ("sweep", "accumulator") and len(regs) == 1:
+        return regs.pop()
+    return KINDS.get(cell.role, cell.role)
 
 
 def info(cells):

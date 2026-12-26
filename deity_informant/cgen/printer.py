@@ -4937,8 +4937,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """``(name, anchor, length)`` of the view access ``o`` of function ``f`` (an indexed
         access, :func:`indexed_base`) reads or writes in region (or held span) ``k``: at its
         base where ``k`` holds it, else at ``k``'s origin where the base lies below it and
-        a byte index reaches it; ``array<n>`` where some store's base names it, else
-        ``table<n>``, numbered by first use; None for any other access. The code alone
+        a byte index reaches it; where some store's base names it, what a call does to
+        its first byte (:func:`playloop.kind`) and a number, else ``table<n>``, by first use; None for any other access. The code alone
         decides the views and their names: the run facts give their lengths in the ``.h``.
         Sites of one anchor share its view whichever span holds them, as one block holds
         the anchor's bytes."""
@@ -4966,7 +4966,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 st and view_anchor(b, org, n) == anchor for b, st in bases.items()
             )
             if written:
-                name = f"array{len(self.arrays)}"
+                kind = playloop.kind(self.calls_do.get(anchor))
+                name = f"{kind}{sum(x.rstrip('0123456789') == kind for x in self.arrays)}"
                 self.arrays.add(name)
             else:
                 name = f"table{len(self.dobjs) - len(self.arrays)}"

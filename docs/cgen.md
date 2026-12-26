@@ -837,7 +837,7 @@ index another loop unrolls by. What the way back passes for a byte is what one c
 it. `info["state_moves"]` holds per address the constants added (`steps`), the signs of the
 variable amounts (`rates`) or of a carry (`carries`) added, the constants stored (`sets`) and
 exclusive-ored (`flips`), whether it is `loads`ed anew, whether a read's address takes it
-(`reads`), the SID registers it reaches (`regs`) and its `role`:
+(`reads`), the SID registers it reaches (`regs`, a voice's by the register a table offsets) and its `role`:
 
 | role | moves |
 | --- | --- |
@@ -858,8 +858,11 @@ two programs that differ only in song data give the same `.c`
 ([certified](certified.md#song-data)). An indexed access at a constant base plus a byte index
 (an `abs,X`/`abs,Y` operand, a constant address plus a byte the code computes) is a view of
 the region or held span its code reach lies in, at its base where that holds it, else at the
-span's origin: `array<n>` where some store takes that base, else `table<n>`, numbered by first
-use in the code: `table3[v]`, not `R7[0x7E + v]`. A store takes a base wherever the view
+span's origin, numbered by first use in the code: `table3[v]`, not `R7[0x7E + v]`. It is a
+`table<n>` where no store takes that base, else named for what a call does to its first byte
+(*What a call does to its state*, `playloop.kind`): the SID register a moved value reaches
+(`pw_lo0`), else `pos`, `counter`, `acc`, `sweep` or `flag`, else `array`; `info["arrays"]` gives
+the address of each by name. A store takes a base wherever the view
 starts in the region its runs reach, whichever span the site that names it first reads
 through. The header defines `<name>_ORG`,
 `<name>_LEN` and `<name>` as a pointer into the storage holding it (a pointer to constant
