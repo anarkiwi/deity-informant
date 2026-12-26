@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections import Counter
 
 from .._native import NREG  # pylint: disable=import-error
+from ..underlay import Unmapped
 
 BIN = {
     "INT_ADD": "addi",
@@ -67,6 +68,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
         self.fi = ctx.names.index(name)
         self.lines, self.n, self.env, self.block_id, self.pc = [], 0, {}, 0, 0
         self.node = 0
+        self.copies = {q: row for row in fn.get("copy_pcs", ()) for q in row if q}
         self.cells = {("r", r): s for r, s in ctx.regfile}
         for b in fn["blocks"]:
             defined = set()
@@ -150,6 +152,34 @@ class Body:  # pylint: disable=too-many-instance-attributes
         """Whether access ``op`` may be volatile."""
         return op[3] == "volatile"
 
+    def space(self, op):
+        """What access ``op`` that may be volatile reaches there (``Below.space``): a device
+        where the program uses no RAM below one."""
+        if self.ctx.below is None:
+            return "io"
+        space = self.ctx.below.space(self.copies.get(op[4], [op[4]]))
+        if space == "either":
+            raise Unmapped(f"${op[4]:04X} reaches a device and the RAM below it, by the port")
+        return space
+
+    def unmapped(self, op):
+        """Trap where access ``op`` takes a volatile address the port is not proven to give to
+        the device or to the RAM below it; the access goes on in a new block."""
+        addr, hit = self.read(op[2][0]), self.op("arith.constant 0 : i1")
+        for lo, hi in self.ctx.volatile:
+            off = self.op(f"arith.subi {addr}, {self.const(lo, 2)} : i16")
+            top = self.const(hi - lo - 1, 2)
+            inside = self.op(f"arith.cmpi ule, {off}, {top} : i16")
+            hit = self.op(f"arith.ori {hit}, {inside} : i1")
+        if op[1] is None and op[0] == "LOAD" and (*op[2], None)[1]:
+            made = self.truth(self.read(op[2][1]), op[2][1][2])
+            hit = self.op(f"arith.andi {hit}, {made} : i1")
+        label = f"^b{self.block_id}_u{self.n}"
+        self.put(f"cf.cond_br {hit}, {label}, {label}j")
+        self.lines.append(f"  {label}:")
+        self.trap(("unmapped", op[4]), op[:5])
+        self.lines.append(f"  {label}j:")
+
     def byte_at(self, at, k):
         """The ``k``-th byte of the access at address varnode ``at`` where ``at`` is a
         constant: a scratch byte's register, else None (memory's)."""
@@ -163,8 +193,8 @@ class Body:  # pylint: disable=too-many-instance-attributes
         out, addr = op[1], self.read(op[2][0])
         if self.volatile(op):
             assert out[2] == 1, op
-            read = f"func.call @io_read({addr}) : (i16) -> i8"
-            return self.op(read)
+            if self.space(op) == "io":
+                return self.op(f"func.call @io_read({addr}) : (i16) -> i8")
         val = None
         for k in range(out[2]):
             reg = self.byte_at(op[2][0], k)
@@ -187,9 +217,9 @@ class Body:  # pylint: disable=too-many-instance-attributes
         a, value = self.read(addr), self.read(val)
         if self.volatile(op):
             assert val[2] == 1, op
-            write = f"func.call @io_write({a}, {value}) : (i16, i8) -> ()"
-            self.put(write)
-            return
+            if self.space(op) == "io":
+                self.put(f"func.call @io_write({a}, {value}) : (i16, i8) -> ()")
+                return
         for k in range(val[2]):
             part = value
             if k:
@@ -205,7 +235,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
 
     def dummy(self, op):
         """A throw-away read: an ``io_read`` when kept, made when its predicate is nonzero."""
-        if op[3] != "volatile" or not self.ctx.keep_dummy:
+        if op[3] != "volatile" or not self.ctx.keep_dummy or self.space(op) != "io":
             return
         addr = self.read(op[2][0])
         pred = (*op[2], None)[1]
@@ -292,6 +322,9 @@ class Body:  # pylint: disable=too-many-instance-attributes
             if self.pc in self.ctx.dead:
                 # An instruction the run facts show no copy of ran: it traps before any effect.
                 return self.trap(("unrun", self.pc, None), op)
+            if name in ("LOAD", "STORE") and self.volatile(op) and self.space(op) is None:
+                if name == "STORE" or op[1] or self.ctx.keep_dummy:
+                    self.unmapped(op)
             if name == "CBRANCH":
                 cond = self.truth(self.read(op[2][0]), op[2][0][2])
                 part += 1
@@ -424,7 +457,9 @@ class Context:  # pylint: disable=too-few-public-methods
     """What the functions of one program share: the register file, names and traps."""
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    def __init__(self, funcs, keep_dummy, symbols, scratch=frozenset(), dead=frozenset()):
+    def __init__(
+        self, funcs, keep_dummy, symbols, scratch=frozenset(), dead=frozenset(), below=None
+    ):
         sizes = {r: {2 if r == 16 else 1} for r in (0, *ENTRY_REGS)}
         sizes.update({SCRATCH + a: {1} for a in scratch})
         for fn in funcs:
@@ -438,11 +473,14 @@ class Context:  # pylint: disable=too-few-public-methods
         self.names = names(funcs)
         self.traps, self.keep_dummy, self.symbols, self.funcs = {}, keep_dummy, symbols, funcs
         self.whys, self.scratch, self.dead = {}, frozenset(scratch), frozenset(dead)
+        self.below, self.volatile = below or (None, ())
+        if self.below is not None:
+            self.dead |= self.below.stops
         self.sites = Counter(op[3] for fn in funcs for op in ops(fn) if op[0] == "CALL")
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def emit(funcs, entries, keep_dummy, symbols, scratch=frozenset(), dead=frozenset()):
+def emit(funcs, entries, keep_dummy, symbols, scratch=frozenset(), dead=frozenset(), below=None):
     """The MLIR module of lifted ``funcs`` (sorted by entry PC), ``{trap key: index}``,
     ``{trap key: [(function index, index into its "whys")]}``, what each trap stands for, and
     the register file ``[(slot, size)]`` the functions pass.
@@ -452,8 +490,9 @@ def emit(funcs, entries, keep_dummy, symbols, scratch=frozenset(), dead=frozense
     ``.h`` names, which no pass folds; a byte of ``scratch``, which every access takes at a
     constant address and every call stores before it loads, is a register (``SCRATCH`` plus
     its address) the functions pass as they pass the others, so it lives in no memory; an
-    instruction at a ``dead`` PC traps (``unrun``)."""
-    ctx = Context(funcs, keep_dummy, symbols, scratch, dead)
+    instruction at a ``dead`` PC traps (``unrun``); ``below`` (:class:`..underlay.Below` and the
+    volatile ranges, or None) places the accesses of a program that uses RAM below devices."""
+    ctx = Context(funcs, keep_dummy, symbols, scratch, dead, below)
     out = ["module {", '  memref.global "private" @M : memref<65536xi8>']
     if symbols:
         out.append(f'  memref.global "private" @G : memref<{symbols}xi8>')

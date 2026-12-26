@@ -28,7 +28,7 @@ from darc_cyty import extents as table_extents
 from darc_cyty.cells import cells as decide_cells
 from pycparser import c_ast
 
-from .. import wholeprog
+from .. import underlay, wholeprog
 
 from . import cnodes as cn, cost, emit, lookaside, mlir, packing, playloop, printer
 from . import constructs, folds, infojson, structure, traps as trapinfo, units
@@ -257,14 +257,15 @@ def _unheld_wr(spans):
     return out + ["if (cgen_unheld(a) != v)", f"trap(0x{OOB_TRAP:04X});", "}"]
 
 
-def _rd(regions, vol, spans, var=False):
+def _rd(regions, vol, spans, var=False, below=False):
     """``cgen_rd``: the byte the 6502 reads at ``a``, by the promoted cells (with ``var``), the
     volatile condition ``vol``, the origins and lengths of ``regions`` and the held ``spans``,
-    then where the program holds none :func:`_unheld`."""
+    then where the program holds none :func:`_unheld`; ``below`` (RAM lies below the devices:
+    the access is of the device there) tests ``vol`` first."""
     arrays = [*regions, *(f"C{j}" for j in spans)]
     out = ["static __attribute__((noinline)) uint8_t cgen_rd(uint16_t a) {"]
-    out += VAR_RD if var else []
-    out += [f"if ({vol}) return io_read(a);"] if vol else []
+    found = [VAR_RD if var else [], [f"if ({vol}) return io_read(a);"] if vol else []]
+    out += sum(reversed(found) if below else found, [])
     if not arrays:
         return out + ["return cgen_unheld(a);", "}"]
     tables = ["static uint8_t *const OOB_AT[] = {CGEN_ARRAYS};"] + [
@@ -335,17 +336,19 @@ def _unheld_h(mem, used, cases, program, ram=None):
     return out + [f"#define CGEN_BG_INIT {hexes(pool)}"]
 
 
-def _wr(vol, var=False, ext=False):
+def _wr(vol, var=False, ext=False, below=False):
     """``wr``: a write dispatcher over the promoted cells (with ``var``), the regions
     (``CGEN_REGIONS``, slices of held spans included: those are the spans' data bytes) and the
-    volatile condition ``vol``, then the host's ``oob_wr`` (``CGEN_OOB``) or
-    :func:`_unheld_wr`."""
+    volatile condition ``vol`` (first where ``below``, as :func:`_rd`), then the host's
+    ``oob_wr`` (``CGEN_OOB``) or :func:`_unheld_wr`."""
     out = ["static uint8_t *const WR_AT[] = {CGEN_REGIONS};"] + [
         f"static const uint16_t WR_{k}[] = {{CGEN_REGIONS_{k}}};" for k in ("ORG", "LEN")
     ]
     out += [
         f"{'' if ext else 'static '}__attribute__((noinline)) void wr(uint16_t a, uint8_t v) {{"
     ]
+    device = [f"if ({vol}) {{ io_write(a, v); return; }}"] if vol else []
+    out += device if below else []
     out += VAR_WR if var else []
     out += [
         "for (uint8_t i = 0; i < sizeof WR_ORG / sizeof *WR_ORG; ++i) {",
@@ -356,7 +359,7 @@ def _wr(vol, var=False, ext=False):
         "}",
         "}",
     ]
-    out += [f"if ({vol}) {{ io_write(a, v); return; }}"] if vol else []
+    out += [] if below else device
     return out + ["cgen_unheld_wr(a, v);", "}"]
 
 
@@ -693,6 +696,7 @@ def _dispatch(
         f"(a >= 0x{lo:04X} && a < 0x{hi:04X})" if hi < 0x10000 else f"a >= 0x{lo:04X}"
         for lo, hi in mem.volatile
     )
+    below = bool((mem.io & ~mem.vol).any())
     spans = range(len(mem.held)) if "CODE" in used else range(0)
     slices = _slices(mem, used)
     sliced = [j for j in spans if j in slices]
@@ -708,7 +712,7 @@ def _dispatch(
         h = _unheld_h(mem, used, cases if var else (), program, ram if writes else None)
         out += UNHELD + (RAM if writes else []) + _unheld(writes)
     if reads:
-        out += _rd(regions, vol, spans, var)
+        out += _rd(regions, vol, spans, var, below)
     if "rd" in helpers:
         out.append(
             f"{'' if ext else 'static inline '}uint8_t rd(uint16_t a) {{ return cgen_rd(a); }}"
@@ -717,7 +721,7 @@ def _dispatch(
         out += [OOB_RD]
         h += ["#ifndef CGEN_OOB_EXACT", "#define CGEN_OOB_EXACT 0", "#endif"]
     if writes:
-        out += _unheld_wr(spans) + _wr(vol, "cgen_var" in helpers, ext)
+        out += _unheld_wr(spans) + _wr(vol, "cgen_var" in helpers, ext, below)
     if "oob_wr" in helpers:
         own = VAR_WR if var and "cgen_var" not in helpers else []
         out += [WEAK + "void oob_wr(uint16_t a, uint8_t v) {", *own, "wr(a, v);", "}"]
@@ -862,6 +866,8 @@ class Program:  # pylint: disable=too-many-instance-attributes
     names: Callable | None = None
     #: The ``[(lo, hi)]`` ranges (``hi`` exclusive) the caller reads between calls.
     live: tuple = ()
+    #: How the program uses RAM below its devices (:class:`.underlay.Below`), None: it does not.
+    below: object = None
 
     def unbounded(self):
         """``[(pc, "no set")]`` of the pointer accesses (``reach``) no address set bounds."""
@@ -959,6 +965,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     proof=None,
     tables=None,
     synthetic=None,
+    under=None,
 ):
     """The static lift of ``entries`` as a :class:`Program` and its ``stats``; ``facts``
     give computed-jump targets only, ``loaded`` the ``(lo, hi)`` the program was loaded to,
@@ -972,7 +979,10 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     (:class:`awhbitahl.facts.Facts`), is held, its table extents those ``tables`` gives
     (:func:`translate`); ``synthetic`` (:class:`awhbitahl.synth.Synthesized`, or a callable
     of the table layout of the lift along the proof's runs alone giving one) joins its facts
-    to the proof's for the code's paths and folds the sides it finds unreachable."""
+    to the proof's for the code's paths and folds the sides it finds unreachable. ``under``
+    (:class:`.underlay.Under`) tells the devices from the RAM below them."""
+    if under is not None and proof is None:
+        raise ValueError("run facts show what a bank port maps: it needs proof")
     if proof is None and tables not in (None, table_extents.NONE):
         raise ValueError("declared tables are placed by run facts: they need proof")
     image, entries = bytes(image), list(entries)
@@ -986,6 +996,15 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     holds = [] if other is None else _held(other)
 
     given = None if proof is None else _given(proof, image, state)
+    images = [image] if state is None else [x.tobytes() for x in state.states]
+    if given is not None and given.banks is not None:
+        given = underlay.flat(given, images)
+    found = None if given is None else underlay.below(images, given, under, volatile)
+    if found is not None:
+        if found.port is None and found.ram.any():
+            raise underlay.Unmapped("the program uses RAM below a device: its proof has to map it")
+        # What a volatile address answers is by the port: any byte, not the device's alone.
+        kw["devices"] = None
 
     spent = collections.Counter()
 
@@ -1051,10 +1070,10 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                 volatile,
             )
         )
-        images = [image] if state is None else [x.tobytes() for x in state.states]
         # The opcodes of code the start states differ in, which no store of the runs patches.
-        ran = replace(given, fetches={**prog.opcodes, **(given.fetches or {})})
-        args = (ran, images, [q for q, _ in played], volatile, _register_names(devices), code)
+        ran, spans = underlay.memory(given, found, volatile)
+        ran = replace(ran, fetches={**prog.opcodes, **(given.fetches or {})})
+        args = (ran, images, [q for q, _ in played], spans, _register_names(devices), code)
         got = (
             table_extents.layout(*args) if tables is None else table_extents.declared(*args, tables)
         )
@@ -1066,6 +1085,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     if callable(synthetic) and given is not None:
         synthetic = timed("synthetic", synthetic, layout)
     paths = given if given is None or synthetic is None else synth.join(given, synthetic)
+    if paths is not given and paths.banks is not None:
+        paths = underlay.flat(paths, images)
     dead = _unreachable(synthetic) if given is not None else ()
     guarded = () if layout is None else sorted({r.pc for r in layout.overruns() if r.store})
     fields = () if layout is None else _fields(layout)
@@ -1098,6 +1119,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         p.proof, p.paths = given, paths
         p.unreachable = dict(dead)
         p.extents, p.ranges = layout, code
+        p.below = underlay.below(images, paths, under, volatile, given)
         p.unrun = unrun_code(p)
         p.data = _without(p.data, p.unrun)
     p.stores = {"entries": trapinfo.stores(prog)}
@@ -1189,6 +1211,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         len(symbols),
         scratch_bytes(p, funcs),
         dead_pcs(p, funcs),
+        None if p.below is None else (p.below, p.volatile),
     )
     run = mlir.runner(build=True) if prefix is None else prefix
     if run is None:
@@ -1222,6 +1245,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
 
     data = p.image
     mem = Memory(held(data), code, p.volatile, loaded, p.sensitive, pairs, tables, p.written, cells)
+    if p.below is not None:
+        mem.vol &= ~p.below.ram
     mem.init = bytes(data)
     mod = printer.Module(top, mem)
     mod.compact = compact
@@ -1237,8 +1262,14 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         folded = masks.mask(at=p.fixed)
         mod.folded = (folded, p.image, folded & insn)
     mod.symbols = symbols
+    mod.below = p.below
     if p.init is not None:
         mod.init_stored = p.init_stored
+        if p.below is not None:
+            states = p.init[1].states
+            mod.init_stored = p.init_stored | p.below.ram & (
+                states != np.frombuffer(p.image, np.uint8)
+            ).any(axis=0)
     # Promotion candidates: the cells and the other variable bytes inside the code span.
     lo, hi = mem.code_span
     mod.cells = cells.copy()
@@ -1807,6 +1838,7 @@ def translate(  # pylint: disable=too-many-arguments
     info_path=None,
     compact=False,
     live=(),
+    under=None,
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
@@ -1829,7 +1861,8 @@ def translate(  # pylint: disable=too-many-arguments
     :func:`darc_cyty.extents.layout` detects, a :class:`darc_cyty.extents.Declaration` (or its
     JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none; ``synthetic``
     (awhbitahl's ``synth.Synthesized``, or a callable of the song set's table layout giving
-    one) shapes the code's paths alone (:func:`lift`); ``info_path`` is where to write
+    one) shapes the code's paths alone (:func:`lift`); ``under`` (:class:`.underlay.Under`)
+    tells the devices from the RAM below them, by ``proof``; ``info_path`` is where to write
     :func:`info_json` of ``info``, and the construct records beside it (:mod:`.constructs`)."""
     if proof is not None and live:
         raise ValueError("run facts decide the bytes read: live bytes need proof=None")
@@ -1851,6 +1884,7 @@ def translate(  # pylint: disable=too-many-arguments
         proof,
         tables,
         synthetic,
+        under,
     )
     p.sensitive, p.loaded, p.live = tuple(sensitive_reads), loaded, tuple(live)
     lift_time = time.perf_counter() - t0

@@ -34,7 +34,12 @@ class Fn(Body):
         self.fn, self.label, self.labels = fn, label, labels
         self.lines, self.n, self.env, self.block_id, self.pc, self.node = [], 0, {}, 0, 0, 0
         self.ctx = SimpleNamespace(
-            keep_dummy=True, scratch=frozenset(), dead=frozenset(), constants={}, folded={}
+            keep_dummy=True,
+            scratch=frozenset(),
+            dead=frozenset(),
+            constants={},
+            folded={},
+            below=None,
         )
         self.reg_sizes, cross = {}, set()
         for b in fn["blocks"]:

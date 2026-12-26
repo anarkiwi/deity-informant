@@ -26,6 +26,7 @@ from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpe
 from wayward_eagle.c import query as cq, stmt as cs
 from wayward_eagle.c.reduce import declarators, fallthrough
 
+from ..underlay import Unmapped
 from . import arithmetic, llvmopt, lookaside, mlir, playloop
 from .mlir import Op, _types
 from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa, unused, uses
@@ -2623,6 +2624,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         (``rd``/``wr``)."""
         if id(o) in self.f.promoted:
             return ("var",)
+        if self.mod.below is not None and o.name == "func.call":
+            # A device's address may be that of a region: only the helpers tell the device.
+            kind, _, runs = self.mod.extent(self.f, o, iv, per, proven=True)
+            return ("io",) if kind == "io" and not runs else ("any",)
         # An access through a per-copy pointer (:meth:`Func.kpointers`) lies in its array.
         if (place := self.f.kptrs.get(self.f.split(self.f.address(o))[1])) is not None:
             return place
@@ -2875,7 +2880,13 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def check(self, kind, o, node, trap=None):
         """Expression ``node`` marked as a check of access (or guard) ``o`` (*Translation
-        cost*), ``trap`` the ``k`` its failure takes."""
+        cost*), ``trap`` the ``k`` its failure takes. One of RAM below a device is refused: the
+        helpers find a device by its address (:class:`..underlay.Unmapped`)."""
+        if self.mod.below is not None and o.name in ("memref.load", "memref.store"):
+            lo, hi = self.f.addr_iv(o)
+            how = self.mod.below.space(self.mod.copies_of(self.f.name, o.pc))
+            if how in ("ram", "either") and self.mod.mem.io[lo : hi + 1].any():
+                raise Unmapped(f"${o.pc:04X} may use RAM below a device no run fact places")
         return cn.marked(node, self.mod.marks.add(("check", kind, o, self.f.name, trap)))
 
     def arm(self, node):
@@ -4174,6 +4185,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
         self.path_accesses = {}
+        #: How the program uses RAM below its devices (:class:`..underlay.Below`), or None.
+        self.below = None
         #: The facts of every code path (the runs' and the synthetic ones'), or None.
         self.paths = None
         #: Per instruction and kind, the index of its last slot in the proven facts.
@@ -4328,11 +4341,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         volatile byte, a store made only inside the array it is bounded to (:meth:`run_of`,
         :meth:`overruns`), or an I/O call that reaches nothing but volatile bytes."""
         lo, hi = f.addr_iv(o)
-        vol = self.mem.vol[lo : hi + 1]
         if o.name == "func.call":
-            return bool(vol.all())
+            return bool(self.mem.io[lo : hi + 1].all())
         bounded = is_write(o) and (self.run_of(f, o) is not None or self.overruns(f, o))
-        return bool(bounded or vol.any())
+        return bool(bounded or self.mem.vol[lo : hi + 1].any())
 
     def copies_of(self, name, pc):
         """The instruction PCs of every copy of instruction ``pc`` of function ``name``."""
@@ -4391,7 +4403,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         ivs = f.kivs(f.address(o)) or [f.addr_iv(o)]
         at = [] if all(self.mem.is_volatile(a, b) for a, b in ivs) else self.io_set(f, o)
-        return None if at is None else [a for a in at if not self.mem.vol[a]]
+        return None if at is None else [a for a in at if not self.mem.io[a]]
 
     def proven_set(self, f, o):
         """The ascending addresses load or store ``o`` of function ``f`` takes over every run,
