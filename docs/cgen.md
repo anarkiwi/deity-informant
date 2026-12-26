@@ -863,6 +863,20 @@ writes one as `word_set(w, i, x)`, macros of the header; an access of one half s
 `<w>_hi[i]`. No byte moves: each half is a data object of its own at its own address, so
 song data, extents and overruns are as they are without it. The compact form has none.
 
+### Reading a lift
+
+A program that reads the C calls `deity_informant.cgen.reader` and depends on no name or
+accessor's spelling. `Lift(c, info)` takes the `.c` and the `info`, or its JSON:
+
+| | |
+| --- | --- |
+| `kind(name)` | `state`, `table`, `word`, `variable`, `function`, `region`, `held`, `reader`, `block` or `object`, "" for any other name |
+| `arrays` | `{name: Array(address, state, role, word, half)}` |
+| `words` | `{name: Word(lo, hi)}`, the arrays of each |
+| `bytewise` | the same C, line for line, with each word read and written as its two bytes |
+
+`info["objects"]` and `info["words"]` hold what these answer from.
+
 ### Data objects
 
 Where a state's data lies, and how long it is, is in the header and never changes the `.c`:

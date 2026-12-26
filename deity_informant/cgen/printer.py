@@ -4542,6 +4542,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.idioms = Counter()
         #: What a call of the one entry does to each state byte (:func:`playloop.steps`).
         self.calls_do = {}
+        #: The arrays that are words' halves, ``{low: high}`` (:meth:`word_arrays`).
+        self.words = {}
         self.pointer_flow = True
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
@@ -6386,7 +6388,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             {"base": a, "anchor": b, "name": self.dobjs[b][0]}
             for a, b in sorted(self.shared_views.items())
         ]
-        words = {} if self.compact else self.word_arrays(nodes)
+        self.words = words = {} if self.compact else self.word_arrays(nodes)
         nodes = out + heads + nodes
         views = {name: k for name, k, _ in self.dobjs.values()}
         self.uses = uses.of([*nodes, *self.block_c()], views)

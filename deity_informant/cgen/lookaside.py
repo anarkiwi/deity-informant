@@ -24,6 +24,13 @@ MACROS = {
 }
 
 
+def spelled(name, low, high, index, value=None):
+    """What accessor ``name`` of the word in arrays ``low`` and ``high`` stands for, in bytes."""
+    if name == READ:
+        return f"(((uint16_t){high}[{index}] << 8) | {low}[{index}])"
+    return f"{low}[{index}] = {value}; {high}[{index}] = {value} >> 8"
+
+
 def element(x):
     """``(array, index)`` of the element ``x`` of a named array, its index calling nothing."""
     if not isinstance(x, c_ast.ArrayRef) or not isinstance(x.name, c_ast.ID):

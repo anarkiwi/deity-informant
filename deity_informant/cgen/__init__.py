@@ -1416,6 +1416,11 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         "times": times,
         "state_moves": playloop.info(mod.calls_do),
         "arrays": {name: a for a, (name, _, _) in mod.dobjs.items() if name in mod.arrays},
+        "objects": {
+            name: {"address": a, "state": name in mod.arrays}
+            for a, (name, _, _) in mod.dobjs.items()
+        },
+        "words": {low.removesuffix("_lo"): [low, high] for low, high in mod.words.items()},
         "idioms": {k: mod.idioms[k] for k in ("add", "sub", "shl", "shr", "store")},
         "regions": mem.regions,
         "code_span": mem.code_span,
