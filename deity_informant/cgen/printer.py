@@ -4668,12 +4668,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         accesses = [
             (f, o, *f.addr_iv(o)) for f in self.funcs for o in f.walk() if self.is_access(o)
         ]
-        stored = np.zeros(0x10000, dtype=bool)
+        written = np.zeros(0x10000, dtype=bool)
         for _, o, lo, hi in accesses:
-            stored[lo : hi + 1] |= is_write(o)
+            written[lo : hi + 1] |= is_write(o)
         device = {f.name: [] for f in self.funcs}
         for f, o, lo, hi in accesses:
-            fixed = o.name == "memref.load" and not stored[lo : hi + 1].any()
+            fixed = o.name == "memref.load" and not written[lo : hi + 1].any()
             tag = ".d" if self.apart(f, o) else ".s" if fixed else ""
             device[f.name].append((tag, lo, hi))
         entries = [f.name for f in self.funcs if not f.private]
@@ -4938,7 +4938,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         access, :func:`indexed_base`) reads or writes in region (or held span) ``k``: at its
         base where ``k`` holds it, else at ``k``'s origin where the base lies below it and
         a byte index reaches it; where some store's base names it, what a call does to
-        its first byte (:func:`playloop.kind`) and a number, else ``table<n>``, by first use; None for any other access. The code alone
+        its first byte (:func:`playloop.kind`) and a number, else ``table<n>``, by first use;
+        None for any other access. The code alone
         decides the views and their names: the run facts give their lengths in the ``.h``.
         Sites of one anchor share its view whichever span holds them, as one block holds
         the anchor's bytes."""
