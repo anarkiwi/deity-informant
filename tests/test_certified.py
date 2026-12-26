@@ -248,14 +248,14 @@ def strided_c(prefix, src, certified_):
     return c
 
 
-def test_the_facts_divide_records(prefix):
-    """Records the lift promotes as fields reached by a division stay fields with the facts;
+def test_the_facts_make_records_fields(prefix):
+    """Records the lift promotes as fields reached by their number stay fields with the facts;
     records the lift without facts keeps as memory (a load it bounds by a whole byte reaches
     them) are fields with the facts, which show that load below them: the certified runs
     decide the records, the code's bound only checks them."""
-    assert "/ 7]" in strided_c(prefix, T.STRIDED_CALLED, True)
-    assert "/ 7]" not in strided_c(prefix, STRIDED_NEAR, False)
-    assert "/ 7]" in strided_c(prefix, STRIDED_NEAR, True)
+    assert "V0_f01[" in strided_c(prefix, T.STRIDED_CALLED, True)
+    assert "V0_f01[" not in strided_c(prefix, STRIDED_NEAR, False)
+    assert "V0_f01[" in strided_c(prefix, STRIDED_NEAR, True)
 
 
 #: Bytes no state reads, between the states' patterns.
@@ -397,10 +397,9 @@ end:
 
 
 @pytest.mark.parametrize("mixed", [True, False])
-def test_records_reached_mostly_by_offset_are_one_array(prefix, tmp_path, mixed):
-    """A field whose index is the byte offset of more accesses than it indexes fields stays
-    bytes, with nothing dividing: one array, though a byte between its elements is constant.
-    Without those accesses it is a field."""
+def test_records_reached_mostly_by_offset_are_fields(prefix, tmp_path, mixed):
+    """A field is one whether or not the offset of its records serves more accesses of bytes
+    than it has fields: its number is passed beside the offset, with nothing dividing."""
     src = MIXED if mixed else MIXED.replace("LDA $3100,X", "LDA #1").replace("$3101,X", "$3141,X")
     img, labels, loaded = T.assemble(src)
     c, h, info = cgen.translate(
@@ -414,11 +413,7 @@ def test_records_reached_mostly_by_offset_are_one_array(prefix, tmp_path, mixed)
     )
     T.play(tmp_path, c, h, img, labels, T.entry_calls([0], 6))
     first = labels["only"] + 1
-    assert (first in info["state"]["vars"].values()) != mixed
-    assert ("/ 7" in c) != mixed
-    if mixed:
-        assert not re.search(r"\bCGEN_IX\b|\bC0\b", c)
-        assert any(a <= first and first + 14 < a + n for a, n in info["regions"])
+    assert first in info["state"]["vars"].values() and "/ 7" not in c
 
 
 def both(prefix, src, **opts):
@@ -2673,8 +2668,8 @@ end:
 
 def test_an_index_passed_down_calls_keeps_its_records_fields(prefix, tmp_path):
     """A store one record alone runs, two calls below the loop whose counter indexes it, takes
-    the counter's values, not the one address its runs take: the records stay fields. Compact
-    output indexes them by the offset, with no division, and drops the store no load reads."""
+    the counter's values, not the one address its runs take: the records stay fields, in
+    compact output too, which drops the store no load reads."""
     labels, img, (c, _, info), (small, _, meta) = translated(prefix, PASSED, {}, {"compact": True})
     plays(tmp_path, img, labels, c, info, 4)
     assert "indexed" not in info["provenance"]["field_reasons"].values()
@@ -2683,9 +2678,8 @@ def test_an_index_passed_down_calls_keeps_its_records_fields(prefix, tmp_path):
     (tmp_path / "small").mkdir()
     plays(tmp_path / "small", img, labels, small, meta, 4)
     assert "/ 7" not in small
-    stores = [n for n in re.findall(r"(\w+)\[[^]]*\] = ", small) if n[0] != "V"]
-    orgs = [int(re.search(rf"{n}_ORG 0x(\w+)$", meta["headers"][0], re.M)[1], 16) for n in stores]
-    assert rec in orgs and rec + 2 not in orgs
+    kept = set(meta["state"]["vars"].values())
+    assert rec in kept and rec + 2 not in kept
 
 
 #: A zero-page pointer the entry reads through, then points at the other of two tables.

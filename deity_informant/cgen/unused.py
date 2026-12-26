@@ -12,7 +12,7 @@ from itertools import count
 
 from . import mlir
 
-AT, STAND, DECIDED = "cgen.at", "cgen.stand", "cgen.decided"
+AT, STAND, DECIDED, HELD = "cgen.at", "cgen.stand", "cgen.decided", "cgen.held"
 PASS = (
     "mlir-opt",
     "--allow-unregistered-dialect",
@@ -21,6 +21,7 @@ PASS = (
     *mlir.PRINT,
 )
 _AT = re.compile(rf"{re.escape(AT)} = (\d+)")
+_HELD = re.compile(rf"(?:, )?{re.escape(HELD)} = \d+ : i64")
 _TAGS = re.compile(r"(?:, )?(?:arg|res)_attrs = \[[^\]]*\]")
 #: The branches by how many operands they take before those of their successors.
 BRANCHES = {"cf.br": 0, "cf.cond_br": 1, "cf.switch": 1}
@@ -62,6 +63,30 @@ def drop(funcs, top, prefix, discarded):
             op.props = _TAGS.sub("", op.props).strip(", ")
             out[op.prop("sym_name")] = (*(list(map(int, x)) for x in at), _restore(op, kept))
     return top, out
+
+
+def marked(funcs):
+    """What the functions hold of their accesses by operation, ``(promoted, dropped, aware)``,
+    each operation marked by its place among them to find it after :func:`drop`."""
+    kept = []
+    for f in funcs:
+        for o in f.walk():
+            what = f.promoted.get(id(o)), id(o) in f.dropped, id(o) in f.aware
+            if any(what):
+                mark = f"{HELD} = {len(kept)} : i64"
+                o.props = ", ".join(filter(None, (o.props, mark)))
+                o.attrs = ", ".join(filter(None, (o.attrs, mark)))
+                kept.append(what)
+    return kept
+
+
+def unmarked(f, kept):
+    """``(operation, what was held of it)`` of the operations :func:`marked` marked."""
+    for o in f.walk():
+        if o.prop(HELD) is not None:
+            what = kept[o.int_prop(HELD)]
+            o.props, o.attrs = (_HELD.sub("", x) for x in (o.props, o.attrs))
+            yield o, what
 
 
 def uncall(funcs, discarded):

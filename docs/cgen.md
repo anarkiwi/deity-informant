@@ -1269,38 +1269,37 @@ blocks interleave with the other copies' in the layout), and without its cost mo
 
 ### Indices shared by callers and table views
 
-A private byte parameter may carry the offset of an element in a hardware
-register group. The printer groups parameters connected by unchanged argument
-forwarding across the generated functions. A group can use element numbers
-when a register access and a division agree on one stride, every external
-input to the group is a byte constant divisible by that stride, and the
-parameters are immutable. Other uses get a byte offset reconstructed from
-the index. The exported function interfaces stay unchanged.
+A byte that indexes records apart in memory is an offset: 0, 7, 14 for three voices. An argument
+of a block or of a private function that takes evenly spaced values counts records, whether its
+sources are constants, itself stepped round a loop, or another such argument: its value is
+`first + step * number`. `deity_informant/cgen/records.py` passes the number beside the offset,
+through loops and calls alike. Fields and a chip's registers (`SID_V_CTRL(v2)`) go by the number,
+and MLIR's dead-value pass drops an offset nothing else needs, so nothing divides. A loop
+whose end does not bound its counter still counts records: `offset = first + step * number` holds
+modulo 256, and an odd step gives each offset one number. A byte whose low bits are never set
+(`a & 6`) is shifted. Any other offset selects records only where the proven facts say so, and is
+divided once, where it is made. The exported function interfaces stay
+unchanged.
 
 Two read-only indexed views with adjacent bases can share the lower base
 when the code uses the same index value for both in one function and their
 span and relocation agree. Each instruction keeps its original extent.
 The higher view reads the following element.
 
-The offsets a routine's parameter takes are those its calls pass: constants, the values of a loop's
-counter, or a caller's own such parameter. They bound a store some of the records' runs alone take,
-so a branch only one record enters does not keep the records in memory.
+The values an argument takes are those its sources pass, so they bound a store some of the
+records' runs alone take: a branch only one record enters does not keep the records in memory.
+The bytes between the addresses a certified store takes are in its region, constant or not, so
+that it indexes one array. A field whose number also picks a voice's registers is named after them
+(`sid_v_state0_f04`).
 
-A record a routine reaches by its byte offset can be fields, indexed by `offset / stride`, and
-bytes left in memory (a loop clears them one by one), indexed by the offset. Where the offset
-serves more accesses of bytes than it indexes fields, those fields stay bytes too, so the
-function does not convert between the two. The bytes between the addresses a certified store
-takes are in its region, constant or not, so that it indexes one array.
-
-The lift's provenance records normalized parameters and their input offsets
+The lift's provenance records the parameters that are numbers and the offsets they stand for
 in `indices`, paired byte arrays in `signed_words`, and the bases and names
 of combined views in `shared_views`. For field candidates that stay in memory
 or go unread, `field_reasons` maps the byte address to the exclusion reason.
 
 Use `compact=True` with `translate` or `render` for byte-oriented targets.
-It preserves the byte-offset calling convention, byte arithmetic and
-independent view bases, and promotes no field whose element would be the offset divided by the
-stride: those bytes stay arrays the offset indexes. A pointer read from two adjacent bytes is one
+It preserves byte arithmetic and
+independent view bases, and divides no offset: the bytes one it would divide indexes stay arrays. A pointer read from two adjacent bytes is one
 word (`CGEN_WORD`), which the compiler adds to whole. This choice is independent of splitting
 the generated source into translation units.
 

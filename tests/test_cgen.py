@@ -7334,9 +7334,10 @@ def test_strided_records_are_struct_fields(prefix, tmp_path):
 
 
 def test_strided_records_indexed_by_a_parameter(prefix, tmp_path):
-    # A routine called with X = 0, 7, 14 indexes the records by X / 7.
+    # A routine called with X = 0, 7, 14 takes the record's number.
     c, _, info = check(prefix, tmp_path, STRIDED_CALLED, entry_calls([0], 6))
-    assert "rd(" not in c and "/ 7]" in c
+    assert "rd(" not in c and re.search(r"V0_f01\[v\d+\]", c) and "/" not in c
+    assert re.search(r"f1\(7, 1\);", c)
     img, labels, loaded = assemble(STRIDED_CALLED)
     p, _ = cgen.lift(img, [(labels["entry"], "entry")], [W.IO], loaded=loaded)
     rec = labels["rec"]
@@ -7344,16 +7345,15 @@ def test_strided_records_indexed_by_a_parameter(prefix, tmp_path):
     assert info["state"]["vars"]["V0_f01[1]"] == 0x3008
 
 
-def test_strided_records_reached_from_two_elements_divide_alike(prefix, tmp_path):
+def test_strided_records_reached_from_two_elements_share_a_number(prefix, tmp_path):
     """A routine reads a field of every record and stores one of all but the first: each
-    access of the function divides by the stride and counts from its own first element."""
+    access of the function goes by the record's one number."""
     src = STRIDED_CALLED.replace(
         "rec:    ", "rec:    CPX #7\n        BCC all\n        INC $3001,X\nall:    ", 1
     )
     assert src != STRIDED_CALLED
     c, _, _ = check(prefix, tmp_path, src, entry_calls([0], 6))
-    assert not re.search(r"/ [01]\b", c) and len(re.findall(r"/ 7\b", c)) >= 2
-    assert not re.search(r"- 7\) / 7", c)
+    assert "/" not in c and len(set(re.findall(r"V0_f01\[([^]]+)\]", body_of(c, "f1")))) == 1
 
 
 #: Bytes among the code a loop steps through by 7 and another one by one.
