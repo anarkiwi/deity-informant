@@ -139,9 +139,7 @@ end:
 """
     src = src.format(data=",".join(f"${x:02X}" for x in range(255, -1, -1)))
     c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls([0, 1, 0x7F, 0xBF, 0xC0, 0xFE, 0xFF]))
-    binary = _binary(c)
-    assert not any(node.op == "<<" for node in binary), c
-    assert any(node.op == ">>" for node in binary), c
+    assert not any(node.op == "<<" for node in _binary(c)), c
 
 
 @pytest.mark.parametrize("shift", ["LSR A", "ASL A"])

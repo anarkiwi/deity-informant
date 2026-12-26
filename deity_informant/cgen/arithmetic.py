@@ -996,20 +996,17 @@ class _Words:
 
     def link(self, site):
         """Make the byte ``site`` computes the high byte of a word sum, where a truth value it
-        adds or subtracts, or all of them, are the carry of the sum computing the low byte;
-        the truth values it takes otherwise."""
+        adds or subtracts, or all of them, are the carry of the sum computing the low byte."""
         f, r = self.f, site.res[0]
         terms, k = _joined(f, r, self.linked)
         truths = [t for t in terms if _truth(f, t[0])]
         for t in truths:
             if self.linking(site, *_under([x for x in terms if x is not t], k, [t])):
-                return []
+                return
         whole, c = _joined(f, r, ())
         held = [t for t in whole if _truth(f, t[0])]
         if len(held) > 1:
-            if self.linking(site, *_under([t for t in whole if t not in held], c, held)):
-                return []
-        return [g for g, _ in truths]
+            self.linking(site, *_under([t for t in whole if t not in held], c, held))
 
     def linking(self, site, high, bits):
         """:meth:`link` of ``site`` as :class:`Sum` ``high`` and ``bits`` (:func:`_under`);
@@ -1141,15 +1138,6 @@ class _Words:
         self.place([(t, bit), *((v, self.byte(word, False)) for v in lows)])
         return True
 
-    def widen(self, g):
-        """Make truth value ``g`` bit 8 of the sum it is the carry of, or its inverse."""
-        d = self.f.defining(g, "arith.extui", "arith.trunci")
-        if {g, *(d.args if d else ())} & self.linked:
-            return
-        for low in _carries(self.f, ((g, False),)):
-            if self.ninth(g, low):
-                return
-
     def apply(self):
         """Insert the new operations and read each changed value as its new one, and each
         new value as the same one computed before it."""
@@ -1183,10 +1171,10 @@ def recover(f, *, compact=False):
     its bytes are computed; ``compact`` keeps all but a chained addition as bytes."""
     if not compact:
         _unbranch(f)
-    words, carries = _Words(f, compact), []
+    words = _Words(f, compact)
     for site in list(f.walk()):
         if site.name in JOIN:
-            carries += words.link(site)
+            words.link(site)
     under = set()
     for site in [] if compact else list(f.walk())[::-1]:
         if site.name == "arith.ori" and f.types[site.res[0]] == "i8" and id(site) not in under:
@@ -1196,8 +1184,6 @@ def recover(f, *, compact=False):
             users = f.users.get(site.res[0], ())
             if not users or any(u.name not in LOGIC or f.types[u.res[0]] != "i1" for u in users):
                 words.test(site)
-    for g in [] if compact else dict.fromkeys(carries):
-        words.widen(g)
     if words.before:
         words.apply()
     if not compact:
