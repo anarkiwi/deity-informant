@@ -152,8 +152,8 @@ naming its address in `stored`.
    They only drop accesses, so each one left keeps its instruction. An access that may reach a
    volatile byte and a store made only inside the array it is bounded to stay calls there
    (`Module.apart`), with what they do to memory declared (`EFFECTS`); every other pass sees
-   calls, since InstCombine would merge accesses of different instructions.
-   Then `opt` runs
+   calls, since InstCombine would merge accesses of different instructions. A load of bytes no
+   store of the lift reaches is marked `!invariant.load`. Then `opt` runs
    InstCombine (fixpoint unverified, as in the standard pipelines), EarlyCSE,
    CVP (`correlated-propagation`), `sink`, constraint elimination and InstCombine again: the
    facts of dominating conditions fold the carries and compares they decide (a value sunk to
@@ -826,6 +826,30 @@ CODE_ORG`); a pointer the program stores (the pair stores above), whose bytes ho
 address its reads take apart; the address argument of `rd`, `wr`, `oob_*`, `rdCj`, `io_*` and
 `codechk`, which find the byte by it; and `cgen_var`'s switch over the promoted bytes'
 addresses.
+
+### What a call does to its state
+
+Every lift with one entry besides init is also read as an endless loop, each call an iteration
+(`deity_informant/cgen/playloop.py`), on a copy of the LLVM IR: the calls inlined, the loops
+over the voices unrolled, and each byte that only accesses at constant addresses store made a
+value of the loop, in turn until no more bytes are found, since a byte made a value may be the
+index another loop unrolls by. What the way back passes for a byte is what one call makes of
+it. `info["state_moves"]` holds per address the constants added (`steps`), the signs of the
+variable amounts (`rates`) or of a carry (`carries`) added, the constants stored (`sets`) and
+exclusive-ored (`flips`), whether it is `loads`ed anew, whether a read's address takes it
+(`reads`), the SID registers it reaches (`regs`) and its `role`:
+
+| role | moves |
+| --- | --- |
+| `cursor` | by constants, and a read goes through it |
+| `counter` | by constants, no read through it |
+| `accumulator` | by a variable amount or a carry, one way |
+| `sweep` | the same, both ways |
+| `flag` | flipped |
+| `latch` | stored only |
+
+It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no
+loop fixes may reach. The C is not printed from this view.
 
 ### Data objects
 

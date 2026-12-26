@@ -93,7 +93,9 @@ _SYM = re.compile(r'sym_name = "([\w.$-]+)"')
 _IOCALL = re.compile(r"(callee = @io_(?:read|write))\b(.*) : \((.*?)\) -> (\S+)")
 _FTYPE = re.compile(r"function_type = \((.*?)\) -> (\(.*?\)|[^,}]+)")
 #: The LLVM IR of accesses, as calls and as loads and stores.
-_LD = re.compile(r"^  (%\S+) = call i8 @__ld\.(\w+)(?:\.r(\d+)_(\d+))?\(i64 (\S+)\)(.*)$", re.M)
+_LD = re.compile(
+    r"^  (%\S+) = call i8 @__ld\.(\w+?)(?:\.r(\d+)_(\d+))?(\.s)?\(i64 (\S+)\)(.*)$", re.M
+)
 _ST = re.compile(r"^  call void @__st\.(\w+)\(i8 (\S+), i64 (\S+)\)(.*)$", re.M)
 _PTR = r"(%\S+|@\w+|getelementptr [\w ]*\(i8, ptr @\w+, i64 -?\d+\))"
 _LOAD = re.compile(rf"^  (%\S+) = load i8, ptr {_PTR}, align 1(.*)$", re.M)
@@ -101,6 +103,7 @@ _STORE = re.compile(rf"^  store i8 (\S+), ptr {_PTR}, align 1(.*)$", re.M)
 _GEP = re.compile(r"^  (%\S+) = getelementptr [\w ]*?i8, ptr @(\w+), i64 (\S+?)(?:, .*)?\n", re.M)
 _AT = re.compile(r"@(\w+)(?:, i64 (-?\d+))?")
 _RANGE = re.compile(r", !range (!\d+)")
+_FIXED = re.compile(r", !invariant\.load !\d+")
 _BOUNDS = re.compile(r"^(!\d+) = !\{i8 (-?\d+), i8 (-?\d+)\}$", re.M)
 _DECLARE = re.compile(r"^declare .*@(__ld|__st|io_read|io_write)\.(\S+)\(.*$", re.M)
 #: What a call that may reach a device does to memory, by what it is of.
@@ -126,7 +129,7 @@ class Table:  # pylint: disable=too-many-instance-attributes
     operation name, properties and discardable attributes; each function's first and last
     lines, the globals, each function's ``get_global`` locations, each ``cf.cond_br``'s
     successors by the numbers of their terminators, each operation's operands by the numbers
-    of their definitions and the module's last line."""
+    of their definitions, each access's address interval and the module's last line."""
 
     locs: list = field(default_factory=list)
     names: list = field(default_factory=list)
@@ -137,6 +140,7 @@ class Table:  # pylint: disable=too-many-instance-attributes
     gets: dict = field(default_factory=dict)
     branches: dict = field(default_factory=dict)
     operands: dict = field(default_factory=dict)
+    reach: dict = field(default_factory=dict)
     close: str = "}) : () -> ()"
 
     def number(self, where, name="", props="", attrs=""):
@@ -173,14 +177,14 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
     ``@__ld.G`` or ``@__st.G``, each location ``loc("o":N:1)`` and the discardable attributes
     kept in the :class:`Table`; ``ranges``: per
     function name the intervals ``(lo, hi)`` (or None) of its loads in order, each the
-    ``llvm.range`` of its call's result; ``device``: per function name whether each of its
-    accesses and I/O calls in order is no plain one of memory: an access that may reach a
-    device or not be made, a call that reaches a device alone; its callee is then named
-    apart (``.d``)."""
+    ``llvm.range`` of its call's result; ``device``: per function name, of each of its
+    accesses and I/O calls in order, what its callee is named apart by and its address's
+    interval: ``.d`` no plain one of memory (an access that may reach a device or not be made,
+    a call that reaches a device alone), ``.s`` a load of what no store reaches."""
     table, out, stack, gets = Table(), [], [], {}
     label, terms, conds, made = "", {}, [], {}
     ranges, ranged, mine, nload = ranges or {}, set(), (), 0
-    device, apart, tags = device or {}, {}, iter(())
+    device, apart, tags, plain = device or {}, {}, iter(()), ("", 0, 0xFFFF)
     for raw in text.splitlines():
         s, _, _, where = mlir._strip_locs(raw.strip())
         if s.startswith("^"):
@@ -209,15 +213,16 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
         m = mlir._HEAD.match(s)
         assert m, s
         name, props, rest = m.group(3), (m.group(6) or "<{}>")[2:-2], m.group(7)
-        attrs = ""
+        attrs, reach = "", None
         if a := mlir._ATTRS.match(rest):
             attrs, s = a.group(0).strip(), s[: m.start(7)] + rest[a.end() :].lstrip()
         if mm := _IOCALL.search(s):
-            if next(tags, False):
+            tag, *reach = next(tags, plain)
+            if tag:
                 apart[mm.group(1)[10:] + ".d"] = mm.group(3), mm.group(4)
                 s = s[: mm.end(1)] + ".d" + s[mm.end(1) :]
         elif mm := _MEM.search(s):
-            r, tag = None, ".d" if next(tags, False) else ""
+            r, (tag, *reach) = None, next(tags, plain)
             if mm.group(1) == "load":
                 r = mine[nload] if nload < len(mine) else None
                 nload += 1
@@ -234,6 +239,8 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
             out.append(s)
             continue
         n = table.number(where, name, props, attrs)
+        if reach:
+            table.reach[n] = tuple(reach)
         made.update(dict.fromkeys(mlir._results(m.group(1), m.group(2)), n))
         table.operands[n] = tuple(made.get(a.strip(), 0) for a in m.group(4).split(","))
         if name in TERMINATORS:
@@ -244,7 +251,7 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
     decls = [
         x
         for g, (_, _, e) in table.globals.items()
-        for d in ("", ".d")
+        for d in ("", ".d", ".s")
         for x in (
             _declare(f"__ld.{g}{d}", "index", e),
             _declare(f"__st.{g}{d}", f"{e}, index", "()"),
@@ -647,10 +654,15 @@ class _Func:  # pylint: disable=too-many-instance-attributes
         return self.cmp(SLT, both, self.const(0, t, o), o)
 
 
+def unscoped(text):
+    """Imported ``text`` with each location LLVM fused with its scope that location alone."""
+    return _FUSED.sub(r"\1", text)
+
+
 def recover(text, table):
     """The ``func``/``cf``/``arith``/``memref`` generic-form module of the imported ``llvm``
     dialect ``text`` of the module :func:`lower` gave ``table``."""
-    top = mlir.parse(_FUSED.sub(r"\1", text))
+    top = mlir.parse(unscoped(text))
     out = ['"builtin.module"() ({', *(g[0] for g in table.globals.values())]
     for fn in top.regions[0][0].ops:
         name = fn.prop("sym_name") if fn.name == "llvm.func" else None
@@ -674,9 +686,10 @@ def expose(text):
         return p, f"  {p} = getelementptr i8, ptr @{g}, i64 {at}\n"
 
     def load(m):
-        res, g, lo, hi, at, rest = m.groups()
+        res, g, lo, hi, fixed, at, rest = m.groups()
         p, line = pointer(g, at)
         bounds = f", !range !{{i8 {lo}, i8 {(int(hi) + 1) & 255}}}" if lo else ""
+        bounds += ", !invariant.load !{}" if fixed else ""
         return f"{line}  {res} = load i8, ptr {p}, align 1{bounds}{rest}"
 
     def store(m):
@@ -706,6 +719,7 @@ def hide(text):
 
         def load(m, place=place):
             res, p, rest = m.groups()
+            rest = _FIXED.sub("", rest)
             (g, i), r = place(p), _RANGE.search(rest)
             if r:
                 rest, r = _RANGE.sub("", rest), bounds[r.group(1)]
@@ -729,16 +743,20 @@ def hide(text):
     return text + "".join(decls)
 
 
-def combined(text, prefix, ranges=None, device=None):
+def combined(text, prefix, ranges=None, device=None, view=None):
     """Generic-form MLIR ``text`` after LLVM's :data:`MEMORY` and :data:`PASSES` given the
     loads' ``ranges`` and what may reach a ``device`` (:func:`lower`), in the same dialects
     with the same locations and attributes; the tools run under ``prefix``
-    (:func:`mlir.runner`)."""
+    (:func:`mlir.runner`). ``view`` is called with the LLVM IR after the memory passes and
+    each access's address interval by location number."""
 
     def run(stages, text):
         script = " | ".join(shlex.join(s) for s in stages)
         return mlir.run(prefix, ["bash", "-o", "pipefail", "-c", script], text)
 
     low, table = lower(text, ranges, device)
-    low = hide(run(REDUCE, expose(run(LOWER, low))))
+    low = run(REDUCE, expose(run(LOWER, low)))
+    if view:
+        view(low, table.reach)
+    low = hide(low)
     return mlir.run(prefix, list(TIDY), recover(run(RAISE, low), table))

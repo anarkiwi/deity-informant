@@ -402,7 +402,7 @@ SHIFTS = """"builtin.module"() ({
 
 
 #: Each access of ``f`` may reach a device.
-DEVICE = {"f": [True] * 3}
+DEVICE = {"f": [(".d", 0, 0xFFFF)] * 3}
 
 
 def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
@@ -414,7 +414,7 @@ def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
         '    "func.return"(%4, %5)',
     )
     kept = {}
-    for device in (None, {"f": [True] * 4}):
+    for device in (None, {"f": [(".d", 0, 0xFFFF)] * 4}):
         body = ops(mlir.parse(llvmopt.combined(again, prefix, device=device)).regions[0][0].ops[1])
         kept[bool(device)] = [
             (o.name[7:], o.pc) for o in body if o.name.startswith("memref.") and o.pc

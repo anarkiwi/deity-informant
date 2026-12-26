@@ -1,0 +1,136 @@
+"""What one call does to each state byte, read from play as the body of an endless loop."""
+
+import pytest
+
+import test_cgen as T
+from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+
+pytestmark = T.pytestmark
+
+#: A position per voice in the pattern a table picks, back to its start at an end mark; the
+#: voice is kept in memory over the read.
+CURSOR = """
+entry:  LDX #$02
+voice:  STX $F0
+        LDY pat,X
+        LDA plo,Y
+        STA $FB
+        LDA phi,Y
+        STA $FC
+        LDY pos,X
+        LDA ($FB),Y
+        STA $C000,X
+        INY
+        LDA ($FB),Y
+        CMP #$FF
+        BNE keep
+        LDY #$00
+keep:   TYA
+        LDX $F0
+        STA pos,X
+        DEX
+        BPL voice
+        RTS
+pos:    .byte 0,0,0
+pat:    .byte 0,1,0
+plo:    .byte lo(p0),lo(p1)
+phi:    .byte hi(p0),hi(p1)
+p0:     .byte 1,2,3,$FF
+p1:     .byte 4,5,$FF
+end:
+"""
+#: A word moved up or down by a rate between two bounds, the way kept in a flag.
+SWEEP = """
+entry:  LDA way
+        BNE down
+        LDA lo
+        CLC
+        ADC rate
+        STA lo
+        LDA hi
+        ADC #$00
+        STA hi
+        CMP #$0E
+        BNE out
+        BEQ flip
+down:   LDA lo
+        SEC
+        SBC rate
+        STA lo
+        LDA hi
+        SBC #$00
+        STA hi
+        CMP #$08
+        BNE out
+flip:   LDA way
+        EOR #$01
+        STA way
+out:    LDA lo
+        STA $D402
+        LDA hi
+        STA $D403
+        DEC tick
+        BPL done
+        LDA #$05
+        STA tick
+        LDA last
+        STA rate
+done:   RTS
+lo:     .byte 0
+hi:     .byte 9
+way:    .byte 0
+tick:   .byte 5
+rate:   .byte 40
+last:   .byte 60
+end:
+"""
+
+
+def moves(prefix, tmp_path, src, calls=12):
+    """``(labels, state_moves)`` of ``src``, which replays."""
+    labels = T.assemble(src)[1]
+    _, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0], calls))
+    return labels, info["state_moves"]
+
+
+def test_a_position_stepped_and_read_through_is_a_cursor(prefix, tmp_path):
+    """Each voice's position is a cursor of one step and a restart, though the loop over the
+    voices unrolls only once the index it keeps in memory is a value."""
+    labels, got = moves(prefix, tmp_path, CURSOR)
+    for voice in range(3):
+        cell = got["cells"][labels["pos"] + voice]
+        assert cell["role"] == "cursor" and cell["steps"] == [1] and cell["sets"] == [0], cell
+
+
+def test_a_word_moved_both_ways_is_a_sweep(prefix, tmp_path, monkeypatch):
+    """Both bytes of the word are a sweep reaching their registers, the way a flag, the tempo
+    a counter that starts again and the rate a byte loaded."""
+    monkeypatch.setattr(T.W, "IO", (0xD400, 0xD800))
+    labels, got = moves(prefix, tmp_path, SWEEP)
+    cells = {n: got["cells"][labels[n]] for n in ("lo", "hi", "way", "tick", "rate")}
+    assert cells["lo"]["role"] == cells["hi"]["role"] == "sweep"
+    assert cells["lo"]["rates"] == cells["hi"]["carries"] == [-1, 1]
+    assert cells["lo"]["regs"] == [0xD402] and cells["hi"]["regs"] == [0xD403]
+    assert cells["way"]["role"] == "flag" and cells["way"]["flips"] == [1]
+    assert cells["tick"]["role"] == "counter" and cells["tick"]["sets"] == [5]
+    assert cells["rate"]["role"] == "latch" and cells["rate"]["loads"]
+    assert got["roles"] == {"counter": 1, "flag": 1, "latch": 1, "sweep": 2}
+
+
+def test_a_byte_an_indexed_store_may_reach_is_left_out(prefix, tmp_path):
+    """Nothing is said of a byte a store at an index no loop fixes may write."""
+    src = """
+entry:  INC sure
+        INC near
+        LDA sure
+        AND #$03
+        TAX
+        STA near,X
+        RTS
+sure:   .byte 0
+near:   .byte 0,0,0,0
+end:
+"""
+    labels, got = moves(prefix, tmp_path, src)
+    assert labels["near"] not in got["cells"]
+    assert got["cells"][labels["sure"]]["steps"] == [1]

@@ -30,7 +30,7 @@ from pycparser import c_ast
 
 from .. import wholeprog
 
-from . import cnodes as cn, cost, emit, mlir, packing, printer
+from . import cnodes as cn, cost, emit, mlir, packing, playloop, printer
 from . import constructs, folds, infojson, structure, traps as trapinfo, units
 from .infojson import info_json
 from .cnodes import hexes
@@ -1406,6 +1406,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     }
     info = {
         "times": times,
+        "state_moves": playloop.info(mod.calls_do),
         "idioms": {k: mod.idioms[k] for k in ("add", "sub", "shl", "shr", "store")},
         "regions": mem.regions,
         "code_span": mem.code_span,

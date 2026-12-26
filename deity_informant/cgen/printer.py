@@ -27,7 +27,7 @@ from wayward_eagle.c import is_helper, prototypes, reduce_function, unique_helpe
 from wayward_eagle.c import query as cq, stmt as cs
 from wayward_eagle.c.reduce import declarators, fallthrough
 
-from . import arithmetic, booleans, llvmopt, mlir
+from . import arithmetic, booleans, llvmopt, mlir, playloop
 from .mlir import Op, _types
 from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa, uses
 from .structure import Conds, Graph, Structurer, new_ids
@@ -4540,6 +4540,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.compact = False
         #: How many of each arithmetic idiom were read as one operation (:mod:`.arithmetic`).
         self.idioms = Counter()
+        #: What a call of the one entry does to each state byte (:func:`playloop.steps`).
+        self.calls_do = {}
         self.pointer_flow = True
         #: The proven facts of every run (:class:`.facts.Facts`), or None.
         self.proof = None
@@ -4653,7 +4655,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """Take the functions after LLVM's passes (:func:`llvmopt.combined`, its tools under
         ``prefix``), the results they forward read as the arguments first (:meth:`forward`)
         and the truth values constant (:meth:`Func.fold_flags`), the intervals of loads of
-        opcode cells (:meth:`Func.code_iv`) stated."""
+        opcode cells (:meth:`Func.code_iv`) and the loads of what no store reaches stated, and
+        find what a call of the one entry does to its state (:mod:`playloop`)."""
         self.forward()
         self.calls()
         for f in self.funcs:
@@ -4662,10 +4665,25 @@ class Module:  # pylint: disable=too-many-instance-attributes
         ivs = {
             f.name: [f.code_iv(o) for o in f.walk() if o.name == "memref.load"] for f in self.funcs
         }
-        device = {
-            f.name: [self.apart(f, o) for o in f.walk() if self.is_access(o)] for f in self.funcs
-        }
-        self.load(mlir.parse(llvmopt.combined(mlir.generic(self.top), prefix, ivs, device)))
+        accesses = [
+            (f, o, *f.addr_iv(o)) for f in self.funcs for o in f.walk() if self.is_access(o)
+        ]
+        stored = np.zeros(0x10000, dtype=bool)
+        for _, o, lo, hi in accesses:
+            stored[lo : hi + 1] |= is_write(o)
+        device = {f.name: [] for f in self.funcs}
+        for f, o, lo, hi in accesses:
+            fixed = o.name == "memref.load" and not stored[lo : hi + 1].any()
+            tag = ".d" if self.apart(f, o) else ".s" if fixed else ""
+            device[f.name].append((tag, lo, hi))
+        entries = [f.name for f in self.funcs if not f.private]
+
+        def view(low, reach):
+            if len(entries) == 1:
+                self.calls_do = playloop.analyse(low, entries[0], reach, prefix)
+
+        text = mlir.generic(self.top)
+        self.load(mlir.parse(llvmopt.combined(text, prefix, ivs, device, view)))
 
     @staticmethod
     def is_access(o):
