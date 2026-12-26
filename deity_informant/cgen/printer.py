@@ -5476,6 +5476,42 @@ class Module:  # pylint: disable=too-many-instance-attributes
         valid = paths and paths.issubset(addrs) and self.proof.accesses[key].issubset(paths)
         return (addrs, ("div", w, 0, stride)) if valid else None
 
+    def proven_cell(self, f, o, per):
+        """``(addresses, index)`` (:meth:`promote`'s ``found``) of access ``o`` of function ``f``
+        whose instruction's data the proven paths take in self-modified instruction bytes
+        darc-cyty decides one scalar or bytes of one field, though its own interval, its index's
+        set or another copy's address reaches past them: the scalar, a copy's own element (a copy
+        no path takes the access at has no other), or the field divided by its record; else
+        None."""
+        if self.decided is None or o.name not in ("memref.load", "memref.store"):
+            return None
+        pcs, store, (lo, hi) = self.copies_of(f.name, o.pc), is_write(o), f.addr_iv(o)
+        if not pcs or any(q <= a < q + 3 for q in pcs for a in (lo, hi)) or self.clamped(f, o):
+            return None
+        paths = {a for q in pcs for a in self.path_accesses.get((q, store), ()) if lo <= a <= hi}
+        at, patched = self.decided.at, self.insn & self.cells
+        if not paths or not paths <= at.keys() or not patched[list(paths)].all():
+            return None
+        if per:
+            if any(x != y for x, y in per):
+                return None
+            some = min(paths)
+            one = [x if x in paths else some for x, _ in per]
+            whole = len(set(one)) == 1 or self.decided.field_of(one) is not None
+            return (one, None) if paths == set(one) and whole else None
+        place, index = at[min(paths)], f.byte_index(o)
+        if place is None:
+            return (sorted(paths), None) if len(paths) == 1 else None
+        if index is None:
+            return None
+        base, w = index
+        origins, _ = self.decided.structs[place[0]]
+        cells = [a for a in (int(b) + place[2] for b in origins) if base <= a <= base + 0xFF]
+        steps = set(np.diff(cells).tolist())
+        if len(steps) != 1 or not paths <= set(cells):
+            return None
+        return cells, ("div", w, cells[0] - base, steps.pop())
+
     def promote(self):
         """Take darc-cyty's cell decisions (:func:`darc_cyty.cells.cells`, over the promotion
         candidates :meth:`objects`; without run facts its ``classify`` over the lift's own
@@ -5508,6 +5544,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     step = self.field_load(f, o, lo, hi)
                 if step is not None and held[step[0]].all():
                     found.append((f, o, step[0], step[1]))
+                    continue
+                if (sure := self.proven_cell(f, o, per)) is not None:
+                    found.append((f, o, *sure))
                     continue
                 if step is not None:
                     sel = why[step[0]]

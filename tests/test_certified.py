@@ -2484,3 +2484,147 @@ def test_a_folded_loads_address_set_is_every_copys():
     assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2300), (0x2350, 0x2351)]
     mod.path_accesses = {}
     assert printer.Module.addr_set(mod, "play", load) == [(0x2200, 0x2300)]
+
+
+#: Three seven-byte output records of one routine.
+VOICE_RECORDS = "".join(
+    f"c{k}:     LDA #$0{k}\n        STA $C00{k}\n        NOP\n        NOP\n" for k in range(3)
+)
+
+
+def patched_voices(step, body, flags, tail=""):
+    """Three unrolled seven-byte output records whose immediates a loop over X = 0, 7, 14 writes
+    by ``step``, ``body`` run before it where the voice's flag is set."""
+    return f"""
+init:   STA $C010
+        RTS
+play:
+{VOICE_RECORDS}
+        LDX #$00
+lp:     LDA flag,X
+        BEQ all
+{body}
+all:    {step}
+        LDA nxt,X
+        TAX
+        BPL lp
+        RTS
+flag:   .byte {flags[0]},0,0,0,0,0,0,{flags[1]},0,0,0,0,0,0,{flags[2]}
+nxt:    .byte 7,0,0,0,0,0,0,14,0,0,0,0,0,0,$FF
+{tail}end:
+"""
+
+
+COUNT_ALL = "INC cnt,X\n        LDA cnt,X\n        STA c0+1,X"
+COUNTS = "cnt:    .byte 1,0,0,0,0,0,0,2,0,0,0,0,0,0,3\n"
+#: A store the runs make for one voice, of a field every voice's store writes.
+ONE_VOICE_STORE = patched_voices(
+    COUNT_ALL, "        LDA #$55\n        STA c0+1,X", (0, 1, 0), COUNTS
+)
+#: The records, each written from another register: no copies of one routine.
+MIXED_RECORDS = "".join(
+    f"c{k}:     LD{r} #$0{k}\n        ST{r} $C00{k}\n        NOP\n        NOP\n"
+    for k, r in enumerate("AXY")
+)
+#: A read-modify-write the runs make for two voices, its index any byte below $80 to the code.
+LOADED_VOICES = f"""
+init:   STA $C010
+        LDA #$07
+        STA nxt
+        LDA #$0E
+        STA nxt+7
+        LDA #$FF
+        STA nxt+14
+        RTS
+play:
+{MIXED_RECORDS}
+        LDX #$00
+lp:     LDA flag,X
+        BEQ all
+        INC c0+1,X
+all:    {COUNT_ALL}
+        INC nxt,X
+        DEC nxt,X
+        LDA nxt,X
+        BMI out
+        TAX
+        BPL lp
+out:    RTS
+flag:   .byte 1,0,0,0,0,0,0,0,0,0,0,0,0,0,1
+nxt:    .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+{COUNTS}end:
+"""
+
+#: Three unrolled counts, the third off: its operand is constant code no run writes, and a loop's
+#: closing branch has the shape of the first two's.
+TWO_OF_THREE_COPIES = (
+    "init:   STA $C010\n        RTS\nplay:\n"
+    + "".join(f"""c{k}:     LDA #${v}
+        BEQ r{k}
+        BMI n{k}
+        DEC c{k}+1
+        JMP n{k}
+r{k}:     LDY s{k}
+        LDA tab,Y
+        STA c{k}+1
+        INC s{k}
+        LDX #${k}
+        JSR put
+n{k}:
+""" for k, v in enumerate(("07", "03", "FF")))
+    + """        LDX #$02
+lp:     LDA s0,X
+        STA $C000,X
+        TXA
+        SEC
+        SBC #$01
+        TAX
+        BMI out
+        JMP lp
+out:    RTS
+put:    LDA s0,X
+        STA $C008,X
+        RTS
+s0:     .byte 0
+s1:     .byte 1
+s2:     .byte 2
+tab:    .byte 1,2,1,3,1,2,1,2,1,2,1,2
+end:
+"""
+)
+
+#: One routine called for each voice, writing an operand the runs reach for the first only.
+ONE_VOICE_CALLED = f"""
+init:   STA $C010
+        RTS
+play:
+{VOICE_RECORDS}
+        LDX #$00
+        JSR sub
+        LDX #$07
+        JSR sub
+        LDX #$0E
+sub:    LDA flag,X
+        BEQ no
+        INC cnt,X
+        LDA cnt,X
+        STA c0+1,X
+no:     LDA cnt,X
+        STA $C020,X
+        RTS
+flag:   .byte 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+cnt:    .byte 1,0,0,0,0,0,0,2,0,0,0,0,0,0,3
+end:
+"""
+
+
+@pytest.mark.parametrize(
+    "src",
+    [ONE_VOICE_STORE, LOADED_VOICES, TWO_OF_THREE_COPIES, ONE_VOICE_CALLED],
+    ids=["one-voice-store", "loaded", "copies", "called"],
+)
+def test_an_operand_patched_for_some_voices_is_a_variable(prefix, tmp_path, src):
+    """The bytes the runs patch, though the access's code reaches the other voices' too."""
+    labels, img, _, (c, _, info) = both(prefix, src)
+    assert labels["c0"] + 1 in info["state"]["vars"].values()
+    plays(tmp_path, img, labels, c, info, 12)

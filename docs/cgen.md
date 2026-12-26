@@ -477,6 +477,10 @@ the facts decided is a variable in memory.
   run facts, a load or store through self-modified operand bytes, no index added, that takes
   one address on every certified run, and no other on a synthetic one, has that address
   (`printer.Module.fixed_address`).
+- An access whose certified and synthetic paths take only self-modified instruction bytes of one
+  scalar or one field reaches that cell alone, whatever other bytes its interval, its index or
+  another copy's address names (`printer.Module.proven_cell`): code patching one voice's
+  operands of several alike.
 - A **family** is the accesses reaching one address per copy: an instance function's access
   at a per-copy offset (the copy index's table), or a counted loop's at a constant plus a
   byte block argument whose values (enumerated to their fixpoint) step by a constant, every
