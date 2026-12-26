@@ -419,14 +419,14 @@ def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
         kept[bool(device)] = [
             (o.name[7:], o.pc) for o in body if o.name.startswith("memref.") and o.pc
         ]
-        value = next(o for o in body if o.name == "arith.shrui").res[0]
+        value = [o for o in body if o.name == "arith.shrui"][-1].res[0]
         assert (body[-1].args[1] == value) is not bool(device)
     assert kept[False] == [("load", 0x1004), ("store", 0x1009)]
     assert kept[True] == [("load", 0x1004), ("store", 0x1006), ("load", 0x1008), ("store", 0x1009)]
 
 
 def test_shift_chain_folds_end_to_end(prefix):
-    out = llvmopt.combined(SHIFTS, prefix, device=DEVICE)
+    out = llvmopt.combined(SHIFTS, prefix, device=DEVICE, pure={})
     top = mlir.parse(out)
     f, main = top.regions[0][0].ops[1:3]
     body = ops(f)

@@ -143,7 +143,11 @@ naming its address in `stored`.
    table. A load of an opcode cell calls `@__ld.G.rLO_HI`, whose result's `range` is the hull
    of the opcodes the code stores in the cell; the lift's other value sets (registers, cells,
    tables) are of the program's data, which the `.c` does not depend on, so no pass is given
-   them. LLVM's memory passes run first and alone (`MEMORY`: CVP for the no-wrap flags that tell
+   them. Before the first trip each flag of the processor is put in one form (`flags.py`): the
+   lift's bytes that are 0 or 1 are tested, inverted and subtracted as the `i1` they were made
+   from, a tested bit of a byte is that byte shifted, and a branch decides on the flag itself,
+   its sides swapped where it tested the inverse (`cgen.swapped` keeps the machine code's order
+   for the structuring), so LLVM knows the flag on either side. LLVM's memory passes run first and alone (`MEMORY`: CVP for the no-wrap flags that tell
    two offsets of one index apart, EarlyCSE over MemorySSA, GVN for a byte every way to a join
    loaded or stored, without PRE, dead store elimination), on the calls as real loads and stores
    (`expose`, `hide`): a byte already loaded or stored is not loaded again (one a loop steps in
@@ -152,15 +156,15 @@ naming its address in `stored`.
    volatile byte and a store made only inside the array it is bounded to stay calls there
    (`Module.apart`), with what they do to memory declared (`EFFECTS`); every other pass sees
    calls, since InstCombine would merge accesses of different instructions. A load of bytes no
-   store of the lift reaches is marked `!invariant.load`. Then `opt` runs
+   store of the lift reaches is marked `!invariant.load`. Carries are then still spelled as the
+   lift made them, and the words are read from the bytes
+   ([words through LLVM](arithmetic.md#words-through-llvm)). On a second trip `opt` runs
    InstCombine (fixpoint unverified, as in the standard pipelines), EarlyCSE,
    CVP (`correlated-propagation`), `sink`, constraint elimination and InstCombine again: the
    facts of dominating conditions fold the carries and compares they decide (a value sunk to
    its one use there). None of the passes duplicates, merges or reorders blocks, so the CFG
    keeps the machine code's layout the structuring reads. `ipsccp` is not run: the ranges it
    gives parameters turn compares into ones against odd constants (`(int8_t)x > -2`).
-   The same scalar passes run once more on the words read from the bytes
-   ([words through LLVM](arithmetic.md#words-through-llvm)).
    `mlir-translate --import-llvm` brings the module back. Recovery rebuilds
    `func`/`cf`/`arith`/`memref`/`ub`: struct returns are multi-result `func.return`s and
    `func.call`s again (struct values, block arguments and selects split into fields), `i64`

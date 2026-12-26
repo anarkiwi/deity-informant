@@ -50,10 +50,8 @@ LOWER = (
 )
 #: What of :data:`MEMORY` words take, their loads each read once already.
 OVERWRITTEN = "early-cse<memssa>,dse"
-RAISE = (
-    ("opt", f"-passes={PASSES}", "-S"),
-    ("mlir-translate", "--import-llvm", *mlir.PRINT),
-)
+SCALAR = ("opt", f"-passes={PASSES}", "-S")
+RAISE = ("mlir-translate", "--import-llvm", *mlir.PRINT)
 TIDY = ("mlir-opt", "--canonicalize", "--cse", *mlir.PRINT)
 #: The lowering of ``index``: the lift has no 64-bit integers of its own.
 INDEX = "i64"
@@ -753,19 +751,20 @@ def _run(prefix, stages, text):
     return mlir.run(prefix, ["bash", "-o", "pipefail", "-c", script], text)
 
 
-def combined(text, prefix, ranges=None, device=None, view=None, pure=()):
-    """Generic-form MLIR ``text`` after LLVM's :data:`MEMORY` and :data:`PASSES` given the
-    loads' ``ranges`` and what may reach a ``device`` (:func:`lower`), in the same dialects
+def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
+    """Generic-form MLIR ``text`` after LLVM's :data:`MEMORY`, or with ``pure`` after
+    :data:`OVERWRITTEN` and :data:`PASSES`, given the loads' ``ranges`` and what may reach a ``device`` (:func:`lower`), in the same dialects
     with the same locations and attributes; the tools run under ``prefix``
     (:func:`mlir.runner`). ``view`` is called with the LLVM IR after the memory passes and
     each access's address interval by location number. ``pure``: the types ``(ins, out)`` by
     name of functions of their arguments alone it calls and does not declare."""
     head, rest = text.split("\n", 1)
-    text = "\n".join([head, *(_declare(n, *t) for n, t in dict(pure).items()), rest])
+    text = "\n".join([head, *(_declare(n, *t) for n, t in (pure or {}).items()), rest])
     low, table = lower(text, ranges, device)
-    reduce = ("opt", f"-passes={OVERWRITTEN if pure else MEMORY}", "-S")
-    low = _run(prefix, [reduce], expose(_run(prefix, LOWER, low), pure))
+    reduce = ("opt", f"-passes={MEMORY if pure is None else OVERWRITTEN}", "-S")
+    low = _run(prefix, [reduce], expose(_run(prefix, LOWER, low), pure or ()))
     if view:
         view(low, table.reach)
     low = hide(low)
-    return mlir.run(prefix, list(TIDY), recover(_run(prefix, RAISE, low), table))
+    stages = (RAISE,) if pure is None else (SCALAR, RAISE)
+    return mlir.run(prefix, list(TIDY), recover(_run(prefix, stages, low), table))

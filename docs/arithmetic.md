@@ -2,7 +2,7 @@
 
 The 6502 has no word operations, so a program spells one byte by byte and passes the carry
 between the bytes. `deity_informant/cgen/arithmetic.py` reads such byte operations as the one
-word operation they are, after LLVM's passes and before liveness (`Module.prune`). Output is
+word operation they are, after LLVM's memory passes and before its scalar ones (`Module.prune`). Output is
 unchanged wherever the proof below does not hold, and `info["idioms"]` counts what was read:
 
 | key | idiom | printed as |
@@ -18,21 +18,22 @@ bytes of everything but a chained addition whose low sum has no other use.
 
 ## Words through LLVM
 
-LLVM sees the lift's bytes before the words are read, so it simplifies no arithmetic of theirs.
-Once they are, the functions go through its scalar passes again (`printer.Module.simplify`,
-`llvmopt.combined`), and stores overwritten before anything reads them go (`OVERWRITTEN`):
-GVN is not run again, since it reads a named constant as the value found equal to it.
+LLVM's memory passes run on the lift's bytes: they forward what is stored and what a branch
+decides, and leave a carry as the lift spells it. Once the words are read, its scalar passes
+run on them (`printer.Module.simplify`, `llvmopt.combined`), and stores overwritten before
+anything reads them go (`OVERWRITTEN`): GVN is not run again, since it reads a named constant as
+the value found equal to it.
 For that trip each word joined of two bytes of memory is the 16-bit result of a call, and each
 byte of a word that is stored or written to a device is a call's of the word
 (`arithmetic.hide`); LLVM knows only that the calls touch no memory, so it neither takes a word apart into
 bytes nor moves its halves. Afterwards they are the operations on the bytes again
-(`arithmetic.show`). `compact` output takes no such trip.
+(`arithmetic.show`).
 
 ## How a carry is recognised
 
 Processor flags do not survive the lift: each is forwarded to its uses as an SSA truth value,
-and LLVM rewrites those freely (`a + b < a`, `b > (a ^ 0xFF)`, `v > 0xFD`, conjunctions,
-sign-extended negations). The pass therefore does not match their spelling. Every carry or
+in many spellings (`a + b < a`, a chain's two carries joined, a compare's `b <= a`, their
+inverses). The pass therefore does not match their spelling. Every carry or
 borrow is bit 8 of an integer sum `S` of bytes, and the pass finds the sum (`Sum`):
 
 1. **Cut.** The value's expression is read down to at most two bytes and one truth value

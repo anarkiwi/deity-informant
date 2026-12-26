@@ -28,7 +28,7 @@ from wayward_eagle.c.reduce import declarators, fallthrough
 
 from . import arithmetic, llvmopt, lookaside, mlir, playloop
 from .mlir import Op, _types
-from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa, unused, uses
+from . import cnodes as cn, flags, indices, marks, pointers, recompute, regions, ssa, unused, uses
 from .structure import Conds, Graph, Structurer, new_ids
 
 WIDTH = {"i1": 1, "i8": 8, "i16": 16, "i64": 16, "index": 16}
@@ -1880,7 +1880,8 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             if term.name == "func.return":
                 g.items[n].append(("return", self.ret_vals(term, {})))
                 continue
-            for (succ, idx, _), key in zip(term.edges(), self.edge_keys(term)):
+            edges = list(zip(term.edges(), self.edge_keys(term)))
+            for (succ, idx, _), key in edges[::-1] if flags.SWAPPED in term.attrs else edges:
                 tb = self.block_of[succ]
                 if tb.name not in node:
                     sub = {a: (term.args[i], (term, i)) for (a, _), i in zip(tb.args, idx)}
@@ -4287,6 +4288,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.calls()
         for f in self.funcs:
             f.fold_known_addresses()
+            flags.settle(f)
         entries = [f.name for f in self.funcs if not f.private]
 
         def view(low, reach):
@@ -4880,8 +4882,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         (:meth:`unwritten`) are found first."""
         for f in self.funcs:
             arithmetic.recover(f, compact=self.compact)
-        if not self.compact:
-            self.simplify()
+        self.simplify()
         self.unwritten()
         self.calls()
         for f in self.funcs:

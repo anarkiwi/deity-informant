@@ -163,6 +163,17 @@ def _carries(f, bits):
                 yield got
 
 
+def _plain(f, total):
+    """:class:`Sum` ``total`` with each complement as 255 less what it inverts."""
+    terms, k = [], total.k
+    for v, n in total.terms:
+        d = f.defs.get(v)
+        if d is not None and _complement(f, d):
+            v, n, k = next(a for a in d.args if f.const_of(a) is None), -n, k + 255 * n
+        terms.append((v, n))
+    return Sum(tuple(terms), k)
+
+
 def _under(terms, k, truths):
     """``(high, bits)`` of the byte sum ``terms + k`` and the ``(truth value, sign)`` s
     ``truths``: the :class:`Sum` left once each is one of ``bits`` (:func:`_carries`) added."""
@@ -378,16 +389,17 @@ def _volatile(f, access):
 def _same(f, v, want):
     """The bytes computed from byte ``v`` alone that hold ``want`` (its values over ``U``
     or ``V``, whichever ``v`` is given as) for every value of it."""
-    near = [u.res[0] for u in f.users.get(v, ()) if u.res]
-    near += [u.res[0] for x in near for u in f.users.get(x, ()) if u.res]
-    grid = U if want.shape[0] == 256 else V
-    return [
-        x
-        for x in dict.fromkeys(near)
-        if f.types.get(x) == "i8"
-        and (got := f.values(x, {v: grid})) is not None
-        and np.array_equal(np.broadcast_to(got, want.shape), want)
-    ]
+    grid, out = U if want.shape[0] == 256 else V, []
+    seen, todo = {v}, [v]
+    while todo:
+        for x in (r for u in f.users.get(todo.pop(), ()) for r in u.res):
+            if x in seen or (got := f.values(x, {v: grid})) is None:
+                continue
+            seen.add(x)
+            todo.append(x)
+            if f.types.get(x) == "i8" and np.array_equal(np.broadcast_to(got, want.shape), want):
+                out.append(x)
+    return out
 
 
 def _bits(f, v, found, under):
@@ -901,7 +913,8 @@ class _Words:
         """``[(sum, lows)]`` of ``bits`` (:func:`_carries`) with the values computed as the low
         byte: the sums some value is computed as, else those taking no carry."""
         if bits not in self.read:
-            got = [(low, self.forms.lows(low)) for low in _carries(self.f, bits)]
+            sums = [_plain(self.f, low) for low in _carries(self.f, bits)]
+            got = [(low, self.forms.lows(low)) for low in sums]
             self.read[bits] = [x for x in got if x[1]] or [
                 x for x in got if not any(_truth(self.f, v) for v, _ in x[0].terms)
             ]
