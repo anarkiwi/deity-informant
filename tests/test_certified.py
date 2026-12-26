@@ -3095,3 +3095,55 @@ def test_an_operand_read_beside_a_constant_one_is_its_tables(prefix, tmp_path):
     assert any(o["start"] <= v1 and v2 < o["end"] for o in info["extents"]["objects"])
     assert not info["overruns"] and "cgen_rd" not in c
     plays(tmp_path, img, labels, c, info, 40)
+
+
+def far_counters(pad):
+    """Three copies `pad` bytes apart, each counting in the bytes after it, which play's first
+    lines clear by index."""
+    src = """init:   STA d0
+        STA d1+1
+        LDA #1
+        STA c0
+        STA c1
+        STA c2
+        RTS
+play:   LDA d0
+        AND #$07
+        CMP #$05
+        BNE v0
+        LDX #$01
+        LDA #$00
+clear:  STA d0,X
+        STA d1,X
+        STA d2,X
+        DEX
+        BPL clear
+"""
+    for k in range(3):
+        src += f"""v{k}:     DEC c{k}
+        BNE w{k}
+        INC d{k}
+        LDA d{k}
+        AND #3
+        CLC
+        ADC #1
+        STA c{k}
+        ADC d{k}+1
+        STA d{k}+1
+        STA ${0xC000 + 7 * k:04X}
+        LDA d{k}
+        STA ${0xC001 + 7 * k:04X}
+w{k}:     JMP v{k + 1}
+c{k}:     .byte 0
+d{k}:     .byte 0,0
+        .byte {", ".join(["0"] * pad)}
+"""
+    return src + "v3:     RTS\nend:\n"
+
+
+def test_a_store_at_a_per_copy_pointer_goes_through_it(prefix, tmp_path):
+    """Cells of copies further apart than a byte offset reaches are stored to, as they are
+    read, at the copy's host pointer, never at that pointer taken for an address."""
+    labels, img, c, info = objects_of(far_counters(0x78), prefix)
+    assert "*const K" in c
+    plays(tmp_path, img, labels, c, info, 12)
