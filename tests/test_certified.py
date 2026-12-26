@@ -2801,18 +2801,6 @@ end:
 """
 
 
-@pytest.mark.parametrize(
-    "src",
-    [ONE_VOICE_STORE, LOADED_VOICES, TWO_OF_THREE_COPIES, ONE_VOICE_CALLED],
-    ids=["one-voice-store", "loaded", "copies", "called"],
-)
-def test_an_operand_patched_for_some_voices_is_a_variable(prefix, tmp_path, src):
-    """The bytes the runs patch, though the access's code reaches the other voices' too."""
-    labels, img, _, (c, _, info) = both(prefix, src)
-    assert labels["c0"] + 1 in info["state"]["vars"].values()
-    plays(tmp_path, img, labels, c, info, 12)
-
-
 #: Two `JSR`s through patched operands take the same targets; the second starts a routine called
 #: elsewhere, so it is no dispatch function's own site.
 PATCHED_CALL_FIRST = """
@@ -2941,10 +2929,32 @@ end:
 
 @pytest.mark.parametrize(
     "src",
-    [PATCHED_CALL_FIRST, PATCHED_CALL_ALONE, OVERLAID_SIDE, OVERLAID_VECTOR, PATCHED_VECTOR],
-    ids=["call-first", "call-alone", "side", "vector", "patched-vector"],
+    [
+        ONE_VOICE_STORE,
+        LOADED_VOICES,
+        TWO_OF_THREE_COPIES,
+        ONE_VOICE_CALLED,
+        PATCHED_CALL_FIRST,
+        PATCHED_CALL_ALONE,
+        OVERLAID_SIDE,
+        OVERLAID_VECTOR,
+        PATCHED_VECTOR,
+    ],
+    ids=[
+        "one-voice-store",
+        "loaded",
+        "copies",
+        "called",
+        "call-first",
+        "call-alone",
+        "side",
+        "vector",
+        "patched-vector",
+    ],
 )
-def test_players_the_states_and_play_patch_play_from_every_state(prefix, tmp_path, src):
+def test_an_operand_patched_for_some_voices_or_states_is_a_variable(prefix, tmp_path, src):
+    """The bytes the runs patch are variables, though the access's code reaches bytes no run
+    writes: another voice's, or another start state's player's."""
     labels, img, _, (c, _, info) = both(prefix, src)
     plays(tmp_path, img, labels, c, info, 12)
     assert labels["c0"] + 1 in info["state"]["vars"].values()
