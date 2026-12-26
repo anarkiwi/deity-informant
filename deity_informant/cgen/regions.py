@@ -28,11 +28,12 @@ BRANCHES = {
 BOUNDED = 0x200
 
 
-def code_bytes(image, starts):
-    """The instruction bytes of the instructions at ``starts``, as a boolean array."""
+def code_bytes(image, starts, opcodes=None):
+    """The instruction bytes of the instructions at ``starts``, each the opcode ``image`` holds
+    or those ``opcodes`` (``{pc: opcodes}``) gives it, as a boolean array."""
     at = np.zeros(0x10000, dtype=bool)
     at[list(starts)] = True
-    return cfg.instruction_bytes(image, at)
+    return cfg.instruction_bytes(image, at, opcodes)
 
 
 def successors(image, pc):
@@ -156,12 +157,22 @@ def _join(out, a, b):
 
 class Memory:  # pylint: disable=too-many-instance-attributes
     """Regions of ``image`` for the accesses of a program (see the module docstring):
-    ``code_span`` names the constant bytes (``CODE_ORG``); ``held`` are the spans of those a
+    ``code_span`` names the constant bytes (``CODE_ORG``) and the ``patched`` instruction bytes
+    (those that are variables); ``held`` are the spans of those a
     bounded access may reach and of the tables (widened over the regions they overlap, which
     are their slices), each held in memory as ``Cj`` from ``Cj_ORG``."""
 
     def __init__(
-        self, image, code, volatile, loaded, sensitive=(), pairs=None, tables=None, written=()
+        self,
+        image,
+        code,
+        volatile,
+        loaded,
+        sensitive=(),
+        pairs=None,
+        tables=None,
+        written=(),
+        patched=None,
     ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self.image, self.code, self.pairs = bytes(image), code, pairs or {}
         #: The initial bytes of the regions: ``image`` unless an init run on them differs.
@@ -180,7 +191,7 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         self.loaded, self.sensitive = loaded, sorted(sensitive)
         self.regions, self.owner, self.unknown = [], np.full(0x10000, -1, dtype=np.int32), False
         self.constant = self.code | self.tables
-        self.code_span = self._span(self.constant)
+        self.code_span = self._span(self.constant if patched is None else self.constant | patched)
         self.held, self.blocks = [], []
         #: The block arrays the ``.c`` indexes.
         self.blocks_used = set()

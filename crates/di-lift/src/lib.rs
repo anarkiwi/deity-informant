@@ -124,6 +124,12 @@ pub struct Opts {
     /// proven bound. With [`Opts::entry_sp`] and no bank they are every access the runs make,
     /// and bound the data accesses in place of the static pointer model ([`certified`]).
     pub ran_accesses: Vec<(u16, bool, Vec<u16>)>,
+    /// Per start state (as `free` orders them) those of [`Opts::ran_accesses`] its own runs
+    /// may make: another state's stores leave its code as it holds it ([`steps`]); none: any.
+    pub ran_states: Vec<Vec<(u16, bool, Vec<u16>)>>,
+    /// The values the certified runs fetch of an instruction byte their stores patch: a byte
+    /// not here is unbounded.
+    pub ran_fetches: Vec<(u16, Vec<u8>)>,
     /// The store instructions made only inside their table objects (a translation's table
     /// extents): none is forwarded into a load ([`ir::mem::GUARD`]).
     pub guarded: Vec<u16>,
@@ -185,6 +191,8 @@ impl Default for Opts {
             unproven: Vec::new(),
             proving: Vec::new(),
             ran_accesses: Vec::new(),
+            ran_states: Vec::new(),
+            ran_fetches: Vec::new(),
             guarded: Vec::new(),
             fields: Vec::new(),
         }
@@ -1661,6 +1669,12 @@ fn export(cx: &Cx, l: &Layout, starts: Vec<u16>, planned: &FixedBitSet) -> Progr
         kept: g.kept.clone(),
         exit: g.exit.clone(),
         sets: closed_sets(g),
+        ran_code: g.ran_code.clone(),
+        opcodes: sorted(
+            (g.vars.iter())
+                .filter(|(&pc, _)| g.cells.contains(pc as usize))
+                .map(|(&pc, vs)| (pc, vs.iter().map(|v| v.op).collect())),
+        ),
         jumps: sorted(g.stat.iter().map(|(&pc, t)| (pc, t.clone()))),
         starts,
         ..Program::default()

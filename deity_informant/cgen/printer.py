@@ -2818,14 +2818,14 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def sited(self, o, name):
         """The identifier of array ``name`` access ``o`` indexes from its origin, its reach
-        there recorded: the bytes a state's header keeps of the array, the operands of its
-        own instruction's copies among them."""
+        there recorded: the bytes a state's header keeps of the array, those of its own
+        instruction's copies among them."""
         pcs = self.mod.copy_pcs.get(self.f.name, {}).get(o.pc, [o.pc])
         self.mod.view_pcs.setdefault(name, set()).update(pcs)
         v = o.res[0] if o.res else o.args[0]
         lo, end = self.f.addr_iv(o)
         end += self.f.width(v) // 8 - 1
-        own = {q + i for q in pcs if q is not None for i in (1, 2) if lo <= q + i <= end}
+        own = {q + i for q in pcs if q is not None for i in range(3) if lo <= q + i <= end}
         self.mod.view_operands.setdefault(name, set()).update(own)
         if None in pcs:
             self.mod.view_ends[name] = max(end, self.mod.view_ends.get(name, end))
@@ -4753,6 +4753,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.decided = None
         #: Per opcode cell whose values the lift bounds, its values, ascending.
         self.opcodes = {}
+        #: Per instruction start whose opcode is no constant byte, the opcodes lifted at it.
+        self.forms = {}
         #: Per entry name, the C lines that start it (the host's check of its arguments).
         self.guards = {}
         #: The instruction bytes each lift decodes as constant (opcodes intervals are read by).
@@ -4892,11 +4894,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return a if lo <= a <= hi else None
 
     def patched_direct(self, pc):
-        """Whether the instruction at ``pc`` takes its address from its operand alone, a byte
-        of it a cell."""
-        mode = OPS[self.mem.image[pc]][1]
-        at = [(pc + i) & 0xFFFF for i in {"zp": (1,), "abs": (1, 2)}.get(mode, ())]
-        return bool(self.cells[at].any()) if at else False
+        """Whether the instruction at ``pc`` takes its address from its operand alone in every
+        form (:meth:`modes`), a byte of it a cell."""
+        operand = {"zp": (1,), "abs": (1, 2)}
+        at = [[(pc + i) & 0xFFFF for i in operand.get(m, ())] for m in self.modes(pc)]
+        return all(x and self.cells[x].any() for x in at)
+
+    def modes(self, pc):
+        """The addressing modes of the instruction at ``pc``: those of the opcodes the lift gives
+        it (:attr:`forms`), which start states of unlike code tell apart, else its one."""
+        return {OPS[op][1] for op in self.forms.get(pc, (self.mem.image[pc],))}
 
     def view_bases(self):
         """``{base: written}``: the constant base of every indexed access of the functions
@@ -5163,9 +5170,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def own_accesses(self, pc, store):
         """The addresses the proven facts give instruction ``pc``'s data access of its kind: an
         indirect load's last slot (:attr:`.facts.Facts.slots`), apart from its pointer's bytes,
-        where the facts have its slots; else all its accesses of the kind."""
+        where the facts have its slots and it is one in every form (:meth:`modes`); else all its
+        accesses of the kind."""
         at = self.proof.accesses.get((pc, store), frozenset())
-        if store or OPS[self.mem.image[pc]][1] not in ("indx", "indy"):
+        if store or not self.modes(pc) <= {"indx", "indy"}:
             return at
         i = self.last_slots().get((pc, False))
         return at if i is None else self.proof.slots[(pc, False, i)]

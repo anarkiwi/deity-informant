@@ -388,6 +388,11 @@ pub struct Program {
     /// Opcode cells whose every value is one of their variants `(addr, values)`: no store
     /// the lift contains writes them another.
     pub sets: Vec<(u16, Vec<u8>)>,
+    /// The opcodes lifted at each instruction start whose opcode is no constant byte.
+    pub opcodes: Vec<(u16, Vec<u8>)>,
+    /// The bytes the certified runs only execute, where the start states differ in them, with
+    /// the one value the states that run them hold.
+    pub ran_code: Vec<(u16, u8)>,
     /// Bytes outside page 1 every store that may write has an exact address and a bounded
     /// value: `(addr, lo, hi)`, the hull of its entry byte and the stored values.
     pub bounds: Vec<(u16, u8, u8)>,

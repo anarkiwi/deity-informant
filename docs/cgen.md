@@ -472,6 +472,9 @@ cannot keep stays a byte of memory, except a byte of a reached instruction (a pa
 or opcode): the lift fails (`printer.UnexpressedCell`, naming each) rather than leave code
 the facts decided is a variable in memory.
 
+The code span is the hull of the constant bytes and of the reached instructions' bytes, each
+instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
+
 - A byte every access of which has one constant address is a **scalar**, `S_<offset>` (hex,
   from `CODE_ORG`; `S_I<offset>` from the loaded image's origin outside the code span). With
   run facts, a load or store through self-modified operand bytes, no index added, that takes

@@ -1281,7 +1281,8 @@ def test_a_computed_jump_keeps_the_targets_the_runs_take(prefix, tmp_path):
 
 def test_an_indirect_reads_own_addresses_are_its_last_slots():
     """An indirect load's own addresses are its data slot's, not its pointer bytes'; a
-    store's, or a load with no slots, are all its accesses of the kind."""
+    store's, a load's with no slots, or one's that start states of unlike code run in another
+    mode too, are all its accesses of the kind."""
     acc = {(0x10, False): frozenset({0xFC, 0xFD, 0x1A03, 0x1A13}), (0x20, False): {0x1A00}}
     slots = {(0x10, False, 0): {0xFC}, (0x10, False, 1): {0xFD}, (0x10, False, 2): {0x1A03}}
     slots[(0x10, False, 3)] = {0x1A13}
@@ -1291,14 +1292,18 @@ def test_an_indirect_reads_own_addresses_are_its_last_slots():
         proof=types.SimpleNamespace(accesses=acc, slots=slots),
         mem=types.SimpleNamespace(image=image),
         last_slot=None,
+        forms={},
     )
     mod.last_slots = lambda: printer.Module.last_slots(mod)
+    mod.modes = lambda pc: printer.Module.modes(mod, pc)
     own = printer.Module.own_accesses
     assert own(mod, 0x10, False) == {0x1A13}
     assert own(mod, 0x20, False) == {0x1A00}
     assert own(mod, 0x10, True) == frozenset()
     acc[(0x30, False)] = frozenset({0xFC, 0x2000})
     assert own(mod, 0x30, False) == {0xFC, 0x2000}
+    mod.forms = {0x10: {0xB1, 0xBD}}
+    assert own(mod, 0x10, False) == acc[(0x10, False)]
 
 
 #: A pointer walks a buffer it stores to, past a store its index could take into the code.

@@ -817,6 +817,20 @@ impl Program {
         self.prog.sets.iter().cloned().collect()
     }
 
+    /// The bytes the certified runs only execute, where the start states differ in them:
+    /// ``{address: value}``, what the states that run them hold.
+    #[getter]
+    fn ran_code(&self) -> HashMap<u16, u8> {
+        self.prog.ran_code.iter().copied().collect()
+    }
+
+    /// The opcodes lifted at each instruction start no one opcode is held for:
+    /// ``{address: [opcode, ...]}``.
+    #[getter]
+    fn opcodes(&self) -> HashMap<u16, Vec<u8>> {
+        self.prog.opcodes.iter().cloned().collect()
+    }
+
     /// The bytes stores write whose values are known: ``{address: [value, ...]}``, the entry
     /// byte and the values of every store that may write it, each of known addresses and
     /// values.
@@ -1556,9 +1570,12 @@ pub fn reference_calls(
 /// (kind ``unrun``, naming the instruction a path to it leaves); None: every reached one;
 /// ``ran_edges`` ``[(from, to)]`` with ``ran`` the transfers the facts record, a branch arm
 /// none records a deopt of the same kind, unless ``unreachable`` ``[(from, to)]`` holds it:
-/// the code alone rules it out, so its branch goes to the other arm; ``ran_accesses`` ``[(pc, store, addresses)]`` with
-/// ``ran`` the addresses each access site reached, its proven bound; ``guarded`` the store
-/// instructions made only inside their table objects, none forwarded into a load;
+/// the code alone rules it out, so its branch goes to the other arm; ``ran_accesses``
+/// ``[(pc, store, addresses)]`` with
+/// ``ran`` the addresses each access site reached, its proven bound; ``ran_states`` those of
+/// each start state's own runs, in the order of ``free``'s values; ``ran_fetches``
+/// ``[(addr, values)]`` ascending the values the runs fetch of patched code bytes; ``guarded``
+/// the store instructions made only inside their table objects, none forwarded into a load;
 /// ``fields`` ``[(addr, field)]`` the field of each byte of the fields the translation
 /// decides: copies whose cells lie in different fields are no instance class; ``unproven`` the
 /// instructions left out of ``ran`` that ran where a class pairs them with one of
@@ -1567,7 +1584,7 @@ pub fn reference_calls(
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], guarded=vec![], fields=vec![], unproven=vec![], proving=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], ran_states=vec![], ran_fetches=vec![], guarded=vec![], fields=vec![], unproven=vec![], proving=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1597,6 +1614,8 @@ pub fn lift_program(
     ran_edges: Vec<(u16, u16)>,
     unreachable: Vec<(u16, u16)>,
     ran_accesses: Vec<(u16, bool, Vec<u16>)>,
+    ran_states: Vec<Vec<(u16, bool, Vec<u16>)>>,
+    ran_fetches: Vec<(u16, Vec<u8>)>,
     guarded: Vec<u16>,
     fields: Vec<(u16, u32)>,
     unproven: Vec<u16>,
@@ -1628,6 +1647,8 @@ pub fn lift_program(
         ran_edges,
         unreachable,
         ran_accesses,
+        ran_states,
+        ran_fetches,
         guarded,
         fields,
         unproven,

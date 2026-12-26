@@ -82,12 +82,16 @@ pub(crate) fn bind(
             }
         }
     }
+    let fetched = |a: u16| {
+        let i = opts.ran_fetches.binary_search_by_key(&a, |f| f.0).ok()?;
+        Some(opts.ran_fetches[i].1.iter().copied().collect())
+    };
     let formed: Vec<(u16, BTreeSet<u16>)> = (g.vars.iter())
         .filter(|(pc, vs)| {
             let ind = vs.iter().any(|v| matches!(v.flow, Flow::JmpInd(_)));
             ind && !g.vectors.contains_key(*pc) && patched(g, **pc, 0x6c)
         })
-        .filter_map(|(&pc, _)| Some((pc, operand_words(g, pc)?)))
+        .filter_map(|(&pc, _)| Some((pc, operand_words(g, pc, &fetched)?)))
         .collect();
     g.vectors.extend(formed);
     for (&pc, ws) in g
@@ -144,12 +148,17 @@ pub(crate) fn bind(
     }
 }
 
-/// The words the operand bytes at `pc` make, where each is constant or a closed cell.
-fn operand_words(g: &Graph, pc: u16) -> Option<BTreeSet<u16>> {
+/// The words the operand bytes at `pc` make: each constant, a closed cell's values, else those
+/// the runs `fetched` of it.
+fn operand_words(
+    g: &Graph,
+    pc: u16,
+    fetched: &dyn Fn(u16) -> Option<BTreeSet<u8>>,
+) -> Option<BTreeSet<u16>> {
     let byte = |d: u16| {
         let a = pc.wrapping_add(d);
         match g.cells.contains(a as usize) {
-            true => g.vals.get(&a).cloned(),
+            true => g.vals.get(&a).cloned().or_else(|| fetched(a)),
             false => Some(BTreeSet::from([g.img[a as usize]])),
         }
     };

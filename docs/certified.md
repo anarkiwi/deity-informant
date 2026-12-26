@@ -69,8 +69,9 @@ declared and memory is not banked:
   that ran with no addresses keeps its static ones.
 
 A byte the start states of the set differ in is a variable of the lift, whatever the runs
-store. What a song outside the set reads is no bound on it: a song whose runs leave these
-addresses belongs in the set.
+store, but for one the runs only execute (*Start states of different code*). What a song
+outside the set reads is no bound on it: a song whose runs leave these addresses belongs in
+the set.
 
 A scratch byte lives in no memory (`cgen.scratch_bytes`) where the code alone shows it:
 every path through each entry, callees followed, stores it at a constant address before any
@@ -158,18 +159,24 @@ leaves out code past a store only synthetic runs make).
 
 Start states may hold different code at one address (overlays init copies there), and the run
 facts record the transfers and accesses of every state's runs together. `steps::Steps` tells
-them apart by each state's own bytes, where no recorded store writes them:
+them apart by each state's own bytes, where no store of the state's own runs (`Facts.states`)
+writes them:
 
 - from the entries, a state's runs follow the recorded transfers that the instruction the
   state holds can make. One that can make none, leads only to such, or whose loads and stores
-  are not among the recorded ones did not run in the state;
+  are not among the state's recorded ones did not run in the state. A return goes past a call
+  the state holds, where that reaches all its accesses, or leaves the entry;
 - an instruction start is decoded only as the opcodes the states that reach it hold, each with
   its own transfers and its own addresses;
 - the value analysis keeps with each state of the machine the start states it may be in, and
   carries it only to instructions one of them runs, so no path passes from one state's code
   into another's;
-- a recorded transfer that no state's bytes make is taken to be any state's.
+- a recorded transfer that no state's bytes make is taken to be any state's;
+- a byte the states differ in that the runs only execute, no access of any run takes and every
+  state that executes it holds one value of, is a constant of that value (`Program.ran_code`):
+  what the other states hold there is no code of theirs and nothing reads it.
 
 A `JMP (ind)` whose operand bytes are cells reads its pointer at the words those bytes make
 (`Graph::vectors`): the ones the states that ran it hold there, else every pair of values of
-closed operand cells. They bound its two reads, which the facts do not record.
+the operand cells, a closed one's its set, another's those the runs fetched (`Facts.fetches`).
+They bound its two reads, which the facts do not record, and a state's header holds them.
