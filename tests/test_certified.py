@@ -2808,53 +2808,58 @@ def test_a_folded_loads_address_set_is_every_copys():
     assert printer.Module.addr_set(mod, alone, load) == [(0x2200, 0x2300)]
 
 
-WIDE = (0x2000, 0x2FFF)
+PAGES = (0x2000, 0x2FFF)
 
 
 @pytest.mark.parametrize(
     "op, iv, given, want",
     [
-        ("func.call", WIDE, {"io": [0x40, 0x41, 0x50]}, ("io", WIDE, [(0x40, 0x41), (0x50, 0x50)])),
-        ("memref.load", WIDE, {"block": [(0x2100, 0x2110)]}, ("block", WIDE, [(0x2100, 0x210F)])),
+        (
+            "func.call",
+            PAGES,
+            {"io": [0x40, 0x41, 0x50]},
+            ("io", PAGES, [(0x40, 0x41), (0x50, 0x50)]),
+        ),
+        ("memref.load", PAGES, {"block": [(0x2100, 0x2110)]}, ("block", PAGES, [(0x2100, 0x210F)])),
         ("memref.store", (0x2000, 0x20FE), {}, ("span", (0x2000, 0x20FE), [(0x2000, 0x20FE)])),
         (
             "memref.store",
-            WIDE,
+            PAGES,
             {"run": (0x1F00, 0x2010), "set": [(0x2000, 0x2800)]},
             ("span", (0x2000, 0x2010), [(0x2000, 0x2010)]),
         ),
         (
             "memref.store",
-            WIDE,
+            PAGES,
             {"run": (0x2100, 0x2400)},
             ("array", (0x2100, 0x2400), [(0x2100, 0x2400)]),
         ),
         (
             "memref.store",
-            WIDE,
+            PAGES,
             {"set": [(0x2000, 0x2800)], "per": [(0x2000, 0x2001), (0x2F00, 0x2FFF)]},
-            ("copies", WIDE, [(0x2000, 0x2001), (0x2F00, 0x2FFF)]),
+            ("copies", PAGES, [(0x2000, 0x2001), (0x2F00, 0x2FFF)]),
         ),
         (
             "memref.load",
-            WIDE,
+            PAGES,
             {"set": [(0x2000, 0x2800)], "hull": (0x2000, 0x2900, 0, 0)},
-            ("pointer", WIDE, [(0x2000, 0x27FF)]),
+            ("pointer", PAGES, [(0x2000, 0x27FF)]),
         ),
         (
             "memref.load",
-            WIDE,
+            PAGES,
             {"set": [(0x2000, 0x2800)], "hull": (0x2000, 0x2900, 0, 0), "idle": True},
-            ("set", WIDE, [(0x2000, 0x27FF)]),
+            ("set", PAGES, [(0x2000, 0x27FF)]),
         ),
         (
             "memref.load",
-            WIDE,
+            PAGES,
             {"hull": (0x2000, 0x2900, 0, 0)},
-            ("pointer", WIDE, [(0x2000, 0x2900)]),
+            ("pointer", PAGES, [(0x2000, 0x2900)]),
         ),
-        ("memref.load", WIDE, {"seen": [0x2004]}, ("pointer", WIDE, [])),
-        ("memref.store", WIDE, {"seen": [0x2004]}, ("any", WIDE, [(0, 0xFFFF)])),
+        ("memref.load", PAGES, {"seen": [0x2004]}, ("pointer", PAGES, [])),
+        ("memref.store", PAGES, {"seen": [0x2004]}, ("any", PAGES, [(0, 0xFFFF)])),
     ],
     ids="io block span clipped array copies pointer-set idle-set hull certified any".split(),
 )

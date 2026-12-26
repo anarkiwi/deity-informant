@@ -574,6 +574,11 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
 
 ## Memory
 
+- **What an access may touch** is decided in one place (`Module.extent`): the first bound that
+  holds of an I/O call's bytes, its data block, its copies' own bytes, an interval narrower
+  than 256 addresses, its address set, its pointer's hull and the array a store is bounded to.
+  Promotion, the regions and the bytes a store may write all read it. How each access then
+  reaches its region is decided once per function, before it is structured (`CFunc.decide`).
 - **Constant code** is the bytes of the planned instructions (`Program.starts`) that the lift
   treats as constant
   (no store's address set holds them) and that no constant-address store writes, and the
