@@ -855,6 +855,12 @@ kept when dead-code elimination (by the function's liveness) would then leave fe
 block, which it does when the intermediate carries flow only into the next link. Fusion runs
 once the other passes have converged, and they run again after it.
 
+A word is the widest value fusion makes, as it is the widest the C computes in: a longer chain
+is fused a word at a time from its low byte, an odd top byte left as it is, and the carry between
+two words is the lower one's carry-out, a bit like any other. A word's carry-out is computed in
+the word: an addition's by comparing the sum with its operands, a subtraction's borrow by
+`y + borrow <= x`, where a `y + borrow` that wrapped is below `y`.
+
 A carry branch over a block that only increments or decrements one byte (`BCC`/`BNE` over
 `INC hi`, `BNE`/`BCS` over `DEC hi`) is if-converted into its predecessor as `hi ± carry` when
 that block writes no register (the flags it sets are dead at the join) and its load and store

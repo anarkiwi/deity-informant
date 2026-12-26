@@ -245,3 +245,44 @@ end:
     ]
     assert sorted(map(len, pairs)) == [1, 2], c
     assert pairs[0].isdisjoint(pairs[1]), c
+
+
+WIDE = """
+entry:  ASL A
+        TAX
+        PHP
+{load}
+        PLP
+{chain}
+        LDA #$00
+        ROL A
+        STA $C000
+{out}
+        RTS
+left:   .byte $00,$00,$FF,$FF,$FF,$FF,$00,$80,$00,$01,$FF,$00,$34,$12,$33,$12,$FF,$FF
+right:  .byte $00,$00,$FF,$FF,$00,$00,$FF,$7F,$FF,$00,$00,$01,$33,$12,$34,$12,$FE,$FF
+end:
+"""
+
+
+@pytest.mark.parametrize("n", [2, 3, 4])
+@pytest.mark.parametrize("op", ["ADC", "SBC", "ROR", "ROL"])
+def test_a_chain_with_a_live_carry_at_both_ends(prefix, tmp_path, op, n):
+    """A chain of any length is computed in words, exact where a word and its carry-in wrap."""
+
+    def each(text, order=range(n)):
+        return "\n".join(" " * 8 + x.format(i=i) for i in order for x in text.split(";"))
+
+    shift = op in ("ROR", "ROL")
+    src = WIDE.format(
+        load=each("LDA left+{i},X;STA $2{i};LDA right+{i},X;STA $3{i}"),
+        chain=(
+            each(op + " $2{i}", range(n)[:: 1 if op == "ROL" else -1])
+            if shift
+            else each("LDA $2{i};" + op + " $3{i};STA $2{i}")
+        ),
+        out=each("LDA $2{i};STA $C00{i}").replace("$C00", "$C01"),
+    )
+    cases = [x | c for x in range(8) for c in (0, 0x80)]
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(cases))
+    assert "uint32_t" not in T.body_of(c, "entry")

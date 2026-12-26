@@ -32,7 +32,7 @@ from .mlir import Op, _types
 from . import cnodes as cn, indices, marks, pointers, recompute, regions, ssa
 from .structure import Conds, Graph, Structurer, new_ids
 
-WIDTH = {"i1": 1, "i8": 8, "i16": 16, "i32": 8, "i64": 16, "index": 16}
+WIDTH = {"i1": 1, "i8": 8, "i16": 16, "i64": 16, "index": 16}
 CTYPE = {1: "uint8_t", 8: "uint8_t", 16: "uint16_t"}
 CMP = {0: "==", 1: "!=", 2: "<", 3: "<=", 4: ">", 5: ">=", 6: "<", 7: "<=", 8: ">", 9: ">="}
 FLIP = cs.COMPARISONS
@@ -5507,14 +5507,15 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def path_cells(self):
         """The mask of the cells an access reaches by its proven paths alone
-        (:meth:`proven_cell`): the self-modified instruction bytes, and each scalar or field
+        (:meth:`proven_cell`): the self-modified instruction bytes, with every element of a
+        field one of them is in (the field is kept whole or not at all), and each scalar or field
         darc-cyty decides that a certified store takes past the end of the table it indexes,
         where a store to the table would be none (:meth:`view_access`)."""
         out, cells = self.insn & self.cells, self.decided
         if cells is None or self.extents is None:
             return out
-        past = self.extents.overruns()
-        for a in {a for r in past if r.store for a in r.past} & cells.at.keys():
+        past = {a for r in self.extents.overruns() if r.store for a in r.past}
+        for a in past.union(np.flatnonzero(out).tolist()) & cells.at.keys():
             place = cells.at[a]
             out[a if place is None else np.add(cells.structs[place[0]][0], place[2])] = True
         return out
@@ -5524,8 +5525,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         whose instruction's data the proven paths take in cells of ``held`` (:meth:`path_cells`)
         darc-cyty decides one scalar or bytes of one field, though its own interval, its index's
         set or another copy's address reaches past them: the scalar, a copy's own element (a copy
-        no path takes the access at has no other), or the field divided by its record; else
-        None."""
+        no path takes the access at has no other), the one element its interval holds, or the
+        field divided by its record; else None."""
         if self.decided is None or o.name not in ("memref.load", "memref.store"):
             return None
         pcs, store, (lo, hi) = self.copies_of(f.name, o.pc), is_write(o), f.addr_iv(o)
@@ -5543,13 +5544,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
             whole = len(set(one)) == 1 or self.decided.field_of(one) is not None
             return (one, None) if paths == set(one) and whole else None
         place, index = at[min(paths)], f.byte_index(o)
-        if place is None:
-            return (sorted(paths), None) if len(paths) == 1 else None
+        cells = [min(paths)]
+        if place is not None:
+            cells = [int(b) + place[2] for b in self.decided.structs[place[0]][0]]
+        reached = {a for a in cells if lo <= a <= hi}
+        if len(reached) == 1:
+            return (sorted(reached), None) if paths == reached else None
         if index is None:
             return None
         base, w = index
-        origins, _ = self.decided.structs[place[0]]
-        cells = [a for a in (int(b) + place[2] for b in origins) if base <= a <= base + 0xFF]
+        cells = [a for a in cells if base <= a <= base + 0xFF]
         steps = set(np.diff(cells).tolist())
         if len(steps) != 1 or not paths <= set(cells):
             return None

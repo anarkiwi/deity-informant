@@ -3177,3 +3177,52 @@ def test_a_store_at_a_per_copy_pointer_goes_through_it(prefix, tmp_path):
     labels, img, c, info = objects_of(far_counters(0x78), prefix)
     assert "*const K" in c
     plays(tmp_path, img, labels, c, info, 12)
+
+
+def patched_copies(pad):
+    """Three copies of a player `pad` bytes apart, each patching two operands of its own by the
+    offset in one cell play stores to: no copy's stores reach another's operands. The last
+    copy returns before its patched instructions, whose operands no run fetches."""
+    copy = """p{k}:     LDX at
+        INC st{k}
+        LDA st{k}
+        STA v{k}-1,X
+        INC v{k}+4,X
+        LDA v{k}-1,X
+        EOR v{k}+4,X
+        STA $C02{k}
+        {end}
+v{k}:     LDA #$00
+        STA $C00{k}
+        LDA #$00
+        STA $C01{k}
+        RTS
+st{k}:    .byte {st}
+        .byte {gap}
+"""
+    gap = ", ".join(["0"] * pad)
+    return f"""init:   STA $C010
+        RTS
+{''.join(copy.format(k=k, gap=gap, end='RTS' if k == 2 else 'NOP', st=9 * k * k) for k in range(3))}
+play:   INC cnt
+        LDA at
+        EOR cnt
+        EOR cnt
+        STA at
+        JSR p0
+        JSR p1
+        JMP p2
+cnt:    .byte 0
+at:     .byte 2
+end:
+"""
+
+
+@pytest.mark.parametrize("pad", [4, 0x120], ids=["near", "far"])
+def test_an_operand_only_its_own_copy_patches_is_a_variable(prefix, tmp_path, pad):
+    """The operands three copies of a player each patch by index are cells, whether or not one
+    index could reach every copy's."""
+    labels, img, (c, _, info) = translated(prefix, patched_copies(pad), {"synthetic": True})
+    cells = {labels[v] + d for v in ("v0", "v1") for d in (1, 6)}
+    assert cells <= set(info["state"]["vars"].values())
+    plays(tmp_path, img, labels, c, info, 12)

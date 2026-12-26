@@ -417,7 +417,20 @@ def _argument(sources, existing):
     return None
 
 
-def _arguments(nodes, functions, calls, wanted):
+def _loads(functions, keys):
+    """A load of each word by itself and by function, as printed: with the access it records."""
+    loads = {}
+    for name, fn in functions.items():
+        for x in q.walk(fn.body):
+            if pair := _pair(x, keys):
+                loads.setdefault((name, pair), x)
+                loads.setdefault(pair, x)
+    return loads
+
+
+def _arguments(nodes, functions, calls, wanted, loads):
+    """The word parameters added, ``{function: {word: name}}``, each call passing the word its
+    caller holds or else the load the parameter replaces."""
     incoming = direct(nodes, functions)
     params = defaultdict(dict)
     existing = defaultdict(list)
@@ -446,7 +459,8 @@ def _arguments(nodes, functions, calls, wanted):
         for decl in {d.type: d for d in declarations}.values():
             _extend(decl, params[name][pair])
         for caller, call in sites:
-            arg = calls[call].value(pair, params[caller]) or _word(pair)
+            arg = calls[call].value(pair, params[caller])
+            arg = arg or q.clone(loads.get((name, pair)) or loads.get(pair) or _word(pair))
             call.args = c.ExprList([*q.arguments(call), arg])
     return params
 
@@ -474,7 +488,7 @@ def propagate(nodes, pairs, fields, scalars=(), *, preserves=(), noreturn=()):
                 and pair not in available[site].local
             ):
                 wanted[name, pair] += 1
-    params = _arguments(nodes, functions, calls, wanted)
+    params = _arguments(nodes, functions, calls, wanted, _loads(functions, keys))
     for name, fn in functions.items():
         _rewrite(fn, keys, *plans[name], params[name])
         _materialize(fn.body, definitions[name][1])

@@ -485,7 +485,9 @@ instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
   another copy's address names (`printer.Module.proven_cell`): code patching one voice's
   operands of several alike. So does an access of a scalar or field some certified store
   takes past the end of the table it indexes (`printer.Module.path_cells`), as each voice's
-  state between the voices' code is.
+  state between the voices' code is. A field one of whose elements is such an instruction
+  byte is taken so at every element, its copies' code run or not, as it is kept whole or not at
+  all; an access whose interval holds one element alone reaches that one.
 - A **family** is the accesses reaching one address per copy: an instance function's access
   at a per-copy offset (the copy index's table), or a counted loop's at a constant plus a
   byte block argument whose values (enumerated to their fixpoint) step by a constant, every
