@@ -12,6 +12,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from functools import cached_property
 
+import numpy as np
+
 from . import llvmopt, mlir
 
 SID = range(0xD400, 0xD419)
@@ -24,6 +26,15 @@ REGISTERS = dict(enumerate(("freq_lo", "freq_hi", "pw_lo", "pw_hi", "ctrl", "ad"
 }
 #: What an array of a role is called where that is not the role.
 KINDS = {"cursor": "pos", "accumulator": "acc"}
+#: LLVM's integer comparisons by number, of unsigned values; no carry is a signed one.
+PREDICATES = {
+    0: np.equal,
+    1: np.not_equal,
+    6: np.less,
+    7: np.less_equal,
+    8: np.greater,
+    9: np.greater_equal,
+}
 #: Inline every call and unroll the loops over the voices.
 FLATTEN = (
     "always-inline,globaldce,function(instcombine<no-verify-fixpoint>,loop-simplify,"
@@ -50,7 +61,9 @@ class Cell:
 
     ``steps`` are the constants added, ``rates`` the signs of variable amounts added,
     ``carries`` those of a carry alone, ``flips`` and ``sets`` the constants exclusive-ored and
-    stored; ``reads``: a read's address takes it; ``regs``: the SID registers it reaches."""
+    stored; ``reads``: a read's address takes it; ``regs``: the SID registers it reaches;
+    ``lows``: the state bytes whose step's carry moves it, it the high byte of their word;
+    ``tests``: a comparison that is no such carry moves it."""
 
     steps: set = field(default_factory=set)
     rates: set = field(default_factory=set)
@@ -60,6 +73,8 @@ class Cell:
     loads: bool = False
     reads: bool = False
     regs: set = field(default_factory=set)
+    lows: set = field(default_factory=set)
+    tests: bool = False
 
     @property
     def role(self):
@@ -208,10 +223,55 @@ class _Loop:
             return self.terms(a, sign) + self.terms(b, -sign if d.name == "llvm.sub" else sign)
         return [(v, sign)]
 
+    def truth(self, v):
+        """The truth value ``v`` widens."""
+        while (d := self.defs.get(v)) and d.name in ("llvm.zext", "llvm.sext"):
+            v = d.args[0]
+        return v
+
     def base(self, address):
         """The constant ``address`` adds to an index, itself where it is one."""
         k = [s * self.const(x) for x, s in self.terms(address) if self.const(x) is not None]
         return sum(k) & 0xFFFF
+
+    def lows(self, v, head):
+        """The state bytes but ``head`` with a step whose carry or borrow the truth value ``v``
+        is: it compares the step's sum with a term of it, or two terms, or for a constant
+        step is the carry of each of the byte's 256 values."""
+        d = self.defs.get(v)
+        if d is None or d.name != "llvm.icmp" or d.int_prop("predicate") not in PREDICATES:
+            return set()
+        sides = [set(self.ends(a)) for a in d.args]
+        out = set()
+        for low, a in self.cells.items():
+            for new in {x for v in self.passed[low] for x in self.ends(v)} if low != head else ():
+                terms = {x: s for t, s in self.terms(new) for x in self.ends(t)}
+                if len(terms) != 2 or terms.get(low) != 1:
+                    continue
+                k = next(self.const(t) for t in terms if t != low)
+                if k is None:
+                    if all(s & ({new} | terms.keys()) for s in sides):
+                        out.add(a)
+                elif self.carries(d, sides, low, new, k):
+                    out.add(a)
+        return out
+
+    def carries(self, compare, sides, low, new, k):
+        """Whether ``compare`` of the ``sides`` is the carry, or its absence, of the byte
+        ``low`` plus the constant ``k``, ``new``, whichever byte ``low`` is."""
+        byte = np.arange(256)
+        k &= 255
+        at = []
+        for side in sides:
+            c = [self.const(x) for x in side]
+            if low in side or new in side:
+                at.append(byte if low in side else byte + k & 255)
+            elif None not in c and len(c) == 1:
+                at.append(np.full(256, c[0] & 255))
+            else:
+                return False
+        got = PREDICATES[compare.int_prop("predicate")](*at)
+        return any((got == (byte + k > 255)).all() for got in (got, ~got))
 
     def update(self, cell, head, v):
         """Add to ``cell`` what passing ``v`` back for the state byte ``head`` does to it."""
@@ -238,6 +298,9 @@ class _Loop:
             elif d is not None and tuple(d.types[0]) == ("i1",):
                 bit = -sign if d.name == "llvm.sext" else sign
                 ways |= {w + bit for w in ways}
+                lows = self.lows(self.truth(x), head)
+                cell.lows |= lows
+                cell.tests |= not lows
             else:
                 amounts.add(sign)
         ways = {(w + 128 & 255) - 128 for w in ways}

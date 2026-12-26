@@ -837,7 +837,10 @@ index another loop unrolls by. What the way back passes for a byte is what one c
 it. `info["state_moves"]` holds per address the constants added (`steps`), the signs of the
 variable amounts (`rates`) or of a carry (`carries`) added, the constants stored (`sets`) and
 exclusive-ored (`flips`), whether it is `loads`ed anew, whether a read's address takes it
-(`reads`), the SID registers it reaches (`regs`, a voice's by the register a table offsets) and its `role`:
+(`reads`), the SID registers it reaches (`regs`, a voice's by the register a table offsets),
+the byte whose step's carry or borrow moves it (`lows`: it is the high byte of their word),
+whether a comparison that is no such carry does (`tests`) and
+its `role`:
 
 | role | moves |
 | --- | --- |

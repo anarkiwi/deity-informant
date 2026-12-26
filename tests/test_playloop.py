@@ -89,10 +89,10 @@ end:
 """
 
 
-def moves(prefix, tmp_path, src, calls=12):
+def moves(prefix, tmp_path, src, calls=12, gotos=0):
     """``(labels, state_moves)`` of ``src``, which replays."""
     labels = T.assemble(src)[1]
-    _, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0], calls))
+    _, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0], calls), gotos)
     return labels, info["state_moves"]
 
 
@@ -171,3 +171,83 @@ end:
     labels, got = moves(prefix, tmp_path, src)
     assert labels["near"] not in got["cells"]
     assert got["cells"][labels["sure"]]["steps"] == [1]
+
+
+VOICES = """
+entry:  LDX #$02
+voice:  LDA dir,X
+        BNE down
+        LDA lo,X
+        CLC
+        ADC rate,X
+        STA lo,X
+        LDA hi,X
+        ADC #$00
+        STA hi,X
+        CMP #$0E
+        BNE out
+        BEQ flip
+down:   LDA lo,X
+        SEC
+        SBC rate,X
+        STA lo,X
+        LDA hi,X
+        SBC #$00
+        STA hi,X
+        CMP #$08
+        BNE out
+flip:   LDA dir,X
+        EOR #$01
+        STA dir,X
+out:    LDA lo,X
+        STA $C000,X
+        LDA hi,X
+        STA $C003,X
+        DEX
+        BPL voice
+        RTS
+lo:     .byte 0,0,0
+hi:     .byte 9,10,11
+dir:    .byte 0,1,0
+rate:   .byte 40,50,60
+end:
+"""
+
+
+def test_each_voices_high_byte_knows_its_low_one(prefix, tmp_path):
+    """The byte the low one's carry and borrow move is its high byte in every voice."""
+    labels, got = moves(prefix, tmp_path, VOICES, gotos=2)
+    cells = [got["cells"][labels["hi"] + v] for v in range(3)]
+    assert [c["lows"] for c in cells] == [[labels["lo"] + v] for v in range(3)]
+    assert not any("tests" in c for c in cells)
+
+
+@pytest.mark.parametrize(
+    "step, limit, carry",
+    [(1, "$00", True), (3, "$03", True), (3, "$04", False), (1, "$40", False)],
+)
+def test_only_the_carry_of_a_constant_step_joins_two_bytes(prefix, tmp_path, step, limit, carry):
+    """A byte raised where the other's step passes its end is its high byte; one raised
+    where that reaches any other value is not."""
+    test = "BNE" if limit == "$00" or limit == "$40" else "BCS"
+    _, got = moves(
+        prefix,
+        tmp_path,
+        f"""
+entry:  LDA lo
+        CLC
+        ADC #${step:02X}
+        STA lo
+        CMP #{limit}
+        {test} done
+        INC hi
+done:   LDA hi
+        STA $C000
+        RTS
+lo:     .byte 0
+hi:     .byte 0
+end:
+""",
+    )
+    raised = [m for m in got["cells"].values() if "carries" in m]
+    assert [("lows" in m, m.get("tests", False)) for m in raised] == [(carry, not carry)]
