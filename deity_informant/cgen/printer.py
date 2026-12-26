@@ -2700,7 +2700,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         aset = [(a, b - 1) for a, b in mod.addr_set(self.f, o)]
         for at, several in (
             (runs if kind == "block" else None, "block"),
-            (self.view(o, got), None),
+            (self.view_run(o, got), None),
             (held_runs(got or ()), "block"),
             (lift, None),
             (aset, "set" if self.pointer(o) else None),
@@ -2712,21 +2712,17 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         found = None if store else mem.bounded(*iv)
         return ("any",) if found is None else ("bounded", *found)
 
-    def view(self, o, got):
+    def view_run(self, o, got):
         """The one run indexed access ``o`` (:func:`indexed_base`) may reach from its base by
-        its index's interval and the proven addresses ``got``, where one region or (a load's)
-        held span holds it: the code decides it, the facts only refuse it; else None."""
+        its index's interval and the proven addresses ``got``: the code decides it, the facts
+        only refuse it; None where it has no such base or wraps."""
         c = indexed_base(self.f, o) if self.mod.proof is not None else None
         if c is None:
             return None
         lo, hi = c, c + self.f.iv(self.f.split(self.f.address(o))[1])[1]
         if got:
             lo, hi = min(lo, got[0]), max(hi, got[-1])
-        mem = self.mod.mem
-        one = hi <= 0xFFFF and (
-            mem.region(lo, hi) is not None or not is_write(o) and mem.held_span(lo, hi) is not None
-        )
-        return [(lo, hi)] if one else None
+        return [(lo, hi)] if hi <= 0xFFFF else None
 
     def pointer(self, o):
         """Whether access ``o``'s address is a constant plus a value no byte extends: a
@@ -6059,7 +6055,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         mem = self.mem
         idx = np.concatenate([np.arange(lo, hi) for lo, hi in runs]) & 0xFFFF
         reg = mem.owner[idx]
-        whole = whole and (held or bool((reg >= 0).all()))
+        if not ((reg >= 0) | held & mem.constant[idx]).all():
+            return None
         if whole and (j := mem.holding(idx.min(), idx.max())) is not None:
             return (), (j,)
         span = np.where(held & mem.constant[idx], mem.spans_at(idx), -1)
