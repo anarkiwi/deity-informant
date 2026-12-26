@@ -5496,34 +5496,58 @@ class Module:  # pylint: disable=too-many-instance-attributes
         hulls = [h for h, _ in at]
         return tuple(m(h[i] for h in hulls) for i, m in enumerate((min, max, min, max)))
 
+    def extent(self, f, o, iv, per):
+        """``(kind, (lo, hi), runs)``: the bytes access ``o`` of function ``f`` (address
+        interval ``iv``, per copy ``per``) may touch as the lift bounds it, its interval met
+        with every bound of it, and by what they are known, the first that holds: an ``io``
+        call's outside the volatile ranges; its data ``block``'s; its ``copies``' own; a
+        ``span`` narrower than :data:`regions.BOUNDED`; the address ``set`` of its
+        instruction; a load's ``pointer``, by that set, else its hull (none where only the
+        certified runs bound it); the ``array`` a store is bounded to; ``any``. A load's set
+        counts where it lies in the loaded program, reaches code or no run takes it: else its
+        pointer's run holds it."""
+        at = self.io_memory(f, o)
+        if at is not None:
+            return "io", iv, held_runs(at)
+        if blk := self.block(f, o):
+            return "block", iv, [(a, b - 1) for a, b in blk]
+        (lo, hi), run, load = iv, self.run_of(f, o), o.name == "memref.load"
+        if run is not None:
+            lo, hi = max(lo, run[0]), min(hi, run[1])
+        lo, hi = iv = f.proven_iv(o) or (lo, hi)
+        if per and all(y - x < regions.BOUNDED for x, y in per):
+            return "copies", iv, per
+        if hi - lo < regions.BOUNDED:
+            return "span", iv, [iv]
+        aset, (a0, a1) = self.addr_set(f, o, calls=False), self.mem.loaded
+        runs = [(a, b - 1) for a, b in aset]
+        inside = all(a0 <= a < b <= a1 for a, b in aset)
+        code = any(self.mem.code[a:b].any() for a, b in aset)
+        if aset and (o.name == "memref.store" or inside or code or self.idle(f, o)):
+            return "set", iv, runs
+        hull = self.reach_of(f, o) if load else None
+        if hull is not None or load and self.proven_set(f, o):
+            return "pointer", iv, runs or ([] if hull is None else [hull[:2]])
+        return ("any", iv, [(0, 0xFFFF)]) if run is None else ("array", iv, [iv])
+
     def touched(self, f, o, lo, hi, per, proven=True):
         """``([(lo, hi)], why)``: the addresses access ``o`` of function ``f`` (address interval
         ``(lo, hi)``, per copy ``per``) may touch, and the :data:`state.WHY` code of its kind:
         the proven ones where the facts give them (:meth:`certified`) and ``proven``; a
-        clamped access with no extent its certified reach (:meth:`run_reach`)."""
+        clamped access with no extent its certified reach (:meth:`run_reach`); else its
+        :meth:`extent`."""
         got = self.certified(f, o) if proven else None
         if got is not None:
-            runs = [(a, a + n - 1) for a, n in masks.runs(masks.mask(at=got))]
-            return runs, INDEXED if got[-1] - got[0] < regions.BOUNDED else POINTER
+            return held_runs(got), INDEXED if got[-1] - got[0] < regions.BOUNDED else POINTER
         reach = self.run_reach(f, o) if self.extents is not None else None
         if reach is not None and self.site_extent(f, o) is None:
             return [(max(lo, reach[0]), min(hi, reach[1]))], INDEXED
-        blk = self.block(f, o)
-        if blk:
-            return [(a, b - 1) for a, b in blk], POINTER
-        run = self.run_of(f, o)
-        if run is not None:
+        kind, _, runs = self.extent(f, o, (lo, hi), per)
+        if kind != "block" and (run := self.run_of(f, o)) is not None:
             return [(max(lo, run[0]), min(hi, run[1]))], INDEXED
-        lo, hi = f.proven_iv(o) or (lo, hi)
-        if per and all(y - x < regions.BOUNDED for x, y in per):
-            return per, INDEXED
-        if hi - lo < regions.BOUNDED:
-            return [(lo, hi)], INDEXED
-        aset = self.addr_set(f, o)
-        if aset:
-            return [(a, b - 1) for a, b in aset], POINTER
-        hull = self.reach_of(f, o) if o.name == "memref.load" else None
-        return ([hull[:2]], POINTER) if hull is not None else ([(0, 0xFFFF)], UNKNOWN)
+        if kind == "any" or not runs:
+            return [(0, 0xFFFF)], UNKNOWN
+        return runs, INDEXED if kind in ("span", "array", "copies") else POINTER
 
     def mapped(self, f, o, runs, kind):
         """Whether access ``o`` of function ``f`` (touching ``runs``, of :data:`state.WHY`
@@ -5903,88 +5927,48 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if self.cells is not None:
             self.promote()
         ranges, stores, unknown, joined, ptrs, writes = [], set(), False, [], [], []
-        bound, across = [], []
+        bound, across, (a0, a1) = [], [], self.mem.loaded
         for f in self.funcs:
             f.wide, f.sure = {}, set()
             for o, (lo, hi), per in f.accesses():
                 if id(o) in f.dropped or id(o) in f.promoted or self.discarded(f, o):
                     continue
-                # An I/O call touches the bytes of its set outside the volatile ranges.
-                at = self.io_memory(f, o)
-                if at is not None:
-                    ranges.extend(held_runs(at))
-                    if is_write(o):
-                        writes.extend(held_runs(at))
-                    continue
-                # An access into the data block touches its runs, none of the code between.
-                blk = self.block(f, o)
-                if blk:
-                    step = regions.BOUNDED
-                    rs = [(x, min(x + step, b) - 1) for a, b in blk for x in range(a, b, step)]
-                    ranges.extend(rs)
-                    if is_write(o):
-                        writes.extend(rs)
-                    continue
-                run = self.run_of(f, o)
-                if run is not None:
-                    lo, hi = max(lo, run[0]), min(hi, run[1])
-                # An access the lift proves inside a hull touches that hull alone.
-                lo, hi = f.proven_iv(o) or (lo, hi)
-                # An address the proven facts give it past that is touched and held too.
-                seen = self.proven_set(f, o)
-                if seen and is_write(o) and seen[-1] - seen[0] < regions.BOUNDED:
+                kind, (lo, hi), runs = self.extent(f, o, (lo, hi), per)
+                store, write = o.name == "memref.store", is_write(o)
+                seen = None if kind in ("io", "block") else self.proven_set(f, o)
+                if seen and write and seen[-1] - seen[0] < regions.BOUNDED:
                     across.append((seen[0], seen[-1]))
+                # An address the proven facts give it past its interval is touched and held too.
                 if seen and (seen[0] < lo or seen[-1] > hi):
-                    left = held_runs(seen)
-                    ranges.extend(left)
-                    joined.extend(left)
-                # An access with an address set reaches its addresses (a load's where they lie
-                # in the loaded program or reach code, which no pointer run holds): inside
-                # it, through one span holding them, as the image holds the bytes between; a
-                # run of the set as wide as an access of unknown address touches its bytes.
-                store = o.name == "memref.store"
-                aset = self.addr_set(f, o, calls=False)
-                a0, a1 = self.mem.loaded
-                inside = all(a0 <= a < b <= a1 for a, b in aset or ())
-                copies = per and all(y - x < regions.BOUNDED for x, y in per)
-                if not store and not inside and not self.idle(f, o):
-                    if not any(self.mem.code[a:b].any() for a, b in aset):
-                        aset = None
-                if aset and hi - lo >= regions.BOUNDED:
-                    step = regions.BOUNDED
-                    ranges.extend(
-                        (x, min(x + step, b) - 1) for a, b in aset for x in range(a, b, step)
-                    )
-                    if self.mem.loaded[0] <= aset[0][0] and aset[-1][1] <= self.mem.loaded[1]:
-                        joined.append((aset[0][0], aset[-1][1] - 1))
+                    ranges.extend(held_runs(seen))
+                    joined.extend(held_runs(seen))
+                if kind == "pointer":
+                    ptrs.append((f, o, self.reach_of(f, o), (lo, hi)))
                     continue
-                # A load the lift bounds, no copies' own bytes, reads the run its hull gives.
-                hull = self.reach_of(f, o) if o.name == "memref.load" else None
-                pointer = not copies and (hull is not None or seen and not store)
-                if pointer and hi - lo >= regions.BOUNDED:
-                    ptrs.append((f, o, hull, (lo, hi)))
-                    continue
-                # A store the lift bounds to an array writes it, checked, whatever its width.
-                if run is not None and hi - lo >= regions.BOUNDED:
+                if kind == "array":
                     bound.append((lo, hi))
                     continue
-                # An instance's copies each in a bounded span touch their spans, one array.
-                if copies and hi - lo >= regions.BOUNDED:
-                    ranges.extend(per)
-                    joined.append((min(x for x, _ in per), max(y for _, y in per)))
-                    stores.update(x for x, y in per if x == y and o.name == "memref.store")
-                    if is_write(o):
-                        writes.extend(per)
+                if kind == "any":
+                    ranges.append((lo, hi))
+                    unknown |= write
                     continue
-                ranges.append((lo, hi))
-                if o.name == "memref.store" and lo == hi:
-                    stores.add(lo)
-                if per and len(set(per)) > 1 and hi - lo < regions.BOUNDED:
-                    joined.append((lo, hi))
-                write = is_write(o)
-                unknown |= write and hi - lo >= regions.BOUNDED
-                if write and hi - lo < regions.BOUNDED:
-                    writes.append((lo, hi))
+                # Copies near each other touch one span, as one array.
+                if near := kind == "copies" and hi - lo < regions.BOUNDED:
+                    runs = [(lo, hi)]
+                # A run as wide as an access of unknown address touches its bytes.
+                step = regions.BOUNDED
+                runs = [(x, min(x + step - 1, b)) for a, b in runs for x in range(a, b + 1, step)]
+                ranges.extend(runs)
+                if write and kind != "set":
+                    writes.extend(runs)
+                if store and kind in ("span", "copies"):
+                    stores.update(x for x, y in runs if x == y)
+                # One array holds the copies' bytes, and one span a set's in the loaded program,
+                # as the image holds the bytes between.
+                if near and len(set(per)) > 1 or kind == "copies" and not near:
+                    joined.append((min(x for x, _ in runs), max(y for _, y in runs)))
+                elif kind == "set" and a0 <= runs[0][0] and runs[-1][1] < a1:
+                    joined.append((runs[0][0], runs[-1][1]))
         wide, program = [], masks.mask([self.mem.loaded, *self.mem.written])
         for f, o, hull, r in ptrs:
             sure = self.reach_of(f, o, "proven")
