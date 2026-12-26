@@ -44,8 +44,12 @@ What a synthetic run finds in the port is one example and proves nothing.
 |---|---|---|
 | `io` | maps the devices in | `io_read`, `io_write` |
 | `ram` | maps them out | a memory access; a throw-away read is dropped |
-| `either` | both, by the run | refused |
+| `either` | both, by the run | a test of the port where it runs: the device or memory |
 | none | not proven | a trap where the address is volatile (`("unmapped", pc)`), else a memory access |
+
+The test reads the port's cells, which the C keeps as state: the host leaves them as the machine
+would find them at each call, or the entry sets them itself. Under facts of flat memory they are not
+proven to hold the port, and such an instruction traps as one with no proven port does.
 
 An instruction folded from several copies reaches what all of them do. A path no run takes that
 goes on into code of the runs with a port those never have there traps before it does (`unrun`),

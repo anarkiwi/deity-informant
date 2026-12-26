@@ -1,6 +1,7 @@
 """RAM below memory-mapped devices (``docs/underlay.md``): which of the two an access reaches,
 from the bank port, each translation replayed against the synthetic banked machine."""
 
+import ctypes
 import re
 from dataclasses import replace
 
@@ -20,8 +21,8 @@ IO = (machines.IO_WINDOW[0], machines.IO_WINDOW[1] + 1)
 PORT = underlay.Port(
     frozenset(v for v in range(8) if machines.banked_view(v, IO[0]) == "io"),
 )
-IN, OUT = max(PORT.io), min(set(range(8)) - PORT.io)
 CALLS = 12
+IN, OUT = max(PORT.io), min(set(range(8)) - PORT.io)
 
 #: A shadow of two registers, kept below them, is stepped and then written to them.
 SHADOW = f"""
@@ -84,6 +85,31 @@ put:    STA $C010
 count:  .byte 0
 end:
 """
+#: A side the runs do not take makes the port any value, and one load reaches what it maps.
+ANY_PORT = f"""
+play:   LDX count
+        INC count
+        LDA tab,X
+        BNE other
+        LDA #${OUT:02X}
+        STA $01
+        STX $C010
+        LDA #${IN:02X}
+        STA $01
+        STX $C010
+        RTS
+other:  TXA
+        AND #$07
+        STA $01
+at:     LDA $C010
+        LDY #${IN:02X}
+        STY $01
+        STA $C020
+        RTS
+count:  .byte 0
+tab:    .byte {", ".join(["0"] * CALLS)}
+end:
+"""
 #: A side the certified calls do not take sets the port from a cell and stores to a device's
 #: address.
 HIDDEN = f"""
@@ -112,7 +138,7 @@ def program(src, port=IN, patch=None):
     return bytes(img), labels, loaded
 
 
-def translated(prefix, src, port=IN, mapped=True, syn=False, calls=CALLS):
+def translated(prefix, src, port=IN, mapped=True, syn=False, calls=CALLS, sensitive=()):
     """``(c, h, info, image, labels)`` of ``play`` of ``src``: its facts of ``calls`` calls
     ``mapped`` by the port or of flat memory, with synthetic ones where ``syn``."""
     img, labels, loaded = program(src, port)
@@ -130,7 +156,7 @@ def translated(prefix, src, port=IN, mapped=True, syn=False, calls=CALLS):
         img,
         [(pc, "play")],
         [IO],
-        (),
+        sensitive,
         loaded=loaded,
         header="t.h",
         prefix=prefix,
@@ -141,12 +167,17 @@ def translated(prefix, src, port=IN, mapped=True, syn=False, calls=CALLS):
     return c, h, info, img, labels
 
 
-def replay(tmp_path, c, h, img, labels, trap=None):
+def replay(tmp_path, c, h, img, labels, trap=None, sensitive=()):
     """Play the translation beside the banked machine from ``img``, to call ``trap[0]``, which
     traps with ``trap[1]``, where given."""
-    lib = T.compiled(tmp_path, c, h)
+    return played(T.compiled(tmp_path, c, h), img, labels, trap, sensitive)
+
+
+def played(lib, img, labels, trap=None, sensitive=()):
+    """The calls of the translation ``lib`` that match the banked machine's from ``img``."""
     pcs, calls = {"play": labels["play"]}, [("play", 0)] * (trap[0] + 1 if trap else CALLS)
-    return harness.replay(lib, img, pcs, calls, [IO], trap=trap, bank=machines.banked_map())
+    bank = machines.banked_map()
+    return harness.replay(lib, img, pcs, calls, [IO], sensitive, trap=trap, bank=bank)
 
 
 @pytest.mark.parametrize("src, writes", [(SHADOW, 2), (POINTER, 1)], ids=["shadow", "pointer"])
@@ -176,10 +207,46 @@ def test_flat_facts_do_not_prove_ram_below_a_device(prefix):
         translated(prefix, SHADOW.replace("LDA $C010,X", "LDA copy"), mapped=False)
 
 
-def test_one_instruction_reaching_both_is_refused(prefix):
-    """It is named, with why."""
-    with pytest.raises(underlay.Unmapped, match="reaches a device and the RAM below it"):
-        translated(prefix, BOTH)
+def test_one_store_reaches_both_by_the_port(prefix, tmp_path):
+    """It tests the port where it runs: one device access beside one of memory."""
+    c, h, info, img, labels = translated(prefix, BOTH)
+    assert len(re.findall(r"^\s+io_write\(", c, re.M)) == 1
+    assert not info["traps"]
+    assert replay(tmp_path, c, h, img, labels) == CALLS
+
+
+def test_a_throw_away_read_reaches_what_the_port_maps(prefix, tmp_path):
+    """An indexed store reads its address first: a device's, where a read of it counts, only
+    with the devices mapped in."""
+    src = BOTH.replace("play:", "play: LDA #$05\n STA $C010\n")
+    src = src.replace("put:    STA $C010", "put:    LDX #$00\n STA $C010,X")
+    c, h, _, img, labels = translated(prefix, src, sensitive=(0xC010,))
+    assert len(re.findall(r"io_read\(R?", c)) >= 2
+    assert replay(tmp_path, c, h, img, labels, sensitive=(0xC010,)) == CALLS
+
+
+def test_one_load_reaches_both_by_a_port_nothing_proves(prefix, tmp_path):
+    """Mapped facts prove the port's cells hold it, so no value of it needs a trap: the side is
+    taken with every mapping once the bytes that choose it are changed in both memories."""
+    c, h, info, img, labels = translated(prefix, ANY_PORT, syn=True)
+    assert len(re.findall(r"= .*io_read\(", c)) == 1
+    assert not any(key[0] == "unmapped" for key in info["traps"].values())
+    lib, tab, img = T.compiled(tmp_path, c, h), labels["tab"], bytearray(img)
+    [(k, org, n)] = [(k, o, n) for k, (o, n) in enumerate(info["regions"]) if o <= tab < o + n]
+    held = (ctypes.c_uint8 * n).in_dll(lib, f"R{k}")
+    for a in range(tab + 2, tab + CALLS):
+        img[a] = held[a - org] = 1
+    assert {n & 7 for n in range(2, CALLS)} >= {IN, OUT}
+    assert played(lib, bytes(img), labels) == CALLS
+
+
+def test_ram_no_fact_bounds_is_refused(prefix):
+    """A path no run takes reaches RAM through a pointer made of the call's
+    count: a reader chosen at run time would take a device's address for the device's."""
+    src = ANY_PORT.replace("LDA tab,X", "TXA\n ORA #$20\n STA $FC\n LDA tab,X")
+    src = src.replace("at:     LDA $C010", f"LDA #${OUT:02X}\n STA $01\n LDY count\n LDA ($FB),Y")
+    with pytest.raises(underlay.Unmapped, match="no run fact places"):
+        translated(prefix, src, syn=True)
 
 
 def test_an_unproven_mapping_traps(prefix, tmp_path):

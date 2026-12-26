@@ -1704,6 +1704,13 @@ def _touched(fn):
     return _load_bytes(emit.ops(fn), ("LOAD", "STORE"))
 
 
+def _bytes(op):
+    """The bytes ``LOAD`` or ``STORE`` ``op`` at a constant address takes: one where it is a
+    throw-away read, which has no value."""
+    val = op[2][1] if op[0] == "STORE" else op[1]
+    return {(op[2][0][1] + i) & 0xFFFF for i in range(1 if val is None else val[2])}
+
+
 def _walk(fn, b, must, summary, cut=None):
     """``(edges, exposed, returned)`` of block ``b`` of lifted function ``fn`` entered with the
     bytes ``must`` stored: ``[(successor, stored)]``, the bytes it loads before storing, and
@@ -1714,8 +1721,7 @@ def _walk(fn, b, must, summary, cut=None):
     for op in fn["blocks"][b]["ops"]:
         name = op[0]
         if name in ("LOAD", "STORE") and op[2][0][0] == "c":
-            width = (op[2][1] if name == "STORE" else op[1])[2]
-            at = {(op[2][0][1] + k) & 0xFFFF for k in range(width)}
+            at = _bytes(op)
             if name == "LOAD":
                 exposed |= at - must
             else:
@@ -1772,8 +1778,7 @@ def _load_bytes(ops, kinds=("LOAD",)):
     out = set()
     for op in ops:
         if op[0] in kinds and op[2][0][0] == "c":
-            width = (op[2][1] if op[0] == "STORE" else op[1])[2]
-            out |= {(op[2][0][1] + i) & 0xFFFF for i in range(width)}
+            out |= _bytes(op)
     return out
 
 
