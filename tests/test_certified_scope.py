@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+import test_certified as C
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from awhbitahl import provenance, runfacts
@@ -39,9 +40,7 @@ def certified(prefix, src, calls, accs=(0,)):
 def replayed(tmp_path, prefix, src, calls, accs=(0,)):
     """:func:`certified`, each state's calls replayed against the 6502."""
     labels, img, c, info = certified(prefix, src, calls, accs)
-    for a in accs:
-        run = [("init", a)] + [("play", 0)] * calls
-        T.play(tmp_path / str(a), c, info["headers"], img, labels, run)
+    C.plays(tmp_path, img, labels, c, info, calls, accs)
     return labels, c, info
 
 

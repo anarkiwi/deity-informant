@@ -446,9 +446,9 @@ def translated(prefix, src, *variants):
     return labels, img, *out
 
 
-def plays(tmp_path, img, labels, c, info, n):
-    """The entry ``c`` from each of both states' headers: init, then ``n`` calls."""
-    for a in (0, 1):
+def plays(tmp_path, img, labels, c, info, n, accs=(0, 1)):  # pylint: disable=too-many-arguments
+    """The entry ``c`` from each state's header, by ``init``'s argument: init, then ``n`` calls."""
+    for a in accs:
         calls = [("init", a)] + [("play", 0)] * n
         T.play(tmp_path / str(a), c, info["headers"], img, labels, calls)
 
