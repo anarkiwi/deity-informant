@@ -280,15 +280,6 @@ def _joined(f, r, linked):
     return terms, k
 
 
-def _addresses(f, v):
-    """Whether ``v``, or a sum or difference it is a term of, is a memory address."""
-    users = f.users.get(v, ())
-    return any(
-        u.name.startswith("arith.index_cast") or u.name in SUMS and _addresses(f, u.res[0])
-        for u in users
-    )
-
-
 def _depends(f, value, source):
     """Whether computing ``value`` consumes ``source``."""
     seen, todo = set(), [value]
@@ -686,6 +677,78 @@ def _halves(f, word):
     return None
 
 
+#: What :func:`hide` leaves of a word in memory: calls LLVM knows nothing of.
+JOIN_CALL, HIGH_CALL, LOW_CALL = "__word", "__high", "__low"
+#: Their types.
+CALLS = {JOIN_CALL: ("i8, i8", "i16"), HIGH_CALL: ("i16", "i8"), LOW_CALL: ("i16", "i8")}
+
+
+def hide(f):
+    """Read each word joined of two bytes, and each byte of a word that is stored or written
+    to a device, as a call: the word is then 16 bits that LLVM cannot take apart."""
+    calls = {}
+    for o in f.walk():
+        if o.res and (got := _halves(f, o.res[0])):
+            calls[id(o)] = o, JOIN_CALL, got
+        at = {"memref.store": 0, "func.call": 1}.get(o.name)
+        if at is not None and (at == 0 or o.prop("callee") == "@io_write"):
+            if part := _part(f, o.args[at]):
+                byte = f.defs[o.args[at]]
+                calls[id(byte)] = byte, part[1], part[:1]
+    for o, name, args in calls.values():
+        o.name, o.args, o.props = "func.call", list(args), f"callee = @{name}"
+        o.types = (tuple(f.types[a] for a in args), o.types[1])
+    f.reindex()
+
+
+def show(f):
+    """Read the calls :func:`hide` made as the operations on bytes they stand for, and each
+    truth value whose sign extension is added as subtracted."""
+    for block in f.blocks:
+        ops = []
+        for k, o in enumerate(block.ops):
+            name = (o.prop("callee") or "")[1:] if o.name == "func.call" else ""
+            made = {}
+
+            def new(kind, args, ty="i16", props="", at=(made, o, f"%h{block.name}.{k}.")):
+                into, site, prefix = at
+                return f.kop(into, "arith." + kind, args, ty, site.pc, props, prefix=prefix)
+
+            for i, v in enumerate(o.args) if o.name == "arith.addi" else ():
+                d = f.defining(v, "arith.extsi")
+                if d and f.types[d.args[0]] == "i1":
+                    bit = new("extui", [d.args[0]], f.types[v])
+                    o.name, o.args = "arith.subi", [o.args[1 - i], bit]
+                    break
+            if name in CALLS:
+                eight = new("constant", [], props="value = 8 : i16") if name != LOW_CALL else None
+                if name == JOIN_CALL:
+                    high, low = (new("extui", [a]) for a in o.args)
+                    o.name, o.args = "arith.ori", [new("shli", [high, eight]), low]
+                else:
+                    word = o.args[0]
+                    word = new("shrui", [word, eight]) if name == HIGH_CALL else word
+                    o.name, o.args = "arith.trunci", [word]
+                o.props = o.attrs = ""
+                o.types = (tuple(f.types[a] for a in o.args), o.types[1])
+            for x in (*made.values(), o):
+                x.parent = block
+                ops.append(x)
+        block.ops = ops
+    f.reindex()
+
+
+def _part(f, v):
+    """``(word, call)`` of the word whose high or low byte ``v`` is, or None."""
+    d = f.defining(v, "arith.trunci")
+    if d is None or f.types[d.args[0]] != "i16":
+        return None
+    s = f.defining(d.args[0], "arith.shrui")
+    if s and f.const_of(s.args[1]) == 8:
+        return s.args[0], HIGH_CALL
+    return d.args[0], LOW_CALL
+
+
 def _summed(f, join, store):
     """``(sum, word, byte)`` of the word sum of block ``join`` of a byte and the word whose high
     byte it reads where ``store`` writes and then writes back, nothing else reaching it."""
@@ -794,7 +857,9 @@ class _Words:
 
     def wide(self, v):
         """Byte or truth value ``v``, or an integer, as a word."""
-        return self.const(v) if isinstance(v, int) else self.emit("extui", v)
+        if isinstance(v, int):
+            return self.const(v)
+        return v if self.f.types.get(v) == "i16" else self.emit("extui", v)
 
     def pack(self, high, low):
         """The word of bytes ``high`` and ``low`` (values or integers)."""
@@ -832,18 +897,6 @@ class _Words:
             if word == other and top and not bottom:
                 return word
         return None
-
-    def repack(self, site):
-        """Read the word ``site`` packs of the two bytes of one word as that word, unless
-        it is a pointer (:func:`_addresses`), which stays the pair its checks read."""
-        f = self.f
-        if _addresses(f, site.res[0]):
-            return
-        for low, up in (site.args, site.args[::-1]):
-            a, s = f.defining(low, "arith.extui"), f.defining(up, "arith.shli")
-            b = s and f.const_of(s.args[1]) == 8 and f.defining(s.args[0], "arith.extui")
-            if a and b and (word := self.halved(b.args[0], a.args[0], site)):
-                self.changes[site.res[0]] = site, word
 
     def byte(self, word, high):
         """The high or low byte of ``word``."""
@@ -1097,18 +1150,6 @@ class _Words:
             if self.ninth(g, low):
                 return
 
-    def negative(self, site):
-        """Subtract the truth value whose sign extension ``site`` adds."""
-        f = self.f
-        for i, v in enumerate(site.args):
-            d = f.defining(v, "arith.extsi")
-            if d and f.types[d.args[0]] == "i1" and f.types[site.res[0]] == "i8":
-                self.site = site
-                bit = self.emit("extui", d.args[0], ty="i8")
-                self.before.setdefault(id(site), []).extend(self.ops.values())
-                site.name, site.args, self.ops = "arith.subi", [site.args[1 - i], bit], {}
-                return
-
     def apply(self):
         """Insert the new operations and read each changed value as its new one, and each
         new value as the same one computed before it."""
@@ -1137,21 +1178,6 @@ class _Words:
         f.reindex()
 
 
-def _settle(f):
-    """Read each choice between two values their own (in)equality decides, ``x != y ? x : y``,
-    as the one it always takes."""
-    same = {}
-    for o in f.walk():
-        d = f.defs.get(o.args[0]) if o.name == "arith.select" else None
-        if d is None or d.name != "arith.cmpi" or d.int_prop("predicate") not in (0, 1):
-            continue
-        if set(d.args) == set(o.args[1:]):
-            same[o.res[0]] = o.args[2 - d.int_prop("predicate")]
-    if same:
-        f.substitute(same)
-        f.reindex()
-
-
 def recover(f, *, compact=False):
     """Link the byte operations of ``f`` a carry joins into word operations, each where
     its bytes are computed; ``compact`` keeps all but a chained addition as bytes."""
@@ -1172,16 +1198,9 @@ def recover(f, *, compact=False):
                 words.test(site)
     for g in [] if compact else dict.fromkeys(carries):
         words.widen(g)
-    for site in [] if compact else list(f.walk()):
-        if site.name == "arith.ori" and f.types[site.res[0]] == "i16":
-            words.repack(site)
-    for site in [] if compact else list(f.walk()):
-        if site.name == "arith.addi":
-            words.negative(site)
     if words.before:
         words.apply()
     if not compact:
-        _settle(f)
         _signed(f)
         words.counts["store"] = _overwritten(f)
     f.mod.idioms.update(words.counts + Counter(kind for kind, *_ in words.words))

@@ -16,6 +16,17 @@ unchanged wherever the proof below does not hold, and `info["idioms"]` counts wh
 A word counts once however many of its bytes and tests read it. `compact` output keeps the
 bytes of everything but a chained addition whose low sum has no other use.
 
+## Words through LLVM
+
+LLVM sees the lift's bytes before the words are read, so it simplifies no arithmetic of theirs.
+Once they are, the functions go through its scalar passes again (`printer.Module.simplify`,
+`llvmopt.simplified`), with no memory pass: every access stays, in order, at its instruction.
+For that trip each word joined of two bytes of memory is the 16-bit result of a call, and each
+byte of a word that is stored or written to a device is a call's of the word
+(`arithmetic.hide`); LLVM knows nothing of the calls, so it neither takes a word apart into
+bytes nor moves its halves. Afterwards they are the operations on the bytes again
+(`arithmetic.show`). `compact` output takes no such trip.
+
 ## How a carry is recognised
 
 Processor flags do not survive the lift: each is forwarded to its uses as an SSA truth value,

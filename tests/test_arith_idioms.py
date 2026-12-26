@@ -349,3 +349,30 @@ lo: .byte 0
     c, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
     assert (info["idioms"]["add"], info["idioms"]["shr"]) == (1, 1), info["idioms"]
     assert 3 in shifts(c, ">>") and not {1, 7} & set(shifts(c, "<<") + shifts(c, ">>")), c
+
+
+@pytest.mark.parametrize(
+    "back, left",
+    [("SEC;SBC rate;STA lo;LDA hi;SBC #$00", 0), ("CLC;ADC rate;STA lo;LDA hi;ADC #$00", 1)],
+)
+def test_words_simplify_as_words(prefix, tmp_path, back, left):
+    """A word stepped and stepped back is the word it was, twice stepped is one sum; no call
+    that stood for its bytes is left."""
+    steps = "LDA lo;CLC;ADC rate;STA $20;LDA hi;ADC #$00;STA $21;LDA $20;" + back.replace(
+        "LDA hi", "LDA $21"
+    )
+    src = "entry:  " + "\n        ".join(steps.split(";")) + """
+        STA hi
+        STA $C001
+        LDA lo
+        STA $C000
+        RTS
+lo:     .byte $F0
+hi:     .byte $12
+rate:   .byte $35
+end:
+"""
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls([0], 20))
+    body = T.body_of(c, "entry")
+    assert "__" not in body
+    assert ("rate" in body or "+" in body) == bool(left), body

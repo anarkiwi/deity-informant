@@ -743,20 +743,31 @@ def hide(text):
     return text + "".join(decls)
 
 
+def simplified(text, prefix, calls, ranges=None):
+    """Generic-form MLIR ``text`` after LLVM's :data:`PASSES` alone, its accesses all kept in
+    order; ``calls``: the types ``(ins, out)`` of the functions it calls and does not declare."""
+    head, rest = text.split("\n", 1)
+    text = "\n".join([head, *(_declare(n, *t) for n, t in calls.items()), rest])
+    low, table = lower(text, ranges)
+    out = recover(_run(prefix, (*LOWER, *RAISE), low), table)
+    return mlir.run(prefix, list(TIDY), out)
+
+
+def _run(prefix, stages, text):
+    """``text`` through the tools ``stages`` under ``prefix``."""
+    script = " | ".join(shlex.join(s) for s in stages)
+    return mlir.run(prefix, ["bash", "-o", "pipefail", "-c", script], text)
+
+
 def combined(text, prefix, ranges=None, device=None, view=None):
     """Generic-form MLIR ``text`` after LLVM's :data:`MEMORY` and :data:`PASSES` given the
     loads' ``ranges`` and what may reach a ``device`` (:func:`lower`), in the same dialects
     with the same locations and attributes; the tools run under ``prefix``
     (:func:`mlir.runner`). ``view`` is called with the LLVM IR after the memory passes and
     each access's address interval by location number."""
-
-    def run(stages, text):
-        script = " | ".join(shlex.join(s) for s in stages)
-        return mlir.run(prefix, ["bash", "-o", "pipefail", "-c", script], text)
-
     low, table = lower(text, ranges, device)
-    low = run(REDUCE, expose(run(LOWER, low)))
+    low = _run(prefix, REDUCE, expose(_run(prefix, LOWER, low)))
     if view:
         view(low, table.reach)
     low = hide(low)
-    return mlir.run(prefix, list(TIDY), recover(run(RAISE, low), table))
+    return mlir.run(prefix, list(TIDY), recover(_run(prefix, RAISE, low), table))

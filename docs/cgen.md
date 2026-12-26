@@ -160,6 +160,8 @@ naming its address in `stored`.
    its one use there). None of the passes duplicates, merges or reorders blocks, so the CFG
    keeps the machine code's layout the structuring reads. `ipsccp` is not run: the ranges it
    gives parameters turn compares into ones against odd constants (`(int8_t)x > -2`).
+   The same scalar passes run once more on the words read from the bytes
+   ([words through LLVM](arithmetic.md#words-through-llvm)).
    `mlir-translate --import-llvm` brings the module back. Recovery rebuilds
    `func`/`cf`/`arith`/`memref`/`ub`: struct returns are multi-result `func.return`s and
    `func.call`s again (struct values, block arguments and selects split into fields), `i64`

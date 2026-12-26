@@ -4542,6 +4542,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.idioms = Counter()
         #: What a call of the one entry does to each state byte (:func:`playloop.steps`).
         self.calls_do = {}
+        self.prefix = ()
         #: The arrays that are words' halves, ``{low: high}`` (:meth:`word_arrays`).
         self.words = {}
         self.pointer_flow = True
@@ -4659,6 +4660,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         and the truth values constant (:meth:`Func.fold_flags`), the intervals of loads of
         opcode cells (:meth:`Func.code_iv`) and the loads of what no store reaches stated, and
         find what a call of the one entry does to its state (:mod:`playloop`)."""
+        self.prefix = prefix
         self.forward()
         self.calls()
         for f in self.funcs:
@@ -5204,18 +5206,36 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if not any(read[x : y + 1].any() for x, y in ivs):
                 f.unread.add(id(o))
 
+    def simplify(self):
+        """Take the functions after LLVM's passes over their words, each of memory's two
+        bytes one value to it (:func:`arithmetic.hide`)."""
+        for f in self.funcs:
+            arithmetic.hide(f)
+        ivs = {
+            f.name: [f.code_iv(o) for o in f.walk() if o.name == "memref.load"] for f in self.funcs
+        }
+        text = mlir.generic(self.top)
+        self.load(mlir.parse(llvmopt.simplified(text, self.prefix, arithmetic.CALLS, ivs)))
+        ops = self.top.regions[0][0].ops
+        ops[:] = [o for o in ops if o.prop("sym_name") not in arithmetic.CALLS]
+        for f in self.funcs:
+            arithmetic.show(f)
+
     def prune(self):
         """Keep the values something observable needs, over the whole module: a store, an
         I/O access, a trap or a branch needs its operands, a used result of a lifted function
         its returned operands, a used parameter its call sites' arguments. Calls pass only the
         parameters used, functions return only the results used, the rest is dropped. The
         bytes no store writes (:meth:`unwritten`) are found first."""
+        for f in self.funcs:
+            arithmetic.recover(f, compact=self.compact)
+        if not self.compact:
+            self.simplify()
         self.unwritten()
         self.calls()
         sites = self.sites
         for f in self.funcs:
             f.kfold()
-            arithmetic.recover(f, compact=self.compact)
         self.unread_stores()
         live, work = {f.name: set() for f in self.funcs}, []
 
