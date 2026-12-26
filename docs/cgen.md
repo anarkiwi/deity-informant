@@ -865,7 +865,8 @@ it indexes. An index the runs keep inside its table object's extent reads and wr
 plainly. The code's
 [index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges) bound the layout's extents where they bound the
 index, the certified reach where it is shorter, and check the facts: a run outside one is a
-contradiction (`info["extents"]`). A clamped store is made only inside,
+contradiction (`info["extents"]`). A detected object holds every byte its runs store, so only
+over declared tables is a store clamped: it is made only inside,
 `if (i < array0_END) array0[i] = v;`, the bound the header's (the proven extent, else the
 certified reach, `printer.Module.run_reach`; a bound of a site at another base than the view's has
 the offset as suffix, `_END_10`, `_END_M32` below it); such a store with addresses past its
@@ -1110,7 +1111,7 @@ a fresh image, each state's header packing only the block bytes its run facts re
 
 `deity_informant.cgen.harness` does the same for any image: `build` compiles a translation
 with the harness, `replay` makes `[(name, a)]` calls of the library and of the reference
-(`Overruns`: the reference where a store past its table's extent does nothing) and stops at the first that
+(`Overruns`: the reference where a store past its declared table's extent does nothing) and stops at the first that
 differs, and `translate_and_replay` translates, writes, builds and replays (its init called
 once, first, for the one value of `A` its calls give, from the start states the caller gives,
 with the run facts the caller certifies: the harness produces no facts). `tools/cgenplay.py` is its command line

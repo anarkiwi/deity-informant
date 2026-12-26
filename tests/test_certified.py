@@ -3074,14 +3074,24 @@ end:
         (spaced_voices(SWEEP, (1, 0, 1)), ("v0", "v2")),
         (spaced_voices(STATE_TOO, (0, 0, 1)), ("v2",)),
         (spaced_voices(STATE_AMONG_BYTES, (1, 0, 1)), ("v0", "v2")),
-        (spaced_voices(READ_BESIDE, (0, 1, 1)), ("v2",)),
         (FETCHED, ("v0", "v1")),
     ],
-    ids=["one-voice", "outer-voices", "state-too", "state-among-bytes", "read-beside", "fetched"],
+    ids=["one-voice", "outer-voices", "state-too", "state-among-bytes", "fetched"],
 )
 def test_an_operand_past_a_table_or_of_several_fields_is_a_variable(prefix, tmp_path, src, patched):
-    """Operands whose accesses overrun the table their base starts, read beside a constant one's
-    on a synthetic path, or stored by copies of one store, each another operand's."""
+    """Operands one indexed store patches past the first voice's table, or copies of one store
+    patch, each another operand's."""
     labels, img, (c, _, info) = translated(prefix, src, {"synthetic": True})
     assert {labels[v] + 1 for v in patched} <= set(info["state"]["vars"].values())
+    plays(tmp_path, img, labels, c, info, 40)
+
+
+def test_an_operand_read_beside_a_constant_one_is_its_tables(prefix, tmp_path):
+    """An operand patched past the first voice's, read by an index another voice's constant
+    operand is read by too, is an entry of one array over the voices' operands."""
+    src = spaced_voices(READ_BESIDE, (0, 1, 1))
+    labels, img, (c, _, info) = translated(prefix, src, {"synthetic": True})
+    v1, v2 = labels["v1"] + 1, labels["v2"] + 1
+    assert any(o["start"] <= v1 and v2 < o["end"] for o in info["extents"]["objects"])
+    assert not info["overruns"] and "cgen_rd" not in c
     plays(tmp_path, img, labels, c, info, 40)

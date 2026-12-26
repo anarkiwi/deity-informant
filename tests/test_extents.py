@@ -1,6 +1,6 @@
 """Lifts over table extents (darc-cyty's ``docs/extents.md``): the lift reading a table on past
-its end as the original does and making no store past it, each translation replayed against the
-original."""
+its end as the original does, making every store of the runs, and none past the end of a declared
+table, each translation replayed against the original."""
 
 # pylint: disable=unbalanced-tuple-unpacking
 
@@ -10,7 +10,7 @@ import pytest
 
 import cgenplay
 import test_cgen as T
-from test_certified import both
+from test_certified import both, translated
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant.cgen import harness
 
@@ -114,12 +114,34 @@ def explained(got):
     )
 
 
-def test_an_overrun_read_reads_on_and_no_store_is_made_past_an_array(prefix, tmp_path):
-    """With the facts, each array is an object of its proven length: a read past the first
-    reads its overrun entry, the second's first byte, plainly as the original does, and a
-    store past the second is none, the one site ``info["overruns"]`` names; both states
-    replay against the original, every difference the store's from its first overrun."""
+def short_dst(lb):
+    """The two arrays of STORES or RELOAD declared, the second one entry short of its stores."""
+    return {
+        "tables": {
+            "tables": [
+                {"start": lb["src"], "end": lb["dst"]},
+                {"start": lb["dst"], "end": lb["after"]},
+            ]
+        }
+    }
+
+
+def test_every_store_of_the_runs_is_made(prefix, tmp_path):
+    """The array a counter stores past its family's domain holds the entry it stores there: the
+    store is plain, no site is a rule, and both states replay exactly as the original."""
     labels, img, _, (c, _, info) = both(prefix, STORES)
+    assert re.search(r"\n  array0\[.+\] = ", T.body_of(c, "play")) and "_END" not in c
+    assert not info["overruns"] and info["extents"]["counts"]["entries_variable"] == 1
+    assert all(re.search(r"#define array0_LEN 4\b", h) for h in info["headers"].values())
+    assert replays(tmp_path, img, labels, c, info)
+
+
+def test_no_store_is_made_past_a_declared_array(prefix, tmp_path):
+    """Over declared arrays a read past the first reads its overrun entry, the second's first
+    byte, plainly as the original does, and a store past the second is none, the one site
+    ``info["overruns"]`` names; both states replay against the original, every difference the
+    store's from its first overrun."""
+    labels, img, (c, _, info) = translated(prefix, STORES, short_dst)
     body = T.body_of(c, "play")
     assert bounded(body, info, OVER, 3, "_OVERRUN") and "upto" not in c
     assert bounded(body, info, r"if \(.+? < (\w+_END\w*)\) \{\s*array\d+\[", 3)
@@ -193,12 +215,12 @@ end:
 
 
 def test_a_store_made_only_inside_its_array_forwards_nothing_to_a_reload(prefix, tmp_path):
-    """A store past its array is none, so a reload of its address reads memory, not the
+    """A store past its declared array is none, so a reload of its address reads memory, not the
     value stored: the reload is made, past the array the byte the original holds there,
     and the translation makes what the original does with the store's rule, each difference
     from the original the store's from the call the original first overruns: the byte past
     the array the original overwrote differs from then on."""
-    labels, img, _, (c, _, info) = both(prefix, RELOAD)
+    labels, img, (c, _, info) = translated(prefix, RELOAD, short_dst)
     body = T.body_of(c, "play")
     assert bounded(body, info, r"if \(.+? < (\w+_END\w*)\) \{\s*array\d+\[", 3)
     assert "upto" not in c
@@ -212,9 +234,8 @@ def test_a_store_made_only_inside_its_array_forwards_nothing_to_a_reload(prefix,
         assert got.report()["hits"] == {str(pc): 4 for pc in sorted(got.hits)}
 
 
-def test_the_command_line_reports_the_differences_and_their_sites(prefix, tmp_path, capsys):
-    """``tools/cgenplay.py --proof`` replays a translation with extent sites against the
-    original, naming each accepted site with the call it first overruns in."""
+def test_the_command_line_replays_a_table_stored_past_its_domain(prefix, tmp_path, capsys):
+    """``tools/cgenplay.py --proof`` replays a translation over detected tables exactly."""
     img, labels, loaded = T.assemble(RELOAD)
     assert prefix is not None
     (tmp_path / "p.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
@@ -223,8 +244,7 @@ def test_the_command_line_reports_the_differences_and_their_sites(prefix, tmp_pa
     args += ["--init", "init", "--proof", "--calls", "init:0,play:0*9"]
     assert cgenplay.main([*args, "-o", str(tmp_path / "play")]) == 0
     out = capsys.readouterr().out
-    assert f"${labels['wr']:04X} from call 4" in out
-    assert "differ from the original" in out
+    assert "10 calls identical to the reference" in out
 
 
 #: A selector the song holds masks to two bits: the run reads one entry, the code four.

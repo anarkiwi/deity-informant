@@ -38,7 +38,7 @@ packing, placement and the overrun bounds).
 
 The C generator (`printer.Module.proven_set`) gives an access the addresses its instructions
 (every copy's) take, of its kind, met with its address interval, kept to its table's proven
-extent ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md): a store past it is none; a read past it reads the table's
+extent ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md): it holds every byte the runs store, and a store past a declared table is none; a read past it reads the table's
 overrun entries, those of its addresses no promoted cell holds).
 Where an access has them:
 
@@ -84,7 +84,7 @@ A different song of the set may change only extents, sizes, packing and placemen
   instruction or a function no run of the set reached is a deopt (kind `unrun`; a computed
   jump's other targets `ind`), its bytes constant code (the instructions cloudchaymber's
   `frontier` decodes past the sides no run takes, but for a byte some access takes or the
-  start states differ in; no data block run holds them): a set holding a song that takes it keeps its code. A store past its table's extent doing nothing is a separate mechanism
+  start states differ in; no data block run holds them): a set holding a song that takes it keeps its code. A store past a declared table's extent doing nothing is a separate mechanism
   ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md)).
 - **What no path can take is dropped.** A side the synthetic facts find unreachable
   (`Synthesized.sides`, outcome `unreachable`) is no deopt: the branch goes to its other arm
