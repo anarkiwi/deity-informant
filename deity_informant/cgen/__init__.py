@@ -33,6 +33,7 @@ from .. import underlay, wholeprog
 from . import cnodes as cn, cost, emit, lookaside, mlir, packing, playloop, printer
 from . import constructs, folds, infojson, structure, traps as trapinfo, units
 from .infojson import info_json
+from .layout import Layout, Names
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
 
@@ -1184,12 +1185,13 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     *,
     placed=False,
     compact=False,
+    layout=None,
 ):
     """``(c, h_text, info)`` of :class:`Program` ``p``: MLIR, structured and printed;
     ``compact`` retains byte offsets, separate table bases and byte arithmetic for 8-bit targets.
     ``lines``: with ``#line`` markers (*Translation cost*); ``split``: ``c`` the translation
     units ``{file: text}`` (:mod:`.units`), else one text; ``placed``: each data block at its
-    address (:func:`placement`)."""
+    address (:func:`placement`); ``layout``: what to call the data (:class:`.layout.Layout`)."""
     times, t0 = {}, time.perf_counter()
     symbols, funcs = [], p.funcs
     if p.fixed is not None and p.fixed.size:
@@ -1351,6 +1353,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         )
         for x in fns
     ]
+    named = None if layout is None else Names(layout, mod, c)
+    c = c if named is None else [named.part(x) for x in c]
     accesses, unsited = {}, set()
     c_text, order = cn.render(
         units.single(c), mod.marks.recs, pieces=mod.pieces, accesses=accesses, unsited=unsited
@@ -1411,7 +1415,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         for name, text in (("CGEN_IX", IX), *lookaside.MACROS.items()):
             store += text.splitlines() if name in used else []
         traps_h = [key[1] for key in traps]
-        return cn.format_h(_header(mem, used, traps_h, mod.konsts, store + extern, set(regions)))
+        text = _header(mem, used, traps_h, mod.konsts, store + extern, set(regions))
+        return cn.format_h(text if named is None else named.value(text))
 
     if p.init is None:
         headers = {None: header_of(data, None)}
@@ -1425,6 +1430,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     objects_info = {
         b: {
             "objects": mod.block_objects(b)[0],
+            "names": [f"O{b}_{j}" for j in range(len(mod.block_objects(b)[0]))],
             "direct": sum(j is not None for j in mod.block_objects(b)[1].values()),
             "searched": sum(j is None for j in mod.block_objects(b)[1].values()),
         }
@@ -1508,6 +1514,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if placed:
         labels = [None] if p.init is None else list(p.init[1].labels)
         info["placed"] = {a: placements[k] for k, a in enumerate(labels)}
+    if named is not None:
+        info = named.info(info)
     return (files if split else c_text), h_text, info
 
 
@@ -1835,6 +1843,7 @@ def translate(  # pylint: disable=too-many-arguments
     compact=False,
     live=(),
     under=None,
+    layout=None,
 ):
     """``(c_text, h_text, info)`` of the program in ``image`` (the whole address space) called
     at ``entries`` (``(pc, name)``, ``A`` the argument) with ``volatile`` ``[(lo, hi)]`` I/O
@@ -1858,10 +1867,13 @@ def translate(  # pylint: disable=too-many-arguments
     JSON form) the declared ones, :data:`darc_cyty.extents.NONE` none; ``synthetic``
     (awhbitahl's ``synth.Synthesized``, or a callable of the song set's table layout giving
     one) shapes the code's paths alone (:func:`lift`); ``under`` (:class:`.underlay.Under`)
-    tells the devices from the RAM below them, by ``proof``; ``info_path`` is where to write
+    tells the devices from the RAM below them, by ``proof``; ``layout``
+    (:class:`.layout.Table` each, or tuples of its fields) names the program's data (*Layout
+    names*); ``info_path`` is where to write
     :func:`info_json` of ``info``, and the construct records beside it (:mod:`.constructs`)."""
     if proof is not None and live:
         raise ValueError("run facts decide the bytes read: live bytes need proof=None")
+    layout = Layout(layout) if layout else None
     t0 = time.perf_counter()
     wholeprog.phase_times()
     jf = jump_facts(facts, image) if facts is not None else None
@@ -1894,6 +1906,7 @@ def translate(  # pylint: disable=too-many-arguments
         split,
         placed=placed,
         compact=compact,
+        layout=layout,
     )
     parts = {f"lift.{k}": v for k, v in (p.times or {}).items()}
     info["times"] = {"lift": lift_time, **parts, **info["times"]}

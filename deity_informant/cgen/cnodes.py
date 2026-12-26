@@ -277,13 +277,13 @@ def displaced(nodes, slack):
 
 
 def rename(nodes, names):
-    """Rename each identifier and declarator of ``nodes`` named in ``names``, in place."""
+    """Rename each identifier, enumerator and declarator of ``nodes`` named in ``names``."""
     seen = set()
     for n in (x for top in nodes for x in walk(top)):
         if id(n) in seen:
             continue
         seen.add(id(n))
-        if isinstance(n, (c_ast.ID, c_ast.Decl)) and n.name in names:
+        if isinstance(n, (c_ast.ID, c_ast.Decl, c_ast.Enumerator)) and n.name in names:
             n.name = names[n.name]
         elif isinstance(n, c_ast.TypeDecl) and n.declname in names:
             n.declname = names[n.declname]
