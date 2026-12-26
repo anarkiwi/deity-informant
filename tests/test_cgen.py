@@ -5052,7 +5052,8 @@ def test_conditions_cover():
     a, b = conds.var(("c", "%a")), conds.var(("c", "%b"))
     assert conds.cover((a & b) | (a & ~b), conds.bdd.true) == [[(("c", "%a"), True)]]
     one, two = conds.var(("e", "%x", 1)), conds.var(("e", "%x", 2))
-    assert conds.cover(~one & two, conds.care) == [[(("e", "%x", 2), True)]]
+    f = ~one & two
+    assert conds.cover(f, conds.exclusive(conds.reads(f))) == [[(("e", "%x", 2), True)]]
     conds.close()
 
 

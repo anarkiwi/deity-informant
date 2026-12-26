@@ -42,7 +42,7 @@ def deep(fn, *args, **kw):
 class Conds:
     """Branch conditions as BDD variables: an ``i1`` value ``("c", v)``, or an atom
     ``("e", family, k)`` (selector ``family`` equals ``k``); a family's atoms exclude each
-    other under :attr:`care`."""
+    other (:meth:`under`)."""
 
     def __init__(self):
         self.bdd = cudd.BDD()
@@ -50,21 +50,25 @@ class Conds:
         self.keys, self.vars, self.families = {}, {}, {}
         #: The declared variables' names.
         self.names = set()
-        #: Per family the condition that none of its atoms holds, and the exclusions of the
-        #: atoms declared since :attr:`care` last took them.
-        self.none, self.fresh = {}, self.bdd.true
-        #: Per family the exclusions of its own atoms: :attr:`care` is their conjunction.
-        self.own = {}
-        self._care = self.bdd.true
+        #: Per family the condition that none of its atoms holds, and that no two do.
+        self.none, self.own = {}, {}
         self.memo = {}
 
-    @property
-    def care(self):
-        """The condition that no two atoms of one family hold together."""
-        if self.fresh != self.bdd.true:
-            self._care &= self.fresh
-            self.fresh = self.bdd.true
-        return self._care
+    def reads(self, f):
+        """What condition ``f`` reads: each family of its atoms, each other key."""
+        return {k[:2] if k[0] == "e" else k for k in map(self.keys.__getitem__, f.support)}
+
+    def exclusive(self, reads):
+        """The condition that no two atoms of one family among ``reads`` hold together."""
+        out = self.bdd.true
+        for k in reads:
+            if k[0] == "e":
+                out &= self.own[k[1]]
+        return out
+
+    def possible(self, f):
+        """Whether condition ``f`` can hold."""
+        return f & self.exclusive(self.reads(f)) != self.bdd.false
 
     def var(self, key):
         """The BDD variable of ``key``, declared at the next level on first use."""
@@ -75,7 +79,6 @@ class Conds:
             if key[0] == "e":
                 self.families.setdefault(key[1], []).append(key[2])
                 none = self.none.get(key[1], self.bdd.true)
-                self.fresh &= ~new | none
                 self.own[key[1]] = self.own.get(key[1], self.bdd.true) & (~new | none)
                 self.none[key[1]] = none & ~new
             self.vars[key], self.keys[name] = new, key
@@ -85,7 +88,6 @@ class Conds:
     def close(self):
         """Release every BDD so the manager can go."""
         self.vars, self.memo, self.none, self.own = {}, {}, {}, {}
-        self._care = self.fresh = None
         self.bdd = None
 
     def sel(self, fam, k):
@@ -122,6 +124,37 @@ class Conds:
         out = cubes, (~v & f0) | (v & f1) | fs
         self.memo[(lo, hi)] = out
         return out
+
+
+class Known:
+    """A conjunction of conditions as independent factors ``parts``: per key read
+    (:meth:`Conds.reads`) the ``(condition, reads)`` of its factor, None when none can hold.
+    A factor that shares no key with a condition decides neither whether the two can hold
+    together nor the condition's :meth:`Conds.cover`, so neither builds the whole."""
+
+    def __init__(self, conds, parts):
+        self.conds, self.parts = conds, parts
+
+    def under(self, f):
+        """``(condition, reads)``: the factors sharing a key with condition ``f``, no two atoms
+        of a family they or ``f`` read holding together."""
+        if self.parts is None:
+            return self.conds.bdd.false, frozenset()
+        reads = self.conds.reads(f)
+        near = {id(p): p for k in sorted(reads, key=str) if (p := self.parts.get(k))}.values()
+        out = self.conds.exclusive(reads.difference(*(ks for _, ks in near)))
+        for c, ks in near:
+            out &= c
+            reads |= ks
+        return out, reads
+
+    def met(self, f):
+        """This and condition ``f``."""
+        ctx, reads = self.under(f)
+        part = ctx & f, reads
+        if part[0] == self.conds.bdd.false:
+            return Known(self.conds, None)
+        return Known(self.conds, {**self.parts, **dict.fromkeys(reads, part)})
 
 
 def _cof(f, level):
@@ -314,7 +347,7 @@ def _evaluated_once(conds, cubes, key, reached):
     for c in cubes[:i]:
         at &= ~_cube(conds, c)
     at &= _cube(conds, cubes[i][:j])
-    return (at & conds.care) == (reached & conds.care)
+    return not conds.possible((at & ~reached) | (reached & ~at))
 
 
 def _cube(conds, lits):
@@ -625,17 +658,17 @@ class Structurer:
         """Drop the edges that contradict :attr:`known`, per node the condition every path to
         it takes: its immediate dominator's, and that of the edge from it where nothing else
         leads to the node; whether any was dropped."""
-        g, preds, false = self.g, self.g.preds(), self.conds.bdd.false
-        self.known, dropped = {g.entry: self.conds.care}, False
+        g, preds, dropped = self.g, self.g.preds(), False
+        self.known = {g.entry: Known(self.conds, {})}
         for n in pre:
             if n != g.entry:
                 d = idom[n]
                 alone = [g.cond(c) for t, c in g.succ[d] if t == n and preds[n] == [d]]
-                self.known[n] = alone[0] & self.known[d] if alone else self.known[d]
+                self.known[n] = self.known[d].met(alone[0]) if alone else self.known[d]
         for n in pre:
             es = g.succ[n]
-            if len(es) > 1 and n not in g.effects and self.known[n] != false:
-                keep = [e for e in es if g.cond(e[1]) & self.known[n] != false]
+            if len(es) > 1 and n not in g.effects and self.known[n].parts is not None:
+                keep = [e for e in es if self.known[n].met(g.cond(e[1])).parts is not None]
                 if len(keep) < len(es):
                     g.succ[n], dropped = keep if len(keep) > 1 else [[keep[0][0], None]], True
         return dropped
@@ -771,8 +804,9 @@ class Structurer:
         )
         ctx, tests = self.known[x], []
         for t, c in es[:-1]:
-            tests.append((t, c, self.conds.bdd.true if x in self.g.effects else ctx))
-            ctx &= ~c
+            whole = x in self.g.effects
+            tests.append((t, c, self.conds.bdd.true if whole else ctx.under(c)[0]))
+            ctx = ctx.met(~c)
         out = self.branch(x, es[-1][0])
         for t, c, known in reversed(tests):
             out = [("if", c, known, self.branch(x, t), out, x)]

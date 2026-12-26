@@ -114,6 +114,11 @@ pub struct Opts {
     /// unreachable (awhbitahl's synthetic facts' sides the code alone rules out): the branch
     /// goes to its other arm, no deopt.
     pub unreachable: Vec<(u16, u16)>,
+    /// Instructions left out of `ran` that no run facts prove: a copy of one of
+    /// [`Opts::proving`] is taken to have run ([`Runs::proven`]).
+    pub unproven: Vec<u16>,
+    /// The instructions the certified runs make, whose copies among [`Opts::unproven`] run.
+    pub proving: Vec<u16>,
     /// With [`Opts::ran`], per access site `(pc, store)` the addresses it reached in the
     /// certified runs: each access of the instruction takes those inside its interval as its
     /// proven bound. With [`Opts::entry_sp`] and no bank they are every access the runs make,
@@ -177,6 +182,8 @@ impl Default for Opts {
             ran: None,
             ran_edges: Vec::new(),
             unreachable: Vec::new(),
+            unproven: Vec::new(),
+            proving: Vec::new(),
             ran_accesses: Vec::new(),
             guarded: Vec::new(),
             fields: Vec::new(),
@@ -855,6 +862,11 @@ impl<'a> Cx<'a> {
         self.opts.fold && !self.opts.cycles && self.inp.facts.starts.is_empty()
     }
 
+    /// The copies of the instructions that ran are folded with them ([`Runs::classes`]).
+    fn folds(&self) -> bool {
+        self.fold() && self.inp.bank.is_none()
+    }
+
     /// Bounds the accesses of `g` by the addresses the run facts give them ([`certified`]).
     fn bind(&self, g: &mut analysis::Graph, runs: &Runs) {
         let (o, volatile) = (self.opts, self.inp.volatile);
@@ -905,13 +917,22 @@ struct Runs {
     /// unreachable arm, as far as its copy ran past it): the class keeps the side the other
     /// copies run.
     beyond: FixedBitSet,
+    /// The instructions a class may prove ([`Opts::unproven`]), until it is known which.
+    unproven: FixedBitSet,
+    /// [`Opts::proving`].
+    proving: FixedBitSet,
 }
 
 impl Runs {
     fn new(cx: &Cx) -> Option<Self> {
         let ran = addr_bits(cx.opts.ran.as_ref()?.iter().copied());
+        // They run, storing nothing, until the classes say which of them do.
+        let tried = cx.opts.unproven.iter().filter(|_| cx.folds());
+        let unproven = addr_bits(tried.copied());
+        let mut executed = ran.clone();
+        executed.union_with(&unproven);
         Some(Runs {
-            executed: ran.clone(),
+            executed,
             ran,
             class_run: Vec::new(),
             mixed: Vec::new(),
@@ -919,6 +940,8 @@ impl Runs {
             copies: FxHashMap::default(),
             dead: cx.opts.unreachable.iter().copied().collect(),
             beyond: FixedBitSet::with_capacity(0x10000),
+            unproven,
+            proving: addr_bits(cx.opts.proving.iter().copied()),
         })
     }
 
@@ -984,7 +1007,27 @@ impl Runs {
             }
         }
         self.class_run.sort_unstable();
-        self.executed.count_ones(..) > before
+        self.executed.count_ones(..) > before || self.proven()
+    }
+
+    /// Settles which unproven instructions ran: those a class pairs with one of
+    /// [`Opts::proving`]. Whether there were any: the classes are then sought anew from what ran.
+    fn proven(&mut self) -> bool {
+        let tried = std::mem::take(&mut self.unproven);
+        let proves = |p: &u16| self.proving.contains(*p as usize);
+        let proven: Vec<usize> = (tried.ones())
+            .filter(|&p| {
+                let copies = self.copies.get(&(p as u16));
+                copies.is_some_and(|c| c.iter().flatten().any(proves))
+            })
+            .collect();
+        self.ran.extend(proven);
+        if !tried.is_clear() {
+            self.executed = self.ran.clone();
+            self.beyond.clear();
+            self.classes.clear();
+        }
+        !tried.is_clear()
     }
 
     /// Takes each never-run start of `wanted` (beside a start of a copy that ran, in step with
@@ -1289,11 +1332,20 @@ fn layout(
             held: &cx.held,
             driven: o.driven.as_deref(),
         });
-        let executed = runs.as_deref().map(|r| &r.executed);
-        let mut g = discover(&cx.inp, matched, reach, executed);
+        let executed = runs.as_deref().map(|r| r.executed.clone());
+        let idle = (runs.as_deref()).map_or_else(FixedBitSet::new, |r| r.unproven.clone());
+        // The class copies are the cut graph's, to a fixpoint: a graph they extend is found
+        // anew, so they are looked for before its pointer reach is.
+        let folds = cx.folds();
+        let extends = |g: &analysis::Graph| {
+            let r = runs.as_deref_mut().filter(|_| folds);
+            r.is_some_and(|r| r.classes(g, &cx.roots))
+        };
+        let found = discover(&cx.inp, matched, reach, executed.as_ref(), &idle, extends);
+        let Some(mut g) = found else {
+            continue;
+        };
         if let Some(r) = runs.as_deref_mut() {
-            // The class copies are the cut graph's, to a fixpoint.
-            let folds = cx.fold() && cx.inp.bank.is_none();
             if folds && r.classes(&g, &cx.roots) {
                 continue;
             }

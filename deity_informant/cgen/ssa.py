@@ -84,14 +84,16 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
             gen[b.name], kill[b.name] = g, k
         live_in = {b.name: set() for b in self.blocks}
         live_out = {b.name: set() for b in self.blocks}
+        succs = {b.name: [] for b in self.blocks}
+        for p, s in self.edge:
+            succs[p].append((s, {a for a, _ in self.f.block_of[s].args}))
         changed = True
         while changed:
             changed = False
             for b in reversed(self.blocks):
                 out = set(self.uses.get(b.name, ()))
-                for (p, s), _ in self.edge.items():
-                    if p == b.name:
-                        out |= live_in[s] - {a for a, _ in self.f.block_of[s].args}
+                for s, args in succs[b.name]:
+                    out |= live_in[s] - args
                 new = gen[b.name] | (out - kill[b.name])
                 if out != live_out[b.name] or new != live_in[b.name]:
                     live_out[b.name], live_in[b.name], changed = out, new, True
@@ -105,18 +107,16 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
         def of(v):
             return val.get(v, ("k", self.f.const_of(v)) if self.f.const_of(v) is not None else v)
 
+        passed = {}
+        for ps in self.edge.values():
+            for x, v in ps:
+                passed.setdefault(x, []).append(v)
         changed = True
         while changed:
             changed = False
             for b in self.blocks:
                 for a, _ in b.args:
-                    ins = {
-                        of(v)
-                        for (_, s), ps in self.edge.items()
-                        if s == b.name
-                        for x, v in ps
-                        if x == a
-                    }
+                    ins = set(map(of, passed.get(a, ())))
                     new = ins.pop() if len(ins) == 1 and a not in ins else a
                     if val.get(a, a) != new:
                         val[a], changed = new, True

@@ -2413,7 +2413,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def lit_values(self, f):
         """The values the literals of ``f``'s cover read."""
-        cubes = self.cover(f, self.f.conds.care)
+        cubes = self.cover(f, self.f.conds.exclusive(self.f.conds.reads(f)))
         vals = (self.f.lit_value(key) for cube in cubes for key, _ in cube)
         return [v for v in vals if v is not None]
 
@@ -3599,7 +3599,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 self.marked(out, lambda it=it: out.extend(self.jump(it[1])), [], "copy")
             elif kind == "set":
                 f, bdd = it[2], self.f.conds.bdd
-                e = self.cond(f, self.f.conds.care) if f not in (bdd.true, bdd.false) else None
+                care = self.f.conds.exclusive(self.f.conds.reads(f))
+                e = self.cond(f, care) if f not in (bdd.true, bdd.false) else None
                 st = cn.assign(self.selector(it[1]), e.node if e else cn.const(int(f == bdd.true)))
                 out.append(self.mark(st, [], "copy"))
             elif kind == "halt":
@@ -3673,7 +3674,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         pre = _expressions(self.convert([i for i in self.g.items[it[3]] if i[0] == "ops"]))
         post = _expressions(self.convert(copies))
         self.term = self.branch_of(it[3])
-        c = self.cond(f, self.f.conds.care).node
+        c = self.cond(f, self.f.conds.exclusive(self.f.conds.reads(f))).node
         self.term = None
         if pre:
             c = c_ast.ExprList([*pre, c])

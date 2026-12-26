@@ -601,7 +601,7 @@ def test_a_store_only_synthetic_runs_make_is_unrun(prefix):
     assert labels["st"] in joined[2]["paths"]["executed"]
     assert unrun_traps(joined[2]) == unrun_traps(plain[2]) == [(labels["st"], labels["br"])]
     assert joined[:2] == plain[:2]
-    assert (plain[2]["lifts"], joined[2]["lifts"]) == (2, 3)
+    assert (plain[2]["lifts"], joined[2]["lifts"]) == (2, 2)
 
 
 def counter(k):

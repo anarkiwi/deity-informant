@@ -910,12 +910,16 @@ pub fn entry_config(m: &BankMap, img: &[u8; 0x10000], facts: &Facts, pc: u16) ->
 /// host's init leaves: bytes of unknown value (their values over its runs, in run order), as the
 /// facts' writes are. With `once` each entry runs once from `img`: a store makes cells only of the
 /// code bytes of the instructions that may run after it ([`After`]) and needs no code check.
+/// The stores of the instructions `idle` write nothing. None where `extends` says of the graph,
+/// before its pointer reach is found, that it is to be found anew.
 pub fn discover(
     inp: &Input,
     matched: bool,
     reach: Option<crate::vsa::Wanted>,
     executed: Option<&FixedBitSet>,
-) -> Graph {
+    idle: &FixedBitSet,
+    extends: impl FnOnce(&Graph) -> bool,
+) -> Option<Graph> {
     let _span = crate::prof::span("discover");
     let (img, entries, facts, loaded, volatile) = (
         inp.img,
@@ -964,6 +968,7 @@ pub fn discover(
         inp,
         ran,
         executed,
+        idle,
         matched,
         edges,
         took,
@@ -1031,8 +1036,11 @@ pub fn discover(
             .filter(|pc| !fix.failed.contains(pc))
             .collect();
         if failed.is_empty() {
+            if fix.reach.is_some() && extends(&g) {
+                return None;
+            }
             fix.reach(&mut g);
-            return g;
+            return Some(g);
         }
         fix.failed.extend(failed);
         from = None;
@@ -1232,6 +1240,8 @@ struct Fixpoint<'a> {
     ran: crate::once::Ran,
     /// The instruction starts the run facts show ran ([`crate::Opts::ran`]).
     executed: Option<&'a FixedBitSet>,
+    /// Instructions whose stores are taken to write nothing.
+    idle: &'a FixedBitSet,
 }
 
 /// What a lift takes from its caller: the image every entry starts from, the entries (with
@@ -1581,6 +1591,9 @@ impl Fixpoint<'_> {
             let mut an = crate::vsa::analyze(&cimg, &cells, &mut vars, self.matched, &disp, &given);
             let facts_only =
                 crate::certified::aim(&mut an.stores, &vars, &inp.ran_at, self.steps.own());
+            for st in (an.stores.iter_mut()).filter(|s| self.idle.contains(s.pc as usize)) {
+                st.addrs = Some(Vec::new());
+            }
             let mut written: FxHashMap<u16, BTreeSet<u8>> = FxHashMap::default();
             let mut later = After::new(&vars, entries, inp.once);
             for st in &an.stores {

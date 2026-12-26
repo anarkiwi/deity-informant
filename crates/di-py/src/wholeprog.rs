@@ -1560,12 +1560,14 @@ pub fn reference_calls(
 /// ``ran`` the addresses each access site reached, its proven bound; ``guarded`` the store
 /// instructions made only inside their table objects, none forwarded into a load;
 /// ``fields`` ``[(addr, field)]`` the field of each byte of the fields the translation
-/// decides: copies whose cells lie in different fields are no instance class.
+/// decides: copies whose cells lie in different fields are no instance class; ``unproven`` the
+/// instructions left out of ``ran`` that ran where a class pairs them with one of
+/// ``proving``.
 /// ``bank`` is a bank map: ``dir``/``data`` port
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], guarded=vec![], fields=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], guarded=vec![], fields=vec![], unproven=vec![], proving=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1597,6 +1599,8 @@ pub fn lift_program(
     ran_accesses: Vec<(u16, bool, Vec<u16>)>,
     guarded: Vec<u16>,
     fields: Vec<(u16, u32)>,
+    unproven: Vec<u16>,
+    proving: Vec<u16>,
 ) -> PyResult<Program> {
     let img = self::image(image)?;
     let es = self::entries(entries);
@@ -1626,6 +1630,8 @@ pub fn lift_program(
         ran_accesses,
         guarded,
         fields,
+        unproven,
+        proving,
     };
     Ok(Program::new(py.detach(|| {
         di_lift::lift_banked(&img, &es, &volatile, &f, opts, bank.as_ref())

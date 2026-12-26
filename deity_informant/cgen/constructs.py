@@ -3,7 +3,7 @@ a translation with the instructions it came from, the facts that shaped it, and 
 the single-text C."""
 
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 import json
 import pathlib
 import re
@@ -75,9 +75,23 @@ def _owner(spans, n):
     return next((f for f, (a, b) in spans.items() if a <= n <= b), None)
 
 
-def _lines(c_text, pattern):
-    rx = re.compile(pattern)
-    return [n for n, line in enumerate(c_text.splitlines(), 1) if rx.search(line)]
+#: What a record is found in the text by: a word, or a trap call's code.
+_TOKEN = re.compile(r"\btrap\((\w+)\)|\b\w+")
+
+
+def _lines(c_text):
+    """The ascending lines of ``c_text`` holding each word, and each ``("trap", code)`` as the
+    call spells its code."""
+    out = defaultdict(list)
+    for n, line in enumerate(c_text.splitlines(), 1):
+        for key in {k for m in _TOKEN.finditer(line) for k in _keys(m)}:
+            out[key].append(n)
+    return out
+
+
+def _keys(m):
+    """The keys of :func:`_lines` match ``m`` of :data:`_TOKEN` gives."""
+    return [m[0]] if m[1] is None else ["trap", m[1], ("trap", m[1])]
 
 
 def _fact_accesses(paths, addr):
@@ -102,11 +116,10 @@ def _operand_pcs(image, executed, addr):
     return got
 
 
-def _variables(info, image, paths, cells, spans, c_text):
+def _variables(info, image, paths, cells, spans, at):
     out = []
     for name, addr in sorted(info["state"]["vars"].items(), key=lambda e: e[1]):
-        base = re.escape(name.split("[")[0])
-        lines = _lines(c_text, rf"\b{base}\b")
+        lines = at.get(name.split("[")[0], [])
         facts = [dict(f) for f in _fact_accesses(paths, addr)]
         if facts:
             frm, pcs = "facts", sorted({f["pc"] for f in facts})
@@ -137,11 +150,11 @@ def _ranges(t):
     }
 
 
-def _traps(info, paths, spans, c_text):
+def _traps(info, paths, spans, at):
     out = []
     for k, t in sorted(info["trap_info"].items(), key=lambda e: int(e[0])):
         k = int(k)
-        lines = _lines(c_text, rf"\btrap\((?:{k}|0x{k:X})\)")
+        lines = sorted({*at.get(("trap", str(k)), ()), *at.get(("trap", f"0x{k:X}"), ())})
         owners = {_owner(spans, n) for n in lines} - {None}
         pcs = sorted({g["at"] for g in t.get("guards", ()) if g.get("at") is not None} | {t["pc"]})
         rec = {
@@ -170,16 +183,14 @@ def _traps(info, paths, spans, c_text):
     return out
 
 
-def _gotos(info, paths, spans, c_text):
+def _gotos(info, paths, spans, at):
     out = []
     funcs = info["provenance"].get("functions", {})
     edges = set() if paths is None else set(paths.edges)
     for a, b in info["provenance"].get("gotos", ()):
         fn = next((f for f, r in funcs.items() if a in r.get("pcs", ())), None)
         span = spans.get(fn)
-        lines = [
-            n for n in _lines(c_text, r"\bgoto\b") if span is not None and span[0] <= n <= span[1]
-        ]
+        lines = [n for n in at.get("goto", ()) if span is not None and span[0] <= n <= span[1]]
         took = (a, b) in edges
         out.append(
             {
@@ -220,11 +231,11 @@ def records(c_text, info, image, paths):
     """The construct records of the translation ``c_text`` and its ``info``, the program
     ``image`` and the facts its code paths take, ``paths`` (None: no facts)."""
     spans = functions(c_text)
-    cells = set(info["provenance"].get("cells", ()))
+    cells, at = set(info["provenance"].get("cells", ())), _lines(c_text)
     return [
-        *_variables(info, image, paths, cells, spans, c_text),
-        *_traps(info, paths, spans, c_text),
-        *_gotos(info, paths, spans, c_text),
+        *_variables(info, image, paths, cells, spans, at),
+        *_traps(info, paths, spans, at),
+        *_gotos(info, paths, spans, at),
     ]
 
 
