@@ -115,6 +115,8 @@ pub struct LOp {
     pub why: u32,
     /// The plan node emitting the op, numbered in its function's emission order (0: none).
     pub node: u32,
+    /// Of a two-byte access, the instruction accessing each byte, `pc` 0 (0: not known).
+    pub bytes: [u16; 2],
 }
 
 impl PartialEq for LOp {
@@ -135,6 +137,15 @@ impl LOp {
             pc: 0,
             why: 0,
             node: 0,
+            bytes: [0; 2],
+        }
+    }
+    /// This two-byte access as the accesses `lo` and `hi` of its bytes make it.
+    pub fn joining(self, lo: &LOp, hi: &LOp) -> Self {
+        LOp {
+            node: lo.node,
+            bytes: [lo.pc, hi.pc],
+            ..self
         }
     }
     /// Number of used inputs: the opcode's, plus a throw-away read's predicate.

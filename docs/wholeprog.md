@@ -854,7 +854,9 @@ leave the block, become one wide store. Loads move up only past stores that cann
 bytes (by base and offset, else by address interval), never past a `CALL`. The fused chain is
 kept when dead-code elimination (by the function's liveness) would then leave fewer ops in its
 block, which it does when the intermediate carries flow only into the next link. Fusion runs
-once the other passes have converged, and they run again after it.
+once the other passes have converged, and they run again after it. A wide access keeps the
+instruction of each of its bytes (`LOp::bytes`), so what the facts prove of an instruction
+stays with its byte.
 
 A word is the widest value fusion makes, as it is the widest the C computes in: a longer chain
 is fused a word at a time from its low byte, an odd top byte left as it is, and the carry between
@@ -905,7 +907,7 @@ aux]` with varnodes `[space, offset, size]` (`c` constant, `r` register, `u` tem
 
 | Op | Inputs | `aux` |
 |---|---|---|
-| `COPY` ... `INT_CARRY`, `LOAD`, `STORE` | as `lift()`; a `LOAD` with no output is a throw-away read, made when its second input (if any) is nonzero; a `LOAD` with an output of `n > 1` bytes (a `STORE` of such a value) accesses the `n` bytes from the address up, least significant first, never past `$FFFF` (fused chains); a `COPY` to fewer bytes truncates | `LOAD`/`STORE`: `"volatile"` when the address may be volatile; with a bank map the access's backing in its node's configuration (`ram`: RAM under any device; `rom`: the bank map's ROM image; `bank<c>`: resolved per address in configuration `c` at run time; device otherwise). A ROM byte at a constant address is a constant, a read of the port's data cell is computed from its registers. |
+| `COPY` ... `INT_CARRY`, `LOAD`, `STORE` | as `lift()`; a `LOAD` with no output is a throw-away read, made when its second input (if any) is nonzero; a `LOAD` with an output of `n > 1` bytes (a `STORE` of such a value) accesses the `n` bytes from the address up, least significant first, never past `$FFFF` (fused chains); a `COPY` to fewer bytes truncates | `LOAD`/`STORE`: `"volatile"` when the address may be volatile; of a wide access, the instruction of each byte; with a bank map the access's backing in its node's configuration (`ram`: RAM under any device; `rom`: the bank map's ROM image; `bank<c>`: resolved per address in configuration `c` at run time; device otherwise). A ROM byte at a constant address is a constant, a read of the port's data cell is computed from its registers. |
 | `BRANCH` | | target block |
 | `CBRANCH` | condition | target block (falls through to the next op) |
 | `BRANCHIND` | address | table `[(address, block)]`; an address outside it deopts there |

@@ -1,11 +1,16 @@
 """Lift and replay split word arithmetic with observable carry and both stored bytes."""
 
+import re
+
 import pytest
 from pycparser import c_ast, c_parser
 from wayward_eagle.c import query
 
 import test_cgen as T
+import test_wholeprog as W
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from deity_informant import wholeprog
+from deity_informant.cgen import emit
 
 pytestmark = T.pytestmark
 
@@ -286,3 +291,27 @@ def test_a_chain_with_a_live_carry_at_both_ends(prefix, tmp_path, op, n):
     cases = [x | c for x in range(8) for c in (0, 0x80)]
     c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(cases))
     assert "uint32_t" not in T.body_of(c, "entry")
+
+
+def test_a_joined_access_is_at_the_instruction_of_each_of_its_bytes():
+    """A pointer's bytes read, stepped and stored as words are accessed in the module at the
+    instructions that did: what the facts prove of an instruction is of its own byte."""
+    img, labels = W.assemble("""
+entry:  LDX $02
+r0:     LDA $E1
+        CLC
+        ADC #$02
+w0:     STA $2001,X
+r1:     LDA $E2
+        ADC #$00
+w1:     STA $2002,X
+back:   RTS
+end:
+""")
+    prog = wholeprog.lift(img, [labels["entry"]], [W.IO], loaded=(0x1000, labels["end"]))
+    wide = [op for f in prog.functions for b in f["blocks"] for op in b["ops"]]
+    assert [op[0] for op in wide if isinstance(op[3], list)] == ["LOAD", "STORE"]
+    text = emit.emit(prog.functions, [(labels["entry"], "play")], False, 0)[0]
+    for kind, sites in {"load": ("entry", "r0", "r1", "back"), "store": ("w0", "w1")}.items():
+        at = re.findall(rf'memref\.{kind} [^\n]*%M\[[^\n]* loc\("(0x\w+)"', text)
+        assert {int(x, 16) for x in at} == {labels[s] for s in sites}

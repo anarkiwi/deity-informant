@@ -763,17 +763,20 @@ fn rewrite(blk: &Block, base: Spec, links: &[Link], tmps: &mut Temps) -> Option<
         ops: Vec::new(),
         tmps,
     };
-    let wide = |pre: &mut Pre, o: Result<R, u32>| -> Option<Vn> {
+    let wide = |pre: &mut Pre, o: Result<R, u32>, list: &[R]| -> Option<Vn> {
         match o {
             Ok(a0) => {
                 let a = v.holds(a0, p, 2)?;
-                Some(pre.op(Opc::Load, n, a, Vn::NONE))
+                let out = pre.op(Opc::Load, n, a, Vn::NONE);
+                let load = pre.ops.last_mut()?;
+                *load = load.joining(v.op(list[0])?.0, v.op(list[1])?.0);
+                Some(out)
             }
             Err(c) => Some(k(c, n as u8)),
         }
     };
-    let wx = wide(&mut pre, x)?;
-    let wy = wide(&mut pre, y)?;
+    let wx = wide(&mut pre, x, &xs)?;
+    let wy = wide(&mut pre, y, &ys)?;
     let c1 = if cin == K0 {
         None
     } else {
@@ -874,7 +877,8 @@ fn rewrite(blk: &Block, base: Spec, links: &[Link], tmps: &mut Temps) -> Option<
             drop[s as usize] = true;
         }
         drop[last as usize] = false;
-        new[last as usize] = LOp::new(Opc::Store, Vn::NONE, a0, wr, 0);
+        new[last as usize] = LOp::new(Opc::Store, Vn::NONE, a0, wr, 0)
+            .joining(&ops[st[0] as usize], &ops[st[1] as usize]);
     }
     let mut out = Vec::with_capacity(new.len() + pre.len());
     for (i, op) in new.into_iter().enumerate() {
@@ -1104,7 +1108,8 @@ pub fn words(f: &mut Function) -> usize {
             if dead.len() > 1 {
                 new.push((
                     i as usize,
-                    LOp::new(Opc::Load, v.ops[i as usize].out, at, Vn::NONE, 0),
+                    LOp::new(Opc::Load, v.ops[i as usize].out, at, Vn::NONE, 0)
+                        .joining(&v.ops[parts[3] as usize], &v.ops[parts[4] as usize]),
                 ));
             }
         }

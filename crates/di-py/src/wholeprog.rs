@@ -611,8 +611,8 @@ pub(crate) fn with_mem<R>(
 impl Program {
     /// Functions: ``{"pc", "entry", "blocks": [{"pc", "ops"}], "tables", "whys", "exits"}``;
     /// an op is ``[name, out, ins, aux, pc]``, varnodes ``[space, offset, size]``; ``aux`` is
-    /// the target block, table, callee, ``CALLOTHER`` name, or
-    /// ``"volatile"``, ``pc`` the instruction the op was emitted for (0: made by the optimizer); a deopt or
+    /// the target block, table, callee, ``CALLOTHER`` name,
+    /// ``"volatile"`` or of a two-byte access the instruction of each byte, ``pc`` the instruction the op was emitted for (0: made by the optimizer); a deopt or
     /// ``BRANCHIND`` standing for guards or a transfer has a sixth element, its index into
     /// ``exits``, each a list of indices into ``whys``, the guards (``docs/cgen.md``, *Trap
     /// metadata*).
@@ -635,9 +635,12 @@ impl Program {
                         ),
                         Opc::Load | Opc::Store => (
                             op.opc.name(),
-                            match op.aux & mem::VOLATILE != 0 {
-                                true => "volatile".into_pyobject(py)?.into_any(),
-                                false => py.None().into_bound(py),
+                            if op.aux & mem::VOLATILE != 0 {
+                                "volatile".into_pyobject(py)?.into_any()
+                            } else if op.bytes != [0; 2] {
+                                PyList::new(py, op.bytes)?.into_any()
+                            } else {
+                                py.None().into_bound(py)
                             },
                         ),
                         Opc::Branch | Opc::CBranch | Opc::BranchInd | Opc::Call => {

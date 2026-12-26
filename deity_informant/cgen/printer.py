@@ -2879,7 +2879,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             elif off < -0x100 or moved:
                 # A constant that is no address near the region (a pointer plus one): its
                 # origin stays symbolic, as relocation moves it.
-                sub = binary("-", plus(*([lit(c, 16)] if c else []), *rs), sym, 16)
+                at = plus(*([lit(c, 16)] if c > 0 else []), *rs)
+                at = binary("-", at, lit(-c, 16), 16) if c < 0 else at
+                sub = binary("-", at, sym, 16)
             elif off > 0:
                 sub = plus(lit(off, 16), *rs)
             elif off < 0:

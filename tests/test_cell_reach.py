@@ -192,12 +192,33 @@ def test_a_cell_an_io_call_reaches_stays_a_byte(prefix, tmp_path):
     C.plays(tmp_path, img, labels, c, info, 9)
 
 
-def test_a_throw_away_read_reaches_io_alone(prefix, tmp_path):
-    """With a read-sensitive register the ``RTS``'s throw-away read is kept: it reaches no
-    cell, so the patched immediate stays a variable, and reads the volatile ranges alone,
-    so its address among the constant code traps nothing. Both states replay."""
+def test_a_throw_away_read_the_code_bounds_is_none(prefix, tmp_path):
+    """With a read-sensitive register the ``RTS``'s throw-away read at an address of a constant
+    table lies in the code: it is no read and reaches no cell, so the patched immediate stays a
+    variable. Both states replay."""
     labels, img, c, info = lifted(prefix, PUSHED, (0xC0FF,))
     body = T.body_of(c, "play")
-    assert "io_touch(" in body and "rd(" not in body
+    assert "io_touch(" not in body and "rd(" not in body
     assert re.search(r"io_write\(0xC010, S_[0-9A-F]+\);", body)
     C.plays(tmp_path, img, labels, c, info, 9)
+
+
+INPUT_RETURN = """
+entry:  LDA $C012
+        PHA
+        LDA $C011
+        PHA
+        RTS
+one:    LDA #$01
+        STA $C010
+        RTS
+end:
+"""
+
+
+def test_a_throw_away_read_reaches_io_alone(prefix):
+    """One at an address an input decides reads the volatile ranges alone: its address among the
+    constant code traps nothing."""
+    img, labels, loaded = T.assemble(INPUT_RETURN)
+    c, _, _ = T.translate(prefix, img, labels, loaded, sensitive=(0xC0FF,))
+    assert "io_touch(" in c and "rd(" not in c
