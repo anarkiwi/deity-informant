@@ -10,6 +10,7 @@ array, low byte first. ``data_at(o, a)`` is the byte of array ``o`` at the progr
 from __future__ import annotations
 
 from collections import Counter
+from itertools import count
 
 from pycparser import c_ast
 from wayward_eagle.c import query as cq
@@ -110,16 +111,18 @@ def pairs(nodes, arrays):
     return {l: h for l, h in found if used[l] == used[h] == 1 and {l, h} <= arrays}
 
 
-def names(words, fields=()):
+def names(words, fields=(), arrays=()):
     """``{array: name}`` of the arrays of ``words`` (:func:`pairs`), numbered by stem in
-    order of their low bytes' first use; ``fields``: ``{name: kind}`` of the state's fields."""
-    out, seen = {}, Counter()
+    order of their low bytes' first use, none as another of ``arrays``; ``fields``:
+    ``{name: kind}`` of the state's fields."""
+    out, taken = {}, set(arrays).difference(words, words.values())
     for low, high in words.items():
         kinds = [dict(fields).get(x, x.rstrip("0123456789")) for x in (low, high)]
         whole = [k[:-3] for k, h in zip(kinds, HALVES) if k.endswith(h)]
         stem = (whole or [k for k in kinds if k != "array"] or kinds)[0]
-        out |= {a: f"{stem}{seen[stem]}{h}" for a, h in zip((low, high), HALVES)}
-        seen[stem] += 1
+        word = next(w for w in (f"{stem}{n}" for n in count()) if w not in taken)
+        taken.add(word)
+        out |= {a: word + h for a, h in zip((low, high), HALVES)}
     return out
 
 

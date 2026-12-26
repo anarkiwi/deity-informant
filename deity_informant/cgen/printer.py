@@ -5834,9 +5834,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
             for s, (bases, ds) in enumerate(self.state.structs)
             for d in ds
         }
-        words = lookaside.pairs(nodes, views | {name for name, _ in fields.values()})
+        arrays = views | {name for name, _ in fields.values()}
+        words = lookaside.pairs(nodes, arrays)
         kinds = {name: playloop.kind(cell) for name, cell in fields.values()}
-        to = lookaside.names(words, kinds)
+        to = lookaside.names(words, kinds, arrays)
         if not to:
             return {}
         cn.rename(nodes, to)

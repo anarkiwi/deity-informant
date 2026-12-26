@@ -75,6 +75,15 @@ def test_words_take_the_name_either_half_has():
     assert got["table1"] == "table0_lo"
 
 
+def test_a_word_takes_no_other_arrays_name():
+    """One an array keeps is passed over; one a half gives up is free."""
+    words = {"table0": "table3", "table1": "table4"}
+    got = lookaside.names(words, arrays={*words, *words.values(), "table2", "table5"})
+    assert [got[x] for x in words] == ["table0_lo", "table1_lo"]
+    got = lookaside.names({"table1": "table3"}, arrays={"table0", "table1", "table3"})
+    assert got == {"table1": "table1_lo", "table3": "table1_hi"}
+
+
 def test_a_field_pair_is_named_for_its_kind():
     """The state's fields take the kind given for them, not their own numbered names."""
     got = lookaside.names({"V0_f00": "V0_f01"}, {"V0_f00": "acc", "V0_f01": "array"})
