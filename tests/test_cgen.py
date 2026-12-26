@@ -6722,11 +6722,12 @@ def test_return_past_an_unknown_amount_traps(prefix, tmp_path):
 
 
 def test_written_inline_argument_is_a_variable(prefix, tmp_path):
-    """An inline argument a store writes is a variable of the code span, which the callee's
-    read of it at each call reads: not a constant, and no code address a value."""
+    """An inline argument a store writes is a variable: the callee's read of it at the call
+    after the store is the value stored, not a constant, and no code address a value."""
     c, _, _ = check(prefix, tmp_path, W.ARG_WRITTEN, entry_calls(range(3), 2))
     at = W.assemble(W.ARG_WRITTEN)[1]["a1"] - 0x1000
-    assert f"S_{at:X} = io_read(0xC011);" in c and f"CODE_K{at:X}" not in c and "CODE_ORG" not in c
+    assert "io_write(0xC000, io_read(0xC011));" in c
+    assert f"CODE_K{at:X}" not in c and "CODE_ORG" not in c
 
 
 def test_pushed_constant_return_is_a_branch(prefix, tmp_path):

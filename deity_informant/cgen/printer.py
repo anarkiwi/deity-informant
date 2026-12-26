@@ -4640,7 +4640,28 @@ class Module:  # pylint: disable=too-many-instance-attributes
         ivs = {
             f.name: [f.code_iv(o) for o in f.walk() if o.name == "memref.load"] for f in self.funcs
         }
-        self.load(mlir.parse(llvmopt.combined(mlir.generic(self.top), prefix, ivs)))
+        device = {
+            f.name: [self.apart(f, o) for o in f.walk() if self.is_access(o)] for f in self.funcs
+        }
+        self.load(mlir.parse(llvmopt.combined(mlir.generic(self.top), prefix, ivs, device)))
+
+    @staticmethod
+    def is_access(o):
+        """Whether ``o`` is an access of memory or an I/O call."""
+        return o.name in ("memref.load", "memref.store") or (
+            o.name == "func.call" and o.prop("callee") in ("@io_read", "@io_write")
+        )
+
+    def apart(self, f, o):
+        """Whether access ``o`` of ``f`` is no plain one of memory: one that may reach a
+        volatile byte, a store made only inside the array it is bounded to (:meth:`run_of`,
+        :meth:`overruns`), or an I/O call that reaches nothing but volatile bytes."""
+        lo, hi = f.addr_iv(o)
+        vol = self.mem.vol[lo : hi + 1]
+        if o.name == "func.call":
+            return bool(vol.all())
+        bounded = is_write(o) and (self.run_of(f, o) is not None or self.overruns(f, o))
+        return bool(bounded or vol.any())
 
     def copies_of(self, name, pc):
         """The instruction PCs of every copy of instruction ``pc`` of function ``name``."""
@@ -4823,17 +4844,21 @@ class Module:  # pylint: disable=too-many-instance-attributes
         entries, a store past it is none. darc-cyty's layout decides it: some copy of its
         instruction is an overrun (``Layout.overruns``), its certified runs taking bytes outside
         the ones it indexes."""
-        c = indexed_base(f, o)
-        if c is None or self.extents is None or not self.extents.objects:
+        if indexed_base(f, o) is None or self.extents is None or not self.extents.objects:
+            return False
+        out = self.overruns(f, o)
+        if o.pc is not None:
+            self.clamps[(o.pc, is_write(o))] = out
+        return out
+
+    def overruns(self, f, o):
+        """Whether some copy of the instruction of access ``o`` of function ``f`` is an overrun
+        (``Layout.overruns``)."""
+        if self.extents is None or not self.extents.objects:
             return False
         if self.overrun_sites is None:
             self.overrun_sites = {(r.pc, r.store) for r in self.extents.overruns()}
-        store = is_write(o)
-        pcs = [q for q in self.copies_of(f.name, o.pc) if q is not None]
-        out = any((q, store) in self.overrun_sites for q in pcs)
-        if o.pc is not None:
-            self.clamps[(o.pc, store)] = out
-        return out
+        return any((q, is_write(o)) in self.overrun_sites for q in self.copies_of(f.name, o.pc))
 
     def run_reach(self, f, o):
         """``(base, last)``: the bytes clamped access ``o`` of function ``f`` (:meth:`clamped`)

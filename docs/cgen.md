@@ -139,13 +139,20 @@ naming its address in `stored`.
    once it has read each result a lifted function returns unchanged from a parameter as the
    argument its call passes and each truth value constant over all its inputs as the constant
    (step 4). Lowering makes each `memref`
-   access a call of an external `@__ld.G`/`@__st.G` (memory stays opaque, so every cell access
-   comes back where it was), numbers every location `loc("o":N:1)` (carried through LLVM IR
+   access a call of an external `@__ld.G`/`@__st.G`, numbers every location `loc("o":N:1)` (carried through LLVM IR
    as debug lines) and keeps each location's text, operation and discardable attributes in a
    table. A load of an opcode cell calls `@__ld.G.rLO_HI`, whose result's `range` is the hull
    of the opcodes the code stores in the cell; the lift's other value sets (registers, cells,
    tables) are of the program's data, which the `.c` does not depend on, so no pass is given
-   them. `opt` runs InstCombine (fixpoint unverified, as in the standard pipelines), EarlyCSE,
+   them. LLVM's memory passes run first and alone (`MEMORY`: CVP for the no-wrap flags that
+   tell two offsets of one index apart, EarlyCSE over MemorySSA, dead store elimination), on
+   the calls as real loads and stores (`expose`, `hide`): a byte already loaded or stored is
+   not loaded again, and a store overwritten before anything reads it goes. They only drop
+   accesses, so each one left keeps its instruction. An access that may reach a volatile byte
+   and a store made only inside the array it is bounded to stay calls there
+   (`Module.apart`), with what they do to memory declared (`EFFECTS`); every other pass sees
+   calls, since InstCombine would merge accesses of different instructions. Then `opt` runs
+   InstCombine (fixpoint unverified, as in the standard pipelines), EarlyCSE,
    CVP (`correlated-propagation`), `sink`, constraint elimination and InstCombine again: the
    facts of dominating conditions fold the carries and compares they decide (a value sunk to
    its one use there). None of the passes duplicates, merges or reorders blocks, so the CFG

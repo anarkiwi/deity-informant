@@ -165,8 +165,8 @@ cnt:    .byte 0,0,0,0
 end:
 """
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(4), 70))
-    assert idioms(info, store=1), info["idioms"]
-    assert len(re.findall(r"\] = ", T.body_of(c, "entry"))) == 1, c
+    body = T.body_of(c, "entry")
+    assert idioms(info) and len(re.findall(r"\] = ", body)) == 1 and "+ 2" in body, c
 
 
 def test_read_between_stores_keeps_both(prefix, tmp_path):
@@ -297,11 +297,11 @@ entry:  AND #$07
 
 
 def test_word_stepped_twice(prefix, tmp_path):
-    """A word stepped again, its low byte read between, is stepped as a word each time."""
+    """A word stepped again, its low byte read between, is one sum: nothing reads the first."""
     body = COUNTER["inc"].replace("skip", "next") + "next:   LDA lo\n        STA $C002\n"
     src = body + COUNTER["inc"].replace("entry:", "") + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0], 300))
-    assert idioms(info, add=2), info["idioms"]
+    assert idioms(info, add=1), info["idioms"]
     assert "if (" not in T.body_of(c, "entry"), c
 
 

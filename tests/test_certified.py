@@ -1637,6 +1637,8 @@ tmp:    .byte 0
 cnt:    .byte 0
 end:
 """
+#: :data:`SCRATCH` with the subroutine called again, so that it stays a function.
+CALLED = SCRATCH.replace("        JSR sub\n", "        JSR sub\n" * 2)
 #: :data:`SCRATCH` with each function storing the byte before its own loads of it: play
 #: sends the counter through it, the subroutine the counter stepped.
 LOCAL = """
@@ -1669,14 +1671,18 @@ def _held(text, header, a):
     return f"R0[{a - org}]" in text or f"R0[0x{a - org:X}]" in text
 
 
-@pytest.mark.parametrize("src, memory", [(SCRATCH, True), (LOCAL, False)], ids=["crosses", "local"])
+@pytest.mark.parametrize(
+    "src, memory",
+    [(CALLED, True), (SCRATCH, False), (LOCAL, False)],
+    ids=["crosses", "inlined", "local"],
+)
 def test_a_scratch_byte_is_memory_only_where_its_value_crosses_a_call(
     prefix, tmp_path, src, memory
 ):
     """The byte every call stores before loading it: where play hands its value to a
     subroutine and the subroutine hands it back, it lives across those calls and stays
-    memory, never an argument or a result; where each function stores it before its own
-    loads, it is each function's local and no access reads or writes it. The counter stays
+    memory, never an argument or a result; where the subroutine is inlined, or each function
+    stores it before its own loads, it is a local and no access reads or writes it. The counter stays
     memory either way, and both states replay."""
     labels, img, _, (c, h, info) = both(prefix, src)
     assert _held(c, h, labels["tmp"]) == memory and _held(c, h, labels["cnt"])

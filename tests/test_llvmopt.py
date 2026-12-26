@@ -401,8 +401,32 @@ SHIFTS = """"builtin.module"() ({
 """
 
 
+#: Each access of ``f`` may reach a device.
+DEVICE = {"f": [True] * 3}
+
+
+def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
+    """A load of a byte just stored is the value stored, and a store another overwrites goes,
+    but every access that may reach a device stays, in order."""
+    again = SHIFTS.replace(
+        '"func.return"(%4, %5)',
+        '"memref.store"(%a, %g, %i) : (i8, memref<65536xi8>, index) -> () loc("0x1009"("1:9"))\n'
+        '    "func.return"(%4, %5)',
+    )
+    kept = {}
+    for device in (None, {"f": [True] * 4}):
+        body = ops(mlir.parse(llvmopt.combined(again, prefix, device=device)).regions[0][0].ops[1])
+        kept[bool(device)] = [
+            (o.name[7:], o.pc) for o in body if o.name.startswith("memref.") and o.pc
+        ]
+        value = next(o for o in body if o.name == "arith.shrui").res[0]
+        assert (body[-1].args[1] == value) is not bool(device)
+    assert kept[False] == [("load", 0x1004), ("store", 0x1009)]
+    assert kept[True] == [("load", 0x1004), ("store", 0x1006), ("load", 0x1008), ("store", 0x1009)]
+
+
 def test_shift_chain_folds_end_to_end(prefix):
-    out = llvmopt.combined(SHIFTS, prefix)
+    out = llvmopt.combined(SHIFTS, prefix, device=DEVICE)
     top = mlir.parse(out)
     f, main = top.regions[0][0].ops[1:3]
     body = ops(f)
@@ -432,7 +456,11 @@ def test_load_ranges_fold_end_to_end(prefix):
     low, _ = llvmopt.lower(RANGED, {"f": [(0, 9), None]})
     assert "@__ld.M.r0_9" in low and "#llvm.constant_range<i8, 0, 10>" in low
     assert llvmopt.lower(RANGED, {"f": [(0, 0xFF), None]})[0].count("constant_range") == 0
-    f = mlir.parse(llvmopt.combined(RANGED, prefix, {"f": [(0, 9), None]})).regions[0][0].ops[1]
+    f = (
+        mlir.parse(llvmopt.combined(RANGED, prefix, {"f": [(0, 9), None]}, DEVICE))
+        .regions[0][0]
+        .ops[1]
+    )
     body = ops(f)
     assert not [o for o in body if o.name == "arith.cmpi"]
     ret = body[-1]
@@ -440,7 +468,7 @@ def test_load_ranges_fold_end_to_end(prefix):
     assert one.name == "arith.constant" and one.int_prop("value") == 1
     loads = [o for o in body if o.name == "memref.load"]
     assert [o.pc for o in loads] == [0x1008]
-    unfolded = ops(mlir.parse(llvmopt.combined(RANGED, prefix)).regions[0][0].ops[1])
+    unfolded = ops(mlir.parse(llvmopt.combined(RANGED, prefix, None, DEVICE)).regions[0][0].ops[1])
     assert [o for o in unfolded if o.name == "arith.cmpi"]
     assert [o.pc for o in unfolded if o.name == "memref.load"] == [0x1004, 0x1008]
 
