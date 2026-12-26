@@ -623,6 +623,35 @@ COUNTERS = (
 )
 
 
+def stepped(k):
+    """Copy ``k`` of :data:`CLEARED`: a :func:`counter` and a sum kept in a cell of its own."""
+    return counter(k) + (
+        f"        LDA w{k}\n        STA $C01{k}\n        CLC\n        ADC #$01\n        STA w{k}\n"
+    )
+
+
+#: Copies of a self-modifying count whose operands init clears: the first copy's flag is set, the
+#: others' are song data.
+CLEARED = (
+    "init:   LDA #$00\n"
+    + "".join(f"        STA o{k}+1\n        STA w{k}\n" for k in range(3))
+    + "        RTS\nplay:\n"
+    + "".join(stepped(k) for k in range(3))
+    + "        RTS\nf0:     .byte 1\nf1:     .byte 0\nf2:     .byte 0\n"
+    + "".join(f"w{k}:     .byte 0\n" for k in range(3))
+    + "end:\n"
+)
+
+
+def test_a_class_proves_the_only_stores_into_its_copies_operands(prefix):
+    """No certified run patches the other copies' operands, and their unproven counts do: the
+    copies fold as one class, whose count the first copy's runs prove."""
+    _, _, (_, _, apart), (_, _, info) = translated(prefix, CLEARED, {}, {"synthetic": True})
+    assert apart["stats"]["instances"] == 0 and unrun_traps(apart)
+    assert (info["stats"]["instances"], info["stats"]["instance_copies"]) == (1, 3)
+    assert not unrun_traps(info)
+
+
 def test_copies_differently_covered_keep_their_cells(prefix, tmp_path):
     """The song set decides the first copy's operand a scalar cell; the synthetic facts close
     the second copy's count (its store unproven) and the third's is unreachable. A scalar is

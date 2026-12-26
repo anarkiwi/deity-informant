@@ -112,7 +112,10 @@ A different song of the set may change only extents, sizes, packing and placemen
   lift), it is lowered as unrun: a path to it is a deopt, and it makes no byte a variable or a
   mirror.
   Its instruction stays among `info["paths"]`. A copy of an instruction the song set runs is
-  its class's, and the fold lowers it as that instruction.
+  its class's, and the fold lowers it as that instruction. The copies are sought with such a
+  store writing the byte its instruction names, so an operand that only it patches is a
+  variable in its copy as in the one the song set runs; one at an address the code computes
+  writes nothing until a class proves it.
 - **Objects are the code's.** An indexed access at a constant base plus a byte index is a
   view of the region or held span its code reach lies in, `array<n>` where some store takes
   that base, else `table<n>`, numbered by first use in the code. Its clamp is the facts': an
