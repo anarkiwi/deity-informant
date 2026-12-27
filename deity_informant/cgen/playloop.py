@@ -350,17 +350,24 @@ class _Loop(mlir.Values):
             self.through[id(o)] = self._pointed(o)
         return self.through[id(o)]
 
+    def held(self, v):
+        """The addresses of the state bytes ``v`` is, each with when it is made, or ()."""
+        if v in self.states:
+            at, n = self.states[v]
+            return tuple((a, n) for a in at)
+        return self.cells.get(v) or self.start(v)
+
     def _pointed(self, o):
         terms, k = self.address(o.args[0])
         wide = self.forms[16]
-        whole = [x for x, n in terms if n == 1 and len(self.cells.get(x, ())) == 2]
+        whole = [x for x, n in terms if n == 1 and len(self.held(x)) == 2]
         shifted = [
             (x, d.args[0])
             for x, n in terms
             if n == 1 and (d := self.defining(x, SHIFTS[0])) and self.const_of(d.args[1]) == 8
         ]
         if len(whole) == 1:
-            return self.cells[whole[0]], (), terms - {(whole[0], 1)}, k & 0xFFFF
+            return self.held(whole[0]), (), terms - {(whole[0], 1)}, k & 0xFFFF
         if len(shifted) != 1:
             return None
         high, made = shifted[0]
@@ -425,10 +432,15 @@ class _Loop(mlir.Values):
         if self.width(o.res[0]) != 8:
             return []
         terms, k = at = self.address(o.args[0])
-        if self.pointed(o):
+        if through := self.pointed(o):
+            made = through[1]
             return [
                 (
-                    ("?", (o.res[0], s)) if s.index and s.at is None else ("stream", s, at, index),
+                    (
+                        ("?", (o.res[0], s))
+                        if s.index and s.at is None
+                        else ("stream", s, at, index, made)
+                    ),
                     when,
                 )
                 for s, index, when in self.reads(o)
@@ -933,10 +945,14 @@ def kind(cell):
 
 def _said(stream):
     """How :func:`info` writes :class:`Stream` ``stream``."""
+
+    def at(a):
+        return dict(zip(("cell", "seq"), a)) if isinstance(a, tuple) else a
+
     return {
         "stream": list(stream.pointer),
-        "from": list(stream.filled),
-        "at": _place(("cell", stream.at)) if isinstance(stream.at, tuple) else stream.at,
+        "from": list(map(at, stream.filled)),
+        "at": at(stream.at),
         "plus": stream.plus if stream.at is not None or not stream.index else None,
         "pc": stream.pc,
     }

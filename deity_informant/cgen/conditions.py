@@ -236,8 +236,11 @@ class Paths:
         if what == TEST:
             return set().union(*(self.sources(x) for x, _ in at[1:]))
         if what == "stream":
-            near = at[0].at[0] if isinstance(at[0].at, tuple) else at[0].at
-            return {*(at[0].filled or at[0].pointer), *([near] if near else [])}
+            read = at[0]
+            near = [read.at] if read.at else []
+            return {
+                a[0] if isinstance(a, tuple) else a for a in (*(read.filled or read.pointer), *near)
+            }
         if what == "element":
             index = [v for v, _ in at[1]] if isinstance(at[1], frozenset) else []
             return {at[0]}.union(*(self.loop.origins(v, ()) for v in index))
@@ -789,5 +792,5 @@ def _mine(place, index):
         base, at, plus = place[3]
         return (*place[:3], (base, _mine(at, index), plus))
     if place[0] == "stream" and place[3] == index:
-        return (*place[:2], OWN, OWN)
+        return (*place[:2], OWN, OWN, *place[4:])
     return place
