@@ -390,10 +390,10 @@ def _results(head):
     return mlir._types(m.group(2)) if m else []
 
 
-def _number(o):
-    """The location number of llvm operation ``o``, 0 where unknown or merged: one LLVM made
-    without a location takes its position in the IR text, a column past the first."""
-    m = _LOC.search(o.where)
+def number(o, pattern=_LOC):
+    """The location number of llvm operation ``o`` by ``pattern``, 0 where unknown or merged: one
+    LLVM made without a location takes its position in the IR text, a column past the first."""
+    m = pattern.search(o.where)
     return int(m.group(1)) if m else 0
 
 
@@ -418,7 +418,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         super().__init__(fn.regions[0])
         self.types = {v: _ty(t) for v, t in self.types.items()}
         self.fields_of, self.prelude, self.lines, self.fresh = {}, {}, [], 0
-        self.terms = {b.name: _number(b.ops[-1]) for b in fn.regions[0] if b.ops}
+        self.terms = {b.name: number(b.ops[-1]) for b in fn.regions[0] if b.ops}
 
     def new(self):
         """A fresh value name."""
@@ -472,7 +472,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
     def swapped(self, o):
         """Whether ``llvm.cond_br`` ``o`` has its original successors swapped (as
         ``instcombine`` does for a negated or non-canonical condition)."""
-        orig = self.table.branches.get(_number(o))
+        orig = self.table.branches.get(number(o))
         return (
             bool(orig)
             and None not in orig
@@ -481,8 +481,8 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
 
     def reordered(self, o):
         """Whether the operands of commutative ``o`` are its location's operation's, swapped."""
-        orig = self.table.operands.get(_number(o))
-        mine = tuple(_number(self.defs[a]) if a in self.defs else 0 for a in o.args)
+        orig = self.table.operands.get(number(o))
+        mine = tuple(number(self.defs[a]) if a in self.defs else 0 for a in o.args)
         return 0 not in mine and mine[0] != mine[1] and orig == mine[::-1]
 
     def origin(self, o):
@@ -491,7 +491,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         seen, todo = {id(o)}, deque([o])
         while todo:
             x = todo.popleft()
-            if (n := _number(x)) and self.table.locs[n - 1] != "unknown":
+            if (n := number(x)) and self.table.locs[n - 1] != "unknown":
                 return n
             if not x.args and x.name != "llvm.call":
                 continue

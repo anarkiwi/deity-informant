@@ -412,7 +412,7 @@ class _Loop(mlir.Values):
         added to the pointer, the ``index`` that of an array's element."""
         filled, made, rest, k = self.pointed(o)
         filled = filled or tuple(sorted(set().union(*(self.origins(x, set()) for x in made))))
-        pc, pair = self.pointers.get(self.site(o), (None, ()))
+        pc, pair = self.pointers.get(llvmopt.number(o, SITE), (None, ()))
         if not rest:
             return [(Stream(pair, filled, None, k, False, pc), None, self.paths.always)]
         unknown = Stream(pair, filled, None, k, True, pc)
@@ -446,12 +446,6 @@ class _Loop(mlir.Values):
             else:
                 out.append(((), 0, None, when))
         return out
-
-    @staticmethod
-    def site(o):
-        """The number of the location of operation ``o``'s instruction."""
-        at = SITE.search(o.where)
-        return int(at[1]) if at else None
 
     def places(self, o):
         """``[(place, condition)]`` of the byte load or call ``o`` reads, by what names it as the
