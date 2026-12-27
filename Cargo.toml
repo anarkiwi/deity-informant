@@ -10,8 +10,8 @@ authors = ["Josh Bailey <josh@overlyspecific.com>"]
 repository = "https://github.com/anarkiwi/deity-informant"
 
 [workspace.dependencies]
-di-pcode = { package = "cloudchaymber-pcode", git = "https://github.com/anarkiwi/cloudchaymber", tag = "v0.6.0" }
-di-flow = { package = "cloudchaymber-flow", git = "https://github.com/anarkiwi/cloudchaymber", tag = "v0.6.0" }
+di-pcode = { package = "cloudchaymber-pcode", git = "https://github.com/anarkiwi/cloudchaymber", tag = "v0.22.0" }
+di-flow = { package = "cloudchaymber-flow", git = "https://github.com/anarkiwi/cloudchaymber", tag = "v0.22.0" }
 
 [profile.release]
 lto = "fat"
