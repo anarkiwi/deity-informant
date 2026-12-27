@@ -166,6 +166,49 @@ pub(crate) struct Arm {
     pub(crate) hi: Tab,
 }
 
+/// A set of addresses, bit `a % 64` of word `a / 64` for `a`.
+pub(crate) struct Addrs(Box<[u64; 1024]>);
+
+impl FromIterator<(u16, Bits)> for Addrs {
+    /// Each word plus each of the values with it (mod 65536).
+    fn from_iter<I: IntoIterator<Item = (u16, Bits)>>(rows: I) -> Addrs {
+        let mut out = Box::new([0u64; 1024]);
+        for (w, ys) in rows {
+            let (at, by) = ((w >> 6) as usize, w & 63);
+            for (i, &y) in ys.0.iter().enumerate() {
+                let y = (y as u128) << by;
+                out[(at + i) & 1023] |= y as u64;
+                out[(at + i + 1) & 1023] |= (y >> 64) as u64;
+            }
+        }
+        Addrs(out)
+    }
+}
+
+impl Addrs {
+    /// The addresses, ascending.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = u16> + '_ {
+        (0u16..).zip(self.0.iter()).flat_map(|(i, &w)| {
+            let mut w = w;
+            std::iter::from_fn(move || {
+                let t = (w != 0).then(|| w.trailing_zeros())?;
+                w &= w - 1;
+                Some(i << 6 | t as u16)
+            })
+        })
+    }
+    /// The interval they lie in, none where there are none.
+    fn hull(&self) -> Option<Iv> {
+        let bit = |i: usize, b: u32| i as u32 * 64 + b;
+        let lo = self.0.iter().position(|&w| w != 0)?;
+        let hi = self.0.iter().rposition(|&w| w != 0)?;
+        Some(Iv {
+            lo: bit(lo, self.0[lo].trailing_zeros()),
+            hi: bit(hi, 63 - self.0[hi].leading_zeros()),
+        })
+    }
+}
+
 /// What a byte holds beyond its interval: a constant; the byte the load of opcode `op` at
 /// `pc` read from a constant base plus index register `reg` ([`NOREG`]: none); or (a pushed
 /// byte) any value.
@@ -1351,24 +1394,18 @@ impl<'a> Code<'a> {
         (p.hi.value() == Some((q + 1) & 0xff)).then_some(q as u8)
     }
     /// The addresses the `(zp),Y` access of opcode `op` at `pc` reaches in state `st`: each
-    /// word its pair holds plus each value of `Y` with it, ascending.
-    pub(crate) fn ptr_addrs(&self, pc: u16, op: u8, st: &St) -> Option<Vec<u16>> {
+    /// word its pair holds plus each value of `Y` with it.
+    pub(crate) fn ptr_addrs(&self, pc: u16, op: u8, st: &St) -> Option<Addrs> {
         if st.pw.is_empty() {
             return None;
         }
-        let ws = st.cursor(self.zpy(pc, op)?)?;
-        let mut out: Vec<u16> = (ws.iter())
-            .flat_map(|&(w, ys)| ys.values().map(move |y| w.wrapping_add(y as u16)))
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        Some(out)
+        Some(st.cursor(self.zpy(pc, op)?)?.iter().copied().collect())
     }
     /// The values the `(zp),Y` load of opcode `op` at `pc` reads in state `st` when every
     /// byte it reaches ([`Code::ptr_addrs`]) is constant.
     fn ptr_set(&self, pc: u16, op: u8, st: &St) -> Option<Bits> {
         let mut out = Bits::default();
-        for a in self.ptr_addrs(pc, op, st)? {
+        for a in self.ptr_addrs(pc, op, st)?.iter() {
             out.add(self.byte(a as u32, st)?.value()?);
         }
         out.hull().map(|_| out)
@@ -1444,19 +1481,15 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
             .or_else(|| code.load(pc, v.op, a, st))
     };
     absint_ranges(ops, b, bi, &mut env, acc, &load);
-    let cur = code.ptr_addrs(pc, v.op, st);
+    let cur = code.ptr_addrs(pc, v.op, st).and_then(|c| c.hull());
     for a in acc.iter_mut() {
         if let Some(iv) = a.ptr.and_then(|p| st.pointed(p)) {
             if let Some(m) = meet(a.addr, iv) {
                 a.addr = m;
             }
         }
-        if let Some((&lo, &hi)) = cur.as_ref().and_then(|c| c.first().zip(c.last())) {
+        if let Some(iv) = cur {
             if a.ptr.is_some() && !a.dummy {
-                let iv = Iv {
-                    lo: lo as u32,
-                    hi: hi as u32,
-                };
                 a.addr = meet(a.addr, iv).unwrap_or(a.addr);
             }
         }
@@ -4058,7 +4091,7 @@ pub fn analyze(
                     Some(_) => code.set_addrs(pc, v.op, st),
                     None => code.ptr_set(pc, v.op, st).and_then(|_| {
                         let a = code.ptr_addrs(pc, v.op, st)?;
-                        Some(a.into_iter().map(u32::from).collect())
+                        Some(a.iter().map(u32::from).collect())
                     }),
                 };
                 match xs.as_deref() {
@@ -4246,7 +4279,9 @@ fn pointer_sets(
                     return false;
                 };
                 ws.extend(c.iter().map(|w| w.0));
-                xs.extend(code.ptr_addrs(pc, v.op, st).into_iter().flatten());
+                if let Some(a) = code.ptr_addrs(pc, v.op, st) {
+                    xs.extend(a.iter());
+                }
                 true
             });
             if !all || xs.is_empty() {
@@ -4269,6 +4304,28 @@ fn pointer_sets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_are_each_word_plus_each_value_with_it() {
+        let row = |w: u16, ys: &[u32]| (w, ys.iter().copied().collect::<Bits>());
+        let rows = [
+            row(0x1000, &[0, 63, 64, 255]),
+            row(0x103f, &[0, 1, 192, 193]),
+            row(0xfff0, &[3, 15, 16, 250]),
+        ];
+        let want: std::collections::BTreeSet<u16> = (rows.iter())
+            .flat_map(|&(w, ys)| ys.values().map(move |y| w.wrapping_add(y as u16)))
+            .collect();
+        let got: Addrs = rows.into_iter().collect();
+        assert!(got.iter().eq(want.iter().copied()));
+        let ends = |a: &Addrs| a.hull().map(|h| (h.lo as u16, h.hi as u16));
+        assert_eq!(ends(&got), want.first().copied().zip(want.last().copied()));
+        assert_eq!(
+            ends(&rows[..1].iter().copied().collect()),
+            Some((0x1000, 0x10ff))
+        );
+        assert_eq!(ends(&[].into_iter().collect()), None);
+    }
 
     #[test]
     fn bits_ranges_values_and_hulls() {
