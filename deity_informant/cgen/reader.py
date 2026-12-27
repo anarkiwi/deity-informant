@@ -14,7 +14,7 @@ from pycparser.c_lexer import CLexer
 
 from . import lookaside, uses
 
-__all__ = ["Array", "Constant", "Lift", "Word"]
+__all__ = ["Array", "Constant", "Lift", "Move", "Word"]
 
 #: The kinds of :data:`uses.NUMBERED` by the letters before the number.
 NUMBERED = {"R": "region", "C": "held", "rdC": "reader", "B": "block", "O": "object"}
@@ -39,6 +39,25 @@ class Word(NamedTuple):
     hi: str
 
 
+class Move(NamedTuple):
+    """What calls do to a state byte, the first of an array, or a word: its ``role``, the
+    constants added (``steps``), the signs of other amounts (``rates``) and where those come
+    from (``by``), the constants stored (``sets``), whether any other value is (``loads``) and
+    where it comes from (``source``, none named for a read through a pointer), what may follow
+    each constant (``after``), the SID ``registers`` it reaches. A place is ``(name, offset)``,
+    the array or variable and how far into it."""
+
+    role: str
+    steps: tuple
+    rates: tuple
+    by: tuple
+    sets: tuple
+    loads: bool
+    source: tuple
+    after: dict
+    registers: tuple
+
+
 class Constant(NamedTuple):
     """An enumerator: the enumeration it is of and its value."""
 
@@ -57,16 +76,12 @@ class Lift:
     def arrays(self):
         """``{name: Array}`` of the arrays named for their data, and of the state's fields,
         an element a copy, each at its first copy's address."""
-        moves = self.info["state_moves"]
-        roles = {int(a): m["role"] for a, m in moves["cells"].items()}
-        for low, m in moves.get("words", {}).items():
-            roles |= {int(low): m["role"], m["high"]: m["role"]}
         halves = {a: (w, h) for w, pair in self.words.items() for h, a in zip(Word._fields, pair)}
         return {
             name: Array(
                 at["address"],
                 at["state"],
-                roles.get(at["address"], "") if at["state"] else "",
+                self._rows.get(at["address"], {}).get("role", "") if at["state"] else "",
                 *halves.get(name, ("", "")),
             )
             for name, at in (self.info["objects"] | self._fields).items()
@@ -77,6 +92,45 @@ class Lift:
         cells = ((x.partition("["), int(a)) for x, a in self.info["state"]["vars"].items())
         firsts = {name: a for (name, _, at), a in cells if at == "0]"}
         return {name: {"address": a, "state": True} for name, a in firsts.items()}
+
+    @cached_property
+    def _rows(self):
+        """``info["state_moves"]``'s row of each address, both halves of a word its word's."""
+        moves, rows = self.info["state_moves"], {}
+        for kind in ("elements", "words", "cells"):
+            for a, row in moves.get(kind, {}).items():
+                rows |= dict.fromkeys((int(a), row.get("high", int(a))), row)
+        return rows
+
+    @cached_property
+    def moves(self):
+        """``{name: Move}`` of the arrays stored to, the words and the variables of the state a
+        call's effect on is known."""
+        named = {n: a.address for n, a in self.arrays.items() if a.state}
+        named |= {w: named[pair.lo] for w, pair in self.words.items() if pair.lo in named}
+        named |= {x: int(a) for x, a in self.info["state"]["vars"].items()}
+        out = {}
+        for name, a in named.items():
+            if row := self._rows.get(a):
+                have = {k: tuple(row.get(k, ())) for k in ("steps", "rates", "sets", "regs")}
+                places = {k: tuple(map(self.place, row.get(k, ()))) for k in ("by", "source")}
+                after = {int(k): tuple(v) for k, v in row.get("after", {}).items()}
+                regs = have.pop("regs")
+                loads = row.get("loads", False)
+                out[name] = Move(
+                    row["role"], loads=loads, after=after, registers=regs, **have, **places
+                )
+        return out
+
+    def place(self, address):
+        """``(name, offset)``: the variable at ``address``, else the array that starts last at or
+        before it; ``("", address)`` where none does."""
+        for name, a in self.info["state"]["vars"].items():
+            if int(a) == address and "[" not in name:
+                return name, 0
+        starts = [(a.address, n) for n, a in self.arrays.items() if a.address <= address]
+        at, name = max(starts, default=(0, ""))
+        return name, address - at
 
     @cached_property
     def words(self):

@@ -150,6 +150,7 @@ def test_a_word_moved_both_ways_is_a_sweep(prefix, tmp_path, monkeypatch):
         labels["lo"]: {
             "role": "sweep",
             "rates": [-1, 1],
+            "by": [labels["rate"]],
             "high": labels["hi"],
             "regs": [0xD402, 0xD403],
         }
@@ -662,7 +663,7 @@ def test_an_element_an_index_picks_is_swept(prefix, tmp_path, monkeypatch):
     assert found.keys() == {labels["wide"], labels["last"]}
     wide = found[labels["wide"]]
     assert (wide["role"], wide["rates"], wide["high"]) == ("sweep", [-1, 1], labels["high"])
-    assert wide["regs"] == [0xD402, 0xD403]
+    assert wide["regs"] == [0xD402, 0xD403] and wide["by"] == [labels["rate"]]
     assert found[labels["last"]] == {"role": "latch", "sets": [7]}
 
 

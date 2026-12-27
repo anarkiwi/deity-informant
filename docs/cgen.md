@@ -857,7 +857,9 @@ constants stored (`sets`) and exclusive-ored (`flips`), whether it is `loads`ed 
 read's address takes it (`reads`) or the whole word (`base`), the SID registers it reaches
 (`regs`, a voice's by the register a table offsets), whether a comparison decides a step
 (`tests`), whether a word's bytes also move one by one (`apart`; the high one's constants count
-in units of 256), what a call may leave in it for each value it finds (`after`) and its `role`:
+in units of 256), what a call may leave in it for each value it finds (`after`), the addresses of the state
+bytes and arrays that the other amounts (`by`) and the values loaded (`source`) are computed
+from, none for a read through a pointer, and its `role`:
 
 | role | moves |
 | --- | --- |
@@ -910,6 +912,8 @@ accessor's spelling. `Lift(c, info)` takes the `.c` and the `info`, or its JSON:
 | `kind(name)` | `state`, `table`, `word`, `variable`, `function`, `constant`, `region`, `held`, `reader`, `block` or `object`, "" for any other name |
 | `arrays` | `{name: Array(address, state, role, word, half)}` |
 | `words` | `{name: Word(lo, hi)}`, the arrays of each |
+| `moves` | `{name: Move(role, steps, rates, by, sets, loads, source, after, registers)}` of the arrays stored to, words and variables (*What a call does to its state*), a place as `(name, offset)` |
+| `place(address)` | the `(name, offset)` of an address |
 | `constants` | `{name: Constant(enum, value)}`, the named values and the states of patched opcodes |
 | `bytewise` | the same C, line for line, with each word read and written as its two bytes |
 
