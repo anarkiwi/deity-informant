@@ -2855,6 +2855,27 @@ def test_folded_pointer_blocks_cover_every_voice():
     assert printer.Module.block(mod, func, load) is None
 
 
+def test_a_folded_loads_certified_accesses_are_met_copy_by_copy():
+    """An address one copy takes for another of its instruction's reads, in the span of the
+    copies' addresses but not that copy's, is none of the load's."""
+    rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100]}})
+    mod = types.SimpleNamespace(
+        copy_pcs=rows,
+        proof=types.SimpleNamespace(
+            ran=lambda q: True, accesses={(0x1000, False): {0x4B, 0x4C}, (0x1100, False): {0x4C}}
+        ),
+        discarded=printer.Module.discarded,
+        site_extent=lambda f, o: None,
+    )
+    for name in ("copies_of", "copy_ivs"):
+        setattr(mod, name, functools.partial(getattr(printer.Module, name), mod))
+    mod.own_accesses = lambda q, store: mod.proof.accesses.get((q, store), ())
+    load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
+    apart = folded((0x4B, 0x4D), [(0x4B, 0x4B), (0x4D, 0x4D)])
+    assert printer.Module.certified(mod, apart, load) == [0x4B]
+    assert printer.Module.certified(mod, folded((0x4B, 0x4D)), load) == [0x4B, 0x4C, 0x4C]
+
+
 def test_a_folded_loads_address_set_is_every_copys():
     """The address set of a folded load joins its copies'; it has none where a copy that
     takes several has none, a copy whose index the code fixes adds its one address, and a

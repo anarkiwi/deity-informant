@@ -4324,20 +4324,19 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def certified(self, f, o):
         """The ascending addresses access or I/O call ``o`` of function ``f``, its value used
         (:meth:`discarded`), takes over every run, where the proven facts give them: its
-        instructions' (every copy's) accesses of its kind met with its address interval; None
-        where none of them runs or takes one."""
+        instructions' accesses of its kind, each copy's met with the interval of the address
+        there (:meth:`copy_ivs`); None where none of them runs or takes one."""
         if self.proof is None or self.discarded(f, o):
             return None
         pcs = self.copies_of(f.name, o.pc)
         if not any(self.proof.ran(q) for q in pcs):
             return None
-        lo, hi = f.addr_iv(o)
-        store = is_write(o)
-        got = sorted(a for q in pcs for a in self.own_accesses(q, store) if lo <= a <= hi)
+        ivs, store = self.copy_ivs(f, o), is_write(o)
+        got = sorted(a for q, (lo, hi) in ivs for a in self.own_accesses(q, store) if lo <= a <= hi)
         if not any((q, store) in self.proof.accesses for q in pcs):
             # The facts record no read of a jump's pointer: its address set holds it.
-            runs = [r for q in pcs for r in self.addr_sets.get((q, store), ())]
-            got = sorted({a for x, y in runs for a in range(max(x, lo), min(y, hi + 1))})
+            runs = ((*r, *iv) for q, iv in ivs for r in self.addr_sets.get((q, store), ()))
+            got = sorted({a for x, y, lo, hi in runs for a in range(max(x, lo), min(y, hi + 1))})
         ext = self.site_extent(f, o)
         if ext is not None and got:
             start, end, _ = ext
