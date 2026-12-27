@@ -1488,6 +1488,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         "overruns": sorted(mod.extent_sites(), key=lambda o: o["pc"]),
         "unbounded": p.unbounded(),
         "unmirrored": sorted(mod.unmirrored),
+        "reads": mod.reads(),
         "certified": None if p.proof is None else p.proof.summary(),
         "runtime_traps": {OOB_TRAP: "unheld"} if helpers & OOB_HELPERS else {},
         "status": sorted(c.name for c in mod.entries if c.f.reads_status()),

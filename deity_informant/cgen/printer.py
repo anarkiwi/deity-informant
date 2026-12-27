@@ -3992,6 +3992,13 @@ def _copies(items, pcs):
     return out if pcs else list(items)
 
 
+#: What a translation with volatile reads is claimed to do.
+READS_CLAIM = (
+    "the same volatile reads and writes in order where each read answers the same value, "
+    "not the same values as the original's reads get on a machine"
+)
+
+
 class CopyRows(dict):
     """Per lifted function, ``{pc: the pcs of its copies}``: an instance inlined into another
     function keeps its copies there, so each function's rows hold every function's."""
@@ -4158,6 +4165,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: ``.h`` names, from bytes init leaves constant (``@G``'s elements).
         self.symbols = []
         self.load(top)
+        #: The instructions the I/O reads are lifted from, and those of the reads
+        #: :meth:`drop_unused` drops.
+        self.read_pcs, self.dropped_reads = None, set()
 
     def load(self, top):
         """Take the functions of module ``top``."""
@@ -4187,6 +4197,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """Take the functions after LLVM's passes, its tools run under ``prefix``, the results
         they forward read as the arguments first (:meth:`forward`)."""
         self.prefix = prefix
+        self.read_pcs = set(self.io_reads())
         self.forward()
         self.calls()
         for f in self.funcs:
@@ -4766,7 +4777,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         for f in self.funcs:
             if not f.private:
                 f.yields()
-        again = True
+        made, again = self.io_reads(), True
         while again:
             top, kept = unused.drop(self.funcs, self.top, self.prefix, discarded)
             self.load(top)
@@ -4776,6 +4787,29 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     f.takes, f.gives = takes, gives
             self.calls()
             again = unused.uncall(self.funcs, discarded)
+        self.dropped_reads |= (made - self.io_reads()).keys()
+
+    def io_reads(self):
+        """How many I/O reads the functions make for each instruction, a copy's its own; for
+        None those of no one instruction."""
+        return Counter(
+            pc
+            for f in self.funcs
+            for o in f.walk()
+            if o.name == "func.call" and o.prop("callee") == "@io_read"
+            for pc in self.copies_of(f.name, o.pc) or [None]
+        )
+
+    def reads(self):
+        """``info["reads"]`` (docs/cgen.md, *Recorded reads*): the instructions whose I/O reads
+        the ``.c`` drops, those it drops in some places alone, and what is claimed of the rest."""
+        kept = self.io_reads().keys()
+        some = kept & self.dropped_reads
+        if None in self.dropped_reads:
+            some |= self.read_pcs - kept - self.dropped_reads
+        dropped = self.dropped_reads - some
+        out = {k: sorted(v - {None}) for k, v in (("dropped", dropped), ("unsure", some))}
+        return out | ({"claim": READS_CLAIM} if self.read_pcs else {})
 
     def stores(self):
         """The number of stores the functions make."""

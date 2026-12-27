@@ -1449,6 +1449,25 @@ blocks interleave with the other copies' in the layout), and without its cost mo
 (`-ir-outlining-no-cost`) the IR grows. The copies are recovered in the lift instead
 ([wholeprog](wholeprog.md#pipeline), *Instances*).
 
+### Recorded reads
+
+A volatile read is made in its place among the call's volatile accesses, and its value is
+unknown. The claim is of the accesses: where each read answers what the original's did, the C
+makes the same reads and writes in the same order. It is not that a device answers the C as it
+answers the original, whose accesses it meets at other cycles. `info["reads"]` holds:
+
+| key | |
+|---|---|
+| `dropped` | the instructions whose read the `.c` does not make: nothing uses its value (`Module.drop_unused`), and its address is not of `sensitive_reads` |
+| `unsure` | those whose read it drops in some places and makes in others, or that an optimized read no longer names |
+| `claim` | the claim above, where the lift has a volatile read |
+
+`harness.replay_answers` holds a build to it: the original runs with each read of `inputs`
+answered by the caller, the build's reads of them answer the same values in order, and the reads
+and writes of each call are compared, address, value and order, but for the reads `dropped`. An
+original that makes a read of `unsure` is an error. A comparison of the writes alone misses a read
+of another register, of a stale value or in another place that happened to answer the same.
+
 ### Indices shared by callers and table views
 
 A byte that indexes records apart in memory is an offset: 0, 7, 14 for three voices. An argument
