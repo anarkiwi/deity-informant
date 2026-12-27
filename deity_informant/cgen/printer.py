@@ -2013,6 +2013,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         self.names, self.nvar, self.inline, self.memf, self.types = {}, 0, set(), {}, {}
         #: Per access how it reaches memory (:meth:`decide`).
         self.places = {}
+        #: The steps of positions printed as assignments (:meth:`stepped`).
+        self.steps = set()
         #: Each SSA value's congruence class representative (:class:`ssa.Coalescer`).
         self.classes = {}
         #: The C declaration of the function, once printed.
@@ -2189,7 +2191,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 continue
             if self.uses.get(v) != 1:
                 if not mem and self.cheap(o):
-                    self.inline.add(v)
+                    (self.steps if self.stepped(o) else self.inline).add(v)
                 continue
             if mem and not self.adjacent(o, self.user[v]):
                 continue
@@ -2211,6 +2213,25 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             rest = [a for a in o.args if self.f.const_of(a) is None]
             return rest[0] if len(rest) == 1 else None
         return None
+
+    def merge(self):
+        """Find the values that share a variable (:class:`ssa.Coalescer`). A step
+        (:meth:`stepped`) that cannot take the variable of its position is printed inline."""
+        self.classes = same = ssa.Coalescer(self).classes()
+        roots = {v: self.offset_of(self.f.defs[v]) for v in self.steps}
+        apart = {v for v, x in roots.items() if same.get(v, v) != same.get(x, x)}
+        if apart:
+            self.inline |= apart
+            self.classes = ssa.Coalescer(self).classes()
+
+    def stepped(self, o):
+        """Whether ``o`` moves a block argument on by a constant to pass it on, an address
+        computed from it too: a position, read through once stepped."""
+        f, root = self.f, None if o.name in CASTS else self.offset_of(o)
+        if root is None or f.width(o.res[0]) != 8 or not f.arg_src.get(root):
+            return False
+        users = {u.name for u in f.users.get(o.res[0], ())}
+        return "arith.extui" in users and any(u.startswith("cf.") for u in users)
 
     def cheap(self, o):
         """Whether ``o`` is a cast of, or a constant offset from, a variable or constant."""
@@ -3546,7 +3567,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         prototypes first."""
         self.count()
         self.plan()
-        self.classes = ssa.Coalescer(self).classes()
+        self.merge()
         head, _ = self.head()
         body = self.convert(self.body)
         if len(self.f.gives) != 1:
