@@ -145,7 +145,8 @@ ALIAS = {f"llvm.{k}": f"arith.{v}" for k, v in BINARY.items()} | {
 #: operands and location.
 _CHOSEN = re.compile(
     r"(?m)^  %(\S+) = (?:tail )?call (?:range\(.*?\) )?i\d+ "
-    r"@llvm\.([su](?:min|max)|u(?:add|sub)\.sat)\.(i\d+)\(i\d+ (?:noundef )?([^ ,]+), i\d+ (?:noundef )?([^ )]+)\)(?: #\d+)?(.*)\n"
+    r"@llvm\.([su](?:min|max)|u(?:add|sub)\.sat)\.(i\d+)"
+    r"\(i\d+ (?:noundef )?([^ ,]+), i\d+ (?:noundef )?([^ )]+)\)(?: #\d+)?(.*)\n"
 )
 MINMAX = {"smax": "maxsi", "smin": "minsi", "umax": "maxui", "umin": "minui"}
 #: Operations recovered as the value they pass on, or as nothing.
