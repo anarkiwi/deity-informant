@@ -7,7 +7,8 @@
 //! start's, or leads only to such, is not one the state's runs executed; nor is one that
 //! loads or stores where they record no such access ([`crate::Opts::ran_accesses`]).
 
-use crate::analysis::{absint, is_stack_op, Entry, TOP_ENV};
+use crate::addressing::is_stack_op;
+use crate::analysis::{absint, Entry, TOP_ENV};
 use di_pcode::{ind_hi, CtrlKind, Template};
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};

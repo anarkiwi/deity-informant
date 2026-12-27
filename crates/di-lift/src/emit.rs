@@ -3,9 +3,8 @@
 //! stack-slot registers, optional cycle accounting in the `CY` register, and guards that
 //! deopt when an assumption fails.
 
-use crate::analysis::{
-    is_stack_op, operand_bytes, page1_check, Access, Check, Entry, Graph, Iv, Tg, Vars,
-};
+use crate::addressing::is_stack_op;
+use crate::analysis::{operand_bytes, page1_check, Access, Check, Entry, Graph, Iv, Tg, Vars};
 use crate::bank::{Back, BankMap};
 use crate::dispatch::Index;
 use crate::func::{Arm, Ctl, Exit, Key, Plan, H};
@@ -1821,7 +1820,7 @@ impl<'a> Em<'a, '_> {
                     chk.push((r1(R::D), Why::new(Kind::Decimal, pc)));
                 }
                 self.check(chk, k(next as u32, 2));
-                let sets_sp = crate::analysis::stack_delta(*op).is_none();
+                let sets_sp = crate::addressing::stack_delta(*op).is_none();
                 self.exit_or(exit, k(*n as u32, 2), |em| {
                     if sets_sp && em.plan.top {
                         em.sp_dispatch(*n);

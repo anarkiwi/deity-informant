@@ -36,11 +36,12 @@
 //! word is a target taken ([`arm_values`]). A transfer whose target bytes are constants or
 //! tags indexed by one value selects its target by that value ([`Selector`]).
 
+use crate::addressing::{address, index_reg, reads, stored_reg, writes, zpy};
 use crate::analysis::{absint, operand_bytes, Access, Flow, Iv, Tg, Var, Vars, TOP_ENV};
 use crate::scev::{Induction, Place};
 use crate::vsa::{Code, Ix, Key, St, Tab, NOGRP, NOREG};
 use crate::why::{By, Extent, Of};
-use di_pcode::{reg, CtrlKind, Opc, Space, Template, Vn};
+use di_pcode::{reg, CtrlKind, Template};
 use fixedbitset::FixedBitSet;
 use petgraph::algo::dominators::{simple_fast, Dominators};
 use petgraph::graphmap::DiGraphMap;
@@ -268,7 +269,7 @@ impl Objects {
             for v in vs {
                 let t = Template::of(v.op);
                 let b = operand_bytes(code.img, code.cells, pc, t.len);
-                let r = [reg::X, reg::Y].into_iter().find(|&r| moves(t, b, r));
+                let r = index_reg(v.op);
                 let lo = r.map_or(0, |r| env[r].lo);
                 at(&mut acc, t, b, r, 0);
                 let base: Vec<Option<u32>> = acc
@@ -439,14 +440,6 @@ pub(crate) fn indexed(t: &Template, b: [Option<u8>; 2], set: Option<(usize, Iv)>
     acc
 }
 
-/// Whether register `r` moves an address of template `t` (operand bytes `b`).
-pub(crate) fn moves(t: &Template, b: [Option<u8>; 2], r: usize) -> bool {
-    indexed(t, b, Some((r, Iv::full(1))))
-        .iter()
-        .zip(indexed(t, b, None))
-        .any(|(a, z)| z.addr.value().is_some() && !a.dummy && a.addr.value().is_none())
-}
-
 /// The values data register `r` holds at `pc`, from the definitions reaching it; `None` when
 /// an entry reaches it without one or a definition may leave any byte.
 fn reaching(
@@ -469,7 +462,7 @@ fn reaching(
             }
             let st = sets.merged.get(&q)?;
             for v in &vars[&q] {
-                if !crate::analysis::writes(v.op, r) {
+                if !writes(v.op, r) {
                     work.push(q);
                     continue;
                 }
@@ -485,37 +478,6 @@ fn reaching(
     Some(out)
 }
 
-/// Whether index register `r` moves a store address of template `t` (operand bytes `b`).
-pub(crate) fn addresses(t: &Template, b: [Option<u8>; 2], r: usize) -> bool {
-    indexed(t, b, Some((r, Iv::full(1))))
-        .iter()
-        .any(|a| a.store && a.addr.value().is_none())
-}
-
-/// The data register access `i` of template `t` stores, when it stores one as the
-/// instruction found it.
-pub(crate) fn stored_reg(t: &Template, i: usize) -> Option<usize> {
-    let mut written = 0u32;
-    let mut n = 0;
-    for o in t.ops() {
-        if matches!(o.opc, Opc::Load | Opc::Store) {
-            if n == i {
-                let v = o.ins[1];
-                return (o.opc == Opc::Store
-                    && v.space() == Space::Reg
-                    && (v.off() as usize) < 3
-                    && written >> v.off() & 1 == 0)
-                    .then_some(v.off() as usize);
-            }
-            n += 1;
-        }
-        if o.out.space() == Space::Reg {
-            written |= 1 << o.out.off();
-        }
-    }
-    None
-}
-
 /// `base` with each register of `idx` at its digit of `k` in the mixed radix of their
 /// value lists: the `k`th of every combination of their values.
 fn index_env(
@@ -528,29 +490,6 @@ fn index_env(
         k /= xs.len();
     }
     env
-}
-
-/// Whether template `t` reads register `r` before it writes it.
-fn reads(t: &Template, r: usize) -> bool {
-    let is = |v: &Vn| v.space() == Space::Reg && v.off() as usize == r;
-    for o in t.ops() {
-        if o.inputs().iter().any(is) {
-            return true;
-        }
-        if is(&o.out) {
-            return false;
-        }
-    }
-    false
-}
-
-/// The index register the addressing mode of opcode `op` adds, if any: not one it only stores.
-pub(crate) fn index_reg(op: u8) -> Option<usize> {
-    match di_sem::Sem::of(op).role.mode {
-        "zpx" | "absx" | "indx" => Some(reg::X),
-        "zpy" | "absy" | "indy" => Some(reg::Y),
-        _ => None,
-    }
 }
 
 /// The address the one data load of opcode `op` at `pc` reads with index register `r`
@@ -638,12 +577,8 @@ pub(crate) fn vectors(
                     .map(|i| pc + i + 1),
             );
             absint(t.ops(), b, &mut env, &mut acc);
-            for p in acc.iter().filter_map(|a| a.ptr) {
-                if let (Some(q), Some(h)) =
-                    (p.lo.and_then(super::analysis::Iv::value), p.hi.value())
-                {
-                    v.extend([q as u16, h as u16]);
-                }
+            if let Some(q) = zpy(var.op, b) {
+                v.extend([q as u16, q.wrapping_add(1) as u16]);
             }
             for a in &acc {
                 if let Some(m) = a.addr.value().filter(|_| !a.dummy) {
@@ -706,7 +641,9 @@ fn var_stores(
     for &b in bs {
         let idx: Option<Vec<(usize, Vec<u8>)>> = [reg::X, reg::Y]
             .into_iter()
-            .filter(|&r| reads(t, r) && addresses(t, b, r))
+            .filter(|&r| {
+                reads(v.op, r) && (index_reg(v.op) == Some(r) || address(v.op, b).is_none())
+            })
             .map(|r| sets.of(pc, r).map(|s| (r, s)))
             .collect();
         let Some(idx) = idx else {
@@ -736,7 +673,7 @@ fn var_stores(
                 let range = |iv: Iv| {
                     (iv != Iv::full(1)).then(|| (iv.lo..=iv.hi).map(|x| x as u8).collect())
                 };
-                let from = held.entry(i).or_insert_with(|| match stored_reg(t, i) {
+                let from = held.entry(i).or_insert_with(|| match stored_reg(v.op) {
                     Some(r) => reaching(code, vars, sets, pc, r).or_else(|| range(base[r])),
                     None => range(a.val),
                 });
@@ -782,19 +719,14 @@ pub(crate) fn indexed_loads(
             if b[..t.len as usize - 1].iter().any(Option::is_none) || !v.acc.iter().any(loads) {
                 continue;
             }
-            let idx: Option<Vec<(usize, Vec<u8>)>> = [reg::X, reg::Y]
-                .into_iter()
-                .filter(|&r| reads(t, r) && moves(t, b, r))
-                .map(|r| sets.of(pc, r).map(|s| (r, s)))
-                .collect();
-            let Some(idx) = idx.filter(|i| !i.is_empty() && i.iter().all(|e| !e.1.is_empty()))
-            else {
+            let r = index_reg(v.op).filter(|_| zpy(v.op, b).is_none());
+            let Some((r, xs)) = r.and_then(|r| Some((r, sets.of(pc, r)?))) else {
                 continue;
             };
             let mut found: FxHashMap<usize, BTreeSet<u16>> = FxHashMap::default();
-            let n: usize = idx.iter().map(|e| e.1.len()).product();
-            for k in 0..n {
-                let mut env = index_env(base, &idx, k);
+            for x in xs {
+                let mut env = base;
+                env[r] = Iv::exact(x as u32);
                 acc.clear();
                 absint(t.ops(), b, &mut env, &mut acc);
                 for (i, a) in acc.iter().enumerate().filter(|a| loads(a.1)) {
@@ -2268,7 +2200,7 @@ pub(crate) fn arm_values(
         })
     };
     for s in stores.iter_mut() {
-        let Some(r) = stored_reg(Template::of(s.op), s.ai) else {
+        let Some(r) = stored_reg(s.op) else {
             continue;
         };
         let mut vals = BTreeSet::new();
@@ -2312,19 +2244,6 @@ pub(crate) fn arm_values(
     }
 }
 
-/// The index register and base of an access from a constant base plus an index register:
-/// every data access of opcode `op` at `pc` (a read-modify-write's load and store alike)
-/// addresses the base with the register zero.
-fn indexed_base(code: &Code, pc: u16, op: u8) -> Option<(u8, u16)> {
-    let t = Template::of(op);
-    let b = operand_bytes(code.img, code.cells, pc, t.len);
-    let r = [reg::X, reg::Y].into_iter().find(|&r| moves(t, b, r))?;
-    let acc = indexed(t, b, None);
-    let mut bases = acc.iter().filter(|a| !a.dummy).map(|a| a.addr.value());
-    let b = bases.next()??;
-    bases.all(|x| x == Some(b)).then_some((r as u8, b as u16))
-}
-
 /// The index guards of the stores (read-modify-writes included) to a constant base plus an
 /// index register the code does not bound (neither its index set nor the byte it holds,
 /// [`Sets::held`]) and that starts inside the `loaded` program, at instructions of one
@@ -2351,10 +2270,11 @@ pub(crate) fn access_guards(
         .iter()
         .filter(|(_, vs)| vs.len() == 1 && vs[0].acc.iter().any(|a| a.store))
     {
-        let Some((reg, b)) = indexed_base(code, pc, vs[0].op) else {
+        let op = vs[0].op;
+        let bytes = operand_bytes(code.img, code.cells, pc, Template::of(op).len);
+        let (Some(r), Some(b)) = (index_reg(op), address(op, bytes)) else {
             continue;
         };
-        let r = reg as usize;
         if sets.of(pc, r).or_else(|| sets.held(code, pc, r)).is_some() {
             continue;
         }
@@ -2372,7 +2292,7 @@ pub(crate) fn access_guards(
             let end = at(xs[n]);
             out.push(Guard {
                 pc,
-                reg,
+                reg: r as u8,
                 ok: Iv {
                     lo: x0 as u32,
                     hi: xs[n - 1] as u32,
@@ -2415,7 +2335,7 @@ pub(crate) fn tag_values(
     // A store steering control with values from an interval (a table's hull) takes its table
     // bytes too: they are exact.
     for s in stores.iter_mut().filter(|s| steers(s)) {
-        let Some(r) = stored_reg(Template::of(s.op), s.ai) else {
+        let Some(r) = stored_reg(s.op) else {
             continue;
         };
         let Some(states) = sets.states.get(&s.pc) else {

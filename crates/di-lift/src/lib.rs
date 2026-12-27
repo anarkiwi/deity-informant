@@ -6,6 +6,7 @@
 //! provably balance are `CALL`/`RETURN`, cycles are counted in a register, and every
 //! assumption is guarded by a deopt to the reference interpreter. [`Runner`] executes one.
 
+mod addressing;
 pub mod analysis;
 pub mod bank;
 pub mod carry;
@@ -36,7 +37,8 @@ pub use exec::{Backend, Exec, Outcome, Runner};
 pub use ir::{Block, Function, LOp, Program, Stats};
 pub use jit::Jit;
 
-use analysis::{discover, is_stack_op, page1_check, AccessKey, Check, Flow, Iv, Vars};
+use addressing::is_stack_op;
+use analysis::{discover, page1_check, AccessKey, Check, Flow, Iv, Vars};
 use fixedbitset::FixedBitSet;
 use func::H;
 use rayon::prelude::*;
