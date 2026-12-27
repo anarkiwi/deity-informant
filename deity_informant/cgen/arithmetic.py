@@ -64,7 +64,7 @@ def _under(terms, k, truths):
     )
 
 
-class _Forms:
+class Forms:
     """The sum of values each byte is, modulo 256."""
 
     def __init__(self, f):
@@ -519,7 +519,7 @@ def _unbranch(f):
 def _unbranched(f, done):
     """Make the first step :func:`_unbranch` can (the ``done`` th) unconditional; whether
     there is one."""
-    forms = _Forms(f)
+    forms = Forms(f)
     for term, step, join, taken, passed in _steps(f):
         up = _stepped(f, term, step)
         if up is None:
@@ -705,7 +705,7 @@ class _Words:
         self.f, self.compact, self.counts = f, compact, Counter()
         self.before, self.changes, self.linked, self.ops = {}, {}, set(), {}
         self.site, self.halves, self.made, self.read, self.words = None, {}, {}, {}, set()
-        self.forms = _Forms(f)
+        self.forms = Forms(f)
         self.count = 0
 
     def emit(self, kind, *args, ty="i16", props=""):

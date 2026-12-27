@@ -1,20 +1,19 @@
 """Play as the body of an endless loop, its calls the iterations: what a call does to its state.
 
-:func:`present` makes the loop in LLVM IR and every state byte a value its head takes, so what
-the way back passes for it is what one call makes of it; :func:`steps` reads that off. The view
-is a copy: the C is printed from none of it.
+In the loop :func:`llvmopt.endless` shows, every state byte is a value its head takes, so what
+the way back passes for it is what one call makes of it; :func:`steps` reads that off.
 """
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from dataclasses import dataclass, field
-from functools import cached_property
+from itertools import product
 
-import numpy as np
-
-from . import llvmopt, mlir
+from . import mlir
+from .arithmetic import Forms
+from .carries import carries
+from .llvmopt import CELL, endless
 
 SID = range(0xD400, 0xD419)
 #: The registers' names by offset from a voice's first, then from the chip's.
@@ -26,33 +25,6 @@ REGISTERS = dict(enumerate(("freq_lo", "freq_hi", "pw_lo", "pw_hi", "ctrl", "ad"
 }
 #: What an array of a role is called where that is not the role.
 KINDS = {"cursor": "pos", "accumulator": "acc"}
-#: LLVM's integer comparisons by number, of unsigned values; no carry is a signed one.
-PREDICATES = {
-    0: np.equal,
-    1: np.not_equal,
-    6: np.less,
-    7: np.less_equal,
-    8: np.greater,
-    9: np.greater_equal,
-}
-#: Inline every call and unroll the loops over the voices.
-FLATTEN = (
-    "always-inline,globaldce,function(instcombine<no-verify-fixpoint>,loop-simplify,"
-    "loop(loop-rotate,indvars),loop-unroll<full-unroll-max=8;O3>,"
-    "instcombine<no-verify-fixpoint>,simplifycfg)"
-)
-#: Make the state bytes values of the loop.
-PROMOTE = (
-    "function(mem2reg,instcombine<no-verify-fixpoint>,gvn,simplifycfg,"
-    "instcombine<no-verify-fixpoint>,loop-simplify)"
-)
-#: The instructions a loop LLVM unrolls may come to.
-UNROLLED = 100000
-_AT = r"getelementptr [\w ]*\(i8, ptr @M, i64 (\d+)\)"
-_STORE = re.compile(r"^  store i8 \S+, ptr %(?!cell\.).*$", re.M)
-_CELL = re.compile(rf"(?:= load i8|store i8 \S+), ptr {_AT}")
-_LINE = re.compile(r"^(!\d+) = (?:distinct )?!DILocation\(line: (\d+),", re.M)
-_MAIN = re.compile(r"^define void @cgen\.main\(\).*\{\n(?:[\w.]+:.*\n)?", re.M)
 
 
 @dataclass
@@ -88,100 +60,34 @@ class Cell:
         return "flag" if self.flips else "latch"
 
 
-def present(text, entry, spans, prefix):
-    """The LLVM IR ``text`` of a lift as one loop calling ``entry``; None where a call is left.
+class _Loop(mlir.Values):
+    """The loop of the blocks :func:`llvmopt.endless` gives."""
 
-    ``spans`` gives by location number the interval of an access's address: a byte a store at
-    no constant address may reach stays in memory. A byte made a value may be the index that
-    lets another loop unroll, so both are done until no more bytes are found."""
-
-    def opt(passes, text):
-        argv = ["opt", "-S", f"-passes={passes}", f"-unroll-threshold={UNROLLED}"]
-        return mlir.run(prefix, argv, text)
-
-    ret, args = re.search(
-        rf"^define (?:internal )?(.*?) @{re.escape(entry)}\((.*?)\)", text, re.M
-    ).groups()
-    args = ", ".join(f"{a.split()[0]} 0" for a in args.split(",") if a.strip())
-    text = re.sub(r"(?m)^define (?!internal)", "define internal ", text)
-    text = re.sub(r"(?m)^(define .*\))(?= .*\{$)", r"\1 alwaysinline", text)
-    text = re.sub(r"(?m)^(attributes #\d+ = \{.*)\bnoinline\b", r"\1nounwind", text)
-    text += (
-        "\ndefine void @cgen.main() {\n  br label %call\ncall:\n"
-        f"  call {ret} @{entry}({args})\n  br label %call\n}}\n"
-    )
-    text, done = opt(FLATTEN, text), set()
-    if len(re.findall(r"(?m)^define ", text)) != 1:
-        return None
-    while cells := _promotable(text, spans) - done:
-        inits = []
-        for a in sorted(cells):
-            text = re.sub(rf"getelementptr [\w ]*\(i8, ptr @M, i64 {a}\)", f"%cell.{a}", text)
-            inits += [
-                f"  %cell.{a} = alloca i8\n  %init.{a} = call i8 @cell.{a}()\n",
-                f"  store i8 %init.{a}, ptr %cell.{a}\n",
-            ]
-        text = _MAIN.sub(lambda m, new="".join(inits): m[0] + new, text)
-        text += "".join(f"declare i8 @cell.{a}() memory(none)\n" for a in sorted(cells))
-        text, done = opt(FLATTEN, opt(PROMOTE, text)), done | cells
-    return opt(PROMOTE, text)
-
-
-def _promotable(text, spans):
-    """The bytes accesses at constant addresses reach that no other store may (``spans``)."""
-    lines, free = dict(_LINE.findall(text)), {int(a) for a in _CELL.findall(text)}
-    for m in _STORE.finditer(text):
-        at = re.search(r"!dbg (!\d+)", m[0])
-        lo, hi = spans.get(int(lines.get(at[1], 0)) if at else 0, (0, 0xFFFF))
-        free -= {a for a in free if lo <= a <= hi}
-    return free
-
-
-class _Loop:
-    """The loop of :func:`present`'s module, imported."""
-
-    def __init__(self, text):
-        top = mlir.parse(text)
-        fns = [f for f in top.regions[0][0].ops if f.name == "llvm.func"]
-        self.blocks = next(f for f in fns if f.prop("sym_name") == "cgen.main").regions[0]
-        self.defs = {r: o for b in self.blocks for o in b.ops for r in o.res}
-        self.passed, by_name = {}, {b.name: b for b in self.blocks}
-        for b in self.blocks:
-            for name, values in self.edges(b.ops[-1]):
-                for (a, _), v in zip(by_name[name].args, values):
-                    self.passed.setdefault(a, []).append(v)
+    def __init__(self, blocks):
+        super().__init__(blocks)
+        self.passed = {a: [o.args[i] for o, i, _ in ways] for a, ways in self.arg_src.items()}
+        starts = ((a, self.callee(self.defs.get(v))) for a, vs in self.passed.items() for v in vs)
+        #: ``{value of the loop's head: address}`` of the state bytes.
+        self.cells = {a: int(c[len(CELL) :]) for a, c in starts if c.startswith(CELL)}
+        self.forms = Forms(self)
+        #: The sums a call makes a state byte that add to the byte itself.
+        self.sums = {
+            a: {
+                s
+                for v in self.passed[a]
+                for x in self.ends(v)
+                for s in self.ways([(x, 1)])
+                if (a, 1) in s[0] and s != self.forms.of(a)
+            }
+            for a in self.cells
+        }
 
     @staticmethod
-    def edges(term):
-        """``[(successor, values passed)]`` of an ``llvm`` terminator."""
-        if term.name == "llvm.br":
-            return [(term.succs[0], term.args)]
-        sizes = term.ints("operandSegmentSizes") if term.succs else []
-        if term.name == "llvm.switch":
-            sizes = [*sizes[:2], *term.ints("case_operand_segments")]
-        out, i = [], sizes[0] if sizes else 0
-        for name, n in zip(term.succs, sizes[1:]):
-            out.append((name, term.args[i : i + n]))
-            i += n
-        return out
-
-    def callee(self, v):
-        """The function whose result ``v`` is, or ""."""
-        d = self.defs.get(v)
+    def callee(d):
+        """The function operation ``d`` calls, or ""."""
         return (d.prop("callee") or "").strip('@"') if d and d.name == "llvm.call" else ""
 
-    @cached_property
-    def cells(self):
-        """``{value of the loop's head: address}`` of the state bytes."""
-        named = ((a, self.callee(v)) for a, ways in self.passed.items() for v in ways)
-        return {a: int(name[5:]) for a, name in named if name.startswith("cell.")}
-
-    def const(self, v):
-        """The constant ``v`` is, or None."""
-        d = self.defs.get(v)
-        return d.int_prop("value") if d and d.name == "llvm.mlir.constant" else None
-
-    def walk(self, v, through):
+    def back(self, v, through):
         """The values ``v`` leads back to: what blocks pass on for it and, of an operation,
         the operands ``through`` gives; those with neither, and the state bytes."""
         seen, todo, out = set(), [v], []
@@ -202,126 +108,83 @@ class _Loop:
 
     def ends(self, v):
         """The values ``v`` may be, through choices and changes of width."""
-        choice = {"llvm.select": 1, "llvm.freeze": 0, "llvm.zext": 0, "llvm.trunc": 0}
-        return self.walk(v, lambda d: d.args[choice[d.name] :] if d.name in choice else ())
+        choice = {"arith.select": 1, "llvm.freeze": 0, "arith.extui": 0, "arith.trunci": 0}
+        return self.back(v, lambda d: d.args[choice[d.name] :] if d.name in choice else ())
 
     def makes(self, v):
         """The state bytes ``v`` is computed from, with no read or comparison between."""
 
         def through(d):
-            if d.name in ("llvm.load", "llvm.call", "llvm.icmp"):
+            if d.name in ("llvm.load", "llvm.call", "arith.cmpi"):
                 return ()
-            return d.args[1:] if d.name == "llvm.select" else d.args
+            return d.args[1:] if d.name == "arith.select" else d.args
 
-        return self.cells.keys() & self.walk(v, through)
+        return self.cells.keys() & self.back(v, through)
 
-    def terms(self, v, sign=1):
-        """``[(value, sign)]`` summing to ``v``."""
-        d = self.defs.get(v)
-        if d and (d.name in ("llvm.add", "llvm.sub") or "isDisjoint" in d.props):
-            a, b = d.args
-            return self.terms(a, sign) + self.terms(b, -sign if d.name == "llvm.sub" else sign)
-        return [(v, sign)]
-
-    def truth(self, v):
-        """The truth value ``v`` widens."""
-        while (d := self.defs.get(v)) and d.name in ("llvm.zext", "llvm.sext"):
-            v = d.args[0]
-        return v
+    def ways(self, terms, k=0):
+        """The sums ``terms`` and ``k`` may be, each term itself or a state byte it may be."""
+        terms, k = self.forms.total(terms, k)
+        ways = product(
+            *([(x, n) for x in {v, *self.cells.keys() & self.ends(v)}] for v, n in terms)
+        )
+        return {self.forms.total(way, k) for way in ways}
 
     def base(self, address):
-        """The constant ``address`` adds to an index, itself where it is one."""
-        k = [s * self.const(x) for x, s in self.terms(address) if self.const(x) is not None]
-        return sum(k) & 0xFFFF
+        """The constant ``address`` is or adds, last, to an index, or None."""
+        d = self.defining(address, "arith.addi")
+        k = self.const_of(d.args[1] if d else address)
+        return None if k is None else k & 0xFFFF
 
-    def lows(self, v, head):
-        """The state bytes but ``head`` with a step whose carry or borrow the truth value ``v``
-        is: it compares the step's sum with a term of it, or two terms, or for a constant
-        step is the carry of each of the byte's 256 values."""
-        d = self.defs.get(v)
-        if d is None or d.name != "llvm.icmp" or d.int_prop("predicate") not in PREDICATES:
-            return set()
-        sides = [set(self.ends(a)) for a in d.args]
-        out = set()
-        for low, a in self.cells.items():
-            for new in {x for v in self.passed[low] for x in self.ends(v)} if low != head else ():
-                terms = {x: s for t, s in self.terms(new) for x in self.ends(t)}
-                if len(terms) != 2 or terms.get(low) != 1:
-                    continue
-                k = next(self.const(t) for t in terms if t != low)
-                if k is None:
-                    if all(s & ({new} | terms.keys()) for s in sides):
-                        out.add(a)
-                elif self.carries(d, sides, low, new, k):
-                    out.add(a)
-        return out
-
-    def carries(self, compare, sides, low, new, k):
-        """Whether ``compare`` of the ``sides`` is the carry, or its absence, of the byte
-        ``low`` plus the constant ``k``, ``new``, whichever byte ``low`` is."""
-        byte = np.arange(256)
-        k &= 255
-        at = []
-        for side in sides:
-            c = [self.const(x) for x in side]
-            if low in side or new in side:
-                at.append(byte if low in side else byte + k & 255)
-            elif None not in c and len(c) == 1:
-                at.append(np.full(256, c[0] & 255))
-            else:
-                return False
-        got = PREDICATES[compare.int_prop("predicate")](*at)
-        return any((got == (byte + k > 255)).all() for got in (got, ~got))
+    def lows(self, bit, head):
+        """The state bytes but ``head`` one of whose sums has ``bit``, a truth value and
+        whether it is inverted, as its carry."""
+        sums = {w for s in carries(self, self.forms, [bit]) for w in self.ways(s.terms, s.k)}
+        return {self.cells[low] for low, new in self.sums.items() if low != head and sums & new}
 
     def update(self, cell, head, v):
         """Add to ``cell`` what passing ``v`` back for the state byte ``head`` does to it."""
-        d, k = self.defs.get(v), self.const(v)
+        d, (terms, k) = self.defs.get(v), self.forms.of(v)
         if v == head:
             return
-        if k is not None:
-            cell.sets.add(k & 255)
+        if not terms:
+            cell.sets.add(k)
             return
-        if d and d.name == "llvm.xor" and head in self.ends(d.args[0]):
-            if (k := self.const(d.args[1])) is not None:
-                cell.flips.add(k & 255)
+        if d and d.name == "arith.xori" and head in self.ends(d.args[0]):
+            if (flip := self.const_of(d.args[1])) is not None:
+                cell.flips.add(flip & 255)
                 return
-        terms = self.terms(v)
-        own = [t for t in terms if t[1] > 0 and head in self.ends(t[0])]
-        if len(terms) < 2 or len(own) != 1:
+        own = [t for t in terms if t[1] == 1 and head in self.ends(t[0])]
+        if len(own) != 1 or len(terms) == 1 and not k:
             cell.loads = True
             return
-        ways, amounts = {0}, set()
-        for x, sign in (t for t in terms if t is not own[0]):
-            d, k = self.defs.get(x), self.const(x)
-            if k is not None:
-                ways = {w + sign * k for w in ways}
-            elif d is not None and tuple(d.types[0]) == ("i1",):
-                bit = -sign if d.name == "llvm.sext" else sign
-                ways |= {w + bit for w in ways}
-                lows = self.lows(self.truth(x), head)
+        ways, rates = {k}, set()
+        for x, n in terms - set(own):
+            if self.types[x] == "i1":
+                ways |= {w + n for w in ways}
+                lows = self.lows((x, False), head) | self.lows((x, True), head)
                 cell.lows |= lows
                 cell.tests |= not lows
             else:
-                amounts.add(sign)
+                rates.add(-1 if n > 127 else 1)
         ways = {(w + 128 & 255) - 128 for w in ways}
-        if amounts:
-            cell.rates |= amounts
+        if rates:
+            cell.rates |= rates
         elif len(ways) > 1:
             cell.carries |= {1 if w > 0 else -1 for w in ways if w}
         else:
             cell.steps |= ways
 
 
-def steps(text):
-    """``{address: Cell}`` of the state bytes of :func:`present`'s module, imported ``text``."""
-    loop = _Loop(text)
+def steps(loop):
+    """``{address: Cell}`` of the state bytes of the :class:`_Loop` ``loop``."""
     out = {a: Cell() for a in loop.cells.values()}
     for head, a in loop.cells.items():
         for v in loop.passed[head]:
-            for end in loop.ends(v) if not loop.callee(v).startswith("cell.") else ():
+            started = loop.callee(loop.defs.get(v)).startswith(CELL)
+            for end in () if started else loop.ends(v):
                 loop.update(out[a], head, end)
-    for o in (o for b in loop.blocks for o in b.ops if o.name in ("llvm.load", "llvm.call")):
-        callee = (o.prop("callee") or "").strip('@"') if o.name == "llvm.call" else ""
+    for o in loop.walk():
+        callee = loop.callee(o)
         if o.name == "llvm.load" or callee.startswith("__ld."):
             for c in loop.makes(o.args[0]):
                 out[loop.cells[c]].reads = True
@@ -331,13 +194,11 @@ def steps(text):
     return out
 
 
-def analyse(text, entry, spans, prefix):
-    """:func:`steps` of :func:`present`; empty where play does not flatten to one loop."""
-    text = present(text, entry, spans, prefix)
-    if text is None:
-        return {}
-    argv = ["mlir-translate", "--import-llvm", *mlir.PRINT]
-    return steps(llvmopt.unscoped(mlir.run(prefix, argv, text)))
+def analyse(text, entry, reach, prefix):
+    """:func:`steps` of the loop calling ``entry`` of LLVM IR ``text``
+    (:func:`llvmopt.endless`); empty where it does not flatten to one."""
+    blocks = endless(text, entry, reach, prefix)
+    return {} if blocks is None else steps(_Loop(blocks))
 
 
 def kind(cell):

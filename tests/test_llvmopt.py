@@ -473,6 +473,48 @@ def test_load_ranges_fold_end_to_end(prefix):
     assert [o.pc for o in unfolded if o.name == "memref.load"] == [0x1004, 0x1008]
 
 
+ENDLESS = """
+@M = external global [0 x i8]
+define void @play(i8 %a) {
+  %x = load i8, ptr getelementptr (i8, ptr @M, i64 4096), align 1
+  %y = call i8 @step(i8 %x) #0
+  store i8 %y, ptr getelementptr (i8, ptr @M, i64 4096), align 1
+  store i8 7, ptr getelementptr (i8, ptr @M, i64 8192), align 1
+  %n = zext i8 %y to i64
+  %p = getelementptr i8, ptr @M, i64 %n
+  store i8 1, ptr %p, align 1
+  ret void
+}
+define i8 @step(i8 %v) {
+  %r = CALL
+  ret i8 %r
+}
+attributes #0 = { noinline }
+"""
+
+
+def test_a_loop_takes_the_bytes_no_other_store_reaches(prefix):
+    """The byte stepped is a value the loop's head takes and passes back; one the indexed
+    store may reach stays in memory, and with no bound known both do."""
+    play = ENDLESS.replace("CALL", "add i8 %v, 3")
+    loop = mlir.Values(llvmopt.endless(play, "play", {0: (0x2000, 0x20FF)}, prefix))
+    (start,) = (o.prop("callee") for o in loop.walk() if o.name == "llvm.call")
+    assert start.strip('@"') == "cell.4096"
+    ((head, ways),) = ((a, w) for a, w in loop.arg_src.items() if loop.types[a] == "i8")
+    passed = [o.args[i] for o, i, _ in ways]
+    step = next(d for v in passed if (d := loop.defining(v, "arith.addi")))
+    assert step.args[0] == head and loop.const_of(step.args[1]) == 3
+    kept = mlir.Values(llvmopt.endless(play, "play", {}, prefix))
+    assert not any(o.name == "llvm.call" for o in kept.walk())
+
+
+def test_no_loop_where_a_call_is_left(prefix):
+    """A function that calls itself cannot be inlined."""
+    assert (
+        llvmopt.endless(ENDLESS.replace("CALL", "call i8 @step(i8 %v)"), "play", {}, prefix) is None
+    )
+
+
 def test_generic_text_round_trips():
     """:func:`mlir.generic` prints what :func:`mlir.parse` read, discardable attributes after
     the properties, multi-result names and block labels as they were."""

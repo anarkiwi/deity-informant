@@ -28,7 +28,7 @@ from wayward_eagle.c.reduce import declarators, fallthrough
 
 from ..underlay import Unmapped
 from . import arithmetic, llvmopt, lookaside, mlir, playloop
-from .mlir import Op, _types
+from .mlir import WIDTH, Op, _types
 from . import (
     cnodes as cn,
     flags,
@@ -42,7 +42,6 @@ from . import (
 )
 from .structure import Conds, Graph, Structurer, new_ids
 
-WIDTH = {"i1": 1, "i8": 8, "i16": 16, "i64": 16, "index": 16}
 CTYPE = {1: "uint8_t", 8: "uint8_t", 16: "uint16_t"}
 CMP = {0: "==", 1: "!=", 2: "<", 3: "<=", 4: ">", 5: ">=", 6: "<", 7: "<=", 8: ">", 9: ">="}
 FLIP = cs.COMPARISONS
@@ -422,26 +421,22 @@ class Found:
         return ok
 
 
-class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
+class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     """One ``func.func`` of the optimized module: its values, their ranges and uses."""
 
     def __init__(self, op, mod):
         self.op, self.mod = op, mod
         self.name = op.prop("sym_name")
-        self.blocks = op.regions[0]
-        self.block_of = {b.name: b for b in self.blocks}
-        self.defs, self.types, self.uses, self.where = {}, {}, {}, {}
-        self.users, self.dropped, self.globals = {}, set(), set()
+        self.block_of = {b.name: b for b in op.regions[0]}
+        self.dropped = set()
         self.found = Found() if mod is None else mod.found
         self.ivs = self.ivs0 = {}
         #: The loads printed as their base and index (a block's checked read).
         self.split_reads = set()
-        self.addr_edges, self.arg_src, self.arg_block = set(), {}, {}
-        self.flags = set()
         self.kparam, self.kvals, self.ktabs, self.kmemo, self.kiv = None, None, {}, {}, {}
         self.kptrs, self.wide, self.promoted, self.aware = {}, {}, {}, set()
         self.knowns, self.symbols = {}, None
-        self.index()
+        super().__init__(op.regions[0])
         self.idom = self.dominators()
         #: The places in the register file of its parameters and results.
         self.takes, self.gives = (
@@ -475,36 +470,20 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         return _types(ft.split("->", 1)[1])
 
     def index(self):
-        """Record definitions, types, uses and positions, and the edges into block arguments."""
-        self.contexts, self.preds = {}, None
-        for blk in self.blocks:
-            for n, t in blk.args:
-                self.types[n], self.arg_block[n] = t, blk
-            for i, o in enumerate(blk.ops):
-                self.where[id(o)] = (blk, i)
-                if o.name == "memref.get_global" and o.prop("name") == "@G":
-                    self.symbols = o.res[0]
-                elif o.name == "memref.get_global":
-                    self.globals.add(o.res[0])
-                for j, r in enumerate(o.res):
-                    self.defs[r] = o
-                    self.types[r] = o.types[1][j]
-                for a in o.args:
-                    self.uses[a] = self.uses.get(a, 0) + 1
-                    self.users.setdefault(a, []).append(o)
-                if o.name == "cf.switch" and o.types[0][0] == "i16":
-                    self.flags.add(o.args[0])
-                for succ, idx, case in o.edges():
-                    for (a, _), i in zip(self.block_of[succ].args, idx):
-                        self.arg_src.setdefault(a, []).append((o, i, case))
+        super().index()
+        self.contexts, self.preds, self.kmemo = {}, None, {}
+        self.globals, self.flags, self.addr_edges = set(), set(), set()
+        for o in self.walk():
+            if o.name == "memref.get_global" and o.prop("name") == "@G":
+                self.symbols = o.res[0]
+            elif o.name == "memref.get_global":
+                self.globals.add(o.res[0])
+            elif o.name == "cf.switch" and o.types[0][0] == "i16":
+                self.flags.add(o.args[0])
 
     def reindex(self):
         """Record definitions, types and uses again after operations were rewritten: every
         interval of the module is found again (:meth:`Module.forget`)."""
-        self.defs, self.types, self.uses, self.where = {}, {}, {}, {}
-        self.users, self.globals, self.arg_src = {}, set(), {}
-        self.arg_block, self.flags, self.kmemo = {}, set(), {}
-        self.addr_edges = set()
         self.index()
         self.mod.forget()
 
@@ -565,20 +544,6 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             return self.evaluate(v, env, {})
         except (Unknown, IndexError):
             return None
-
-    def is_flag(self, v, seen):
-        """Whether value ``v`` is a truth value: an ``i1``, its zero extension, or a block
-        argument every edge gives one."""
-        if v in seen:
-            return True
-        seen.add(v)
-        if self.types.get(v) == "i1":
-            return True
-        d = self.defs.get(v)
-        if d is not None:
-            return d.name == "arith.extui" and self.types.get(d.args[0]) == "i1"
-        srcs = self.arg_src.get(v)
-        return bool(srcs) and all(self.is_flag(o.args[i], seen) for o, i, _ in srcs)
 
     def carry(self, v):
         """Whether value ``v`` is a truth value (:meth:`is_flag`) an add or subtract reads as
@@ -1066,15 +1031,6 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
             if self.idom.get(b, b) == b:
                 return False
             b = self.idom[b]
-
-    def walk(self):
-        """Every operation, in order."""
-        for blk in self.blocks:
-            yield from blk.ops
-
-    def width(self, v):
-        """The bit width of value ``v``."""
-        return WIDTH[self.types[v]]
 
     def iv(self, v):  # pylint: disable=too-many-return-statements,too-many-branches
         """The interval ``(lo, hi)`` of value ``v`` modulo its width."""
@@ -1619,16 +1575,6 @@ class Func:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         blk, i = self.where[id(d)]
         ublk, j = self.where[id(u)]
         return ublk is blk and not any(self.effect(x) for x in blk.ops[i + 1 : j])
-
-    def defining(self, v, *kinds):
-        """The defining operation of value v when its opcode is among the requested kinds."""
-        op = self.defs.get(v)
-        return op if op is not None and op.name in kinds else None
-
-    def const_of(self, v):
-        """The value of constant ``v``, or None."""
-        d = self.defining(v, "arith.constant")
-        return d.int_prop("value") if d is not None else None
 
     def remat(self, v):
         """Whether ``v`` is a constant every function can print itself."""

@@ -46,7 +46,7 @@ byte and a carry, or a word stepped twice. No kind of operation is told apart: s
 comparison and negation are sums with other signs (a complement `~x` is `255 - x`).
 
 A byte `H + (S >> 8)`, `H` any sum of bytes, is the high byte of the word `256 * H + S`, and
-the values computed as `S` modulo 256 (`_Forms.lows`) are its low byte. A test that is bit 8
+the values computed as `S` modulo 256 (`Forms.lows`) are its low byte. A test that is bit 8
 of `H + (S >> 8)` compares the word (`_Words.compare`).
 
 ## Which bytes make a word
@@ -59,7 +59,7 @@ shows the bytes belong together (`_pairs`):
   different base, unless the low byte's result is computed;
 - with no computed result (a compare), the low sum takes no carry in;
 - two low bytes leave no constant but a carry in;
-- a byte taking its own carry (`x + (x >> 8)`) is a byte (`_Forms.around`).
+- a byte taking its own carry (`x + (x >> 8)`) is a byte (`Forms.around`).
 
 Of several pairings the one whose bytes lie closest is taken (adjacent addresses or the
 halves of an earlier word, then one index from two bases, both stored back or neither), then

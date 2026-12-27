@@ -251,3 +251,48 @@ end:
     )
     raised = [m for m in got["cells"].values() if "carries" in m]
     assert [("lows" in m, m.get("tests", False)) for m in raised] == [(carry, not carry)]
+
+
+AMOUNT = """
+entry:  LDA rate
+        {amount}
+        CLC
+        ADC lo
+        STA lo
+        {carry} done
+        INC hi
+done:   LDA lo
+        STA $C000
+        LDA hi
+        STA $C001
+        INC rate
+        RTS
+lo:     .byte 0
+hi:     .byte 0
+rate:   .byte 40
+more:   .byte 3
+end:
+"""
+
+
+@pytest.mark.parametrize(
+    "amount, carry, rates, joined",
+    [
+        ("NOP", "BCC", [1], True),
+        ("CLC\n        ADC more", "BCC", [1], True),
+        ("NOP", "CMP #$40\n        BCC", [1], False),
+        ("EOR #$FF", "BCC", [-1], True),
+    ],
+)
+def test_the_carry_of_a_computed_amount_joins_two_bytes(
+    prefix, tmp_path, amount, carry, rates, joined
+):
+    """However the amount added is made, its carry moves the high byte and a comparison of
+    the sum does not; an inverted amount is taken off."""
+    src = AMOUNT.format(amount=amount, carry=carry)
+    labels, got = moves(prefix, tmp_path, src)
+    low, high = (got["cells"][labels[n]] for n in ("lo", "hi"))
+    assert low["rates"] == rates and high["carries"] == [1]
+    assert (high.get("lows"), high.get("tests")) == (
+        ([labels["lo"]], None) if joined else (None, True)
+    )

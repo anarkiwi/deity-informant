@@ -4,7 +4,7 @@
 intervals of loads as LLVM ``range`` attributes, LLVM's tools lower, optimize and import the
 module (its memory passes over real loads and stores, :func:`expose` to :func:`hide`), and
 :func:`recover` rebuilds the dialects :func:`mlir.parse` reads with the original
-locations and attributes.
+locations and attributes. :func:`endless` shows a copy as the body of an endless loop.
 """
 
 from __future__ import annotations
@@ -53,6 +53,29 @@ OVERWRITTEN = "early-cse<memssa>,dse"
 SCALAR = ("opt", f"-passes={PASSES}", "-S")
 RAISE = ("mlir-translate", "--import-llvm", *mlir.PRINT)
 TIDY = ("mlir-opt", "--canonicalize", "--cse", *mlir.PRINT)
+#: What runs forever in :func:`endless`, alone in its module.
+MAIN = "cgen.main"
+#: The threshold is the instructions a loop LLVM unrolls may come to.
+ENDLESS = (
+    "opt",
+    "-S",
+    "-force-attribute=alwaysinline",
+    f"-internalize-public-api-list={MAIN}",
+    "-unroll-threshold=100000",
+)
+#: Inline every call and unroll the loops over the voices.
+FLATTEN = (
+    "forceattrs,internalize,always-inline,globaldce,function(instcombine<no-verify-fixpoint>,"
+    "loop-simplify,loop(loop-rotate,indvars),loop-unroll<full-unroll-max=8;O3>,"
+    "instcombine<no-verify-fixpoint>,simplifycfg)"
+)
+#: Make the state bytes values of the loop.
+PROMOTE = (
+    "function(mem2reg,instcombine<no-verify-fixpoint>,gvn,simplifycfg,"
+    "instcombine<no-verify-fixpoint>,loop-simplify)"
+)
+#: The function whose result :func:`endless` starts the byte at an address with.
+CELL = "cell."
 #: The lowering of ``index``: the lift has no 64-bit integers of its own.
 INDEX = "i64"
 BINARY = {
@@ -76,6 +99,14 @@ ALIKE = {("or", "isDisjoint"): ("arith.addi", "arith.xori")}
 TERMINATORS = {"cf.br", "cf.cond_br", "cf.switch", "func.return"}
 COMMUTATIVE = {"add", "mul", "and", "or", "xor"}
 CASTS = {"zext": "arith.extui", "sext": "arith.extsi", "trunc": "arith.trunci"}
+#: The ``arith`` and ``cf`` names of the ``llvm`` operations that compute alike.
+ALIAS = {f"llvm.{k}": f"arith.{v}" for k, v in BINARY.items()} | {
+    **{f"llvm.{k}": v for k, v in CASTS.items()},
+    **{f"llvm.{k}": f"cf.{k}" for k in ("br", "cond_br", "switch")},
+    "llvm.icmp": "arith.cmpi",
+    "llvm.select": "arith.select",
+    "llvm.mlir.constant": "arith.constant",
+}
 MINMAX = {"smax": "maxsi", "smin": "minsi", "umax": "maxui", "umin": "minui"}
 #: Operations recovered as the value they pass on, or as nothing.
 TRANSPARENT = {"llvm.freeze", "llvm.intr.expect"}
@@ -101,6 +132,11 @@ _LOAD = re.compile(rf"^  (%\S+) = load i8, ptr {_PTR}, align 1(.*)$", re.M)
 _STORE = re.compile(rf"^  store i8 (\S+), ptr {_PTR}, align 1(.*)$", re.M)
 _GEP = re.compile(r"^  (%\S+) = getelementptr [\w ]*?i8, ptr @(\w+), i64 (\S+?)(?:, .*)?\n", re.M)
 _AT = re.compile(r"@(\w+)(?:, i64 (-?\d+))?")
+#: A byte of the program's memory at a constant address, and an access of one.
+_PLACE = re.compile(r"getelementptr [\w ]*\(i8, ptr @M, i64 (\d+)\)")
+_CELL = re.compile(rf"(?:= load i8|store i8 \S+), ptr {_PLACE.pattern}")
+_LINE = re.compile(r"^(!\d+) = (?:distinct )?!DILocation\(line: (\d+),", re.M)
+_ENTRY = re.compile(r"^define .*\{\n(?:[\w.]+:.*\n)?", re.M)
 _RANGE = re.compile(r", !range (!\d+)")
 _FIXED = re.compile(r", !invariant\.load !\d+")
 _BOUNDS = re.compile(r"^(!\d+) = !\{i8 (-?\d+), i8 (-?\d+)\}$", re.M)
@@ -306,20 +342,13 @@ def _line(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     )
 
 
-class _Func:  # pylint: disable=too-many-instance-attributes
+class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
     """The recovery of one ``llvm.func``."""
 
     def __init__(self, fn, table, name):
         self.fn, self.table, self.name = fn, table, name
-        self.defs, self.users, self.types = {}, {}, {}
-        for b in fn.regions[0]:
-            for n, t in b.args:
-                self.types[n] = _ty(t)
-            for o in b.ops:
-                for r, t in zip(o.res, o.types[1]):
-                    self.defs[r], self.types[r] = o, _ty(t)
-                for a in o.args:
-                    self.users.setdefault(a, []).append(o)
+        super().__init__(fn.regions[0])
+        self.types = {v: _ty(t) for v, t in self.types.items()}
         self.fields_of, self.prelude, self.lines, self.fresh = {}, {}, [], 0
         self.terms = {b.name: _number(b.ops[-1]) for b in fn.regions[0] if b.ops}
 
@@ -653,17 +682,66 @@ class _Func:  # pylint: disable=too-many-instance-attributes
         return self.cmp(SLT, both, self.const(0, t, o), o)
 
 
-def unscoped(text):
-    """Imported ``text`` with each location LLVM fused with its scope that location alone."""
-    return _FUSED.sub(r"\1", text)
+def _imported(text):
+    """The functions of imported ``text``, each location LLVM fused with its scope that
+    location alone."""
+    return mlir.parse(_FUSED.sub(r"\1", text)).regions[0][0].ops
+
+
+def endless(text, entry, reach, prefix):
+    """The blocks of a loop calling ``entry`` of LLVM IR ``text``, None where a call is left.
+
+    Its operations have their :data:`ALIAS`. A state byte starts as the result of
+    ``@cell.<address>``; one a store at no constant address may ``reach`` stays in memory."""
+
+    def opt(passes, text):
+        return mlir.run(prefix, [*ENDLESS, f"-passes={passes}"], text)
+
+    head = re.search(rf"^define (?:internal )?(.*?) @{re.escape(entry)}\((.*?)\)", text, re.M)
+    ret, args = head.groups()
+    args = ", ".join(f"{a.split()[0]} 0" for a in args.split(",") if a.strip())
+    text = re.sub(r"(?m)^(attributes #\d+ = \{.*)\bnoinline\b", r"\1nounwind", text)
+    text += (
+        f"define void @{MAIN}() {{\n  br label %call\ncall:\n"
+        f"  call {ret} @{entry}({args})\n  br label %call\n}}\n"
+    )
+    text, done = opt(FLATTEN, text), set()
+    if len(_ENTRY.findall(text)) != 1:
+        return None
+    # A byte made a value may be the index another loop unrolls by.
+    while cells := _promotable(text, reach) - done:
+        text = _PLACE.sub(lambda m, new=cells: f"%at.{m[1]}" if int(m[1]) in new else m[0], text)
+        inits = "".join(
+            f"  %at.{a} = alloca i8\n  %init.{a} = call i8 @{CELL}{a}()\n"
+            f"  store i8 %init.{a}, ptr %at.{a}\n"
+            for a in sorted(cells)
+        )
+        text = _ENTRY.sub(lambda m, inits=inits: m[0] + inits, text)
+        text += "".join(f"declare i8 @{CELL}{a}() memory(none)\n" for a in sorted(cells))
+        text, done = opt(f"{PROMOTE},{FLATTEN}", text), done | cells
+    fns = _imported(_run(prefix, [(*ENDLESS, f"-passes={PROMOTE}"), RAISE], text))
+    blocks = next(f for f in fns if f.prop("sym_name") == MAIN).regions[0]
+    for o in (o for b in blocks for o in b.ops):
+        o.name = "arith.addi" if "isDisjoint" in o.props else ALIAS.get(o.name, o.name)
+    return blocks
+
+
+def _promotable(text, reach):
+    """The bytes accesses at constant addresses reach that no other store may (``reach``)."""
+    lines, free = dict(_LINE.findall(text)), {int(a) for a in _CELL.findall(text)}
+    for m in _STORE.finditer(text):
+        if m[2].startswith("%"):
+            at = re.search(r"!dbg (!\d+)", m[3])
+            lo, hi = reach.get(int(lines.get(at[1], 0)) if at else 0, (0, 0xFFFF))
+            free -= {a for a in free if lo <= a <= hi}
+    return free
 
 
 def recover(text, table):
     """The ``func``/``cf``/``arith``/``memref`` generic-form module of the imported ``llvm``
     dialect ``text`` of the module :func:`lower` gave ``table``."""
-    top = mlir.parse(unscoped(text))
     out = ['"builtin.module"() ({', *(g[0] for g in table.globals.values())]
-    for fn in top.regions[0][0].ops:
+    for fn in _imported(text):
         name = fn.prop("sym_name") if fn.name == "llvm.func" else None
         if name not in table.funcs:
             continue
@@ -753,11 +831,12 @@ def _run(prefix, stages, text):
 
 def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
     """Generic-form MLIR ``text`` after LLVM's :data:`MEMORY`, or with ``pure`` after
-    :data:`OVERWRITTEN` and :data:`PASSES`, given the loads' ``ranges`` and what may reach a ``device`` (:func:`lower`), in the same dialects
-    with the same locations and attributes; the tools run under ``prefix``
-    (:func:`mlir.runner`). ``view`` is called with the LLVM IR after the memory passes and
-    each access's address interval by location number. ``pure``: the types ``(ins, out)`` by
-    name of functions of their arguments alone it calls and does not declare."""
+    :data:`OVERWRITTEN` and :data:`PASSES`, given the loads' ``ranges`` and what may reach a
+    ``device`` (:func:`lower`), in the same dialects with the same locations and attributes;
+    the tools run under ``prefix`` (:func:`mlir.runner`). ``view`` is called with the LLVM IR
+    after the memory passes and each access's address interval by location number. ``pure``:
+    the types ``(ins, out)`` by name of functions of their arguments alone it calls and does
+    not declare."""
     head, rest = text.split("\n", 1)
     text = "\n".join([head, *(_declare(n, *t) for n, t in (pure or {}).items()), rest])
     low, table = lower(text, ranges, device)
