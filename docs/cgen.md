@@ -74,7 +74,9 @@ start states, `"replayed"` (`prologue`, with a prologue) and each state's `.h` b
 original instruction and per check (`emission`, *Translation cost*).
 
 The host supplies `uint8_t io_read(uint16_t)`, `void io_write(uint16_t, uint8_t)` and
-`void trap(uint16_t k)`, which must not return (`longjmp`, or abort the call). Each entry
+`void trap(uint16_t k)`, which must not return (`longjmp`, or abort the call). A call that
+traps has made every device access before the trap, in order; what it leaves in memory is not
+specified, as a store it would have overwritten later may be gone. Each entry
 starts as `wholeprog`'s `Program.call` does: `X = Y = 0`, `I` and `D` clear, `SP = $FD`
 below the caller's return address. `C`, `Z`, `V` and `N` are what the host's code before the
 call leaves: an entry whose code reads one before writing it takes the status byte `p` (bit
@@ -157,7 +159,8 @@ naming its address in `stored`.
    or around a loop that makes a value the join must carry, a register where the byte is one.
    They only drop accesses, so each one left keeps its instruction. An access that may reach a
    volatile byte and a store made only inside the array it is bounded to stay calls there
-   (`Module.apart`), with what they do to memory declared (`EFFECTS`); every other pass sees
+   (`Module.apart`), with what they do to memory declared (`EFFECTS`) and not that they return,
+   since they may trap; every other pass sees
    calls, since InstCombine would merge accesses of different instructions. A load of bytes no
    store of the lift reaches is marked `!invariant.load`. Carries are then still spelled as the
    lift made them, and the words are read from the bytes

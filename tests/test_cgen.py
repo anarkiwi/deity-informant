@@ -2477,6 +2477,52 @@ def test_countdown_reloaded_across_calls(prefix, tmp_path):
     assert "0xC018" not in body_of(c, "play") and not info["traps"]
 
 
+FAR_STORE = """
+entry:  STA $FC
+        LDA #$00
+        STA $FB
+        TAY
+        LDX #$11
+        STX mark
+        STX $C000
+        LDA $C001
+        STA ($FB),Y
+        INX
+        STX mark
+        STX $C002
+        LDA mark
+        STA $C003
+        RTS
+mark:   .byte 0
+end:
+"""
+
+
+#: The host harness's log of a call: addresses, values and whether written.
+LOGS = [
+    (ctypes.c_uint16 * (1 << 20), "loga"),
+    (ctypes.c_uint8 * (1 << 20), "logv"),
+    (ctypes.c_uint8 * (1 << 20), "logw"),
+]
+
+
+def test_a_store_that_traps_comes_after_the_accesses_before_it(prefix, tmp_path):
+    """A store through a pointer that may reach a device or the program: the call it traps in
+    has made every device access before it and none after."""
+    img, labels, loaded = assemble(FAR_STORE)
+    c, h, _ = translate(prefix, img, labels, loaded)
+    lib = compiled(tmp_path, c, h)
+    pcs, calls = {"entry": labels["entry"]}, entry_calls([0x40, 0xC1, labels["entry"] >> 8])
+    trap = (2, cgen.OOB_TRAP)
+    harness.replay(lib, img, pcs, calls, [W.IO], (0xC001,), trap=trap)
+    logs = [x.in_dll(lib, n) for x, n in LOGS]
+    count = ctypes.c_uint32.in_dll(lib, "logn").value
+    assert [tuple(x[i] for x in logs) for i in range(count)] == [
+        (0xC000, 0x11, 1),
+        (0xC001, 0, 0),
+    ]
+
+
 PUSH = """
 stack:  .byte 0,0,0
 entry:  LDX depth

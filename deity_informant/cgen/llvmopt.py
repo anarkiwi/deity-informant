@@ -182,7 +182,8 @@ _RANGE = re.compile(r", !range (!\d+)")
 _FIXED = re.compile(r", !invariant\.load !\d+")
 _BOUNDS = re.compile(r"^(!\d+) = !\{i8 (-?\d+), i8 (-?\d+)\}$", re.M)
 _DECLARE = re.compile(r"^declare .*@(?:(__ld|__st|io_read|io_write)\.(\S+)|(\w+))\(.*$", re.M)
-#: What a call that may reach a device does to memory, by what it is of.
+#: What a call that may reach a device does to memory, by what it is of. One may trap, so none is
+#: said to return.
 EFFECTS = {
     "__ld": "read, inaccessiblemem: readwrite",
     "__st": "write, inaccessiblemem: readwrite",
@@ -907,7 +908,7 @@ def expose(text, pure=()):
             return f"{m.group(0)} nounwind willreturn memory(none)"
         if not (m.group(2) or "").endswith("d"):
             return m.group(0)
-        return f"{m.group(0)} nounwind willreturn memory({EFFECTS[m.group(1)]})"
+        return f"{m.group(0)} nounwind memory({EFFECTS[m.group(1)]})"
 
     names = sorted(set(re.findall(r"@__(?:ld|st)\.(\w+)", text)))
     text = _DECLARE.sub(declare, _ST.sub(store, _LD.sub(load, text)))
