@@ -942,11 +942,16 @@ which do; `[[]]` is every call.
 | `{"low": v}`, `{"high": v}` | a byte of the word `v` |
 | `{"element": b, "at": v, "plus": k}` | the byte of the array at `b`, at any value `v` |
 | `{"either": [v, ...]}` | one of the values, by the way the call takes |
-| `{"turn": n, "from": [v, ...]}` | what a loop inside the call, a turn of which starts at `seq` `n`, carries from one turn to the next, on the turn it is used or the last: one of the values `from` on the first |
+| `{"turn": n, "carry": i, "from": [v, ...]}` | value `i` of those a loop inside the call, a turn of which starts at `seq` `n`, carries from one turn to the next, on the turn it is used or the last: one of the values `from` on the first |
 | `{"stream": ..., "at": v, "base": [v, w]}` | a `stream` place at any value, whose pointer has the low byte `v` and the high byte `w` where that is said |
 
 An `element` or a `stream` with a `seq` is read once the moves until then are made, where the call
-may store to it before; in a loop inside, on the turn it is read.
+may store to it before; in a loop inside, on the turn it is read, those of the turns before all
+made.
+
+`loops` has what each loop inside a call carries, by the `seq` a turn of it starts at: a list, by
+`carry`, of `{"from": [v, ...], "next": [v, ...]}`, one of the values `from` on the first turn and,
+on every other, one of `next` as the turn before has them; null where that is not said.
 
 Every other byte is as the call found it. Under an alternative that ends with something unnamed
 the move may be made, under any other it is. A move under no alternative that may hold is not
@@ -964,7 +969,8 @@ sure, the rest written by fewer of theirs. On another turn of a loop left in the
 the whole call is taken to hold.
 
 It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no
-loop fixes may reach. Two bytes the lift computes no word of, as a carry of an inverted amount
+loop fixes may reach. A load through a pointer that may be anything is taken to read no byte of
+the state. Two bytes the lift computes no word of, as a carry of an inverted amount
 into a byte incremented, are two cells. The C is not printed from this view but for the names of
 its arrays.
 

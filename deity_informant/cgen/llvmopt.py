@@ -186,12 +186,16 @@ _PLACE = re.compile(r"getelementptr [\w ]*\(i8, ptr @M, i64 (\d+)\)")
 _CELL = re.compile(rf"(?:= load i8|store i8 \S+), ptr {_PLACE.pattern}")
 #: A store left a call, since it may reach a device or not be made.
 _MAY_STORE = re.compile(r"^  (?:tail )?call void @__st\.M\.d\(i8 \S+, i64 \S+\)(.*)$", re.M)
+_MAY_LOAD = re.compile(r"^  %\S+ = (?:tail )?call .*i8 @__ld\.M\.d\(i64 \S+\)(.*)$", re.M)
 _AT_LOAD = re.compile(rf"(%\S+) = load i8, ptr {_PLACE.pattern}")
 _AT_STORE = re.compile(rf"store i8 (%\S+), ptr {_PLACE.pattern}")
 #: An access of a byte at a constant address, by itself: what it loads into or stores.
 _ACCESS = re.compile(
     rf"^  (?:(%\S+) = load i8|store i8 (\S+)), ptr {_PLACE.pattern}, align 1(.*)$", re.M
 )
+_STORED = re.compile(rf"^  store i8 \S+, ptr {_PLACE.pattern}, align 1.*\n", re.M)
+#: The program's memory as an operand, and as the stores there of bytes made values have it.
+_M, _KEPT = "ptr @M,", "ptr @M.kept,"
 #: The calls on words, as text.
 _JOINED = re.compile(r"call i16 @__word\(i8 (%\S+), i8 (%\S+)\)")
 _BYTE = re.compile(r"(%\S+) = call i8 @__(high|low)\(i16 (%\S+)\)")
@@ -776,7 +780,8 @@ def endless(text, entry, reach, prefix):
 
     A state byte starts as the result of
     ``@cell.<address>``, two a word is made of or split into as that of
-    ``@cell.<low>.<high>``; one a store at no constant address may ``reach`` stays in memory."""
+    ``@cell.<low>.<high>``; one a store at no constant address may ``reach`` stays in memory,
+    and what is stored to one a load at a byte's index may is stored there too."""
 
     def opt(passes, text):
         return mlir.run(prefix, [*ENDLESS, f"-passes={passes}"], text)
@@ -805,8 +810,13 @@ def endless(text, entry, reach, prefix):
             if len(at) == 1:
                 inits += f"  %at.{name} = getelementptr i8, ptr %of.{name}, i64 0\n"
             starts += f"declare {t} @{CELL}{name}() memory(none)\n"
+        read = cells & _indexed(text, reach)
+        text = _STORED.sub(
+            lambda m, read=read: m[0] + (_kept(m[0]) if int(m[1]) in read else ""), text
+        )
         text = _by_words(text, words, f"word{len(done)}")
         text = _PLACE.sub(lambda m, new=cells: f"%at.{m[1]}" if int(m[1]) in new else m[0], text)
+        text = text.replace(_KEPT, _M)
         text = _ENTRY.sub(lambda m, inits=inits: m[0] + inits, text) + starts
         text, done = opt(f"{PROMOTE},{FLATTEN}", text), done | cells
     text = re.sub(r"(?m)^declare .*@__(?:word|high|low)\(.*\n", "", text) + WORDS
@@ -928,13 +938,29 @@ def _by_words(text, words, name):
 
 def _promotable(text, reach):
     """The bytes accesses at constant addresses reach that no other store may (``reach``)."""
-    lines, free = dict(_LINE.findall(text)), {int(a) for a in _CELL.findall(text)}
-    others = [m[3] for m in _STORE.finditer(text) if m[2].startswith("%")]
-    for tail in others + _MAY_STORE.findall(text):
-        at = re.search(r"!dbg (!\d+)", tail)
-        lo, hi = reach.get(int(lines.get(at[1], 0)) if at else 0, (0, 0xFFFF))
+    free = {int(a) for a in _CELL.findall(text)}
+    for lo, hi in _spans(text, reach, _STORE, _MAY_STORE):
         free -= {a for a in free if lo <= a <= hi}
     return free
+
+
+def _indexed(text, reach):
+    """The addresses loads at a byte's index may ``reach``, not those through any pointer."""
+    spans = {(lo, hi) for lo, hi in _spans(text, reach, _LOAD, _MAY_LOAD) if hi - lo <= 0xFF}
+    return {a for lo, hi in spans for a in range(lo, hi + 1)}
+
+
+def _spans(text, reach, plain, call):
+    """What each access at no constant address, a ``plain`` one or a ``call``, may ``reach``."""
+    lines = dict(_LINE.findall(text))
+    for tail in [m[3] for m in plain.finditer(text) if m[2][0] == "%"] + call.findall(text):
+        at = re.search(r"!dbg (!\d+)", tail)
+        yield reach.get(int(lines.get(at[1], 0)) if at else 0, (0, 0xFFFF))
+
+
+def _kept(store):
+    """``store`` again, to memory that no byte made a value is taken out of."""
+    return store.replace(_M, _KEPT)
 
 
 def recover(text, table):

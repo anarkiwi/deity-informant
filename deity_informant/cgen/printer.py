@@ -4062,7 +4062,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: How many of each arithmetic idiom were read as one operation (:mod:`.arithmetic`).
         self.idioms = Counter()
         #: What a call of the one entry does to each state byte (:func:`playloop.steps`).
-        self.calls_do, self.elements_do = {}, {}
+        self.calls_do, self.elements_do, self.turns_do = {}, {}, {}
         self.prefix = ()
         #: The arrays that are words' halves, ``{low: high}`` (:meth:`word_arrays`).
         self.words = {}
@@ -4755,7 +4755,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if len(entries) == 1:
                 at = {n: self.pointer(where) for n, where in enumerate(table.locs, 1)}
                 found = playloop.analyse(low, entries[0], table.reach, self.prefix, at)
-                self.calls_do, self.elements_do = found
+                self.calls_do, self.elements_do, self.turns_do = found
 
         for f in self.funcs:
             arithmetic.hide(f)

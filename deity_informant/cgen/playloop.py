@@ -179,8 +179,12 @@ class _Loop(mlir.Values):
             if o.name == "llvm.store" or self.callee(o).startswith("__st.M"):
                 self.stores.setdefault(self.address(o.args[1])[1], []).append(o)
                 self.writes.append((o, self.span(o, *o.args[::-1])))
+        #: The addresses of the bytes made values.
+        self.kept = {a for at in self.cells.values() for a in at}
         #: ``{name of the first block of a loop inside: when a turn of it starts}``.
         self.order, self.now, self.turn, self.moments = {}, None, {}, []
+        #: ``{when a turn of a loop inside starts: {value it carries to the next: its number}}``.
+        self.carried = {}
         if states:
             self._states(blocks)
 
@@ -468,9 +472,14 @@ class _Loop(mlir.Values):
         return self.spans.get(llvmopt.number(o, SITE), (0, 0xFFFF))
 
     def written(self, o):
-        """Whether a store may come before load or call ``o`` of the same call to what it reads."""
+        """Whether a store may come before load or call ``o`` of the same call to what it reads;
+        one at a byte's index alone reads what the state is."""
         low, high = self.span(o, o.args[0], o.res[0])
-        return any(a <= high and low <= b and self.paths.before(s, o) for s, (a, b) in self.writes)
+        state = self.kept if high - low > 0xFF else ()
+        return any(
+            a <= high and low <= b and not (a == b and a in state) and self.paths.before(s, o)
+            for s, (a, b) in self.writes
+        )
 
     def places(self, o):
         """``[(place, condition)]`` of the byte load or call ``o`` reads, by what names it as the
@@ -817,20 +826,43 @@ class _Loop(mlir.Values):
     def chosen(self, v, room):
         """:meth:`value` of what edges or a condition choose: any of those it may be, or what a
         loop inside carries from one turn to the next."""
-        home = self.arg_block[v].name if v in self.arg_src else None
-        ways = [(v, 0)]
-        if home in self.turn:
-            ways = [o.args[i] for o, i, _ in self.arg_src[v] if not self.paths.returns(o, home)]
-            ways = [(x, 0) for x in ways]
-        said, wide = [], {"bits": 16} if self.width(v) == 16 else {}
-        for x, k in self.sums(ways, self.width(v)):
+        if (n := self.turn.get(self.arg_block[v].name) if v in self.arg_src else None) is None:
+            said = self.each([v], room)
+            return said and (said[0] if len(said) == 1 else {"either": said})
+        if (said := self.each(self.carries(v)[0], room)) is None:
+            return None
+        there = self.carried.setdefault(n, {})
+        return {"turn": n, "carry": there.setdefault(v, len(there)), "from": said}
+
+    def carries(self, v):
+        """What the first turn of a loop inside, and every other, has for ``v`` of its head."""
+        home, out = self.arg_block[v].name, ([], [])
+        for o, i, _ in self.arg_src[v]:
+            out[self.paths.returns(o, home)].append(o.args[i])
+        return out
+
+    def each(self, ways, room):
+        """:meth:`value` of each value of ``ways`` and those it is chosen from; None unknown."""
+        said, bits = [], self.width(ways[0])
+        for x, k in self.sums([(x, 0) for x in ways], bits):
             if (one := k if x is None else self.value(x, room)) is None:
                 return None
-            one = {"add": [one, k]} | wide if x is not None and k else one
+            if x is not None and k:
+                one = {"add": [one, k]} | ({"bits": 16} if bits == 16 else {})
             said += [one] if one not in said else []
-        if home in self.turn:
-            return {"turn": self.turn[home], "from": said}
-        return said[0] if len(said) == 1 else {"either": said}
+        return said
+
+    def turns(self):
+        """``{when a turn of a loop inside starts: [{"from": values, "next": values}]}`` of what
+        the values said so far, and those these are said by, are carried as, by number."""
+        self.index = self.root = None
+        out, done = {}, -1
+        while done != (done := sum(map(len, self.carried.values()))):
+            for n, there in list(self.carried.items()):
+                for v in list(there)[len(out.setdefault(n, [])) :]:
+                    first, later = (self.each(ways, [ROOM]) for ways in self.carries(v))
+                    out[n].append({"from": first, "next": later})
+        return dict(sorted(out.items()))
 
     def sums(self, ways, bits):
         """``{(value, constant): None}`` of the sums that those of ``ways`` are by choices and
@@ -1124,7 +1156,7 @@ def analyse(text, entry, reach, prefix, pointers=None):
     of each access's instruction and of the pointer it reads through, by location number."""
     text = llvmopt.endless(text, entry, reach, prefix)
     if text is None:
-        return {}, {}
+        return {}, {}, {}
     blocks = llvmopt.loops(text, prefix)[llvmopt.MAIN]
     loop = _Loop(blocks, pointers, reach=reach)
     cells, arrays = steps(loop), elements(loop)
@@ -1135,9 +1167,10 @@ def analyse(text, entry, reach, prefix, pointers=None):
         cell.moves = _moves(loop.paths, made.get(a, {}))
     for at, cell in arrays.items():
         cell.moves = _moves(loop.paths, stored[at].moves) if at in stored else []
+    turns = loop.turns()
     loop.paths.close()
     follow(cells, text, prefix)
-    return cells, arrays
+    return cells, arrays, turns
 
 
 def follow(cells, text, prefix):
@@ -1238,10 +1271,11 @@ def _moves(paths, made):
     return out
 
 
-def info(cells, arrays):
+def info(cells, arrays, turns):
     """``info["state_moves"]``: how many state bytes and words have each role, and by address
     the role of each byte, or by its low byte's of each word, and what :class:`Cell` holds;
-    the same of an element of each of ``arrays`` (:func:`elements`)."""
+    the same of an element of each of ``arrays`` (:func:`elements`); and what the loops inside
+    a call carry (:meth:`_Loop.turns`)."""
 
     def row(c, regs):
         held = {k: v for k, v in vars(c).items() if v and k != "word"} | {"regs": regs}
@@ -1260,4 +1294,4 @@ def info(cells, arrays):
             out["words"][a] = row(c, c.regs | cells[c.word[1]].regs)
     roles = Counter(r["role"] for rows in out.values() for r in rows.values())
     out["elements"] = {at[0]: row(c, c.regs) for at, c in sorted(arrays.items())}
-    return {"roles": dict(sorted(roles.items())), **out}
+    return {"roles": dict(sorted(roles.items())), **out, "loops": turns}

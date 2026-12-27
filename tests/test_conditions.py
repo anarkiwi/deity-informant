@@ -226,7 +226,39 @@ highs:  .byte $20,$20,$21,$21
 made:   .byte 1,2,3,4
 end:
 """
+#: A byte of the state stored to by its address and read at an index, and one no store reaches.
+FLAGS = """
+entry:  LDA seen
+        STA $C002
+        LDA other
+        STA $C003
+        INC count
+        LDA count
+        AND #$01
+        STA flags
+        LDY voice
+        LDA flags,Y
+        STA seen
+        STA $C000
+        LDA rest,Y
+        STA other
+        STA $C001
+        INY
+        CPY #$03
+        BCC on
+        LDY #$00
+on:     STY voice
+        RTS
+count:  .byte 0
+voice:  .byte 0
+seen:   .byte 0
+other:  .byte 0
+flags:  .byte 0,5,6
+rest:   .byte 7,8,9
+end:
+"""
 PROGRAMS = {
+    "flags": FLAGS,
     "values": VALUES,
     "turns": TURNS,
     "limit": LIMIT,
@@ -241,8 +273,9 @@ PROGRAMS = {
 class Call:
     """The values each byte may have at each moment of a call that found ``ram``, None any."""
 
-    def __init__(self, ram, known=()):
+    def __init__(self, ram, known=(), loops=None):
         self.ram, self.made, self.known = ram, {}, known
+        self.loops, self.turns = loops or {}, {}
 
     def at(self, a, n):
         """The values the byte at ``a`` may have once every move of it until ``n`` is made."""
@@ -270,7 +303,20 @@ class Call:
         if "either" in v:
             got = [self.value(x) for x in v["either"]]
             return None if None in got else set().union(*got)
-        return None if "turn" in v else self.byte(v)
+        return self.carried(v["turn"], v["carry"]) if "turn" in v else self.byte(v)
+
+    def carried(self, *key):
+        """The values the loop inside carries as ``key`` on any turn, None beyond a byte's."""
+        if key in self.turns:
+            return self.turns[key]
+        one, was, now = self.loops[key[0]][key[1]], None, set()
+        while was != now and now is not None:
+            was = self.turns[key] = now
+            got = [self.value(x) for x in one["from"] + one["next"]]
+            now = None if None in got else set().union(*got)
+            now = None if now is None or len(now) > 256 else now
+        self.turns.pop(key)
+        return now
 
     def byte(self, place):
         """The values the byte at ``place`` may have."""
@@ -370,7 +416,7 @@ def test_the_moves_in_order_are_what_a_call_does(prefix, tmp_path, src):
             todo.setdefault((m["seq"], at), []).append(m)
     now, exact, changed = [int(x) for x in mpu.memory[0:0x10000]], 0, 0
     for _ in range(300):
-        call = Call(now, {a for at, _ in rows for a in at})
+        call = Call(now, {a for at, _ in rows for a in at}, got["loops"])
         for (n, at), made in sorted(todo.items()):
             call.make(at, n, made)
         mpu.run_to_rts(labels["entry"], 0, 10_000)
@@ -381,7 +427,7 @@ def test_the_moves_in_order_are_what_a_call_does(prefix, tmp_path, src):
             exact += may == {now[a]}
             changed += was[a] != now[a]
     # Through a pointer or a loop the replay does not know what is read.
-    assert changed > 100 and (exact > 0) == (src in (VALUES, TURNS, LIMIT, GATED, SWEEP, VERSUS))
+    assert changed > 100 and (exact > 0) == (src not in (CURSOR, SEARCH))
 
 
 def test_a_tempo_is_tested_as_it_was_stepped(prefix, tmp_path):
@@ -660,4 +706,19 @@ def test_a_position_a_loop_moves_is_said_by_where_it_starts(prefix, tmp_path):
     loads = [m["load"] for m in got["cells"][labels["mode"]]["moves"] if "load" in m]
     turns = [x["value"]["at"] for x in loads if x["value"].get("element") == labels["song"]]
     pos = {"add": [{"cell": labels["pos"]}, 1]}
-    assert labels["pos"] in turns and {"turn": 1, "from": [pos]} in turns
+    assert labels["pos"] in turns and {"turn": 1, "carry": 0, "from": [pos]} in turns
+    (carried,) = got["loops"][1]
+    at = {"turn": 1, "carry": 0, "from": [pos]}
+    assert carried == {"from": [pos], "next": [{"add": [at, 1]}]}
+
+
+def test_a_state_byte_read_at_an_index_is_read_as_stored(prefix, tmp_path):
+    """A load at a byte's index finds what the call stored by address to what it may reach, and
+    one that reaches no such byte what the call found."""
+    got = moves(prefix, tmp_path, FLAGS, gotos=None)[1]
+    labels = T.assemble(FLAGS)[1]
+    seen, other = (
+        [m["load"]["value"] for m in got["cells"][labels[n]]["moves"]] for n in ("seen", "other")
+    )
+    assert [(v["element"], "seq" in v) for v in seen] == [(labels["flags"], True)]
+    assert [(v["element"], "seq" in v) for v in other] == [(labels["rest"], False)]
