@@ -2323,17 +2323,16 @@ fn indexed_base(code: &Code, pc: u16, op: u8) -> Option<(u8, u16)> {
 
 /// The index guards of the stores (read-modify-writes included) to a constant base plus an
 /// index register the code does not bound (neither its index set nor the byte it holds,
-/// [`Sets::held`]) whose table's columns ([`Objects::table_of`]) start inside the `loaded`
-/// program, at instructions of one variant: the index values written are those before the
-/// first at which some column's byte lies past the program where no store with an address set
-/// writes (`written`), and a store at a value past them deopts. A load past the program reads
+/// [`Sets::held`]) and that starts inside the `loaded` program, at instructions of one
+/// variant: the index values written are those before the first at which the byte stored lies
+/// past the program where no store with an address set writes (`written`), and a store at a
+/// value past them deopts. A load past the program reads
 /// out of bounds instead, and a store into code that follows its table inside the program
 /// writes out of bounds (`Program.bounded`).
 pub(crate) fn access_guards(
     code: &Code,
     vars: &FxHashMap<u16, Vec<Var>>,
     sets: &Sets,
-    objs: &Objects,
     loaded: Option<(u32, u32)>,
     written: &FixedBitSet,
 ) -> Vec<Guard> {
@@ -2354,22 +2353,14 @@ pub(crate) fn access_guards(
             continue;
         }
         let xs = sets.any(pc, r);
-        let bases = objs.table_of(b);
         let Some(&x0) = xs.first() else { continue };
-        if !bases
-            .iter()
-            .all(|&c| (lo..hi).contains(&(c as u32 + x0 as u32)))
-        {
+        let at = |x: u8| b as u32 + x as u32;
+        if !(lo..hi).contains(&at(x0)) {
             continue;
         }
-        let n = xs
-            .iter()
-            .position(|&x| bases.iter().any(|&c| closes(c as u32 + x as u32)));
+        let n = xs.iter().position(|&x| closes(at(x)));
         if let Some(n) = n.filter(|&n| n > 0) {
-            let (c, end) = (bases.iter())
-                .map(|&c| (c, c as u32 + xs[n] as u32))
-                .find(|e| closes(e.1))
-                .unwrap();
+            let end = at(xs[n]);
             out.push(Guard {
                 pc,
                 reg,
@@ -2379,7 +2370,7 @@ pub(crate) fn access_guards(
                 },
                 ext: Extent {
                     of: Of::Store,
-                    base: c,
+                    base: b,
                     end: end.min(0x10000),
                     by: if end > 0xffff { By::Wrap } else { By::Loaded },
                     store: Some(pc),

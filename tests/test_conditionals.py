@@ -1,6 +1,9 @@
 """Status guards and conditional assignments in generated functions."""
 
+import itertools
+import random
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from pycparser import c_ast
@@ -128,3 +131,31 @@ int main(void) {
         ["gcc", "-std=c99", "-O2", "-x", "c", "-", "-o", exe], input=source, text=True, check=True
     )
     subprocess.run([exe], check=True)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_parallel_copies_take_every_value_before_any_is_written(seed):
+    rng = random.Random(seed)
+    names = rng.sample("abcdefgh", rng.randint(1, 8))
+    copies = [(n, rng.sample("abcdefgh", 2)) for n in names]
+    values = {
+        str(i): printer.E(cn.binop("^", *map(cn.ident, r)), refs=frozenset(r))
+        for i, (_, r) in enumerate(copies)
+    }
+    fn = SimpleNamespace(
+        var_of=lambda a, _: a,
+        ex=lambda v, _: values[v],
+        f=SimpleNamespace(width=lambda _: 8),
+        fresh=lambda _, n=itertools.count(): f"t{next(n)}",
+    )
+    out = []
+    printer.CFunc.assign(fn, [(n, str(i), None) for i, (n, _) in enumerate(copies)], out)
+    state = {n: 1 << i for i, n in enumerate("abcdefgh")}
+    want = state | {n: state[x] ^ state[y] for n, (x, y) in copies}
+
+    def value(e):
+        return state[e.name] if isinstance(e, c_ast.ID) else value(e.left) ^ value(e.right)
+
+    for st in out:
+        state[st.lvalue.name] = value(st.rvalue)
+    assert {n: state[n] for n in want} == want

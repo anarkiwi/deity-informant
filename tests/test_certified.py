@@ -1328,6 +1328,38 @@ def test_an_indirect_reads_own_addresses_are_its_last_slots():
     assert own(mod, 0x30, False) == {0xFC, 0x2000}
     mod.forms = {0x10: {0xB1, 0xBD}}
     assert own(mod, 0x10, False) == acc[(0x10, False)]
+    image[0x40], acc[(0x40, False)] = 0x81, frozenset({0xFC, 0xFD})
+    slots.update({(0x40, False, 0): {0xFC}, (0x40, False, 1): {0xFD}})
+    mod.last_slot.clear()
+    assert own(mod, 0x40, False) == {0xFC, 0xFD}
+
+
+#: A register number a table holds, stored as the low byte of the pointer it is written through.
+THROUGH = """
+init:   LDA #0
+        STA n
+        RTS
+play:   LDY n
+        LDA regs,Y
+        STA $AA
+        LDA #$C0
+        STA $AB
+        LDX at,Y
+        TYA
+        STA ($AA,X)
+        INC n
+        RTS
+n:      .byte 0
+at:     .byte 0, 0, 0, 0, 2
+regs:   .byte 1, 2, 4, 8
+end:
+"""
+
+
+def test_an_indirect_stores_pointer_is_read_whole(prefix, tmp_path):
+    """The loads of ``STA (zp,X)`` are its pointer's two bytes, whose stores stay."""
+    labels, img, _, (c, _, info) = both(prefix, THROUGH)
+    plays(tmp_path, img, labels, c, info, 4)
 
 
 #: A pointer walks a buffer it stores to, past a store its index could take into the code.
@@ -2755,6 +2787,47 @@ def folded(iv, per=None):
     )
 
 
+#: Play sets the first voice's high byte, then steps each voice's word: the runs carry in the
+#: second voice alone.
+CARRIES = """
+init:   LDA #0
+        STA cnt
+        STA lo
+        STA lo+1
+        STA hi+1
+        RTS
+play:   INC cnt
+        LDA cnt
+        AND #7
+        STA hi
+        LDX #1
+voice:  LDA lo,X
+        CLC
+        ADC by,X
+        BCC same
+        INC hi,X
+same:   STA lo,X
+        LDA hi,X
+        STA $C000,X
+        DEX
+        BPL voice
+        RTS
+cnt:    .byte 0
+lo:     .byte 0,0
+hi:     .byte 0,0
+by:     .byte 0,$90
+end:
+"""
+
+
+def test_a_carry_steps_read_made_for_every_voice_reads_every_voices_byte(prefix, tmp_path):
+    """The step's load runs for the voices no run carried in too once it is unconditional: the
+    byte stored for them stays, and the word is one sum."""
+    labels, img, _, (c, _, info) = both(prefix, CARRIES)
+    assert info["idioms"]["add"] == 1
+    plays(tmp_path, img, labels, c, info, 20)
+
+
 def test_folded_pointer_blocks_cover_every_voice():
     """A folded load reaches disjoint runs through the different voices' pointers."""
     rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100, 0x1200]}})
@@ -2780,6 +2853,48 @@ def test_folded_pointer_blocks_cover_every_voice():
     assert printer.Module.block(mod, func, load) == [(0x2180, 0x2300)]
     mod.path_accesses = {(0x1200, False): {0x01A5}}
     assert printer.Module.block(mod, func, load) is None
+
+
+def test_a_folded_loads_certified_accesses_are_met_copy_by_copy():
+    """An address one copy takes for another of its instruction's reads, in the span of the
+    copies' addresses but not that copy's, is none of the load's."""
+    rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100]}})
+    mod = types.SimpleNamespace(
+        copy_pcs=rows,
+        proof=types.SimpleNamespace(
+            ran=lambda q: True, accesses={(0x1000, False): {0x4B, 0x4C}, (0x1100, False): {0x4C}}
+        ),
+        discarded=printer.Module.discarded,
+        site_extent=lambda f, o: None,
+    )
+    for name in ("copies_of", "copy_ivs"):
+        setattr(mod, name, functools.partial(getattr(printer.Module, name), mod))
+    mod.own_accesses = lambda q, store: mod.proof.accesses.get((q, store), ())
+    load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
+    apart = folded((0x4B, 0x4D), [(0x4B, 0x4B), (0x4D, 0x4D)])
+    assert printer.Module.certified(mod, apart, load) == [0x4B]
+    assert printer.Module.certified(mod, folded((0x4B, 0x4D)), load) == [0x4B, 0x4C, 0x4C]
+
+
+def test_an_io_write_the_paths_keep_to_the_device_touches_no_memory():
+    """A store no run takes, by an index the lift does not bound, whose paths address the SID
+    alone: no byte of memory is left it. With no address known it may touch any."""
+    mod = types.SimpleNamespace(
+        extents=None, addr_sets={(0x1000, True): [(0xD404, 0xD405)]}, copy_pcs=printer.CopyRows({})
+    )
+    mod.mem = types.SimpleNamespace(io=np.zeros(0x10000, dtype=bool), loaded=(0x1000, 0x2000))
+    mod.mem.io[0xD400:0xD800] = True
+    mod.mem.is_volatile = lambda lo, hi: bool(mod.mem.io[lo : hi + 1].all())
+    mod.certified = mod.block = mod.run_of = lambda f, o: None
+    for name in ("copies_of", "io_set", "io_memory", "extent"):
+        setattr(mod, name, functools.partial(getattr(printer.Module, name), mod))
+    func = folded((0, 0xFFFF))
+    func.proven_iv = lambda o: None
+    store = printer.Op("func.call", [], ["%a", "%v"], "callee = @io_write", [], pc=0x1000)
+    assert not printer.Module.touched(mod, func, store, 0, 0xFFFF, None)[0]
+    mod.addr_sets = {}
+    mod.addr_set = lambda f, o, calls=True: []
+    assert printer.Module.touched(mod, func, store, 0, 0xFFFF, None)[0] == [(0, 0xFFFF)]
 
 
 def test_a_folded_loads_address_set_is_every_copys():

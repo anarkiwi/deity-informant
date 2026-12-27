@@ -38,6 +38,70 @@ ahi:    .byte 4,5,6
 pad:    .byte 9
 end:
 """
+#: Play reads a table past the neighbour that ends it and the program, where init stores an
+#: entry: no run reads the bytes between.
+APART = """
+init:   LDA #0
+        STA cnt
+        LDA #$77
+        STA tab+9
+        RTS
+play:   LDX cnt
+rd:     LDA tab,X
+        STA $C000
+        CPX #3
+        BCS far
+        LDA nxt,X
+        STA $C001
+far:    INX
+        CPX #3
+        BNE more
+        LDX #9
+more:   CPX #10
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+cnt:    .byte 0
+tab:    .byte 1,2,3
+nxt:    .byte 4,5,6
+end:
+"""
+#: Play stores the entries of a table and of the neighbour that ends it, then reads the table past
+#: both, at an opcode of the code there.
+CODED = """
+init:   LDA #0
+        STA cnt
+        RTS
+tab:    .byte 1,2,3
+nxt:    .byte 4,5,6
+play:   LDX cnt
+        CPX #3
+        BCS far
+        TXA
+        STA tab,X
+        STA nxt,X
+        JSR send
+        JMP step
+far:    JSR send
+        STX $C002
+step:   INX
+        CPX #3
+        BNE more
+        LDX #11
+more:   CPX #12
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+send:   LDA tab,X
+        STA $C000
+        LDA nxt
+        STA $C003
+        RTS
+cnt:    .byte 0
+end:
+"""
 #: Play bumps a second array from a first by a counter one past their entries; it sends `after`.
 STORES = """
 init:   LDA #0
@@ -168,6 +232,27 @@ def test_an_overrun_read_of_a_constant_table_reads_its_neighbour(prefix, tmp_pat
     assert bounded(T.body_of(c, "play"), info, OVER, 3, "_OVERRUN") and "upto" not in c
     assert not [o for o in info["overruns"] if o.get("extent")]
     assert info["extents"]["counts"]["parallel"] == info["extents"]["counts"]["anchor"] == 1
+    assert replays(tmp_path, img, labels, c, info)
+
+
+def test_a_read_past_bytes_no_run_takes_reads_one_array(prefix, tmp_path):
+    """An overrun entry past the program's end, with bytes between that nothing reads, is in the
+    array of the table's entries, read plainly at its place: both states replay exactly."""
+    labels, img, _, (c, _, info) = both(prefix, APART)
+    assert bounded(T.body_of(c, "play"), info, r"\b(table\d+)\[S_\w+\]", 3, "_OVERRUN")
+    for h in info["headers"].values():
+        assert re.search(r"#define table0_LEN 10\b", h)
+        length = int(re.search(r"#define C0_LEN (\d+)", h)[1])
+        assert length >= labels["tab"] + 10 - int(re.search(r"#define C0_ORG 0x(\w+)", h)[1], 16)
+    assert replays(tmp_path, img, labels, c, info)
+
+
+def test_a_view_is_in_the_array_holding_all_its_sites_read(prefix, tmp_path):
+    """A table stored at one site and read at a later one past its region, into the code, is a
+    view of the array holding both: both states replay exactly as the original."""
+    labels, img, _, (c, _, info) = both(prefix, CODED)
+    for h in info["headers"].values():
+        assert re.search(r"#define array0_LEN 12\b", h) and re.search(r"#define C0_LEN 12\b", h)
     assert replays(tmp_path, img, labels, c, info)
 
 

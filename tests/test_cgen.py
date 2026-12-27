@@ -1521,6 +1521,39 @@ skip:   STX $C001
 count:  .byte 0,1,2,3
 end:
 """
+BORROW = """
+entry:  AND #$03
+        TAX
+again:  SEC
+        LDA low,X
+        SBC step,X
+        BCS done
+        DEC high,X
+        BEQ again
+done:   STA low,X
+        LDA high,X
+        STA $C000
+        RTS
+low:    .byte 0,1,2,3
+step:   .byte 2,2,2,2
+high:   .byte 1,2,3,0
+end:
+"""
+TRIPLED = """
+entry:  LDX kind
+        CPX #$F9
+        BNE out
+        SBC #$01
+        STA val
+        ADC val
+        ADC val
+        SBC #$01
+        STA $C000
+out:    RTS
+kind:   .byte $F9
+val:    .byte 0
+end:
+"""
 SWEEP = """
 entry:  AND #$01
         STA dir+1
@@ -2934,6 +2967,36 @@ def test_opcode_cells_are_states(prefix, tmp_path):
     assert re.search(rf"{g} = (v\d+) == {g}_RTS \? {g}_LDA : {g}_RTS;", body)
     assert f"{d} = {d}_SBC;" in body and f"{d} == {d}_ADC" in body
     assert f"enum {{ {g}_RTS = 0x60, {g}_LDA = 0xA9 }};" in c
+
+
+TOGGLED = """
+init:   LDA #0
+        STA n
+        RTS
+play:   LDA n
+        CLC
+one:    ADC #1
+        CLC
+two:    ADC #2
+        STA n
+        STA $C000
+        CMP #9
+        BCC done
+        LDA one
+        EOR #$80
+        STA one
+        STA two
+done:   RTS
+n:      .byte 0
+end:
+"""
+
+
+def test_one_toggle_stored_in_two_opcode_cells(prefix, tmp_path):
+    """The second cell takes the value as it was before the store of the first, the cell it is
+    computed from."""
+    _, info, labels = played(prefix, tmp_path, TOGGLED, 40)
+    assert {labels["one"], labels["two"]} <= set(info["state"]["opcodes"])
 
 
 def test_opcode_state_names():
@@ -6365,6 +6428,16 @@ def test_short_circuit_with_effects(prefix, tmp_path):
     _, labels, _ = assemble(EFFECT)
     assert re.search(r"(\|\||&&) \(R\d+\[[^]]*\] = [^,]*, ", c), c
     assert info["provenance"]["conditions"] == [[labels["do"] - 7, labels["do"] - 2]]
+
+
+def test_an_effect_before_a_loop_test_runs_once(prefix, tmp_path):
+    """A block with an effect (`DEC`) between a loop's exit and its latch's test: the effect
+    runs once a pass, whether or not the two tests make one condition."""
+    check(prefix, tmp_path, BORROW, entry_calls(range(4), 3))
+
+
+def test_a_byte_added_to_itself_with_carry_is_added_twice(prefix, tmp_path):
+    check(prefix, tmp_path, TRIPLED, entry_calls(range(256)))
 
 
 def test_cycle_entered_at_two_points_selects_its_entry(prefix, tmp_path):

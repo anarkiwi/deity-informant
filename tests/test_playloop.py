@@ -1,5 +1,8 @@
 """What one call does to each state byte, read from play as the body of an endless loop."""
 
+import json
+import types
+
 import pytest
 
 import test_cgen as T
@@ -153,6 +156,10 @@ def test_a_word_moved_both_ways_is_a_sweep(prefix, tmp_path, monkeypatch):
             "by": [labels["rate"]],
             "high": labels["hi"],
             "regs": [0xD402, 0xD403],
+            "moves": [
+                {"seq": 1, "rate": -1, "when": [[[{"cell": labels["way"]}, "in", 1, 255]]]},
+                {"seq": 2, "rate": 1, "when": [[[{"cell": labels["way"]}, "in", 0, 0]]]},
+            ],
         }
     }
     assert cells["way"]["role"] == "flag" and cells["way"]["flips"] == [1]
@@ -680,7 +687,9 @@ def test_an_element_an_index_picks_is_swept(prefix, tmp_path, monkeypatch):
     wide = found[labels["wide"]]
     assert (wide["role"], wide["rates"], wide["high"]) == ("sweep", [-1, 1], labels["high"])
     assert wide["regs"] == [0xD402, 0xD403] and wide["by"] == [labels["rate"]]
-    assert found[labels["last"]] == {"role": "latch", "sets": [7]}
+    last = found[labels["last"]]
+    assert (last["role"], last["sets"]) == ("latch", [7])
+    assert last["moves"] and all(m["set"] == 7 and m["when"] for m in last["moves"])
 
 
 def test_a_store_at_another_index_is_no_update(prefix, tmp_path):
@@ -737,3 +746,15 @@ def test_a_copy_read_as_text_is_as_one_imported(prefix, tmp_path, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(llvmopt, "left", lambda copy: None)
             assert moves(prefix, tmp_path, src)[1] == got
+
+
+def test_moves_are_written_in_one_order_however_they_were_found():
+    """What sets of places a load is of has no order: neither has it one of its own."""
+    paths = types.SimpleNamespace(spelled=lambda when: [when])
+    said = [json.dumps({"cell": a}) for a in (9, 7)]
+    made = {(1, "load", (frozenset(), frozenset((9, 7)), x), None): n for n, x in enumerate(said)}
+    made[1, "load", (frozenset(), frozenset((8,)), None), "low"] = 2
+    made[0, "set", 5, None] = 3
+    got = playloop._moves(paths, made)
+    assert got == playloop._moves(paths, dict(reversed(made.items())))
+    assert [m["when"] for m in got] == [[3], [1], [0], [2]]

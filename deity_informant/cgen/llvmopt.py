@@ -141,6 +141,13 @@ ALIAS = {f"llvm.{k}": f"arith.{v}" for k, v in BINARY.items()} | {
     "llvm.select": "arith.select",
     "llvm.mlir.constant": "arith.constant",
 }
+#: A call of a minimum, a maximum or a saturating sum or difference: its result, name, type,
+#: operands and location.
+_CHOSEN = re.compile(
+    r"(?m)^  %(\S+) = (?:tail )?call (?:range\(.*?\) )?i\d+ "
+    r"@llvm\.([su](?:min|max)|u(?:add|sub)\.sat)\.(i\d+)"
+    r"\(i\d+ (?:noundef )?([^ ,]+), i\d+ (?:noundef )?([^ )]+)\)(?: #\d+)?(.*)\n"
+)
 MINMAX = {"smax": "maxsi", "smin": "minsi", "umax": "maxui", "umin": "minui"}
 #: Operations recovered as the value they pass on, or as nothing.
 TRANSPARENT = {"llvm.freeze", "llvm.intr.expect"}
@@ -171,6 +178,8 @@ _LD = re.compile(
 _ST = re.compile(r"^  call void @__st\.(\w+)\(i8 (\S+), i64 (\S+)\)(.*)$", re.M)
 _PTR = r"(%\S+|@\w+|getelementptr [\w ]*\(i8, ptr @\w+, i64 -?\d+\))"
 _LOAD = re.compile(rf"^  (%\S+) = load i8, ptr {_PTR}, align 1(.*)$", re.M)
+#: A load on paths LLVM shows compute no address: its value is poison.
+_NOWHERE = re.compile(r"^  (%\S+) = load i8, ptr (?:poison|undef), align 1(.*)$", re.M)
 _STORE = re.compile(rf"^  store i8 (\S+), ptr {_PTR}, align 1(.*)$", re.M)
 _GEP = re.compile(r"^  (%\S+) = getelementptr [\w ]*?i8, ptr @(\w+), i64 (\S+?)(?:, .*)?\n", re.M)
 _AT = re.compile(r"@(\w+)(?:, i64 (-?\d+))?")
@@ -179,12 +188,16 @@ _PLACE = re.compile(r"getelementptr [\w ]*\(i8, ptr @M, i64 (\d+)\)")
 _CELL = re.compile(rf"(?:= load i8|store i8 \S+), ptr {_PLACE.pattern}")
 #: A store left a call, since it may reach a device or not be made.
 _MAY_STORE = re.compile(r"^  (?:tail )?call void @__st\.M\.d\(i8 \S+, i64 \S+\)(.*)$", re.M)
+_MAY_LOAD = re.compile(r"^  %\S+ = (?:tail )?call .*i8 @__ld\.M\.d\(i64 \S+\)(.*)$", re.M)
 _AT_LOAD = re.compile(rf"(%\S+) = load i8, ptr {_PLACE.pattern}")
 _AT_STORE = re.compile(rf"store i8 (%\S+), ptr {_PLACE.pattern}")
 #: An access of a byte at a constant address, by itself: what it loads into or stores.
 _ACCESS = re.compile(
     rf"^  (?:(%\S+) = load i8|store i8 (\S+)), ptr {_PLACE.pattern}, align 1(.*)$", re.M
 )
+_STORED = re.compile(rf"^  store i8 \S+, ptr {_PLACE.pattern}, align 1.*\n", re.M)
+#: The program's memory as an operand, and as the stores there of bytes made values have it.
+_M, _KEPT = "ptr @M,", "ptr @M.kept,"
 #: The calls on words, as text.
 _JOINED = re.compile(r"call i16 @__word\(i8 (%\S+), i8 (%\S+)\)")
 _BYTE = re.compile(r"(%\S+) = call i8 @__(high|low)\(i16 (%\S+)\)")
@@ -383,10 +396,10 @@ def _results(head):
     return mlir._types(m.group(2)) if m else []
 
 
-def _number(o):
-    """The location number of llvm operation ``o``, 0 where unknown or merged: one LLVM made
-    without a location takes its position in the IR text, a column past the first."""
-    m = _LOC.search(o.where)
+def number(o, pattern=_LOC):
+    """The location number of llvm operation ``o`` by ``pattern``, 0 where unknown or merged: one
+    LLVM made without a location takes its position in the IR text, a column past the first."""
+    m = pattern.search(o.where)
     return int(m.group(1)) if m else 0
 
 
@@ -411,7 +424,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         super().__init__(fn.regions[0])
         self.types = {v: _ty(t) for v, t in self.types.items()}
         self.fields_of, self.prelude, self.lines, self.fresh = {}, {}, [], 0
-        self.terms = {b.name: _number(b.ops[-1]) for b in fn.regions[0] if b.ops}
+        self.terms = {b.name: number(b.ops[-1]) for b in fn.regions[0] if b.ops}
 
     def new(self):
         """A fresh value name."""
@@ -465,7 +478,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
     def swapped(self, o):
         """Whether ``llvm.cond_br`` ``o`` has its original successors swapped (as
         ``instcombine`` does for a negated or non-canonical condition)."""
-        orig = self.table.branches.get(_number(o))
+        orig = self.table.branches.get(number(o))
         return (
             bool(orig)
             and None not in orig
@@ -474,8 +487,8 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
 
     def reordered(self, o):
         """Whether the operands of commutative ``o`` are its location's operation's, swapped."""
-        orig = self.table.operands.get(_number(o))
-        mine = tuple(_number(self.defs[a]) if a in self.defs else 0 for a in o.args)
+        orig = self.table.operands.get(number(o))
+        mine = tuple(number(self.defs[a]) if a in self.defs else 0 for a in o.args)
         return 0 not in mine and mine[0] != mine[1] and orig == mine[::-1]
 
     def origin(self, o):
@@ -484,7 +497,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         seen, todo = {id(o)}, deque([o])
         while todo:
             x = todo.popleft()
-            if (n := _number(x)) and self.table.locs[n - 1] != "unknown":
+            if (n := number(x)) and self.table.locs[n - 1] != "unknown":
                 return n
             if not x.args and x.name != "llvm.call":
                 continue
@@ -749,12 +762,28 @@ def _imported(text):
     return mlir.parse(_FUSED.sub(r"\1", text)).regions[0][0].ops
 
 
+def _spelled(m):
+    """The lines of LLVM IR that choose by a comparison what call ``m`` of :data:`_CHOSEN` does."""
+    x, name, t, a, b, rest = m.groups()
+    made, less, ways = "", f"{a}, {b}", (a, b)
+    when = f"{name[0]}{'gt' if name.endswith('max') else 'lt'}"
+    if name.endswith(".sat"):
+        new, when = f"%made.{x}", "uge"
+        made = f"  {new} = {name[1:4]} {t} {less}{rest}\n"
+        less, ways = (less, (new, 0)) if name == "usub.sat" else (f"{new}, {a}", (new, -1))
+    return (
+        f"{made}  %when.{x} = icmp {when} {t} {less}{rest}\n"
+        f"  %{x} = select i1 %when.{x}, {t} {ways[0]}, {t} {ways[1]}{rest}\n"
+    )
+
+
 def endless(text, entry, reach, prefix):
     """LLVM IR of a loop calling ``entry`` of LLVM IR ``text``, None where a call is left.
 
     A state byte starts as the result of
     ``@cell.<address>``, two a word is made of or split into as that of
-    ``@cell.<low>.<high>``; one a store at no constant address may ``reach`` stays in memory."""
+    ``@cell.<low>.<high>``; one a store at no constant address may ``reach`` stays in memory,
+    and what is stored to one a load at a byte's index may is stored there too."""
 
     def opt(passes, text):
         return mlir.run(prefix, [*ENDLESS, f"-passes={passes}"], text)
@@ -783,8 +812,13 @@ def endless(text, entry, reach, prefix):
             if len(at) == 1:
                 inits += f"  %at.{name} = getelementptr i8, ptr %of.{name}, i64 0\n"
             starts += f"declare {t} @{CELL}{name}() memory(none)\n"
+        read = cells & _indexed(text, reach)
+        text = _STORED.sub(
+            lambda m, read=read: m[0] + (_kept(m[0]) if int(m[1]) in read else ""), text
+        )
         text = _by_words(text, words, f"word{len(done)}")
         text = _PLACE.sub(lambda m, new=cells: f"%at.{m[1]}" if int(m[1]) in new else m[0], text)
+        text = text.replace(_KEPT, _M)
         text = _ENTRY.sub(lambda m, inits=inits: m[0] + inits, text) + starts
         text, done = opt(f"{PROMOTE},{FLATTEN}", text), done | cells
     text = re.sub(r"(?m)^declare .*@__(?:word|high|low)\(.*\n", "", text) + WORDS
@@ -796,7 +830,7 @@ def loops(text, prefix):
     """``{name: blocks}`` of the functions of LLVM IR ``text`` that are :data:`MAIN` or copies
     of it, the operations with their :data:`ALIAS`."""
     out = {}
-    for f in _imported(mlir.run(prefix, RAISE, text)):
+    for f in _imported(mlir.run(prefix, RAISE, _CHOSEN.sub(_spelled, text))):
         if (name := f.prop("sym_name") or "").startswith(MAIN) and f.regions[0]:
             out[name] = f.regions[0]
             for o in (o for b in out[name] for o in b.ops):
@@ -892,6 +926,7 @@ def _by_words(text, words, name):
         if int(a) not in at:
             return m[0]
         (word, shift), x = at[int(a)], f"%{name}.{next(count)}"
+        rest = _RANGE.sub("", rest)
         read = f"  {x} = load i16, ptr {word}, align 1{rest}\n"
         if res:
             return f"{read}  {x}.s = lshr i16 {x}, {shift}\n  {res} = trunc i16 {x}.s to i8"
@@ -906,13 +941,29 @@ def _by_words(text, words, name):
 
 def _promotable(text, reach):
     """The bytes accesses at constant addresses reach that no other store may (``reach``)."""
-    lines, free = dict(_LINE.findall(text)), {int(a) for a in _CELL.findall(text)}
-    others = [m[3] for m in _STORE.finditer(text) if m[2].startswith("%")]
-    for tail in others + _MAY_STORE.findall(text):
-        at = re.search(r"!dbg (!\d+)", tail)
-        lo, hi = reach.get(int(lines.get(at[1], 0)) if at else 0, (0, 0xFFFF))
+    free = {int(a) for a in _CELL.findall(text)}
+    for lo, hi in _spans(text, reach, _STORE, _MAY_STORE):
         free -= {a for a in free if lo <= a <= hi}
     return free
+
+
+def _indexed(text, reach):
+    """The addresses loads at a byte's index may ``reach``, not those through any pointer."""
+    spans = {(lo, hi) for lo, hi in _spans(text, reach, _LOAD, _MAY_LOAD) if hi - lo <= 0xFF}
+    return {a for lo, hi in spans for a in range(lo, hi + 1)}
+
+
+def _spans(text, reach, plain, call):
+    """What each access at no constant address, a ``plain`` one or a ``call``, may ``reach``."""
+    lines = dict(_LINE.findall(text))
+    for tail in [m[3] for m in plain.finditer(text) if m[2][0] == "%"] + call.findall(text):
+        at = re.search(r"!dbg (!\d+)", tail)
+        yield reach.get(int(lines.get(at[1], 0)) if at else 0, (0, 0xFFFF))
+
+
+def _kept(store):
+    """``store`` again, to memory that no byte made a value is taken out of."""
+    return store.replace(_M, _KEPT)
 
 
 def recover(text, table):
@@ -969,6 +1020,10 @@ def hide(text):
     """LLVM IR ``text`` with the loads and stores :func:`expose` made calls again."""
     bounds = {n: (int(lo) & 255, (int(hi) - 1) & 255) for n, lo, hi in _BOUNDS.findall(text)}
     out, ranged = [], {}
+
+    def nowhere(m):
+        return f"  {m[1]} = add i8 poison, 0{_RANGE.sub('', _FIXED.sub('', m[2]))}"
+
     for fn in re.split(r"(?m)^(?=define )", text):
         at = {p: (g, i) for p, g, i in _GEP.findall(fn)}
 
@@ -990,7 +1045,8 @@ def hide(text):
             g, i = place(p)
             return f"  call void @__st.{g}(i8 {v}, i64 {i}){rest}"
 
-        out.append(_STORE.sub(store, _LOAD.sub(load, _GEP.sub("", fn))))
+        fn = _NOWHERE.sub(nowhere, _GEP.sub("", fn))
+        out.append(_STORE.sub(store, _LOAD.sub(load, fn)))
     text = re.sub(r"(?m)^@\w+ = external global \[0 x i8\].*\n", "", "".join(out))
     text = re.sub(r"(call .*@io_(?:read|write))\.d\(", r"\1(", text)
     text = re.sub(r"(?m)^declare .*@__ld\.\w+\.r\d+_\d+\(.*\n", "", text)
@@ -1056,7 +1112,7 @@ def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
     :data:`OVERWRITTEN` and :data:`PASSES`, given the loads' ``ranges`` and what may reach a
     ``device`` (:func:`lower`), in the same dialects with the same locations and attributes;
     the tools run under ``prefix`` (:func:`mlir.runner`). ``view`` is called with the LLVM IR
-    after the memory passes and each access's address interval by location number. ``pure``:
+    after the memory passes and the :class:`Table`. ``pure``:
     the types ``(ins, out)`` by name of functions of their arguments alone it calls and does
     not declare."""
     head, rest = text.split("\n", 1)
@@ -1065,7 +1121,7 @@ def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
     reduce = ("opt", f"-passes={MEMORY if pure is None else OVERWRITTEN}", "-S")
     low = _run(prefix, [reduce], expose(_run(prefix, LOWER, low), pure or ()))
     if view:
-        view(low, table.reach)
+        view(low, table)
     low = hide(low)
     if pure is not None:
         low = headed(mlir.run(prefix, list(SCALAR), low), prefix)

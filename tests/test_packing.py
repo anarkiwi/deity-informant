@@ -309,3 +309,16 @@ def test_an_object_reads_the_same_byte_with_its_origin_folded(runs):
             at = re.sub(r"\bB0(?:_ORG)?\b|\bO0_1_ORG\b", lambda m, d=d: d[m[0]], at)
         place = eval(at)  # pylint: disable=eval-used
         assert (place + 0x2045 - int(d["O0_1_ORG"], 0)) & 0xFFFF == want
+
+
+def test_an_array_of_a_read_that_ran_at_no_known_address_is_whole():
+    """Of the arrays the ``.c`` names, one is kept whole that has a site the runs took with no
+    addresses known for it, by the facts or by the pointers the jumps read; not one whose
+    sites did not run."""
+    proof = types.SimpleNamespace(
+        accesses={(0x10, False): {0x2000}, (0x11, True): {0x2001}}, ran={0x10, 0x11, 0x12, 0x13}
+    )
+    proof.ran = proof.ran.__contains__
+    pcs = {"R0": {0x10, 0x11, None}, "R1": {0x12}, "R2": {0x10, 0x13}, "R3": {0x14}}
+    mod = types.SimpleNamespace(view_pcs=pcs)
+    assert cgen._unplaced(mod, proof, {(0x12, False): {0x2002}}) == {"R2"}

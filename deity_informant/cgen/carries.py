@@ -19,7 +19,8 @@ LESS = {6: (False, False), 7: (True, True), 8: (True, False), 9: (False, True)}
 
 @dataclass(frozen=True)
 class Sum:
-    """An integer sum: ``(value, sign)`` terms, a truth value's among them, and a constant."""
+    """An integer sum: ``(value, sign)`` terms, a truth value's among them and a value added
+    twice in two, and a constant."""
 
     terms: tuple
     k: int
@@ -59,7 +60,7 @@ def carries(f, forms, bits):
     seen = {}
     for s in found:
         if len(s.terms) <= 3 and not any(isinstance(v, Before) for v, _ in s.terms):
-            seen.setdefault((frozenset(s.terms), s.k), s)
+            seen.setdefault((frozenset(Counter(s.terms).items()), s.k), s)
     return list(seen.values())
 
 
@@ -90,10 +91,10 @@ def _joined(forms, ways):
     out = []
     for pair in product(*ways) if len(ways) == 2 else ():
         for first, then in (pair, pair[::-1]):
-            for v, n in then.terms:
+            for i, (v, n) in enumerate(then.terms):
                 low = forms.total([(v.byte, 1)], -1) if isinstance(v, Before) else forms.of(v)
                 if n == 1 and low == forms.total(first.terms, first.k):
-                    rest = tuple(t for t in then.terms if t != (v, n))
+                    rest = then.terms[:i] + then.terms[i + 1 :]
                     out.append(_gathered((*first.terms, *rest), first.k + then.k))
     return out
 
@@ -166,8 +167,8 @@ def _whole(f, v):
 
 
 def _gathered(terms, k):
-    """The :class:`Sum` of ``terms`` and ``k``, a value once."""
+    """The :class:`Sum` of ``terms`` and ``k``, less those that cancel."""
     total = Counter()
     for v, n in terms:
         total[v] += n
-    return Sum(tuple((v, n) for v, n in total.items() if n), k)
+    return Sum(tuple((v, 1 if n > 0 else -1) for v, n in total.items() for _ in range(abs(n))), k)

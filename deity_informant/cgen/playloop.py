@@ -7,11 +7,18 @@ off.
 
 from __future__ import annotations
 
+import json
+import re
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import NamedTuple
 
-from . import llvmopt, mlir
+import networkx as nx
+import numpy as np
+
+from . import conditions, llvmopt, mlir
 from .arithmetic import CASTS, SHIFTS, Forms
 from .carries import SUMS, is_truth
 from .llvmopt import CELL
@@ -31,6 +38,24 @@ KINDS = {"cursor": "pos", "accumulator": "acc"}
 CHOICES = ("arith.select", "llvm.freeze")
 #: The index of a ``getelementptr`` that an operand gives.
 DYNAMIC = -(1 << 31)
+#: The location of an operation's instruction, the first of those it was inlined through.
+#: What :meth:`_Loop.value` calls each operation, and the parts it is written in.
+COMPUTES = {
+    f"arith.{how}": name
+    for how, name in (
+        ("addi", "add"),
+        ("subi", "sub"),
+        ("andi", "and"),
+        ("ori", "or"),
+        ("xori", "xor"),
+        ("shli", "shift"),
+        ("shrui", "shift"),
+    )
+}
+ROOM = 64
+#: When what a call leaves is, in :attr:`_Loop.order`.
+END = "end"
+SITE = re.compile(r'"o":(\d+):')
 #: Those that join two halves of a word.
 JOINS = ("arith.addi", "arith.ori")
 #: Those a bit of whose result is, carries aside, the same bit of an operand.
@@ -50,6 +75,19 @@ class Join(NamedTuple):
     low: object
 
 
+class Stream(NamedTuple):
+    """A read through a pointer: the addresses of the pointer's two bytes, () unknown, the state
+    and arrays they are ``filled`` from, the address of the byte added as a position and the
+    constant added, ``index`` whether there is any such byte, and the address of the read."""
+
+    pointer: tuple
+    filled: tuple
+    at: int | None
+    plus: int
+    index: bool
+    pc: int | None
+
+
 @dataclass
 class Cell:
     """What calls do to one state byte, or to the word it is a half of.
@@ -62,7 +100,8 @@ class Cell:
     of its bytes one by one, the high one's in units of 256;
     ``after``: the values a call may leave a byte of constants, by the one it finds;
     ``by`` and ``source``: the addresses of the state bytes and arrays the other amounts, and
-    what is loaded, are computed from."""
+    what is loaded, are computed from; ``moves``: the condition (:mod:`conditions`) of each
+    move, ``(kind, value)``, a load's value the :class:`Stream` reads and the ``source`` of it."""
 
     steps: set = field(default_factory=set)
     rates: set = field(default_factory=set)
@@ -78,6 +117,7 @@ class Cell:
     after: dict = field(default_factory=dict)
     by: set = field(default_factory=set)
     source: set = field(default_factory=set)
+    moves: dict = field(default_factory=dict)
 
     @property
     def bits(self):
@@ -104,19 +144,154 @@ class Cell:
         return "flag" if self.flips else "latch"
 
 
-class _Loop(mlir.Values):
-    """The loop of the blocks :func:`llvmopt.endless` gives."""
+class _Forms(Forms):
+    """The sums of a :class:`_Loop`, of the values its state takes on the way."""
 
-    def __init__(self, blocks):
+    def of(self, v):
+        """:meth:`total` of value ``v``."""
+        if self.f.stops(v):
+            return frozenset({(v, 1)}), 0
+        return self.read(v) if v == self.f.root else super().of(v)
+
+
+class _Loop(mlir.Values):
+    """The loop of the blocks :func:`llvmopt.endless` gives; with ``states``, by what a call
+    makes of its state in turn (:meth:`_states`), not by what it found."""
+
+    def __init__(self, blocks, pointers=None, states=False, reach=None):
         super().__init__(blocks)
+        self.pointers, self.spans = pointers or {}, reach or {}
         self.passed = {a: [o.args[i] for o, i, _ in ways] for a, ways in self.arg_src.items()}
-        starts = ((a, self.start(v)) for a, vs in self.passed.items() for v in vs)
+        head = conditions.flow(blocks)[1]
+        taken = {a: vs for a, vs in self.passed.items() if self.arg_block[a].name == head}
+        starts = ((a, self.start(v)) for a, vs in taken.items() for v in vs)
         #: ``{value of the loop's head: (address, ...)}`` of the state bytes, a word's low first.
         self.cells = {a: at for a, at in starts if at}
-        self.forms = {bits: Forms(self, bits) for bits in (8, 16)}
+        #: The value whose making is read; ``{state byte or word: {value: when it is}}``, and
+        #: ``{value: ((address, ...), when it is)}``.
+        self.part, self.root, self.made, self.states = None, None, {a: {} for a in self.cells}, {}
+        self.forms = {bits: _Forms(self, bits) for bits in (8, 16)}
+        #: The index of the element whose moves are read.
+        self.stores, self.through, self.index = {}, {}, None
+        #: ``{(value, the one whose making is read): :meth:`makes`}``.
+        self.making = {}
+        #: ``[(store, the addresses it may write)]``.
+        self.writes = []
+        for o in self.walk():
+            if o.name == "llvm.store" or self.callee(o).startswith("__st.M"):
+                self.stores.setdefault(self.address(o.args[1])[1], []).append(o)
+                self.writes.append((o, self.span(o, *o.args[::-1])))
+        #: The addresses of the bytes made values.
+        self.kept = {a for at in self.cells.values() for a in at}
+        #: ``{name of the first block of a loop inside: when a turn of it starts}``.
+        self.order, self.now, self.turn, self.moments = {}, None, {}, []
+        #: ``{when a turn of a loop inside starts: {value it carries to the next: its number}}``.
+        self.carried = {}
+        if states:
+            self._states(blocks)
+
+    def stops(self, v):
+        """Whether ``v`` is a value the state takes, but for the one whose making is read."""
+        return v in self.states and v != self.root
+
+    def _states(self, blocks):
+        """Learn the values each byte and word of the state takes in a call: those it is made
+        of, by choices, steps and flips, that no way from where one is made passes over for one
+        before it. ``order``: ``{value or id of a store: when it is}``."""
+        graph, first = conditions.flow(blocks)
+        order = list(nx.dfs_postorder_nodes(graph, first))[::-1]
+        rank = {name: i for i, name in enumerate(order)}
+        graph.remove_edges_from([(b, first) for b in order if first in graph.succ[b]])
+        after = conditions.after(graph, rank)
+        end = len(rank), 0
+
+        def at(v):
+            if v in self.arg_block:
+                return rank.get(self.arg_block[v].name, -1), -1
+            block, i = self.where[id(self.defs[v])]
+            return rank.get(block.name, -1), i
+
+        def leads(p, q):
+            """Whether a call that has come to ``p`` may come to ``q`` after."""
+            return p[0] == q[0] and p[1] < q[1] or bool(after.get(order[p[0]], 0) >> q[0] & 1)
+
+        places = {}
+        for head, cell in self.cells.items():
+            made = self._made(head, rank, at)
+            kept = {
+                v: at(v)
+                for v in made
+                if at(v)[0] >= 0 and not after.get(order[at(v)[0]], 0) >> at(v)[0] & 1
+            }
+            uses = [(x, use) for ways in made.values() for x, use in ways]
+            ends = [(o, i) for o, i, _ in self.arg_src[head] if not self.start(o.args[i])]
+            uses += [
+                (o.args[i], (rank[self.where[id(o)][0].name], len(self.types))) for o, i in ends
+            ]
+            while over := _passed(made, kept, head, uses, leads):
+                for v in over:
+                    del kept[v]
+            for v, p in kept.items():
+                self.made[head][v] = places[v] = p
+                self.states.setdefault(v, (cell, p))
+        for ops in self.stores.values():
+            places |= {
+                id(o): (rank.get(self.where[id(o)][0].name, -1), self.where[id(o)][1]) for o in ops
+            }
+        heads = {s: (rank[s], -1) for b, s in graph.edges if rank.get(b, -1) >= rank[s]}
+        turns = {*places.values(), *heads.values(), end}
+        turns = {p: n for n, p in enumerate(sorted(turns), 1)}
+        self.turn = {name: turns[p] for name, p in heads.items()}
+        self.moments = sorted(turns)
+        self.order = {v: turns[p] for v, p in places.items()} | {END: turns[end]}
+        self.states = {v: (cell, turns[p]) for v, (cell, p) in self.states.items()}
+        self.forms = {bits: _Forms(self, bits) for bits in (8, 16)}
+        self.through, self.making = {}, {}
+
+    def _made(self, head, rank, at):
+        """``{value: [(value, where it is used)]}`` of what the state of ``head`` is made of."""
+        out, todo = {}, [o.args[i] for o, i, _ in self.arg_src[head]]
+        while todo:
+            v = todo.pop()
+            if v in out or v in self.cells or self.start(v) or self.const_of(v) is not None:
+                continue
+            if self.width(v) != self.width(head):
+                continue
+            if v in self.arg_src:
+                ways = [
+                    (o.args[i], (rank.get(self.where[id(o)][0].name, -1), len(self.types)))
+                    for o, i, _ in self.arg_src[v]
+                ]
+            elif v in self.defs:
+                d = self.defs[v]
+                args = d.args[d.name == "arith.select" :] if d.name in CHOICES else ()
+                if d.name in (*SUMS, "arith.xori"):
+                    args = d.args if d.name != "arith.subi" else d.args[:1]
+                    args = [x for x in args if self.const_of(x) is None]
+                    args = [x for x in args if x in out or head in self.ends(x, self.width(head))]
+                    args = args if len(args) == 1 else ()
+                ways = [(x, at(v)) for x in args]
+            else:
+                continue
+            out[v] = ways
+            todo += [x for x, _ in ways]
+        return out
+
+    @cached_property
+    def paths(self):
+        """The conditions of its ways."""
+        return conditions.Paths(self, _place)
+
+    def move(self, cell, how, value, when):
+        """Record a move ``how`` of ``cell`` under condition ``when``."""
+        when = self.paths.own(when, self.index) if self.index else when
+        if self.now and when != self.paths.never:
+            self.paths.add(cell.moves, (self.now, how, value, self.part), when)
 
     def width(self, v):
         """The bits of integer ``v``, 0 where it is none."""
+        if isinstance(v, (High, Join)):
+            return 16 if isinstance(v, Join) else 8
         bits = self.types[v][1:]
         return int(bits) if bits.isdigit() else 0
 
@@ -133,6 +308,8 @@ class _Loop(mlir.Values):
     def picked(self, x):
         """The values one of which ``x`` is, chosen by an edge or a condition, or ()."""
         v = x.word if isinstance(x, High) else x
+        if self.stops(v):
+            return ()
         d, ways = self.defs.get(v), () if v in self.cells else self.passed.get(v, ())
         if d is not None and d.name in CHOICES:
             ways = d.args[d.name == "arith.select" :]
@@ -146,7 +323,7 @@ class _Loop(mlir.Values):
             if (v := todo.pop()) in seen:
                 continue
             seen.add(v)
-            more = self.picked(v) or through(v)
+            more = through(v) if isinstance(v, Join) else self.picked(v) or through(v)
             todo += more
             if not more:
                 out.append(v)
@@ -157,6 +334,199 @@ class _Loop(mlir.Values):
         one is split into (:meth:`whole`), bytes through the halves of words (:meth:`half`)."""
         return self.back(v, self.half if bits == 8 else self.wide)
 
+    def traced(self, v, bits=8):
+        """:meth:`ends` with the condition each is the value under."""
+        through = self.half if bits == 8 else self.wide
+
+        def ways(x):
+            if self.picked(x):
+                word = _word(x)
+                more = self.paths.ways(word)
+                return more if word is x else [(High(y), c) for y, c in more]
+            more = through(x)
+            if len(more) == 1:
+                return [(more[0], self.paths.always)]
+            return more and (self.joined(x) or [(y, self.paths.unknown((x, y))) for y in more])
+
+        return self.spread(v, ways)
+
+    def spread(self, v, ways):
+        """``[(value, condition)]`` of the values ``v`` leads to that ``ways``, ``[(value,
+        condition)]`` of one, gives none of."""
+        order, found, stack = [], {}, [(v, False)]
+        while stack:
+            x, done = stack.pop()
+            if done:
+                order.append(x)
+            elif x not in found:
+                found[x] = ways(x)
+                stack.append((x, True))
+                stack += [(y, False) for y, _ in found[x]]
+        met, order = {v: self.paths.always}, order[::-1]
+        for group in _turning(order, found):
+            self._settled(group, found, met)
+            for x in group:
+                for y, c in found[x]:
+                    if y not in group:
+                        self.paths.add(met, y, self.paths.then(met.get(x, self.paths.never), c))
+                        met[y] = self.paths.short(met[y], y)
+        order.reverse()
+        return [(x, met.get(x, self.paths.never)) for x in order if not found[x]]
+
+    def _settled(self, group, found, met):
+        """Add to the conditions ``met`` of the values ``group``, which lead to one another by
+        ``found``, those of every turn."""
+        inner = [(x, y, c) for x in group for y, c in found[x] if y in group]
+        was, gone = None, {y: set() for y in group}
+        while inner and was != (was := {x: met.get(x) for x in group}):
+            for x, y, c in inner:
+                self.paths.add(met, y, self.paths.then(met.get(x, self.paths.never), c))
+                met[y] = self.paths.less(met[y], gone[y], y)
+
+    def joined(self, v):
+        """:meth:`whole` of the word ``v`` joins, each word with the condition it is under."""
+        halves = self.parts(self.defs[v])
+        return self.words(High(halves[0]), halves[1], traced=True) if halves else []
+
+    def pointed(self, o):
+        """``(state, made, terms, constant)`` of the pointer access ``o`` goes through: the
+        addresses of the state word it is, or the bytes it is made of, and what is added to it;
+        None where it goes through none."""
+        if id(o) not in self.through:
+            self.through[id(o)] = self._pointed(o)
+        return self.through[id(o)]
+
+    def held(self, v):
+        """The addresses of the state bytes ``v`` is, each with when it is made, or ()."""
+        if v in self.states:
+            at, n = self.states[v]
+            return tuple((a, n) for a in at)
+        return self.cells.get(v) or self.start(v)
+
+    def _pointed(self, o):
+        terms, k = self.address(o.args[0])
+        wide = self.forms[16]
+        whole = [x for x, n in terms if n == 1 and len(self.held(x)) == 2]
+        shifted = [
+            (x, d.args[0])
+            for x, n in terms
+            if n == 1 and (d := self.defining(x, SHIFTS[0])) and self.const_of(d.args[1]) == 8
+        ]
+        if len(whole) == 1:
+            return self.held(whole[0]), (), terms - {(whole[0], 1)}, k & 0xFFFF
+        if len(shifted) != 1:
+            return None
+        high, made = shifted[0]
+        rest = terms - {(high, 1)}
+        for d in map(self.defs.get, self.makes(o.args[0])):
+            if d and d.name in JOINS and self.width(d.res[0]) == 16 and (p := self.parts(d)):
+                if wide.of(p[0]) == wide.of(high) and (low := self.address(p[1]))[0] <= rest:
+                    return (), (made, p[1]), rest - low[0], k - low[1] & 0xFFFF
+        return (), (made,), rest, k & 0xFFFF
+
+    def reads(self, o):
+        """``[(Stream, index, condition)]`` of what read ``o`` through a pointer is of, by what is
+        added to the pointer, the ``index`` that of an array's element."""
+        filled, made, rest, k = self.pointed(o)
+        filled = filled or tuple(sorted(set().union(*(self.origins(x, set()) for x in made))))
+        pc, pair = self.pointers.get(llvmopt.number(o, SITE), (None, ()))
+        if not rest:
+            return [(Stream(pair, filled, None, k, False, pc), None, self.paths.always)]
+        unknown = Stream(pair, filled, None, k, True, pc)
+        out = []
+        for index, base, plus, when in self.indexed(rest):
+            found, own, base = unknown, None, k + base & 0xFFFF
+            if not index and plus == 0:
+                found = Stream(pair, filled, None, base, False, pc)
+            elif index and index[0] != conditions.AFTER and 0 in (base, plus):
+                found = Stream(pair, filled, index[1], base + plus, True, pc)
+                own = index[2] if index[0] == "element" else None
+            out.append((found, own, when))
+        return out
+
+    def indexed(self, terms):
+        """``[(place, base, plus, condition)]`` of index ``terms``: ``base`` and the byte of
+        ``place`` with ``plus`` added to it, modulo 256; no place and 0 where it is ``base`` alone,
+        and no place and None where it is neither."""
+        if len(terms) != 1 or (n := next(iter(terms)))[1] != 1:
+            return [((), 0, None, self.paths.always)]
+        out = []
+        for (place, values), when in self.paths.of(n[0]).items():
+            values = np.frombuffer(values, np.uint16)
+            what = place and place[1 if place[0] == conditions.AFTER else 0]
+            first = int(values[0])
+            place_is = (what[0] if isinstance(what, tuple) else what) in ("cell", "element")
+            if place is None:
+                out.append(((), first, 0, when))
+            elif place_is and np.array_equal(values, np.arange(256) + first & 255):
+                out.append((place, 0, first, when))
+            elif place_is and np.array_equal(values, np.arange(256) + first):
+                out.append((place, first, 0, when))
+            else:
+                out.append(((), 0, None, when))
+        return out
+
+    def span(self, o, at, v):
+        """The addresses access ``o`` of value ``v`` at ``at`` may come to: ``(first, last)``."""
+        terms, k = self.address(at)
+        if not terms:
+            return k, k + self.width(v) // 8 - 1
+        return self.spans.get(llvmopt.number(o, SITE), (0, 0xFFFF))
+
+    def written(self, o):
+        """Whether a store may come before load or call ``o`` of the same call to what it reads;
+        one at a byte's index alone reads what the state is."""
+        low, high = self.span(o, o.args[0], o.res[0])
+        state = self.kept if high - low > 0xFF else ()
+        return any(
+            a <= high and low <= b and not (a == b and a in state) and self.paths.before(s, o)
+            for s, (a, b) in self.writes
+        )
+
+    def places(self, o):
+        """``[(place, condition)]`` of the byte load or call ``o`` reads, by what names it as the
+        call found it; none where nothing does."""
+        if o.name != "llvm.load" and not self.callee(o).startswith("__ld.M"):
+            return []
+        if self.width(o.res[0]) != 8:
+            return []
+        if not self.written(o):
+            return self.placing(o)
+        block = self.where[id(o)][0].name
+        if not self.moments or self.paths.after.get(block, 0) >> self.paths.rank.get(block, 0) & 1:
+            return []
+        seq = self.moment(o)
+        return [
+            (("cell", (p[1], seq)) if p[0] == "cell" else (conditions.AFTER, p, seq), when)
+            for p, when in self.placing(o)
+        ]
+
+    def placing(self, o):
+        """:meth:`places`, whatever is stored before."""
+        terms, k = at = self.address(o.args[0])
+        if through := self.pointed(o):
+            made = through[1]
+            return [
+                (
+                    (
+                        ("?", (o.res[0], s))
+                        if s.index and s.at is None
+                        else ("stream", s, at, index, made)
+                    ),
+                    when,
+                )
+                for s, index, when in self.reads(o)
+            ]
+        if not terms:
+            return [(("cell", k), self.paths.always)]
+        out = []
+        for index, base, plus, when in self.indexed(terms):
+            at = (k + base & 0xFFFF, index, plus) if index else None
+            alone = not index and plus == 0
+            found = ("cell", k + base & 0xFFFF) if alone else ("element", k, terms, at)
+            out.append((found, when))
+        return out
+
     def const_of(self, v):
         """The value of constant ``v``, or None."""
         if isinstance(v, High):
@@ -166,7 +536,7 @@ class _Loop(mlir.Values):
 
     def wide(self, v):
         """What word ``v`` is computed as with nothing added, or ()."""
-        d = self.defs.get(v)
+        d = None if self.stops(v) else self.defs.get(v)
         if d is not None and d.name in CASTS:
             return d.args if min(map(self.width, (d.args[0], d.res[0]))) >= 16 else ()
         return self.whole(d) if d is not None else ()
@@ -177,6 +547,8 @@ class _Loop(mlir.Values):
         high = isinstance(x, High)
         d = self.defs.get(x.word if high else x)
         if d is None or not d.name.startswith("arith.") or len(d.args) not in (1, 2):
+            return ()
+        if self.stops(d.res[0]):
             return ()
         v, k = d.args[0], self.const_of(d.args[-1])
         if d.name in CASTS:
@@ -220,24 +592,35 @@ class _Loop(mlir.Values):
         halves = self.parts(d) if d.name in JOINS and self.width(d.res[0]) == 16 else None
         return () if halves is None else self.words(High(halves[0]), halves[1])
 
-    def words(self, *halves):
-        """:meth:`whole` of the word whose high and low bytes are ``halves``."""
-        out, seen, todo = [], set(), [halves]
-        while todo:
-            pair = Join(*map(self.plain, todo.pop()))
-            if pair in seen:
-                continue
-            seen.add(pair)
-            j, k = map(self.const_of, pair)
-            if pair.high == High(pair.low):
-                out.append(pair.low)
-            elif None not in (j, k):
-                out.append((j & 255) << 8 | k & 255)
-            elif more := self.alike(*pair):
-                todo += more
-            else:
-                out.append(pair)
-        return out
+    def words(self, *halves, traced=False):
+        """:meth:`whole` of the word whose high and low bytes are ``halves``; ``traced``: each
+        with the condition it is the value under."""
+
+        def pair(halves):
+            return Join(*map(self.plain, halves))
+
+        def made(x):
+            j, k = map(self.const_of, x)
+            if x.high == High(x.low):
+                return x.low
+            return x if None in (j, k) else (j & 255) << 8 | k & 255
+
+        def alike(x):
+            return [] if made(x) is not x else list(map(pair, self.alike(*x)))
+
+        if not traced:
+            return list(dict.fromkeys(map(made, self.back(pair(halves), alike))))
+
+        def ways(x):
+            more = alike(x)
+            return more and [
+                (y, c) for y, (_, c) in zip(more, self.paths.ways(_word(x.high)), strict=True)
+            ]
+
+        out = {}
+        for x, when in self.spread(pair(halves), ways):
+            self.paths.add(out, made(x), when)
+        return list(out.items())
 
     def plain(self, x):
         """Byte ``x`` as :meth:`half` finds it, up to a choice."""
@@ -260,13 +643,18 @@ class _Loop(mlir.Values):
     def makes(self, v):
         """``{value: bits}``: the bits of it that bits of ``v`` are, carries aside, or are
         computed from, with no read or comparison between."""
-        seen, todo = {}, [(v, -1)]
+        if (key := (v, self.root)) in self.making:
+            return self.making[key]
+        self.making[key] = seen = {}
+        todo = [(v, -1)]
         while todo:
             v, bits = todo.pop()
             bits &= (1 << (self.width(v) or 64)) - 1
             if not bits & ~seen.get(v, 0):
                 continue
             seen[v] = bits = bits | seen.get(v, 0)
+            if self.stops(v):
+                continue
             d = self.defs.get(v)
             if v in self.passed and v not in self.cells:
                 todo += [(x, bits) for x in self.passed[v]]
@@ -281,13 +669,26 @@ class _Loop(mlir.Values):
         out = set()
         for x in {x.word if isinstance(x, High) else x for x in _halves(v)}:
             for a in self.makes(x).keys() - mine if isinstance(x, str) else ():
-                if at := self.cells.get(a) or self.start(a):
+                if at := self.cells.get(a) or self.states.get(a, ((),))[0] or self.start(a):
                     out.add(at[0])
                 elif (d := self.defs.get(a)) and (
                     d.name == "llvm.load" or self.callee(d).startswith("__ld.M")
                 ):
-                    out.add(self.address(d.args[0])[1])
+                    if not self.pointed(d):
+                        out.add(self.address(d.args[0])[1])
         return out - {0}
+
+    def streams(self, v, own):
+        """The :class:`Stream` reads ``v`` is computed from, but for ``own``."""
+        mine = {_word(x) for j in own for x in _halves(j)}
+        made = set().union(*(self.makes(_word(x)) for x in _halves(v) if not isinstance(x, int)))
+        reads = (d for a in made - mine if (d := self.defs.get(a)) and "l" == d.name[:1])
+        return frozenset(
+            stream
+            for d in reads
+            if (d.name == "llvm.load" or self.callee(d).startswith("__ld.M")) and self.pointed(d)
+            for stream, *_ in self.reads(d)
+        )
 
     def sounds(self):
         """``(register, makes)`` of each write to a SID register."""
@@ -326,41 +727,228 @@ class _Loop(mlir.Values):
         return None if k is None else k & 0xFFFF
 
     def amounts(self, v, forms):
-        """``(constants, signs)`` of what ``v`` may add: the constants, and of any other amount
-        the sign it is added with, a signed one with both."""
+        """``({constant: condition}, {sign: condition})`` of what ``v`` may add: the constants,
+        and of any other amount the sign it is added with, a signed one with both."""
         if is_truth(self, v):
-            return {0, 1}, set()
-        ks, signs = set(), set()
-        for x in self.ends(v, forms.bits):
+            test = self.paths.test
+            return {0: test(v, (0,), {0}), 1: test(v, (0,), {None})}, {}
+        ks, signs = {}, {}
+        for x, when in self.traced(v, forms.bits):
             terms, k = forms.of(x)
             if not terms:
-                ks.add(k)
+                self.paths.add(ks, k, when)
             for y, n in terms:
-                signs.add(1 if signed(n, forms) > 0 else -1)
+                ways = {1 if signed(n, forms) > 0 else -1}
                 if self.defining(y, "arith.extsi"):
-                    signs = {1, -1}
+                    ways = {1, -1}
+                for s in ways:
+                    self.paths.add(signs, s, when)
         return ks, signs
 
-    def update(self, cell, own, v):
-        """Add to ``cell`` what storing or passing back ``v`` does to the value it had, any of
-        ``own``."""
+    def update(self, cell, own, v, when):
+        """Add to ``cell`` what storing or passing back ``v`` under condition ``when`` does to
+        the value it had, any of ``own``."""
         if not isinstance(v, Join):
-            self.moved(cell, v, self.forms[cell.bits], own)
+            self.moved(cell, v, self.forms[cell.bits], own, 1, when)
             return
         cell.apart = True
         had = [x if isinstance(x, Join) else Join(High(x), x) for x in own]
         for scale, k in ((256, 0), (1, 1)):
-            for x in self.ends(v[k]):
-                self.moved(cell, x, self.forms[8], {j[k] for j in had}, scale)
+            for x, way in self.traced(v[k]):
+                self.moved(
+                    cell, x, self.forms[8], {j[k] for j in had}, scale, self.paths.beside(when, way)
+                )
 
-    def moved(self, cell, v, forms, own, scale=1):
-        """Add to ``cell`` what taking the value ``v`` does to any of ``own``, in
-        units of ``scale``."""
+    def loaded(self, cell, v, own, when, then=()):
+        """Add to ``cell`` that ``v``, computed of none of ``own``, is stored under ``when``, or
+        what it is ``then`` made, ``(how, constant)`` of :data:`COMPUTES`, None unknown."""
+        cell.loads = True
+        source = self.origins(v, own)
+        cell.source |= source
+        ways = self.valued(v) if self.now and then is not None else [(None, self.paths.always)]
+        streams = self.streams(v, own)
+        for value, way in ways:
+            if value is not None and then:
+                value = {then[0]: [value, then[1]]} | ({"bits": 16} if self.width(v) == 16 else {})
+            value = None if value is None else json.dumps(value)
+            way = self.paths.beside(when, way)
+            self.move(cell, "load", (streams, frozenset(source), value), way)
+
+    def valued(self, v):
+        """``[(value, condition)]`` of what :meth:`value` says ``v`` is: a read of one of several
+        places each has a name for is of each under its own."""
+        places = self.places(d) if (d := self.defs.get(v)) else []
+        if len(places) > 1:
+            ways = [(self.placed(place, [ROOM]), when) for place, when in places]
+            if all(said for said, _ in ways):
+                return ways
+        return [(self.value(v), self.paths.always)]
+
+    def value(self, v, room=None):
+        """What ``v`` is, as :func:`info` writes it: a constant, a place, or what is computed of
+        such; None where that is not said, or takes more than :data:`ROOM` parts."""
+        room = room if room is not None else [ROOM]
+        room[0] -= 1
+        if room[0] < 0:
+            return None
+        if (k := self.const_of(v)) is not None:
+            return k
+        if isinstance(v, (High, Join)):
+            parts = [self.value(x, room) for x in ((v.word,) if isinstance(v, High) else v[::-1])]
+            how = "high" if isinstance(v, High) else "word"
+            return None if None in parts else {how: parts[0] if how == "high" else parts}
+        if self.stops(v) or v in self.cells or self.start(v):
+            said = [_place(("cell", a)) for a in self.held(v)] if self.lasts(v) else None
+            return said and (said[0] if len(said) == 1 else {"word": said})
+        d = self.defs.get(v)
+        if self.types[v] not in ("i8", "i16"):
+            return None
+        if v in self.arg_src or d and d.name == "arith.select":
+            return self.chosen(v, room)
+        if d is None:
+            return None
+        if d.name == "llvm.load" or self.callee(d).startswith("__ld.M"):
+            return self.read(d, room)
+        if d.name in ("arith.extui", "arith.trunci", "llvm.freeze"):
+            if self.types[d.args[0]] == "i1" or (x := self.value(d.args[0], room)) is None:
+                return None
+            return {"low": x} if d.name == "arith.trunci" else x
+        if d.name not in COMPUTES:
+            return None
+        how, parts = COMPUTES[d.name], [self.value(x, room) for x in d.args]
+        if None in parts:
+            return None
+        if d.name in SHIFTS:
+            if not isinstance(parts[1], int):
+                return None
+            parts[1] *= 1 if d.name == SHIFTS[0] else -1
+        return {how: parts} | ({"bits": 16} if self.width(v) == 16 else {})
+
+    def lasts(self, v):
+        """Whether state value ``v`` is one of the call, not what the first call found alone."""
+        return v in self.states or v in self.cells or self.paths.kept.issuperset(self.start(v))
+
+    def chosen(self, v, room):
+        """:meth:`value` of what edges or a condition choose: any of those it may be, or what a
+        loop inside carries from one turn to the next."""
+        if (n := self.turn.get(self.arg_block[v].name) if v in self.arg_src else None) is None:
+            said = self.each([v], room)
+            return said and (said[0] if len(said) == 1 else {"either": said})
+        if (said := self.each(self.carries(v)[0], room)) is None:
+            return None
+        there = self.carried.setdefault(n, {})
+        return {"turn": n, "carry": there.setdefault(v, len(there)), "from": said}
+
+    def carries(self, v):
+        """What the first turn of a loop inside, and every other, has for ``v`` of its head."""
+        home, out = self.arg_block[v].name, ([], [])
+        for o, i, _ in self.arg_src[v]:
+            out[self.paths.returns(o, home)].append(o.args[i])
+        return out
+
+    def each(self, ways, room):
+        """:meth:`value` of each value of ``ways`` and those it is chosen from; None unknown."""
+        said, bits = [], self.width(ways[0])
+        for x, k in self.sums([(x, 0) for x in ways], bits):
+            if (one := k if x is None else self.value(x, room)) is None:
+                return None
+            if x is not None and k:
+                one = {"add": [one, k]} | ({"bits": 16} if bits == 16 else {})
+            said += [one] if one not in said else []
+        return said
+
+    def turns(self):
+        """``{when a turn of a loop inside starts: [{"from": values, "next": values}]}`` of what
+        the values said so far, and those these are said by, are carried as, by number."""
+        self.index = self.root = None
+        out, done = {}, -1
+        while done != (done := sum(map(len, self.carried.values()))):
+            for n, there in list(self.carried.items()):
+                for v in list(there)[len(out.setdefault(n, [])) :]:
+                    first, later = (self.each(ways, [ROOM]) for ways in self.carries(v))
+                    out[n].append({"from": first, "next": later})
+        return dict(sorted(out.items()))
+
+    def sums(self, ways, bits):
+        """``{(value, constant): None}`` of the sums that those of ``ways`` are by choices and
+        constants added, the value None for the constant alone."""
+        out, seen, todo = {}, set(), ways[::-1]
+        while todo:
+            if (way := todo.pop()) in seen:
+                continue
+            seen.add(way)
+            x, k = way
+            terms, more = self.forms[bits].of(x)
+            k = k + more & (1 << bits) - 1
+            if not terms:
+                out[None, k] = None
+                continue
+            if len(terms) == 1 and (y := next(iter(terms)))[1] == 1 and self.width(y[0]) == bits:
+                x = y[0]
+            else:
+                x, k = way
+            d = self.defs.get(x)
+            if self.stops(x) or x in self.cells or self.start(x):
+                out[x, k] = None
+            elif x in self.arg_src and self.arg_block[x].name not in self.turn:
+                todo += [(y, k) for y in reversed(self.passed[x])]
+            elif d and d.name == "arith.select":
+                todo += [(y, k) for y in d.args[:0:-1]]
+            else:
+                out[x, k] = None
+        return out
+
+    def total(self, terms, room):
+        """:meth:`value` of the sum of ``terms``, None where one is not added once."""
+        parts = [self.value(x, room) if n == 1 else None for x, n in sorted(terms, key=str)]
+        if not parts or None in parts:
+            return None
+        return parts[0] if len(parts) == 1 else {"add": parts, "bits": 16}
+
+    def placed(self, place, room):
+        """:meth:`value` of the byte at ``place`` of :meth:`places`, None where it has no name."""
+        place = conditions.mine(place, self.index)
+        said = self.paths.named(place)
+        read = place[1] if place[0] == conditions.AFTER else place
+        return said and said | self.based(read[4] if read[0] == "stream" else (), room)
+
+    def based(self, made, room):
+        """The ``base`` of a stream whose pointer is ``made`` of a high and a low byte, if said."""
+        base = [self.value(x, room) for x in made[::-1]] if len(made) == 2 else [None]
+        return {} if None in base else {"base": base}
+
+    def read(self, o, room):
+        """:meth:`value` of what load or call ``o`` reads, where no store may come before."""
+        places = self.places(o)
+        if len(places) == 1 and (said := self.placed(places[0][0], room)):
+            return said
+        if self.width(o.res[0]) != 8:
+            return None
+        after = {"seq": self.moment(o)} if self.written(o) else {}
+        through = self.pointed(o)
+        made, terms, k = through[1:] if through else ((), *self.address(o.args[0]))
+        if (at := self.total(terms, room)) is None and terms:
+            return None
+        if through:
+            stream = _said(self.reads(o)[0][0])
+            return stream | {"at": at, "plus": k} | self.based(made, room) | after
+        return ({"element": k, "at": at, "plus": 0} if terms else {"cell": k}) | after
+
+    def moment(self, o):
+        """The last of the times :attr:`order` counts that is before operation ``o``."""
+        block, i = self.where[id(o)]
+        return bisect_left(self.moments, (self.paths.rank.get(block.name, -1), i))
+
+    def moved(self, cell, v, forms, own, scale, when):  # pylint: disable=too-many-locals
+        """Add to ``cell`` what taking the value ``v`` under condition ``when`` does to any of
+        ``own``, in units of ``scale``."""
+        self.part = None if forms.bits == cell.bits else "low" if scale == 1 else "high"
         d, (terms, k) = self.defs.get(v), forms.of(v)
         if v in own:
             return
         if not terms and scale == 1 and forms.bits == cell.bits:
             cell.sets.add(k)
+            self.move(cell, "set", k, when)
             return
 
         def mine(x):
@@ -368,32 +956,94 @@ class _Loop(mlir.Values):
 
         if d and d.name == "arith.xori" and mine(d.args[0]):
             if (flip := self.const_of(d.args[1])) is not None:
-                cell.flips.add((flip & forms.ones) * scale)
+                flip &= forms.ones
+                cell.flips.add(flip * scale)
+                for x, way in self.traced(d.args[0], forms.bits):
+                    way = self.paths.beside(when, way)
+                    if x in own:
+                        self.move(cell, "flip", flip * scale, way)
+                    elif (k := self.const_of(x)) is not None and forms.bits == cell.bits:
+                        self.move(cell, "set", (k ^ flip) & forms.ones, way)
+                    else:
+                        self.loaded(cell, x, own, way, ("xor", flip))
                 return
         kept = [t for t in terms if t[1] == 1 and mine(t[0])]
         if len(kept) != 1 or len(terms) == 1 and not k:
-            cell.loads = True
-            cell.source |= self.origins(v, own)
+            self.loaded(cell, v, own, when)
             return
-        ways, moved = {k}, set()
+        ways, moved = {k: when}, {}
         for x, n in terms - set(kept):
             if forms.bits == 8 and self.width(x) == 16 and self.within(x, SHIFTS[0], 0xFF00):
                 continue
             ks, signs = self.amounts(x, forms)
-            ways = {w + n * j for w in ways for j in ks}
-            moved |= {s if signed(n, forms) > 0 else -s for s in signs}
+            total = {}
+            for w, a in ways.items():
+                for j, b in ks.items():
+                    self.paths.add(total, w + n * j, self.paths.beside(a, b))
+            ways = total
+            for s, way in signs.items():
+                s = s if signed(n, forms) > 0 else -s
+                self.paths.add(moved, s, self.paths.beside(when, way))
             if signs:
                 cell.by |= self.origins(x, own)
             cell.tests |= is_truth(self, x)
-        for x in self.ends(kept[0][0], forms.bits):
+        for x, way in self.traced(kept[0][0], forms.bits):
             j = self.const_of(x)
-            if x not in own and (j is None or moved or forms.bits < cell.bits):
-                cell.loads = True
-                cell.source |= self.origins(x, own)
-            elif x not in own:
-                cell.sets |= {j + w & forms.ones for w in ways}
-        cell.rates |= moved
+            if x in own:
+                for w, a in ways.items():
+                    if step := signed(w, forms) * scale:
+                        self.move(cell, "step", step, self.paths.beside(a, way))
+                for s, a in moved.items():
+                    self.move(cell, "rate", s, self.paths.beside(a, way))
+            elif moved:
+                self.loaded(cell, x, own, self.paths.beside(when, way), None)
+            elif j is None or forms.bits < cell.bits:
+                for w, a in ways.items():
+                    self.loaded(cell, x, own, self.paths.beside(a, way), w and ("add", w))
+            else:
+                for w, a in ways.items():
+                    cell.sets.add(j + w & forms.ones)
+                    self.move(cell, "set", j + w & forms.ones, self.paths.beside(a, way))
+        cell.rates |= moved.keys()
         cell.steps |= {signed(w, forms) * scale for w in ways} - {0}
+
+
+def _turning(order, found):
+    """The values ``order``, each before those it leads to by ``found`` but for the ways back,
+    as groups of those that lead to one another, in that order."""
+    at = {x: i for i, x in enumerate(order)}
+    if all(at[y] > i for x, i in at.items() for y, _ in found[x]):
+        return [{x: None} for x in order]
+    graph = nx.DiGraph((x, y) for x in order for y, _ in found[x])
+    groups = (sorted(g, key=at.get) for g in nx.strongly_connected_components(graph))
+    return [dict.fromkeys(g) for g in sorted(groups, key=lambda g: at[g[0]])]
+
+
+def _passed(made, kept, head, uses, leads):
+    """Those of ``kept``, ``{value: when it is}``, that a call which has come to one may yet pass
+    over for a value before it, or of the same time where that is made of ``head`` or neither
+    is: one that a use, ``(value, when)``, is of by choices and sums of what is not kept
+    (``made``). ``leads``: whether a call at one time may come to another."""
+    graph = nx.DiGraph((v, x) for v, xs in made.items() for x, _ in xs)
+    graph.add_nodes_from((head, *(x for x, _ in uses)))
+    mine = nx.ancestors(graph, head) | {head}
+    graph.remove_edges_from([(v, x) for v in kept for x in graph.succ[v]])
+    groups, olds = nx.condensation(graph), {}
+    for n in reversed(list(nx.topological_sort(groups))):
+        own = {v for v in groups.nodes[n]["members"] if v == head or v in kept}
+        olds[n] = own.union(*(olds[m] for m in groups.succ[n]))
+    group, at = groups.graph["mapping"], kept | {head: (-1, 0)}
+    met = {(q, use) for x, use in uses for q in olds[group[x]]}
+
+    def over(v, q):
+        return at[q] < at[v] or at[q] == at[v] and q != v and (q in mine or v not in mine)
+
+    return [v for v, p in kept.items() if any(over(v, q) and leads(p, use) for q, use in met)]
+
+
+def _word(x):
+    """The value ``x`` is a byte of, or is."""
+    return x.word if isinstance(x, High) else x
 
 
 def _halves(v):
@@ -413,9 +1063,11 @@ def steps(loop):
     out = {a: Cell(word=at if len(at) > 1 else ()) for a, at in loop.cells.items()}
     regs = {}
     for head, cell in out.items():
-        for v in loop.passed[head]:
-            for end in () if loop.start(v) else loop.ends(v, loop.width(head)):
-                loop.update(cell, {head}, end)
+        for o, i, case in loop.arg_src[head]:
+            if not loop.start(o.args[i]):
+                here = loop.paths.edge(o, {loop.arg_block[head].name}, case)
+                for end, when in loop.traced(o.args[i], loop.width(head)):
+                    loop.update(cell, {head}, end, loop.paths.then(here, when))
     for o in loop.walk():
         callee = loop.callee(o)
         if o.name == "llvm.load" or callee.startswith("__ld."):
@@ -431,11 +1083,34 @@ def steps(loop):
     return {a: replace(out[c], regs=regs.get(a, set())) for c, at in loop.cells.items() for a in at}
 
 
+def moves(loop):
+    """``{address: moves}`` (:class:`Cell`) of the state bytes and words of a :class:`_Loop` of
+    ``states``, by the address of the low byte: each by when it is made, of the value before."""
+    out = {}
+    for head, at in loop.cells.items():
+        cell, made, bits = Cell(word=at if len(at) > 1 else ()), loop.made[head], loop.width(head)
+        for v in made:
+            loop.root, loop.now = v, loop.order[v]
+            block = loop.arg_block[v] if v in loop.arg_block else loop.where[id(loop.defs[v])][0]
+            here = loop.paths.reach(block)
+            for end, when in loop.traced(v, bits):
+                loop.update(cell, {head, *made} - {v}, end, loop.paths.then(here, when))
+        loop.root, loop.now = None, loop.order[END]
+        for o, i, case in loop.arg_src[head]:
+            if not loop.start(o.args[i]):
+                here = loop.paths.edge(o, {loop.arg_block[head].name}, case)
+                for end, when in loop.traced(o.args[i], bits):
+                    loop.update(cell, {head, *made}, end, loop.paths.then(here, when))
+        out[at[0]] = cell.moves
+    return out
+
+
 def elements(loop):
     """``{(address, ...): Cell}`` of the arrays stored to at an index, by the address the index
     adds to: what a value stored is to the one its element held when read. Two arrays whose
     elements at one index are read as a word are one of words, the low bytes' first."""
-    place, reads, stores, pairs, out = {}, {}, {}, {}, {}
+    place, reads, stores, when, pairs, out = {}, {}, {}, {}, {}, {}
+    here = {id(b): loop.paths.reach(b) for b in loop.blocks}
     for o in loop.walk():
         callee = loop.callee(o)
         if callee.startswith("__ld.M") or o.name == "llvm.load":
@@ -443,6 +1118,7 @@ def elements(loop):
             reads.setdefault(at, []).append(o.res[0])
         elif callee.startswith("__st.M") or o.name == "llvm.store":
             stores[(id(loop.where[id(o)][0]), *loop.address(o.args[1]))] = o.args[0]
+            when[(id(loop.where[id(o)][0]), *loop.address(o.args[1]))] = loop.order.get(id(o))
     for o in loop.walk():
         for w in loop.whole(o) if o.res and place else ():
             high, low = (place.get(x) for x in w) if isinstance(w, Join) else (None, None)
@@ -452,21 +1128,26 @@ def elements(loop):
     for (block, terms, k), v in stores.items():
         low = lows.get(k, k)
         high = pairs.get(low)
-        both = high is not None and {(block, terms, x) for x in (low, high)} <= stores.keys()
-        if not terms or both and k == high:
+        paired = high is not None and {(block, terms, x) for x in (low, high)} <= stores.keys()
+        if not terms or paired and k == high:
             continue
         word = () if high is None else (low, high)
         cell = out.setdefault(word or (k,), Cell(word=word))
-        had = reads.get((terms, k), [])
-        if both:
+        had, loop.index, loop.now = reads.get((terms, k), []), terms, when[block, terms, k]
+        if paired:
             had = [Join(h, l) for h in reads.get((terms, high), ()) for l in had]
-            for w in loop.words(stores[block, terms, high], v):
-                for end in [w] if isinstance(w, Join) else loop.ends(w, 16):
-                    loop.update(cell, set(had), end)
+            for w, met in loop.words(stores[block, terms, high], v, traced=True):
+                for end, way in (
+                    [(w, loop.paths.always)] if isinstance(w, Join) else loop.traced(w, 16)
+                ):
+                    way = loop.paths.beside(met, way)
+                    loop.update(cell, set(had), end, loop.paths.then(here[block], way))
         else:
             cell.apart = bool(word)
-            for end in loop.ends(v):
-                loop.moved(cell, end, loop.forms[8], set(had), 256 if k == high else 1)
+            for end, way in loop.traced(v):
+                scale = 256 if k == high else 1
+                way = loop.paths.then(here[block], way)
+                loop.moved(cell, end, loop.forms[8], set(had), scale, way)
     for reg, made in loop.sounds():
         for k in {place[x][1] for x in made.keys() & place.keys() if place[x][0]}:
             for at in out.keys() & {(k,), (k, pairs.get(k)), (lows.get(k), k)}:
@@ -474,16 +1155,28 @@ def elements(loop):
     return out
 
 
-def analyse(text, entry, reach, prefix):
+def analyse(text, entry, reach, prefix, pointers=None):
     """:func:`steps` of the loop calling ``entry`` of LLVM IR ``text``
-    (:func:`llvmopt.endless`); empty where it does not flatten to one."""
+    (:func:`llvmopt.endless`); empty where it does not flatten to one. ``pointers``: the address
+    of each access's instruction and of the pointer it reads through, by location number."""
     text = llvmopt.endless(text, entry, reach, prefix)
     if text is None:
-        return {}, {}
-    loop = _Loop(llvmopt.loops(text, prefix)[llvmopt.MAIN])
-    cells = steps(loop)
+        return {}, {}, {}
+    blocks = llvmopt.loops(text, prefix)[llvmopt.MAIN]
+    loop = _Loop(blocks, pointers, reach=reach)
+    cells, arrays = steps(loop), elements(loop)
+    loop.paths.close()
+    loop = _Loop(blocks, pointers, states=True, reach=reach)
+    made, stored = moves(loop), elements(loop)
+    for a, cell in cells.items():
+        cell.moves = _moves(loop.paths, made.get(a, {}))
+    for at, cell in arrays.items():
+        cell.moves = _moves(loop.paths, stored[at].moves) if at in stored else []
+    turns = loop.turns()
+    del made, stored
+    loop.paths.close()
     follow(cells, text, prefix)
-    return cells, elements(loop)
+    return cells, arrays, turns
 
 
 def follow(cells, text, prefix):
@@ -531,10 +1224,63 @@ def kind(cell):
     return KINDS.get(cell.role, cell.role)
 
 
-def info(cells, arrays):
+def _said(stream):
+    """How :func:`info` writes :class:`Stream` ``stream``."""
+
+    def at(a):
+        return dict(zip(("cell", "seq"), a)) if isinstance(a, tuple) else a
+
+    return {
+        "stream": list(stream.pointer),
+        "from": list(map(at, stream.filled)),
+        "at": at(stream.at),
+        "plus": stream.plus if stream.at is not None or not stream.index else None,
+        "pc": stream.pc,
+    }
+
+
+def _place(place):
+    """How :func:`info` writes a place of :mod:`conditions`; None where nothing names it."""
+    what, *at = place
+    if what == conditions.AFTER:
+        said = _place(at[0])
+        return said and said | {"seq": at[1]}
+    if what == "cell":
+        return dict(zip((what, "seq"), at[0])) if isinstance(at[0], tuple) else {what: at[0]}
+    if what == "stream":
+        return _said(at[0]) if at[2] in (None, conditions.OWN) else None
+    if what == "element" and at[1] == conditions.OWN:
+        return {what: at[0]}
+    if what == "element" and at[2]:
+        base, index, plus = at[2]
+        if (said := _place(index)) is not None:
+            return {
+                what: base,
+                "at": said["cell"] if said.keys() == {"cell"} else said,
+                "plus": plus,
+            }
+    return None
+
+
+def _moves(paths, made):
+    """``moves`` of :func:`info`: each of ``moves`` and the ways it happens in."""
+    out = []
+    for (n, how, value, part), when in made.items():
+        if how == "load":
+            streams, source, known = value
+            value = {"source": sorted(source), "streams": sorted(map(_said, streams), key=str)}
+            value |= {"value": json.loads(known)} if known else {}
+        half = {"half": part} if part else {}
+        out.append(((n, how, json.dumps([value, half])), {"seq": n, how: value, **half}, when))
+    out.sort(key=lambda m: m[0])
+    return [move | {"when": paths.spelled(when)} for _, move, when in out]
+
+
+def info(cells, arrays, turns):
     """``info["state_moves"]``: how many state bytes and words have each role, and by address
     the role of each byte, or by its low byte's of each word, and what :class:`Cell` holds;
-    the same of an element of each of ``arrays`` (:func:`elements`)."""
+    the same of an element of each of ``arrays`` (:func:`elements`); and what the loops inside
+    a call carry (:meth:`_Loop.turns`)."""
 
     def row(c, regs):
         held = {k: v for k, v in vars(c).items() if v and k != "word"} | {"regs": regs}
@@ -553,4 +1299,4 @@ def info(cells, arrays):
             out["words"][a] = row(c, c.regs | cells[c.word[1]].regs)
     roles = Counter(r["role"] for rows in out.values() for r in rows.values())
     out["elements"] = {at[0]: row(c, c.regs) for at, c in sorted(arrays.items())}
-    return {"roles": dict(sorted(roles.items())), **out}
+    return {"roles": dict(sorted(roles.items())), **out, "loops": turns}

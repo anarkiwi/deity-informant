@@ -129,8 +129,9 @@ class Recompute:
     def _clobbers(self, b, i, j, cell):
         return any(self.writes(x, cell) for x in b.ops[i:j])
 
-    def clear(self, o, cell):
-        """Whether every use of load ``o``'s value sees ``cell`` as ``o`` does."""
+    def clear(self, o, cell, uses=None):
+        """Whether every use of load ``o``'s value, or each of ``uses`` (``[(block, index)]``),
+        sees ``cell`` as ``o`` does."""
         f = self.f
         home, k = f.where[id(o)]
         dirty = {home.name: self._clobbers(home, k + 1, len(home.ops), cell)}
@@ -147,7 +148,7 @@ class Recompute:
                     blk = f.block_of[s]
                     dirty[s] = entry[s] or self._clobbers(blk, 0, len(blk.ops), cell)
                     work.append(blk)
-        for b, i in self.points.get(o.res[0], ()):
+        for b, i in self.points.get(o.res[0], ()) if uses is None else uses:
             if b is home:
                 if i <= k or self._clobbers(home, k + 1, i, cell):
                     return False

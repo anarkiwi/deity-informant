@@ -721,3 +721,30 @@ j:
     stage = [*llvmopt.ENDLESS, f"-passes={llvmopt.PROMOTE}"]
     out = mlir.run(prefix, stage, llvmopt.expose(text))
     assert "= load i8" in out.split("call i8 @io_read.d(")[1]
+
+
+def test_a_word_read_for_its_byte_has_no_range_of_the_bytes():
+    """An access of a byte widened to its word keeps its other metadata, not the range a load of
+    ``i8`` has: LLVM refuses one on an ``i16``."""
+    at = "getelementptr (i8, ptr @M, i64 {})"
+    text = f"  %a = load i8, ptr {at.format(5)}, align 1, !dbg !3, !range !9\n"
+    out = llvmopt._by_words(text, {5: 4}, "word0")
+    assert "%word0.0 = load i16, ptr %of.4.5, align 1, !dbg !3\n" in out
+    assert "%a = trunc i16" in out and "!range" not in out
+
+
+def test_a_load_of_no_address_is_poison(prefix, lowered):
+    """A load LLVM leaves of a poison address, with its range and that nothing writes it, comes
+    back as a poison value the recovered dialects have."""
+    text = """define i8 @f(i8 %a, i8 %b) {
+  %1 = load i8, ptr poison, align 1, !range !0, !invariant.load !1
+  ret i8 %1
+}
+!0 = !{i8 0, i8 4}
+!1 = !{}
+"""
+    hidden = llvmopt.hide(text)
+    assert "load i8" not in hidden and "!range" not in hidden
+    raised = mlir.run(prefix, list(llvmopt.RAISE), hidden)
+    out = llvmopt.recover(raised, lowered[1])
+    assert '"ub.poison"()' in out and '"llvm.' not in out

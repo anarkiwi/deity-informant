@@ -2,6 +2,7 @@
 
 import pytest
 import test_cgen as T
+from test_certified import both, plays
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from test_playloop import VOICES
 from awhbitahl import runfacts
@@ -171,6 +172,45 @@ def test_an_element_at_an_address_names_the_address(text, want):
     (out,) = lookaside.addressed([node])
     got = "".join(cn.Printer([]).visit(out.body.block_items[0]).split())
     assert got == (want or "".join(text.split()).rstrip(";"))
+
+
+#: Each voice's word lies at the top of memory, one stored at the index play is called with.
+TOPMOST = """
+init:   LDX #0
+        STX ix
+        STX $FF7D
+        STX $FF7E
+        STX $FF80
+        STX $FF81
+        RTS
+play:   TAX
+        INC ix
+        LDA ix
+        STA $FF7D,X
+        LSR A
+        STA $FF80,X
+        LDY #1
+voice:  LDA $FF7D,Y
+        CLC
+        ADC by,Y
+        STA $C000
+        LDA $FF80,Y
+        ADC #0
+        STA $C001
+        DEY
+        BPL voice
+        RTS
+ix:     .byte 0
+by:     .byte $11,$90
+end:
+"""
+
+
+def test_a_renamed_half_keeps_the_name_of_its_origin(prefix, tmp_path):
+    """A half stored at an address less its array's origin names the one the ``.h`` defines."""
+    labels, img, *_, (c, _, info) = both(prefix, TOPMOST)
+    assert "data_at(array0_lo, " in c and "data_at(array0_hi, " in c, c
+    plays(tmp_path, img, labels, c, info, 40)
 
 
 def test_a_sweep_replays_through_its_accessors(prefix, tmp_path):
