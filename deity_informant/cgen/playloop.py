@@ -900,7 +900,7 @@ class _Loop(mlir.Values):
 
     def total(self, terms, room):
         """:meth:`value` of the sum of ``terms``, None where one is not added once."""
-        parts = [self.value(x, room) if n == 1 else None for x, n in terms]
+        parts = [self.value(x, room) if n == 1 else None for x, n in sorted(terms, key=str)]
         if not parts or None in parts:
             return None
         return parts[0] if len(parts) == 1 else {"add": parts, "bits": 16}
@@ -1264,16 +1264,15 @@ def _place(place):
 def _moves(paths, made):
     """``moves`` of :func:`info`: each of ``moves`` and the ways it happens in."""
     out = []
-    for (n, how, value, part), when in sorted(
-        made.items(), key=lambda m: (*m[0][:2], str(m[0][2:]))
-    ):
+    for (n, how, value, part), when in made.items():
         if how == "load":
             streams, source, known = value
             value = {"source": sorted(source), "streams": sorted(map(_said, streams), key=str)}
             value |= {"value": json.loads(known)} if known else {}
         half = {"half": part} if part else {}
-        out.append({"seq": n, how: value, **half, "when": paths.spelled(when)})
-    return out
+        out.append(((n, how, json.dumps([value, half])), {"seq": n, how: value, **half}, when))
+    out.sort(key=lambda m: m[0])
+    return [move | {"when": paths.spelled(when)} for _, move, when in out]
 
 
 def info(cells, arrays, turns):

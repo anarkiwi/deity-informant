@@ -1,5 +1,8 @@
 """What one call does to each state byte, read from play as the body of an endless loop."""
 
+import json
+import types
+
 import pytest
 
 import test_cgen as T
@@ -743,3 +746,15 @@ def test_a_copy_read_as_text_is_as_one_imported(prefix, tmp_path, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(llvmopt, "left", lambda copy: None)
             assert moves(prefix, tmp_path, src)[1] == got
+
+
+def test_moves_are_written_in_one_order_however_they_were_found():
+    """What sets of places a load is of has no order: neither has it one of its own."""
+    paths = types.SimpleNamespace(spelled=lambda when: [when])
+    said = [json.dumps({"cell": a}) for a in (9, 7)]
+    made = {(1, "load", (frozenset(), frozenset((9, 7)), x), None): n for n, x in enumerate(said)}
+    made[1, "load", (frozenset(), frozenset((8,)), None), "low"] = 2
+    made[0, "set", 5, None] = 3
+    got = playloop._moves(paths, made)
+    assert got == playloop._moves(paths, dict(reversed(made.items())))
+    assert [m["when"] for m in got] == [[3], [1], [0], [2]]
