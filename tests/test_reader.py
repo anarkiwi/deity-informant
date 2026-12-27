@@ -41,6 +41,22 @@ def test_arrays_are_known_by_address_role_and_word(lifts):
     assert (lift.arrays[word.lo], lift.arrays[word.hi]) == (lo, hi)
 
 
+def test_moves_name_where_amounts_and_values_come_from(lifts):
+    """A word's rate is named by the array it is in, a reload by the byte it copies, and the
+    halves of a word say what the word does."""
+    labels, lift, _ = lifts[VOICES]
+    ((word, pair),) = lift.words.items()
+    move = lift.moves[word]
+    assert (move.role, move.rates, move.by) == ("sweep", (-1, 1), (lift.place(labels["rate"]),))
+    assert lift.place(labels["rate"] + 1) == (move.by[0][0], 1)
+    assert move == lift.moves[pair.lo] == lift.moves[pair.hi]
+    labels, lift, _ = lifts[SWEEP]
+    name, offset = lift.place(labels["rate"])
+    assert offset == 0 and lift.moves[name].source == (lift.place(labels["last"]),)
+    assert lift.moves[name].loads and not lift.moves[lift.place(labels["way"])[0]].loads
+    assert lift.place(0) == ("", 0)
+
+
 def test_moves_of_bytes_alone_are_read(lifts):
     """An ``info`` whose moves hold no words says what it does of the bytes."""
     _, lift, _ = lifts[VOICES]

@@ -60,7 +60,9 @@ class Cell:
     read's address takes it, ``base``: the whole word; ``regs``: the SID registers it reaches;
     ``word``: the addresses of the low and the high byte of the word; ``apart``: some moves are
     of its bytes one by one, the high one's in units of 256;
-    ``after``: the values a call may leave a byte of constants, by the one it finds."""
+    ``after``: the values a call may leave a byte of constants, by the one it finds;
+    ``by`` and ``source``: the addresses of the state bytes and arrays the other amounts, and
+    what is loaded, are computed from."""
 
     steps: set = field(default_factory=set)
     rates: set = field(default_factory=set)
@@ -74,6 +76,8 @@ class Cell:
     base: bool = False
     apart: bool = False
     after: dict = field(default_factory=dict)
+    by: set = field(default_factory=set)
+    source: set = field(default_factory=set)
 
     @property
     def bits(self):
@@ -270,6 +274,21 @@ class _Loop(mlir.Values):
                 todo += [(x, self.asked(d, x, bits)) for x in d.args[d.name == "arith.select" :]]
         return seen
 
+    def origins(self, v, own):
+        """The addresses of the state and of the arrays, by what an index adds to, that ``v`` is
+        computed from, but for ``own``; none for a read through a pointer."""
+        mine = {x.word if isinstance(x, High) else x for j in own for x in _halves(j)}
+        out = set()
+        for x in {x.word if isinstance(x, High) else x for x in _halves(v)}:
+            for a in self.makes(x).keys() - mine if isinstance(x, str) else ():
+                if at := self.cells.get(a) or self.start(a):
+                    out.add(at[0])
+                elif (d := self.defs.get(a)) and (
+                    d.name == "llvm.load" or self.callee(d).startswith("__ld.M")
+                ):
+                    out.add(self.address(d.args[0])[1])
+        return out - {0}
+
     def sounds(self):
         """``(register, makes)`` of each write to a SID register."""
         for o in self.walk():
@@ -354,6 +373,7 @@ class _Loop(mlir.Values):
         kept = [t for t in terms if t[1] == 1 and mine(t[0])]
         if len(kept) != 1 or len(terms) == 1 and not k:
             cell.loads = True
+            cell.source |= self.origins(v, own)
             return
         ways, moved = {k}, set()
         for x, n in terms - set(kept):
@@ -362,15 +382,23 @@ class _Loop(mlir.Values):
             ks, signs = self.amounts(x, forms)
             ways = {w + n * j for w in ways for j in ks}
             moved |= {s if signed(n, forms) > 0 else -s for s in signs}
+            if signs:
+                cell.by |= self.origins(x, own)
             cell.tests |= is_truth(self, x)
         for x in self.ends(kept[0][0], forms.bits):
             j = self.const_of(x)
             if x not in own and (j is None or moved or forms.bits < cell.bits):
                 cell.loads = True
+                cell.source |= self.origins(x, own)
             elif x not in own:
                 cell.sets |= {j + w & forms.ones for w in ways}
         cell.rates |= moved
         cell.steps |= {signed(w, forms) * scale for w in ways} - {0}
+
+
+def _halves(v):
+    """The values ``v`` holds: a :class:`Join`'s two, else itself."""
+    return v if isinstance(v, Join) else (v,)
 
 
 def signed(k, forms):
