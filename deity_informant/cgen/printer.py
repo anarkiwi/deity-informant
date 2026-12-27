@@ -5990,7 +5990,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         to = lookaside.names(words, kinds, arrays)
         if not to:
             return {}
-        cn.rename(nodes, to)
+        cn.rename(nodes, to | {f"{x}_ORG": f"{y}_ORG" for x, y in to.items()})
         self.field_names |= {x: to[name] for x, (name, _) in fields.items() if name in to}
         self.signed_words = [{h: to.get(x, x) for h, x in p.items()} for p in self.signed_words]
         self.dobjs = {a: (to.get(x, x), k, pcs) for a, (x, k, pcs) in self.dobjs.items()}
