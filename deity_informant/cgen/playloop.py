@@ -334,7 +334,7 @@ class _Loop(mlir.Values):
             return [(("cell", k), self.paths.always)]
         out = []
         for index, base, plus, when in self.indexed(terms):
-            at = (k + base & 0xFFFF, index[1], plus) if index and index[0] == "cell" else None
+            at = (k + base & 0xFFFF, index, plus) if index else None
             alone = not index and plus == 0
             found = ("cell", k + base & 0xFFFF) if alone else ("element", k, terms, at)
             out.append((found, when))
@@ -798,7 +798,9 @@ def _place(place):
     if what == "element" and at[1] == conditions.OWN:
         return {what: at[0]}
     if what == "element" and at[2]:
-        return dict(zip((what, "at", "plus"), at[2]))
+        base, index, plus = at[2]
+        if (said := _place(index)) is not None:
+            return {what: base, "at": said.get("cell", said), "plus": plus}
     return None
 
 

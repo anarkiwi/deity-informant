@@ -154,8 +154,8 @@ def test_a_word_moved_both_ways_is_a_sweep(prefix, tmp_path, monkeypatch):
             "high": labels["hi"],
             "regs": [0xD402, 0xD403],
             "moves": [
-                {"rate": -1, "when": [[[{"cell": labels["way"]}, "!=", 0]]]},
-                {"rate": 1, "when": [[[{"cell": labels["way"]}, "==", 0]]]},
+                {"rate": -1, "when": [[[{"cell": labels["way"]}, "in", 1, 255]]]},
+                {"rate": 1, "when": [[[{"cell": labels["way"]}, "in", 0, 0]]]},
             ],
         }
     }

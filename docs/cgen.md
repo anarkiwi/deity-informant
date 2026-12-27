@@ -901,31 +901,38 @@ as the halves of a word at one index have one row, with the `high` one's address
 (`deity_informant/cgen/conditions.py`):
 
 ```json
-{"step": -1, "when": [[[{"cell": 4185}, ">=", 1], [{"cell": 4185}, "<", 129]]]}
+{"step": -1, "when": [[[{"cell": 4185}, "in", 1, 128]]]}
 ```
 
 The move is one of `set`, `step`, `flip` and `rate`, with its constant or sign, or `load`, with
 the `source` the value is computed from and the `streams` of the reads through a pointer among it.
 `when` is a list of alternatives, one of which holds; an alternative is a list of terms, all of
-which do; `[[]]` is every call. A term is a place, a comparison and its constant: `==`, `!=`, `<`
-or `>=`, or `&` with a mask and the value under it.
+which do; `[[]]` is every call.
+
+| term | what holds |
+| --- | --- |
+| `[place, "in", low, high, ...]` | the byte is in one of the runs from `low` up to `high`, modulo 256: `129, 0` is 129 to 255 and 0 |
+| `[place, "&", mask, value]`, `[place, "!&", mask, value]` | the byte under `mask` is `value`, or is not |
+| `[place, how, place]` | the bytes compare, unsigned, as `how`, `==`, `!=`, `<` or `>=`, says |
+| `{"of": [address, ...]}`, null | something more that is not named, of the state and arrays at the addresses, or of none known |
 
 | place | the byte |
 | --- | --- |
 | `{"cell": a}` | at address `a` |
 | `{"element": b}` | of the array at `b`, at the index of the element that moves |
-| `{"element": b, "at": a, "plus": k}` | of the array at `b`, at the byte at `a` plus `k`, modulo 256 |
+| `{"element": b, "at": a, "plus": k}` | of the array at `b`, at the byte at `a`, an address or a place, plus `k`, modulo 256 |
+| `{"byte": place, "add": k}` | at the place, plus `k`, modulo 256 |
 | `{"stream": [lo, hi], "from": [...], "at": a, "plus": k, "pc": p}` | the instruction at `p` reads through the pointer at `lo` and `hi`, whose bytes come from the state and arrays `from`, at the position in the byte at `a` (null: none) plus `k`; `plus` null: at a position with no name |
 
 Every value is the one the call found, whatever the call has done to the byte before it tests it: a
-counter stepped, then tested, is told by what it was. A `null` term stands for something more that
-no place names, such as a comparison of two bytes: under an alternative with one the move may be
-made, under one without it is. A move under no alternative that may hold is not made.
+counter stepped, then tested, is told by what it was. Under an alternative that ends with
+something unnamed the move may be made, under any other it is. A move under no alternative that
+may hold is not made.
 
 A condition is a BDD over the bits of the bytes found, relative to the last block every way to it
-takes; what has no name is quantified out of it where it is written. One of a value joined from
-too many ways, or too large to follow, is null; one of more than sixteen alternatives is written
-with fewer of its places named. On another turn of a loop left in the call only what is fixed for
+takes; what has no name is quantified out of it where it is written. One too large to follow is
+known by fewer of its places; one of more than sixteen alternatives keeps eight of those that are
+sure, the rest written by fewer of theirs. On another turn of a loop left in the call only what is fixed for
 the whole call is taken to hold. No order is given between two moves one call makes.
 
 It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no

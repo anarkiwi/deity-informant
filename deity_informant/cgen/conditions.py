@@ -10,8 +10,7 @@ written (:meth:`Paths.spelled`).
 from __future__ import annotations
 
 from functools import lru_cache, reduce
-from itertools import accumulate, product
-from math import prod
+from itertools import accumulate, count, product
 
 import networkx as nx
 import numpy as np
@@ -23,6 +22,8 @@ from .arithmetic import CASTS
 WAYS = 8
 #: Nodes a condition is read on in; one of more is known as itself alone.
 NODES = 256
+#: Entries of the cache of the BDDs, which else grows with what they are asked.
+CACHE = 1 << 20
 #: Alternatives a condition is written in; one of more is written with less of it named.
 MOST = 16
 
@@ -30,6 +31,10 @@ MOST = 16
 END = ""
 #: The index of the element a move is of, in the places its condition reads.
 OWN = "own"
+#: The place that is whether two others, each with what is added to it, compare as one says.
+TEST = "test"
+#: What a comparison is called, and where it is false.
+_NAMED = {"==": "!=", "<": ">="}
 #: What is unknown of a condition kept shorter, and of a loop inside: the turn that comes last.
 SHORT, TURN = "short", "turn"
 
@@ -74,14 +79,9 @@ class Paths:
     one that has no name."""
 
     def __init__(self, loop, name):
-        self.loop, self.blocks, self.name = loop, {b.name: b for b in loop.blocks}, name
+        self.begin(name)
+        self.loop, self.blocks = loop, {b.name: b for b in loop.blocks}
         loop.paths = self
-        self.bdd = cudd.BDD()
-        self.bdd.configure(reordering=False)
-        self.always, self.never = self.bdd.true, self.bdd.false
-        #: The variables of each place, the highest bit's first, and the place of each.
-        self.vars, self.place, self.tables, self.said = {}, {}, {}, {}
-        self.split, self.taken, self.since, self.turns = {}, {}, {}, set()
         graph, first = flow(loop.blocks)
         order = list(nx.dfs_postorder_nodes(graph, first))[::-1]
         self.rank = rank = {name: i for i, name in enumerate(order)}
@@ -112,17 +112,36 @@ class Paths:
                 self.memo[block] = self._reached(block, under)
             self._read(self.blocks[block])
 
+    def begin(self, name):
+        """Start with no place known, each named by ``name``."""
+        self.loop, self.name, self.fresh = None, name, count()
+        self.bdd = cudd.BDD()
+        self.bdd.configure(reordering=False, max_cache_hard=CACHE)
+        self.always, self.never = self.bdd.true, self.bdd.false
+        #: The variables of each place, the highest bit's first, and the place of each.
+        self.vars, self.place, self.tables, self.said = {}, {}, {}, {}
+        self.split, self.taken, self.since, self.turns = {}, {}, {}, set()
+        #: What is left out of each condition kept shorter; the addresses each place turns on.
+        self.lost, self.turned = {}, {}
+
     def close(self):
         """Release every BDD so the manager can go."""
         self.place.clear()
-        all_held = self.vars, self.tables, self.said, self.split, self.taken, self.since
+        all_held = (self.vars, self.tables, self.said, self.split, self.taken, self.since)
+        all_held += self.lost, self.turned
         for held in (*all_held, self.memo, self.known, self.truth):
             held.clear()
         self.loop = self.bdd = self.always = self.never = None
 
     def either(self, conditions):
         """The condition that any of ``conditions`` holds."""
-        return reduce(cudd.Function.__or__, conditions, self.never)
+        return reduce(self._or, conditions, self.never)
+
+    def _or(self, a, b):
+        """The condition that ``a`` or ``b`` holds, or less that is known of it where it is large:
+        a sum of many is shortened once in a while, not at each."""
+        when = a | b
+        return when if when.dag_size <= 8 * NODES else self.short(when, next(self.fresh))
 
     def both(self, conditions):
         """The condition that all ``conditions`` hold."""
@@ -130,7 +149,7 @@ class Paths:
 
     def add(self, held, key, when):
         """Add to the conditions ``held`` that ``key`` is so under ``when`` too."""
-        held[key] = held[key] | when if key in held else when
+        held[key] = self._or(held[key], when) if key in held else when
 
     def bits(self, place, width=8):
         """The variables of ``place``, declared at the next levels on first use."""
@@ -170,7 +189,7 @@ class Paths:
 
     def unnamed(self, when):
         """The variables of condition ``when`` of places with no name."""
-        return {x for x in when.support if not self.name(self.place[x])}
+        return {x for x in when.support if not self.named(self.place[x])}
 
     def lasting(self, when):
         """What condition ``when`` of one turn of a loop inside says of every other."""
@@ -190,7 +209,58 @@ class Paths:
             return (may, must) if may.dag_size + must.dag_size <= NODES else None
 
         may, must = self._fewer(when, fits)
+        out = {self.place[x] for x in when.support - may.support - must.support}
+        self.lost.setdefault((SHORT, what), set()).update(out)
         return must | may & self.unknown((SHORT, what))
+
+    def named(self, place):
+        """How ``place`` is written, None where it has no name."""
+        if place[0] != TEST:
+            return self.name(place)
+        sides = [(self.name(at), k) for at, k in place[2:]]
+        if None in (said for said, _ in sides):
+            return None
+        return [{"byte": said, "add": k} if k else said for said, k in sides]
+
+    def sources(self, place):
+        """The addresses of the state and of the arrays what ``place`` is turns on."""
+        if place not in self.turned:
+            self.turned[place] = set()
+            self.turned[place] = self._sources(place)
+        return self.turned[place]
+
+    def _sources(self, place):
+        what, *at = place
+        if what in ("cell", "word"):
+            return set(at)
+        if what == TEST:
+            return set().union(*(self.sources(x) for x, _ in at[1:]))
+        if what == "stream":
+            return {*(at[0].filled or at[0].pointer), *([at[0].at] if at[0].at else [])}
+        if what == "element":
+            index = [v for v, _ in at[1]] if isinstance(at[1], frozenset) else []
+            return {at[0]}.union(*(self.loop.origins(v, ()) for v in index))
+        if at[0] in self.lost:
+            return set().union(*(self.sources(x) for x in self.lost[at[0]]))
+        if isinstance(at[0], tuple) and isinstance(at[0][0], int):
+            return set().union(*(self.sources(x) for x in at[0][-1] if x))
+        one = isinstance(at[0], str) or hasattr(at[0], "_fields")
+        return self._computed([at[0]] if one else at[0])
+
+    def _computed(self, values):
+        """The addresses ``values`` are computed from, through the comparisons."""
+        loop, out, seen, todo = self.loop, set(), set(), list(values)
+        while todo:
+            v = todo.pop()
+            if v in seen or isinstance(v, str) and v not in loop.types:
+                continue
+            seen.add(v)
+            if isinstance(v, (str, tuple)):
+                out |= loop.origins(v, ())
+                for x in loop.makes(v) if isinstance(v, str) else ():
+                    if (d := loop.defs.get(x)) and d.name == "arith.cmpi":
+                        todo += d.args
+        return out
 
     def reach(self, block, top=None):
         """The condition a call comes to ``block`` under, one that comes to the block named
@@ -378,26 +448,26 @@ class Paths:
 
     def _pairs(self, o):
         """``(place, operands' values, condition)`` of each way the operands of ``o`` are, the
-        place that of one nothing names where they are of two."""
+        place that of one nothing names where they are of two, with ``[(place, values)]``."""
         known = [self.of(a) for a in o.args]
         wide = any(self.loop.width(a) > 16 for a in o.args)
         for ways in product(*(k.items() for k in known)):
             when = self.both(c for _, c in ways)
             places = {p for (p, _), _ in ways} - {None}
+            args = [np.frombuffer(x, np.uint16).astype(np.int64) for (_, x), _ in ways]
             if when == self.never:
                 continue
             if len(places) > 1 or wide:
-                yield ("?", (id(o), tuple(p for (p, _), _ in ways))), None, when
+                at = tuple(p for (p, _), _ in ways)
+                yield ("?", (id(o), at)), list(zip(at, args)), when
             else:
-                yield next(iter(places), None), [
-                    np.frombuffer(x, np.uint16).astype(np.int64) for (_, x), _ in ways
-                ], when
+                yield next(iter(places), None), args, when
 
     def _made(self, o, v):
         """Learn what sum, mask, shift or cast ``v`` is."""
         ones, found = (1 << self.loop.width(v)) - 1, []
         for place, args, when in self._pairs(o):
-            if args is None:
+            if place and place[0] == "?" and isinstance(args[0], tuple):
                 found.append(((place, _every(self.loop.width(v))), when))
                 continue
             if o.name == "arith.extsi":
@@ -421,14 +491,35 @@ class Paths:
                 x, y = _signed(x, bits), _signed(y, bits)
             return _COMPARE[p](x, y)
 
-        return self._tested(o, holds)
+        return self._tested(o, holds, p)
 
-    def _tested(self, o, holds):
+    def _versus(self, sides, p, bits):
+        """The condition that comparison ``p`` holds of two bytes of the state, each
+        ``(place, values)``, ``bits`` wide; None where one is none with something added."""
+        plus = []
+        for place, values in sides:
+            k = int(values[0])
+            whole = np.arange(256) + k & 255 if bits == 8 else np.arange(256)
+            if place is None or not np.array_equal(values, whole):
+                return None
+            plus.append(k + 128 * (p in _SIGNED and bits == 8) & 255)
+        (x, a), (y, b) = zip((place for place, _ in sides), plus)
+        if p < 2:
+            (x, a), (y, b) = sorted(((x, a), (y, b)), key=str)
+            bit = self.bits((TEST, "==", (x, a - b & 255), (y, 0)), 1)[0]
+            return ~bit if p else bit
+        less, same = p in (2, 3, 6, 7), p in (3, 5, 7, 9)
+        ways = (x, a), (y, b)
+        bit = self.bits((TEST, "<", *(ways if less != same else ways[::-1])), 1)[0]
+        return ~bit if same else bit
+
+    def _tested(self, o, holds, p=None):
         """The conditions that ``holds``, of its operands' values, is false and true of ``o``."""
         out = ([], [])
         for place, args, when in self._pairs(o):
-            if args is None:
-                bit = self.bits(place, 1)[0]
+            if isinstance(args[0], tuple):
+                bit = None if p is None else self._versus(args, p, self.loop.width(o.args[0]))
+                bit = self.bits(place, 1)[0] if bit is None else bit
                 ways = ~bit, bit
             else:
                 held = np.asarray(holds(*args))
@@ -442,14 +533,10 @@ class Paths:
         names = {}
         for name in when.support:
             place = self.place[name]
-            if place[0] == "element" and place[2] == index:
-                mine = (*place[:2], OWN, None)
-            elif place[0] == "stream" and place[3] == index:
-                mine = (*place[:2], OWN, OWN)
-            else:
-                continue
-            at = [x.var for x in self.bits(place)].index(name)
-            names[name] = self.bits(mine)[at].var
+            if (mine := _mine(place, index)) != place:
+                bits = self.bits(place)
+                at = [x.var for x in bits].index(name)
+                names[name] = self.bits(mine, len(bits))[at].var
         return self.bdd.let(names, when) if names else when
 
     def values(self, f, bits):
@@ -480,14 +567,18 @@ class Paths:
             out[place] = ways[f]
         return out
 
-    def cover(self, low, high):
-        """``[{place: mask}]``, one of which holds where ``low`` does and none where ``high``
-        does not, each of as few places as may be; None where that takes more than
-        :data:`MOST` alternatives."""
-        out, many = [], 0
-        while low != self.never:
+    def _is(self, place, mask):
+        """The condition that the value of ``place`` has its bit set in ``mask``."""
+        return self._held(place, _truths(mask)[: 1 << len(self.vars[place])])
+
+    def cover(self, low, high, most):
+        """``([{place: mask}], left)``: at most ``most`` cubes, one of which holds where ``low``
+        does but for ``left`` and none where ``high`` does not, each of as few places as may
+        be."""
+        out = []
+        while low != self.never and len(out) < most:
             cube = self.cube(low)
-            held = [self._held(p, _truths(m)) for p, m in cube.items()]
+            held = [self._is(p, m) for p, m in cube.items()]
             rest = [*accumulate(held[::-1], cudd.Function.__and__, initial=self.always)]
             wide = self.always
             for place, own, after in zip(list(cube), held, rest[-2::-1]):
@@ -496,16 +587,13 @@ class Paths:
                     del cube[place]
                     continue
                 for mask in simpler(cube[place]):
-                    if others & (more := self._held(place, _truths(mask))) <= high:
+                    if others & (more := self._is(place, mask)) <= high:
                         cube[place], own = mask, more
                         break
                 wide &= own
-            many += prod(len(terms(m)) for m in cube.values())
-            if many > MOST:
-                return None
             out.append(cube)
             low &= ~wide
-        return out
+        return out, low
 
     def _parts(self, when, unnamed):
         """The conditions ``when`` may and must hold under, whatever ``unnamed`` are."""
@@ -513,11 +601,30 @@ class Paths:
 
     def spelled(self, when):
         """Condition ``when`` as a list of alternatives, each a list of ``[place, comparison,
-        constant]``, None for what is not named: in :data:`MOST`, by as many of the places with
-        a name as they are of, those whose loss leaves least of it lost first."""
+        ...]``, in :data:`MOST`: those it holds under whatever has no name, and those it may
+        hold under, which end with what else it turns on (:meth:`_rest`). Where they are more,
+        half are the first of those it holds under, the others of fewer of the places."""
         if when not in self.said:
-            self.said[when] = self._fewer(when, self._spelled)
+            may, must = self._parts(when, self.unnamed(when))
+            sure, left = self.cover(must, must, MOST)
+            some, over = self.cover(may & ~must, may, MOST - len(sure))
+            if left != self.never or over != self.never:
+                sure, _ = self.cover(must, must, MOST // 2)
+                some = self._blurred(may, sure)
+            self.said[when] = [self._terms(c) for c in sure]
+            self.said[when] += [[*self._terms(c), self._rest(when, c)] for c in some]
         return self.said[when]
+
+    def _blurred(self, may, sure):
+        """What :meth:`cover` makes of condition ``may`` but for the cubes ``sure``, in half of
+        :data:`MOST`, by as many of its places as it can."""
+        held = self.either(self.both(self._is(p, m) for p, m in c.items()) for c in sure)
+
+        def fits(may, _):
+            some, over = self.cover(may & ~held, may, MOST // 2)
+            return some if over == self.never else None
+
+        return self._fewer(may, fits)
 
     def _fewer(self, when, fits):
         """What ``fits`` makes of the conditions ``when`` may and must hold under, by as many of
@@ -541,18 +648,25 @@ class Paths:
             few, most, out = (n + 1, most, out) if made is None else (few, n, made)
         return out
 
-    def _spelled(self, may, must):
-        sure, more = self.cover(must, must), self.cover(may & ~must, may)
-        if sure is None or more is None:
-            return None
+    def _terms(self, cube):
+        """The terms of ``{place: mask}``."""
         out = []
-        for cube, null in [*((c, []) for c in sure), *((c, [None]) for c in more)]:
-            ways = [[]]
-            for place, mask in cube.items():
-                said = self.name(place)
-                ways = [[*w, *([said, *t] for t in s)] for w in ways for s in terms(mask)]
-            out += [[*w, *null] for w in ways]
+        for place, mask in cube.items():
+            said = self.named(place)
+            if place[0] == TEST:
+                how = place[1] if mask == 2 else _NAMED[place[1]]
+                out.append([said[0], how, said[1]])
+            else:
+                out.append([said, *terms(mask)])
         return out
+
+    def _rest(self, when, cube):
+        """The term of what else condition ``when`` turns on where ``cube`` holds: the addresses
+        that is of, None where none is known."""
+        when &= self.both(self._is(p, m) for p, m in cube.items())
+        places = {self.place[x] for x in when.support} - cube.keys()
+        of = sorted(set().union(*map(self.sources, places)))
+        return {"of": of} if of else None
 
 
 def flow(blocks):
@@ -617,44 +731,56 @@ def _alike(xs):
     return (same, int(xs[0]) & same) if len(xs) == 1 << 8 - same.bit_count() else None
 
 
+def _runs(held):
+    """``[first, last, ...]`` of the runs of ``held``, truth values of a byte's values, that of
+    255 going on at 0."""
+    first = np.flatnonzero(held & ~np.roll(held, 1))
+    last = np.flatnonzero(held & ~np.roll(held, -1))
+    turn = int(len(last) > 0 and last[0] < first[0])
+    return np.stack((first, np.roll(last, -turn)), 1).ravel().tolist()
+
+
 @lru_cache(1 << 12)
 def terms(mask):
-    """``[[(comparison, constant, ...)]]``: the ways a byte whose value has its bit set in
-    ``mask`` is spelled, one of which holds, each by comparisons that all do."""
+    """``(comparison, constant, ...)``: how a byte whose value has its bit set in ``mask``, some
+    but not all, is spelled: under a mask, or in one of the fewest runs."""
     held = _truths(mask)
-    xs = np.flatnonzero(held)
-    if len(xs) == 1:
-        return [[("==", int(xs[0]))]]
-    if len(xs) == 255:
-        return [[("!=", int(np.flatnonzero(~held)[0]))]]
-    masked, but = _alike(xs), _alike(np.flatnonzero(~held))
-    if masked and masked[0] == 128:
-        return [[("&", *masked)]]
-    steps = np.flatnonzero(np.diff(np.concatenate(([0], held, [0])).astype(np.int8)))
-    runs = [(int(a), int(b)) for a, b in steps.reshape(-1, 2)]
-    if masked and len(runs) > 1:
-        return [[("&", *masked)]]
-    if but and len(runs) > but[0].bit_count():
-        bits = (1 << i for i in range(8) if but[0] >> i & 1)
-        return [[("&", bit, ~but[1] & bit)] for bit in bits]
-    return [
-        [(">=", a)] * (a > 0) + [("<", b)] * (b < 256) if b - a > 1 else [("==", a)]
-        for a, b in runs
-    ]
+    if len(runs := _runs(held)) > 2:
+        for how, xs in ("&", held), ("!&", ~held):
+            if same := _alike(np.flatnonzero(xs)):
+                return how, *same
+    return "in", *runs
 
 
 @lru_cache(1 << 12)
 def simpler(mask):
-    """The masks of more values than ``mask``'s that fewer :func:`terms` spell, fewest first."""
-    held = np.flatnonzero(_truths(mask))
-    low, high = int(held[0]), int(held[-1]) + 1
-    same = 255 & ~int(np.bitwise_or.reduce(held ^ held[0]))
-    bits = np.packbits((np.arange(256) ^ held[0]) & same == 0, bitorder="little").tobytes()
-    below, above = (1 << high) - 1, (1 << 256) - (1 << low)
+    """The masks of more values than ``mask``'s that :func:`terms` spells shorter, shortest
+    first."""
+    held = _truths(mask)
+    xs, runs = np.flatnonzero(held), _runs(held)
+    same = 255 & ~int(np.bitwise_or.reduce(xs ^ xs[0]))
+    under = (np.arange(256) ^ xs[0]) & same == 0
+    found = [under]
+    # All but the longest gap between two runs.
+    gaps = [
+        (low - high - 1 & 255, high + 1) for high, low in zip(runs[1::2], np.roll(runs[::2], -1))
+    ]
+    size, first = max(gaps)
+    found.append(~np.isin(np.arange(256), np.arange(first, first + size) & 255))
+    masks = (int.from_bytes(np.packbits(x, bitorder="little").tobytes(), "little") for x in found)
+    masks = {m for m in masks if m != (1 << 256) - 1 and len(terms(m)) < len(terms(mask))}
+    return sorted(masks, key=lambda m: (len(terms(m)), m.bit_count(), m))
 
-    def size(m):
-        said = terms(m)
-        return len(said), sum(map(len, said))
 
-    found = {below, above, below & above, int.from_bytes(bits, "little")}
-    return sorted((m for m in found if size(m) < size(mask)), key=lambda m: (size(m), m))
+def _mine(place, index):
+    """``place`` with each element it reads at ``index`` the move's own."""
+    if place[0] == TEST:
+        return (*place[:2], *((_mine(x, index), k) for x, k in place[2:]))
+    if place[0] == "element" and place[2] == index:
+        return (*place[:2], OWN, None)
+    if place[0] == "element" and place[3]:
+        base, at, plus = place[3]
+        return (*place[:3], (base, _mine(at, index), plus))
+    if place[0] == "stream" and place[3] == index:
+        return (*place[:2], OWN, OWN)
+    return place
