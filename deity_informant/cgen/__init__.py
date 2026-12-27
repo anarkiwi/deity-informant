@@ -31,7 +31,7 @@ from pycparser import c_ast
 from .. import underlay, wholeprog
 
 from . import cnodes as cn, cost, emit, lookaside, mlir, packing, playloop, printer
-from . import constructs, folds, infojson, structure, traps as trapinfo, units
+from . import constructs, folds, infojson, rows as table_rows, structure, traps as trapinfo, units
 from .infojson import info_json
 from .enums import Enums
 from .layout import Layout, Names
@@ -476,6 +476,16 @@ def _objects_h(  # pylint: disable=too-many-arguments,too-many-positional-argume
         at = f"{arr} + ({name}_ORG - {arr}_ORG)"
         out.append(f"#define {name} {packing.typed_view(at, typed)}")
     return out
+
+
+def _rows_h(mod):
+    """The ``.h`` lines of the rows the ``.c`` reads (:mod:`rows`): each one's struct, and of
+    those at a byte offset the accessor from the view of their first field."""
+    out = []
+    for name, (base, stride) in mod.row_names.items():
+        out.append(table_rows.struct(name, stride))
+        out.append(f"#define {name}(at) ((struct {name} *)({mod.dobjs[base][0]} + (at)))")
+    return out + [table_rows.struct(f"{o}_row", n) for o, n in sorted(mod.row_widths.items())]
 
 
 def _overrun_h(dobjs, lengths, ends):
@@ -1258,7 +1268,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mod.symbols = symbols
     mod.below = p.below
     if p.init is not None:
-        mod.init_stored = p.init_stored
+        mod.init_stored, mod.starts = p.init_stored, p.init[1].states
         if p.below is not None:
             states = p.init[1].states
             mod.init_stored = p.init_stored | p.below.ram & (
@@ -1284,6 +1294,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     vars(mod).update(vars(_facts(p)))
     mod.regfile = regfile = [r for r, _ in regfile]
     mod.kpos = regfile.index(emit.KREG) if emit.KREG in regfile else None
+    if layout is not None:
+        mod.locate = layout.locate
     if layout is not None and layout.kinds:
         mod.enums = Enums(layout, mod)
     mod.combine(run)
@@ -1415,6 +1427,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         store += _overrun_h(mod.dobjs, mod.ext_len, mod.ext_end)
         store += mod.state_h()
         store += _block_objects_h(mem, mod, mem.packs, extents)
+        store += _rows_h(mod)
         store += ([] if writes is None else _io_h(writes)) + unheld
         for name, text in (("CGEN_IX", IX), *lookaside.MACROS.items()):
             store += text.splitlines() if name in used else []
@@ -1448,6 +1461,10 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         "objects": {
             name: {"address": a, "state": name in mod.arrays}
             for a, (name, _, _) in mod.dobjs.items()
+        },
+        "rows": {
+            name: {"array": mod.dobjs[base][0], "stride": stride}
+            for name, (base, stride) in mod.row_names.items()
         },
         "words": {low.removesuffix("_lo"): [low, high] for low, high in mod.words.items()},
         "idioms": {k: mod.idioms[k] for k in ("add", "sub", "shl", "shr", "store")},

@@ -35,8 +35,9 @@ class Prov(Coord):
     ``edges`` a ``goto``'s machine-code edges, ``neg`` an ``if``'s condition negated,
     ``inner`` the record of the node ``rec`` was put around, ``sited`` an array's name at an
     access whose reach is recorded (:meth:`printer.CFunc.sited`), ``halves`` the names of the
-    arrays a word's accessor reads or writes (:mod:`lookaside`), ``called`` the named value a
-    constant is (:class:`layout.Enum`, its value)."""
+    arrays an accessor reads or writes (:mod:`lookaside`), ``row`` the ``(base, field)`` of an
+    array's name at an access to a row's field, at a pointer (None, field) (:mod:`rows`),
+    ``called`` the named value a constant is (:class:`layout.Enum`, its value)."""
 
     rec: int | None = None
     pure: bool = False
@@ -46,6 +47,7 @@ class Prov(Coord):
     access: tuple = ((), False)
     sited: bool = False
     halves: tuple = ()
+    row: tuple | None = None
     called: tuple | None = None
 
 

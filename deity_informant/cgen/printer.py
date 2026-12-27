@@ -36,6 +36,7 @@ from . import (
     records,
     recompute,
     regions,
+    rows as table_rows,
     ssa,
     unused,
     uses,
@@ -2541,6 +2542,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if view is not None:
             sub, self.guard = self.mod.view_access(self.f, o, sub, view)
         node = cn.index(self.sited(o, name), sub.node)
+        cn.prov(node.name).row = self.mod.rows.get(id(o)) if view is not None else None
         if view is not None or iv[0] != iv[1] or is_write(o):
             cn.prov(node.name).access = (tuple(pcs), is_write(o))
         return E(node, 0, 255, False, True, sub.refs)
@@ -2661,7 +2663,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 if self.mod.placing:
                     return E(self.placed_read(o, bi, idx, name), 0, 255, False, True, refs)
                 off = cn.cast("uint16_t", cn.binop("-", at, cn.ident(f"{name}_ORG")))
-                return E(cn.index(name, off), 0, 255, False, True, refs)
+                node = cn.index(cn.ident(name), off)
+                k = self.mod.pointed.get(id(o))
+                if k is not None and k < self.mod.mem.blocks[how[1]][0]:
+                    cn.prov(node.name).row = None, k
+                return E(node, 0, 255, False, True, refs)
             return E(cn.call(f"B{how[1]}r", p.node, idx.node), 0, 255, False, True, refs)
         a = self.addr(self.f.address(o))
         if how[0] == "checked":
@@ -4092,6 +4098,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.ends = {}
         self.field_reasons, self.signed_words = {}, []
         self.field_names = {}
+        #: The bytes of memory at each start state; the address a layout names a table at.
+        self.starts, self.locate = np.frombuffer(bytes(mem.image), np.uint8)[None], lambda a: None
+        #: The accesses to rows' fields (:mod:`rows`), at a byte offset and at a pointer; per
+        #: base its stride; per name printed its base and stride; per object its row's length.
+        self.rows, self.pointed, self.strides = {}, {}, {}
+        self.row_names, self.row_widths = {}, {}
         #: The parameters that are numbers of records, by place (:meth:`records.Records.info`).
         self.counts = {}
         self.regs, self.regfile = {}, []
@@ -5779,6 +5791,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
             c.name = c.f.name
         self.order = list(self.entries)
         self.outer = self.file_scope()
+        if not self.compact:
+            self.rows, self.strides = table_rows.find(self)
+            self.pointed = table_rows.pointed(self)
         defs, k = {}, 0
         while k < len(self.order):
             c = self.order[k]
@@ -5850,7 +5865,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         volatile = {
             f"R{k}" for k, (a, n) in enumerate(self.mem.regions) if self.mem.vol[a : a + n].any()
         }
-        nodes = lookaside.addressed(lookaside.adjacent(nodes, volatile))
+        origins = {name: a for a, (name, _, _) in self.dobjs.items()}
+        nodes = lookaside.adjacent(nodes, volatile)
+        nodes, self.row_names, self.row_widths = table_rows.access(nodes, self.strides, origins)
+        nodes = lookaside.addressed(nodes)
         self.uses.symbols |= uses.of(nodes, views).symbols
         self.mem.blocks_used = self.uses.blocks
         return nodes

@@ -910,6 +910,27 @@ first plus one with no wrap between, and the array memory no device answers in.
 A byte read or stored at a 16-bit address, as one through a pointer, is `data_at(O1_0, a)`: the
 byte of the array at the program's own address `a`, the macro taking the origin off.
 
+### Rows in the C
+
+Bytes read at one offset into a table of interleaved rows print as the fields of one,
+`row0(v3)->f05` (`deity_informant/cgen/rows.py`): `f05` is the byte 5 into the row, in hex as a
+state's fields are, and the header holds `struct row0` and the accessor. It takes the byte offset the
+code computes, so the address is the one the code takes and nothing is multiplied. A table is one
+of `k`-byte rows where every value the offset takes is a multiple of `k`, their greatest common
+difference, and it is read at two or more constants less than `k` apart. The code decides the
+values: those of the one byte the offset is computed from, followed through arguments, calls and
+the stores of the bytes it is kept in, with what the start states leave there. A byte of the
+program's data may be any, so rows that only the data spaces, as where one gives the next one's
+offset, stay arrays (`table1[1 + v2]`). So do rows the program writes every byte of, its state,
+and those with an array the layout names or whose name
+says what a call does to it. `info["rows"]` gives each row's `array`, which it is placed by, and
+`stride`.
+
+Bytes read at several constants from one pointer are the fields of the row it is at,
+`row_at(O1_0, v19)->f07`, of `struct O1_0_row`. A pointer also read at a byte the code computes is
+at a program, the byte a position in it, and keeps `data_at(O1_0, v8 + v10)`. The compact form has
+no rows.
+
 ### Reading a lift
 
 A program that reads the C calls `deity_informant.cgen.reader` and depends on no name or
@@ -923,7 +944,7 @@ accessor's spelling. `Lift(c, info)` takes the `.c` and the `info`, or its JSON:
 | `moves` | `{name: Move(role, steps, rates, by, sets, loads, source, after, registers)}` of the arrays stored to, words and variables (*What a call does to its state*), a place as `(name, offset)` |
 | `place(address)` | the `(name, offset)` of an address |
 | `constants` | `{name: Constant(enum, value)}`, the named values and the states of patched opcodes |
-| `bytewise` | the same C, line for line, with each word read and written as its two bytes |
+| `bytewise` | the same C, line for line, with each word read and written as its two bytes and each row's field as a byte of its array |
 
 `info["objects"]`, `info["words"]` and `info["block_objects"]` hold what these answer from.
 
@@ -1013,7 +1034,8 @@ it holds lead to. A length may be only a bound: tables may overlap, and an addre
 the table that starts nearest, a field to that of its first byte.
 
 The names are put on the finished C (`deity_informant/cgen/layout.py`): with them mapped back,
-the `.c` and every header are those translated without a layout, up to line breaks. They go by
+the `.c` and every header are those translated without a layout, up to line breaks and the arrays
+kept for a name where they are [rows](#rows-in-the-c) without it. They go by
 what the code names, which every start state and song shares:
 
 | in the C | takes |

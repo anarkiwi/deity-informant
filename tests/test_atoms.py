@@ -7,10 +7,12 @@ the reference interpreter.
 
 import re
 
+import pytest
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from test_certified import proof, started
 from deity_informant import cgen
+from deity_informant.cgen.reader import Lift
 from deity_informant.devices import Model, Named
 
 pytestmark = T.pytestmark
@@ -167,3 +169,127 @@ def test_a_voices_registers_print_by_name_where_the_code_reads_its_offset(prefix
     assert re.search(r"io_write\(TONE_V_CTRL\(0\) \+ v\d+, ", c)
     assert re.search(r"io_write\(TONE_V_FREQ\(0\) \+ v\d+, ", c)
     assert len(re.findall(r"io_write\(0xC0", c)) == 1
+
+
+#: Instruments of 5 interleaved bytes, picked by a number the program counts: its offset, five
+#: times the number, is kept for the calls that sound it.
+ROWS = """
+init:   LDA #$00
+        STA num
+        STA at
+        STA wait
+        RTS
+play:   DEC wait
+        BPL sound
+        LDA #$02
+        STA wait
+        INC num
+        LDA num
+        AND #$03
+        STA num
+        ASL A
+        ASL A
+        CLC
+        ADC num
+        STA at
+        TAY
+        LDA rows+3,Y
+        STA $C005
+        LDA rows+4,Y
+        STA $C006
+sound:  LDY at
+        LDA rows,Y
+        STA $C002
+        LDA rows+2,Y
+        STA $C004
+        RTS
+num:    .byte 0
+at:     .byte 0
+wait:   .byte 0
+rows:   .byte 1,2,3,4,5, 6,7,8,9,10, 11,12,13,14,15, 16,17,18,19,20
+end:
+"""
+
+
+def test_interleaved_rows_are_read_by_their_fields(prefix, tmp_path):
+    """Bytes read at one multiple of 5 are the fields of 5-byte rows, by the offset the code
+    keeps, not by a number it would have to multiply."""
+    c, h, info = tune(prefix, tmp_path, ROWS)
+    assert {int(k, 16) for k in re.findall(r"\brow0\(\w+(?:\[0\])?\)->f(\w\w)", c)} == {0, 2, 3, 4}
+    assert "struct row0 { uint8_t f00, f01, f02, f03, f04; };" in " ".join(h.split())
+    [(name, row)] = info["rows"].items()
+    assert name == "row0" and row["stride"] == 5 and "table" not in c
+    assert "->" not in Lift(c, info).bytewise and f"{row['array']}[3 + (" in Lift(c, info).bytewise
+
+
+def test_a_row_only_the_data_spaces_keeps_its_arrays(prefix, tmp_path):
+    """Where a row's byte gives the next one's offset, no code says how far apart rows lie."""
+    src = ROWS.replace(
+        """        ASL A
+        ASL A
+        CLC
+        ADC num
+""",
+        """        LDY at
+        LDA rows+1,Y
+""",
+    ).replace("1,2,3,4,5, 6,7,8,9,10, 11,12", "1,5,3,4,5, 6,10,8,9,10, 11,0")
+    c, _, info = tune(prefix, tmp_path, src)
+    assert "->" not in c and not info["rows"] and re.search(r"table\d\[1 \+ v\d+\]", c)
+
+
+def test_arrays_a_layout_names_are_no_rows(prefix, tmp_path):
+    """The caller's names say more than a row's number and offsets."""
+    _, labels, _ = T.assemble(ROWS)
+    layout = [(labels["rows"] + 2, 4, "wave", 5)]
+    c, _, info = tune(prefix, tmp_path, ROWS, layout=layout)
+    assert "->" not in c and "wave[" in c and not info["rows"]
+
+
+#: A record found through a table of pointers, its bytes read at constants from the pointer.
+RECORD = """
+init:   LDA #$00
+        STA num
+        STA pos
+        RTS
+play:   INC num
+        LDA num
+        AND #$01
+        TAX
+        LDA lo,X
+        STA $FB
+        LDA hi,X
+        STA $FC
+        LDY #$00
+        LDA ($FB),Y
+        STA $C005
+        LDY #$03
+        LDA ($FB),Y
+        STA $C006
+        {}
+        LDA ($FB),Y
+        STA $C004
+        RTS
+num:    .byte 0
+pos:    .byte 0
+lo:     .byte lo(r0),lo(r1)
+hi:     .byte hi(r0),hi(r1)
+r0:     .byte 1,2,3,4,5,6,7
+r1:     .byte 7,8,9,10,11,12,13
+end:
+"""
+
+
+@pytest.mark.parametrize(
+    "last,row", [("LDY #$05", True), ("LDY num", False)], ids=["row", "program"]
+)
+def test_bytes_at_constants_from_a_pointer_are_fields(prefix, tmp_path, last, row):
+    """A pointer read at several constants is at a row; one read at a position the program
+    keeps too is at a program, whose bytes are found from the pointer."""
+    src = RECORD.format(last).replace("INC num\n        LDA num", "INC num\n        LDA num")
+    if not row:
+        src = src.replace("        LDY num", "        LDA num\n        AND #$03\n        TAY")
+    c, h, _ = tune(prefix, tmp_path, src)
+    fields = re.findall(r"row_at\(O0_0, v\d+\)->f(\w\w)", c)
+    assert fields == (["00", "03", "05"] if row else []) and ("struct O0_0_row" in h) == row
+    assert row or re.search(r"data_at\(O0_0, 3 \+ v\d+\)", c)

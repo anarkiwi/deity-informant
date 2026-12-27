@@ -352,7 +352,7 @@ def test_printer_reads_signed_and_min_max_forms():
 
 @pytest.mark.parametrize(
     "pred,k,want",
-    [(4, 0xFF, "(int8_t)v > -1"), (2, 0, "(int8_t)v < 0"), (5, 3, "(int8_t)v >= 3")],
+    [(4, 0xFF, "(int8_t)v >= 0"), (2, 0, "(int8_t)v < 0"), (5, 3, "(int8_t)v >= 3")],
 )
 def test_signed_compares_print_signed(pred, k, want):
     e = printer.CFunc.cmpi(pred, printer.var("v", 8), printer.lit(k, 8), 8)
