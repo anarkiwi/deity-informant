@@ -36,8 +36,9 @@ STEPS = {"memref.load", "memref.store"}
 
 
 def _complement(f, d):
-    """Whether operation ``d`` inverts every bit of a byte."""
-    return d.name == "arith.xori" and any((f.const_of(a) or 0) & 255 == 255 for a in d.args)
+    """Whether operation ``d`` inverts every bit of a byte or word."""
+    ones = (1 << max(8, f.width(d.res[0]))) - 1 if d.name == "arith.xori" else 0
+    return bool(ones) and any((f.const_of(a) or 0) & ones == ones for a in d.args)
 
 
 def _sums(f, d):
@@ -65,12 +66,13 @@ def _under(terms, k, truths):
 
 
 class Forms:
-    """The sum of values each byte is, modulo 256."""
+    """The sum of values each byte is, modulo 256, or each integer of ``bits``."""
 
-    def __init__(self, f):
-        self.f, self.memo, self.index = f, {}, {}
+    def __init__(self, f, bits=8):
+        self.f, self.bits, self.memo, self.index = f, bits, {}, {}
+        self.ones = (1 << bits) - 1
         for op in f.walk():
-            if op.res and f.types[op.res[0]] == "i8" and _sums(f, op):
+            if op.res and f.types[op.res[0]] == f"i{bits}" and _sums(f, op):
                 self.index.setdefault(self.of(op.res[0]), []).append(op.res[0])
 
     def total(self, terms, k=0):
@@ -81,7 +83,10 @@ class Forms:
             k += n * c
             for w, m in inner:
                 total[w] += n * m
-        return frozenset((v, n & 255) for v, n in total.items() if n & 255), k & 255
+        return (
+            frozenset((v, n & self.ones) for v, n in total.items() if n & self.ones),
+            k & self.ones,
+        )
 
     def of(self, v):
         """:meth:`total` of value ``v``."""
@@ -93,17 +98,17 @@ class Forms:
         """:meth:`of` ``v`` by the operation computing it."""
         f, d = self.f, self.f.defs.get(v)
         if (k := f.const_of(v)) is not None:
-            return frozenset(), k & 255
+            return frozenset(), k & self.ones
         if d is not None and f.types[v] == "i1" and d.name == "arith.xori":
             for a, b in (d.args, d.args[::-1]):
                 if f.const_of(b) is not None:
                     return self.total([(a, -1)], 1) if f.const_of(b) & 1 else self.of(a)
-        elif d is not None and f.types[v] != "i1":
+        elif d is not None and f.width(v) >= self.bits:
             if d.name in SUMS:
                 return self.total(zip(d.args, (1, 1 if d.name == "arith.addi" else -1)))
-            if _complement(f, d) and f.types[v] == "i8":
+            if _complement(f, d) and f.width(v) == self.bits:
                 return self.total([(a, -1) for a in d.args if f.const_of(a) is None], -1)
-            if d.name == "arith.extui" or d.name == "arith.trunci" and f.types[v] != "i1":
+            if d.name in CASTS and (f.types[d.args[0]] == "i1" or f.width(d.args[0]) >= self.bits):
                 return self.of(d.args[0])
             if d.name == "arith.extsi" and f.types[d.args[0]] == "i1":
                 return self.total([(d.args[0], -1)])

@@ -508,6 +508,16 @@ def test_a_loop_takes_the_bytes_no_other_store_reaches(prefix):
     assert not any(o.name == "llvm.call" for o in kept.walk())
 
 
+def test_a_store_that_may_reach_a_device_keeps_bytes_in_memory(prefix):
+    """One left a call takes the bytes it may reach from the loop's values as a plain one does."""
+    call = "call void @__st.M.d(i8 1, i64 %n)"
+    play = ENDLESS.replace("CALL", "add i8 %v, 3").replace("store i8 1, ptr %p, align 1", call)
+    play += "declare void @__st.M.d(i8, i64)\n"
+    kept = mlir.Values(llvmopt.endless(play, "play", {}, prefix))
+    starts = [o.prop("callee") for o in kept.walk() if o.name == "llvm.call"]
+    assert not [x for x in starts if "cell." in x]
+
+
 def test_no_loop_where_a_call_is_left(prefix):
     """A function that calls itself cannot be inlined."""
     assert (

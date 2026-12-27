@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import re
 import shlex
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field, replace
+from itertools import product
 
 from . import mlir
 
@@ -59,13 +60,15 @@ RAISE = ("mlir-translate", "--import-llvm", *mlir.PRINT)
 TIDY = ("mlir-opt", "--canonicalize", "--cse", *mlir.PRINT)
 #: What runs forever in :func:`endless`, alone in its module.
 MAIN = "cgen.main"
-#: The threshold is the instructions a loop LLVM unrolls may come to.
+#: The threshold is the instructions a loop LLVM unrolls may come to; bytes and words are native
+#: integers, or InstCombine splits a word a loop carries into its bytes.
 ENDLESS = (
     "opt",
     "-S",
     "-force-attribute=alwaysinline",
     f"-internalize-public-api-list={MAIN}",
     "-unroll-threshold=100000",
+    "-data-layout=n8:16:32:64",
 )
 #: Inline every call and unroll the loops over state, as many turns as a byte index counts, no
 #: call peeled off the endless one.
@@ -76,11 +79,34 @@ FLATTEN = (
 )
 #: Make the state bytes values of the loop.
 PROMOTE = (
-    "function(mem2reg,instcombine<no-verify-fixpoint>,gvn,simplifycfg,"
+    "function(sroa,instcombine<no-verify-fixpoint>,gvn,simplifycfg,"
     "instcombine<no-verify-fixpoint>,loop-simplify)"
 )
-#: The function whose result :func:`endless` starts the byte at an address with.
+#: The function whose result :func:`endless` starts the byte at an address with, or the word
+#: of the bytes at two, the low one's first.
 CELL = "cell."
+#: The type of a word of two state bytes until its calls are inlined: 16 bits no pass splits into
+#: the bytes the program accesses, as SROA splits an integer or a vector and InstCombine a phi.
+WHOLE = "half"
+#: What the calls on words of :func:`endless` compute, once each word is one value.
+WORDS = """
+define internal i16 @__word(i8 %high, i8 %low) {
+  %h = zext i8 %high to i16
+  %s = shl nuw i16 %h, 8
+  %l = zext i8 %low to i16
+  %w = or disjoint i16 %s, %l
+  ret i16 %w
+}
+define internal i8 @__high(i16 %word) {
+  %s = lshr i16 %word, 8
+  %h = trunc nuw i16 %s to i8
+  ret i8 %h
+}
+define internal i8 @__low(i16 %word) {
+  %l = trunc i16 %word to i8
+  ret i8 %l
+}
+"""
 #: The lowering of ``index``: the lift has no 64-bit integers of its own.
 INDEX = "i64"
 BINARY = {
@@ -140,6 +166,15 @@ _AT = re.compile(r"@(\w+)(?:, i64 (-?\d+))?")
 #: A byte of the program's memory at a constant address, and an access of one.
 _PLACE = re.compile(r"getelementptr [\w ]*\(i8, ptr @M, i64 (\d+)\)")
 _CELL = re.compile(rf"(?:= load i8|store i8 \S+), ptr {_PLACE.pattern}")
+#: A store left a call, since it may reach a device or not be made.
+_MAY_STORE = re.compile(r"^  (?:tail )?call void @__st\.M\.d\(i8 \S+, i64 \S+\)(.*)$", re.M)
+_AT_LOAD = re.compile(rf"(%\S+) = load i8, ptr {_PLACE.pattern}")
+_AT_STORE = re.compile(rf"store i8 (%\S+), ptr {_PLACE.pattern}")
+#: :data:`WHOLE` and its constants.
+_HALF = re.compile(r"\bhalf\b|\b0xH([0-9A-F]{4})\b")
+#: The calls on words, as text.
+_JOINED = re.compile(r"call i16 @__word\(i8 (%\S+), i8 (%\S+)\)")
+_BYTE = re.compile(r"(%\S+) = call i8 @__(high|low)\(i16 (%\S+)\)")
 _LINE = re.compile(r"^(!\d+) = (?:distinct )?!DILocation\(line: (\d+),", re.M)
 _ENTRY = re.compile(r"^define .*\{\n(?:[\w.]+:.*\n)?", re.M)
 _RANGE = re.compile(r", !range (!\d+)")
@@ -697,7 +732,8 @@ def endless(text, entry, reach, prefix):
     """The blocks of a loop calling ``entry`` of LLVM IR ``text``, None where a call is left.
 
     Its operations have their :data:`ALIAS`. A state byte starts as the result of
-    ``@cell.<address>``; one a store at no constant address may ``reach`` stays in memory."""
+    ``@cell.<address>``, two a word is made of or split into as that of
+    ``@cell.<low>.<high>``; one a store at no constant address may ``reach`` stays in memory."""
 
     def opt(passes, text):
         return mlir.run(prefix, [*ENDLESS, f"-passes={passes}"], text)
@@ -715,30 +751,60 @@ def endless(text, entry, reach, prefix):
         return None
     # A byte made a value may be the index another loop unrolls by.
     while cells := _promotable(text, reach) - done:
+        words = _words(text, cells)
+        whole = {(low, high): WHOLE for high, low in words.items()}
+        whole |= {(a,): "i8" for a in sorted(cells - words.keys() - set(words.values()))}
+        inits, starts = "", ""
+        for at, t in whole.items():
+            name = ".".join(map(str, at))
+            inits += f"  %of.{name} = alloca {t}\n  %init.{name} = call {t} @{CELL}{name}()\n"
+            inits += f"  store {t} %init.{name}, ptr %of.{name}\n"
+            for k, a in enumerate(at):
+                inits += f"  %at.{a} = getelementptr i8, ptr %of.{name}, i64 {k}\n"
+            starts += f"declare {t} @{CELL}{name}() memory(none)\n"
         text = _PLACE.sub(lambda m, new=cells: f"%at.{m[1]}" if int(m[1]) in new else m[0], text)
-        inits = "".join(
-            f"  %at.{a} = alloca i8\n  %init.{a} = call i8 @{CELL}{a}()\n"
-            f"  store i8 %init.{a}, ptr %at.{a}\n"
-            for a in sorted(cells)
-        )
-        text = _ENTRY.sub(lambda m, inits=inits: m[0] + inits, text)
-        text += "".join(f"declare i8 @{CELL}{a}() memory(none)\n" for a in sorted(cells))
+        text = _ENTRY.sub(lambda m, inits=inits: m[0] + inits, text) + starts
         text, done = opt(f"{PROMOTE},{FLATTEN}", text), done | cells
-    fns = _imported(_run(prefix, [(*ENDLESS, f"-passes={PROMOTE}"), RAISE], text))
+    text = _HALF.sub(lambda m: str(int(m[1], 16)) if m[1] else "i16", text)
+    text = re.sub(r"(?m)^declare .*@__(?:word|high|low)\(.*\n", "", text) + WORDS
+    last = f"-passes=forceattrs,always-inline,globaldce,{PROMOTE}"
+    fns = _imported(_run(prefix, [(*ENDLESS, last), RAISE], text))
     blocks = next(f for f in fns if f.prop("sym_name") == MAIN).regions[0]
     for o in (o for b in blocks for o in b.ops):
         o.name = "arith.addi" if "isDisjoint" in o.props else ALIAS.get(o.name, o.name)
     return blocks
 
 
+def _words(text, cells):
+    """``{high: low}`` of the bytes of ``cells`` the calls on words join or split, each in the
+    word it is most often a half of."""
+    read = {v: int(a) for v, a in _AT_LOAD.findall(text)}
+    halves = {v: (word, half) for v, half, word in _BYTE.findall(text)}
+    found, split = Counter(), {}
+    for high, low in _JOINED.findall(text):
+        found[read.get(high), read.get(low)] += 1
+    for v, a in _AT_STORE.findall(text):
+        if v in halves:
+            split.setdefault(halves[v], set()).add(int(a))
+    for (word, half), at in split.items():
+        if half == "high":
+            found.update(product(at, split.get((word, "low"), ())))
+    out, held = {}, set()
+    for pair, _ in found.most_common():
+        if set(pair) <= cells and len(set(pair)) == 2 and not held & set(pair):
+            held.update(pair)
+            out[pair[0]] = pair[1]
+    return out
+
+
 def _promotable(text, reach):
     """The bytes accesses at constant addresses reach that no other store may (``reach``)."""
     lines, free = dict(_LINE.findall(text)), {int(a) for a in _CELL.findall(text)}
-    for m in _STORE.finditer(text):
-        if m[2].startswith("%"):
-            at = re.search(r"!dbg (!\d+)", m[3])
-            lo, hi = reach.get(int(lines.get(at[1], 0)) if at else 0, (0, 0xFFFF))
-            free -= {a for a in free if lo <= a <= hi}
+    others = [m[3] for m in _STORE.finditer(text) if m[2].startswith("%")]
+    for tail in others + _MAY_STORE.findall(text):
+        at = re.search(r"!dbg (!\d+)", tail)
+        lo, hi = reach.get(int(lines.get(at[1], 0)) if at else 0, (0, 0xFFFF))
+        free -= {a for a in free if lo <= a <= hi}
     return free
 
 
