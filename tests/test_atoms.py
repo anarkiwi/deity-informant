@@ -5,6 +5,7 @@ Each program here is a small player of its own, lifted with its run facts and re
 the reference interpreter.
 """
 
+import operator
 import re
 
 import pytest
@@ -346,3 +347,59 @@ def test_a_byte_stepped_in_place_is_one_update(prefix, tmp_path):
     _, labels, _ = T.assemble(COUNTERS)
     steps = [x for x in info["provenance"]["constructs"] if labels["gate"] in x["addrs"]]
     assert {x["construct"] for x in steps} == {"table-read", "table-write"}
+
+
+#: A loop that steps a byte in memory and ends on a test: of the byte before the step (``LDA``
+#: comes first) or after it (``LDA`` comes last).
+PASSES = """
+init:   LDA #$03
+        STA left
+        RTS
+play:   LDA #$05
+        STA $C002
+loop:   {}
+        PHA
+        INC seen
+        LDA seen
+        STA $C000
+        PLA
+        CMP #{}
+        {} loop
+        LDA #{}
+        STA left
+        RTS
+left:   .byte 3
+seen:   .byte 0
+end:
+"""
+
+
+@pytest.mark.parametrize("old", [True, False], ids=["before", "after"])
+@pytest.mark.parametrize(
+    "step, number, again, first",
+    [
+        pytest.param("DEC", 1, "BNE", 3, id="down to a number"),
+        pytest.param("DEC", 2, "BCS", 4, id="down past a bound"),
+        pytest.param("INC", 6, "BNE", 2, id="up to a number"),
+        pytest.param("INC", 5, "BCC", 1, id="up past a bound"),
+    ],
+)
+def test_a_loops_test_reads_the_byte_it_tests(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    prefix, tmp_path, step, number, again, first, old
+):
+    """A loop ends on the byte from before its step or from after it, as the program tests: the
+    variable tested holds the one its number is for, of all the byte's values."""
+    ways = ["LDA left", f"{step} left"]
+    body = "\n        ".join(ways if old else ways[::-1])
+    src = PASSES.format(body, f"${number:02X}", again, f"${first:02X}")
+    c, _, _ = tune(prefix, tmp_path, src, calls=8)
+    by = 1 if step == "INC" else -1
+    held = re.search(r"uint8_t (v\d+) = R0\[0\];\s*R0\[0\] = \1 [+-] 1;", c)
+    update = re.search(r"uint8_t (v\d+) = (?:--|\+\+)R0\[0\];", c)
+    assert bool(held) != bool(update), c
+    [(op, k)] = re.findall(rf"if \({(held or update)[1]} (==|<=|>) (\w+)\)", c)
+    end = {"BNE": operator.eq, "BCS": operator.lt, "BCC": operator.ge}[again]
+    shown = {"==": operator.eq, "<=": operator.le, ">": operator.gt}[op]
+    for was in range(256):
+        now = was + by & 0xFF
+        assert shown(was if held else now, int(k, 0)) == end(was if old else now, number), c
