@@ -721,3 +721,13 @@ j:
     stage = [*llvmopt.ENDLESS, f"-passes={llvmopt.PROMOTE}"]
     out = mlir.run(prefix, stage, llvmopt.expose(text))
     assert "= load i8" in out.split("call i8 @io_read.d(")[1]
+
+
+def test_a_word_read_for_its_byte_has_no_range_of_the_bytes():
+    """An access of a byte widened to its word keeps its other metadata, not the range a load of
+    ``i8`` has: LLVM refuses one on an ``i16``."""
+    at = "getelementptr (i8, ptr @M, i64 {})"
+    text = f"  %a = load i8, ptr {at.format(5)}, align 1, !dbg !3, !range !9\n"
+    out = llvmopt._by_words(text, {5: 4}, "word0")
+    assert "%word0.0 = load i16, ptr %of.4.5, align 1, !dbg !3\n" in out
+    assert "%a = trunc i16" in out and "!range" not in out

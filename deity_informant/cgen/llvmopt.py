@@ -924,6 +924,7 @@ def _by_words(text, words, name):
         if int(a) not in at:
             return m[0]
         (word, shift), x = at[int(a)], f"%{name}.{next(count)}"
+        rest = _RANGE.sub("", rest)
         read = f"  {x} = load i16, ptr {word}, align 1{rest}\n"
         if res:
             return f"{read}  {x}.s = lshr i16 {x}, {shift}\n  {res} = trunc i16 {x}.s to i8"
