@@ -7,7 +7,7 @@ A carry is bit 8 of an integer sum ``S`` of bytes (:mod:`carries`), and a byte
 from collections import Counter
 from dataclasses import replace
 from functools import partial
-from itertools import permutations, product
+from itertools import chain, permutations, product
 
 import numpy as np
 
@@ -206,19 +206,6 @@ def _paired(f, high, low):
     return i == j and c != d
 
 
-def _looped(f, high, low):
-    """Whether bytes ``high`` and ``low`` are values of one loop's head, each of which some
-    way back to it passes on changed."""
-    head = f.arg_block.get(high)
-    if head is None or f.arg_block.get(low) is not head or high == low:
-        return False
-    back = [{id(o) for o, i, _ in f.arg_src.get(v, ()) if o.args[i] != v} for v in (high, low)]
-    return any(
-        id(o) in back[0] & back[1] and f.dominates(head.name, o.parent.name)
-        for o, *_ in f.arg_src.get(high, ())
-    )
-
-
 def _updated(f, v):
     """Whether byte ``v`` is read from where the function stores one."""
     d = f.defining(v, "memref.load")
@@ -244,7 +231,7 @@ def _pairs(f, high, low, computed, halved=lambda h, l: False):
             return None
         if _adjacent(f, l[0], h[0]) or halved(h[0], l[0]):
             return 3
-        if _paired(f, h[0], l[0]) or _looped(f, h[0], l[0]):
+        if _paired(f, h[0], l[0]):
             return 1 + (_updated(f, h[0]) == _updated(f, l[0]))
         return 0 if computed or len(high.terms) > 1 else None
 
@@ -417,55 +404,13 @@ def _steps(f):
                 yield term, step, join, taken, [term.args[k] for k in other]
 
 
-def _found(f, store, block, i):
-    """The byte the last access of what ``store`` writes among the first ``i`` operations of
-    ``block`` read or stored; None where one of them may write it, "" where none reaches it."""
-    for o in block.ops[:i][::-1]:
-        if o.name.startswith("memref.") and o.args[-2:] == store.args[1:]:
-            return (o.res or o.args)[0]
-        calm = o.name.startswith(("arith.", "memref.load", "memref.get_global", "cf."))
-        calm |= o.name == "memref.store" and _disjoint(f, o, store)
-        if not calm and not (o.name == "func.call" and o.prop("callee") in IO):
-            return None
-    return ""
-
-
-def _enters(f, block):
-    """The terminators with an edge to ``block``, one per edge."""
-    return [b.ops[-1] for b in f.blocks for s in b.ops[-1].succs if s == block.name]
-
-
-def _held(f, store, block, i):
-    """The byte what ``store`` writes holds before operation ``i`` of ``block``, where the one
-    way there read or stored it; else None."""
-    while (v := _found(f, store, block, i)) == "":
-        ways = _enters(f, block)
-        if len(ways) != 1:
-            return None
-        block = ways[0].parent
-        i = len(block.ops)
-    return v
-
-
-def _holds(f, store, v, block, i):
-    """Whether the byte ``store`` writes holds ``v`` before operation ``i`` of ``block``: every
-    path there last read it from the byte or stored it, around a loop by induction."""
-    seen, todo = set(), [(block, i, v)]
-    while todo:
-        block, i, v = todo.pop()
-        if got := _found(f, store, block, i):
-            if got != v:
-                return False
-            continue
-        ends, own = _enters(f, block), f.arg_block.get(v) is block
-        if got is None or not ends or v in f.defs and f.defs[v].parent is block:
-            return False
-        ways = [(o, o.args[k]) for o, k, _ in f.arg_src[v]] if own else [(o, v) for o in ends]
-        for o, passed in ways:
-            if (id(o), passed) not in seen:
-                seen.add((id(o), passed))
-                todo.append((o.parent, len(o.parent.ops), passed))
-    return True
+def _before(f, block):
+    """The operations that run before the end of ``block`` on every path to it, last
+    first, as far back as each block has one way in."""
+    yield from block.ops[::-1]
+    while f.pred_counts()[block.name] == 1:
+        block = f.block_of[f.idom[block.name]]
+        yield from block.ops[::-1]
 
 
 def _stepped(f, term, step):
@@ -483,12 +428,17 @@ def _stepped(f, term, step):
         return (up, base) if f.defs.get(base) is None or f.defs[base].parent is not step else None
     if store.args[0] != up.res[0] or _volatile(f, store):
         return None
-    if not _holds(f, store, base, step, step.ops.index(store)):
-        return None
-    load = f.defining(base, "memref.load")
-    if load in loads:
-        base = _held(f, store, step, step.ops.index(load)) or base
-    return up, base
+    i, held = step.ops.index(store), False
+    for o in chain(step.ops[:i][::-1], _before(f, term.parent)):
+        if o.name == "memref.load" and o.res == [base] and o.args == store.args[1:]:
+            held = True
+        elif o.name == "memref.store" and o.args[1:] == store.args[1:]:
+            return (up, o.args[0]) if held or o.args[0] == base else None
+        calm = o.name.startswith(("arith.", "memref.load", "cf."))
+        calm |= o.name == "memref.store" and _disjoint(f, o, store)
+        if not calm and not (o.name == "func.call" and o.prop("callee") in IO):
+            break
+    return (up, base) if held else None
 
 
 def _stepped_word(f, forms, base, by, truth, taken):
@@ -549,11 +499,6 @@ def _unbranched(f, done):
             op.parent = block
         f.blocks.remove(step)
         del f.block_of[step.name]
-        after = f.block_of[join]
-        if len(_enters(f, after)) == 1:
-            sub = {a: v for (a, _), v in zip(after.args, args)}
-            after.args, jump.args, jump.types = [], [], ((), ())
-            f.substitute(sub)
         f.reindex()
         f.idom = f.dominators()
         return True
@@ -580,18 +525,26 @@ CALLS = {JOIN_CALL: ("i8, i8", "i16"), HIGH_CALL: ("i16", "i8"), LOW_CALL: ("i16
 def hide(f):
     """Read each word joined of two bytes, and each byte of a word that is stored or written
     to a device, as a call: the word is then 16 bits that LLVM cannot take apart."""
-    calls = {}
+    calls, whole = {}, {}
     for o in f.walk():
         if o.res and (got := _halves(f, o.res[0])):
+            high, low = (_part(f, v) for v in got)
+            if high and low == (high[0], LOW_CALL) and high[1] == HIGH_CALL:
+                whole[o.res[0]] = high[0]
             calls[id(o)] = o, JOIN_CALL, got
         at = {"memref.store": 0, "func.call": 1}.get(o.name)
         if at is not None and (at == 0 or o.prop("callee") == "@io_write"):
-            if part := _part(f, o.args[at]):
-                byte = f.defs[o.args[at]]
+            passed = [o.args[at]]
+        else:
+            passed = o.args if o.name.startswith("cf.") else ()
+        for v in passed:
+            if part := _part(f, v):
+                byte = f.defs[v]
                 calls[id(byte)] = byte, part[1], part[:1]
     for o, name, args in calls.values():
         o.name, o.args, o.props = "func.call", list(args), f"callee = @{name}"
         o.types = (tuple(f.types[a] for a in args), o.types[1])
+    f.substitute(whole)
     f.reindex()
 
 
@@ -828,7 +781,7 @@ class _Words:
                 deep
                 and d is not None
                 and d.name in SUMS
-                and (not self.compact or len(f.users[v]) == 1)
+                and (not self.compact or sum(u.name != "arith.cmpi" for u in f.users[v]) == 1)
             ):
                 for a, m in zip(d.args, (n, n if d.name == "arith.addi" else -n)):
                     add(a, m, False)
@@ -958,7 +911,7 @@ class _Words:
                 got = self.pairs(high, low, lows)
                 if not any(is_truth(f, v) for v, _ in low.terms) and got and self.compare(t, *got):
                     return
-        for total in sums:
+        for total in [] if self.compact else sums:
             if self.ninth(t, total):
                 return
 
@@ -1053,7 +1006,7 @@ def recover(f, *, compact=False):
     for site in [] if compact else list(f.walk())[::-1]:
         if site.name == "arith.ori" and f.types[site.res[0]] == "i8" and id(site) not in under:
             under.update(words.shift(site))
-    for site in [] if compact else list(f.walk()):
+    for site in list(f.walk()):
         if site.name in LOGIC and f.types[site.res[0]] == "i1":
             users = f.users.get(site.res[0], ())
             if not users or any(u.name not in LOGIC or f.types[u.res[0]] != "i1" for u in users):

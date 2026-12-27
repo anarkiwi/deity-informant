@@ -267,7 +267,7 @@ skip:   DEX
         RTS
 """
     c, _, info = T.check(prefix, tmp_path, src + DELTAS, T.entry_calls([0], 2))
-    assert idioms(info, add=1, store=1), info["idioms"]
+    assert idioms(info, add=1), info["idioms"]
     assert "if (" not in T.body_of(c, "entry").split("for (")[1].split("if (v")[0], c
 
 

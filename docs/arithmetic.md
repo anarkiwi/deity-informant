@@ -14,7 +14,7 @@ unchanged wherever the proof below does not hold, and `info["idioms"]` counts wh
 | `store` | a store another overwrites before anything reads it (`INC x; INC x`), dropped by LLVM | the last store |
 
 A word counts once however many of its bytes and tests read it. `compact` output keeps the
-bytes of everything but a chained addition whose low sum has no other use.
+bytes of everything but a chained addition, whose own carry is then a comparison of words.
 
 ## Words through LLVM
 
@@ -22,7 +22,7 @@ LLVM's memory passes run on the lift's bytes: they forward what is stored and wh
 decides, and leave a carry as the lift spells it. Once the words are read, its scalar passes
 run on them (`printer.Module.simplify`, `llvmopt.combined`), and stores overwritten before
 anything reads them go (`OVERWRITTEN`): GVN is not run again, since it reads a named constant as
-the value found equal to it.
+the value found equal to it. A word joined of the two halves of one is that word (`hide`).
 For that trip each word joined of two bytes of memory is the 16-bit result of a call, and each
 byte of a word that is stored or written to a device is a call's of the word
 (`arithmetic.hide`); LLVM knows only that the calls touch no memory, so it neither takes a word apart into
@@ -82,10 +82,9 @@ A carry branch that steps the high byte (`_unbranch`) is first made unconditiona
 holding the `± 1` runs always and adds the carry instead, and a value the join takes
 differently from the two sides becomes a select. It then links as any chain. The stepped
 byte is a value the block only passes on (a register), or the byte its one store writes
-back where the stored-to byte provably still holds it: every path to the branch last read
-it from the byte or stored it there, with nothing between that could write it, around a loop
-by induction (`_holds`). Two bytes a loop passes on, each changed on the way back, belong
-together as two read at one index do (`_looped`).
+back where the stored-to byte provably still holds it: read from it or stored to it
+earlier, on the way every path takes to the branch, with nothing between that could write
+it (`_stepped`).
 
 A carry with no word to join (a sum indexing a table, a carry added to an unrelated byte)
 is read as bit 8 of its nine-bit sum, `(a + b) >> 8`, where the sum is computed anyway.

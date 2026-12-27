@@ -397,9 +397,10 @@ end:
 
 
 @pytest.mark.parametrize("mixed", [True, False])
-def test_records_reached_mostly_by_offset_are_fields(prefix, tmp_path, mixed):
-    """A field is one whether or not the offset of its records serves more accesses of bytes
-    than it has fields: its number is passed beside the offset, with nothing dividing."""
+def test_records_reached_mostly_by_offset_are_one_array(prefix, tmp_path, mixed):
+    """A field whose records' offset a routine takes for more accesses of bytes than it has
+    fields stays bytes, the routine taking the offset alone. With no more of them than fields
+    it is a field, and the routine takes its number too. Nothing divides."""
     src = MIXED if mixed else MIXED.replace("LDA $3100,X", "LDA #1").replace("$3101,X", "$3141,X")
     img, labels, loaded = T.assemble(src)
     c, h, info = cgen.translate(
@@ -413,7 +414,10 @@ def test_records_reached_mostly_by_offset_are_fields(prefix, tmp_path, mixed):
     )
     T.play(tmp_path, c, h, img, labels, T.entry_calls([0], 6))
     first = labels["only"] + 1
-    assert first in info["state"]["vars"].values() and "/ 7" not in c
+    assert (first in info["state"]["vars"].values()) != mixed and "/ 7" not in c
+    assert ("f1(7);" if mixed else "f1(7, 1);") in c, c
+    if mixed:
+        assert any(a <= first and first + 14 < a + n for a, n in info["regions"])
 
 
 def both(prefix, src, **opts):
@@ -1450,15 +1454,14 @@ end:
 
 
 def test_an_untaken_arm_is_a_deopt_and_the_flag_read_once(prefix, tmp_path):
-    """Without the facts the count's arm keeps its store and hands the flag it stored to
-    where the arm rejoins; with them the arm no run takes is a deopt, the flag song data no proof
+    """Without the facts the count's arm keeps its store and the flag is read again where
+    the arm rejoins; with them the arm no run takes is a deopt, the flag song data no proof
     holds constant, so nothing stores the flag and its one read serves the output."""
     labels, img, (c0, _, _), (c, _, info) = both(prefix, RELOAD)
     plain, body = T.body_of(c0, "play"), T.body_of(c, "play")
     read = re.search(r"(\w+) = (\w+\[\w+\]);\n\s*if \(\(\1 & 0x20\) != 0\)", plain)
     assert read, plain
-    assert {f"{read[k]} = {read[1]} + 1;" in plain for k in (1, 2)} == {True}, plain
-    assert plain.count(read[2]) == 2
+    assert f"{read[2]} = {read[1]} + 1;" in plain and plain.count(read[2]) == 3
     read = re.search(r"(\w+) = (\w+\[\w+\]);\n\s*if \(\(\1 & 0x20\) != 0\)", body)
     assert read, body
     assert unrun_traps(info) == [(labels["br"] + 2, labels["br"])]

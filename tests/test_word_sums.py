@@ -159,4 +159,35 @@ end:
 """
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0, 1], 2))
     assert info["idioms"]["add"] == 1, T.body_of(c, "entry")
-    assert ("R0[0]" in T.body_of(c, "entry")) == bool(stray), c
+    assert "+ 1" not in T.body_of(c, "entry") and "R0[0]" in T.body_of(c, "entry"), c
+
+
+def test_a_word_halved_then_added_is_one_word(prefix, tmp_path):
+    """The two bytes a loop halves and then adds are the halves of one word, not joined again."""
+    src = """
+entry:  AND #$03
+        TAX
+        STX $02
+        LDA #0
+        STA $03
+loop:   LDA $03
+        LSR A
+        STA $03
+        LDA $02
+        ROR A
+        STA $02
+        DEX
+        BPL loop
+        CLC
+        ADC lo
+        STA $C000
+        LDA $03
+        ADC hi
+        STA $C001
+        RTS
+lo:     .byte 200
+hi:     .byte 3
+end:
+"""
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(4), 2))
+    assert "<< 8" not in T.body_of(c, "entry"), c

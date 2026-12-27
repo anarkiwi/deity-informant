@@ -173,7 +173,7 @@ class Graph:
         self.conds, self.ids = conds, ids
         self.items, self.succ = {}, {}
         self.entry, self.composed, self.back = None, set(), set()
-        self.effects, self.selectors = {}, {}
+        self.effects = {}
 
     def add(self, items, succ=()):
         """A new node."""
@@ -271,7 +271,8 @@ def short_circuit(g, hoistable, exprable=lambda items: False):
     """Compose each conditional branch ``b`` entered only from ``a`` that shares a target with
     ``a``'s other edges into ``a`` (``a && b``, ``a || b``), to a fixpoint: ``b``'s operations
     are ``hoistable`` (they may run before ``a``'s test), or ``exprable`` effects of its one
-    test literal (:func:`_verify`); two edges to returns or copies of the same values meet."""
+    test literal (:func:`_verify`) nesting the tests leaves no place for (:func:`_rejoins`);
+    two edges to returns or copies of the same values meet."""
     changed = True
     while changed:
         changed = False
@@ -291,11 +292,26 @@ def short_circuit(g, hoistable, exprable=lambda items: False):
                 ):
                     continue
                 pure = all(hoistable([it]) for it in g.items[b])
-                if (pure or exprable(g.items[b])) and _try(g, a, b, g.cond(cab), pure):
+                if not (pure or exprable(g.items[b]) and _rejoins(g, a, b)):
+                    continue
+                if _try(g, a, b, g.cond(cab), pure):
                     changed = True
                     break
             if changed:
                 break
+
+
+def _rejoins(g, a, b):
+    """Whether the ways on from ``b`` that ``a`` does not share meet what the shared ones run:
+    else the shared code follows ``b``'s nested test, whose own ways end."""
+    graph = nx.DiGraph([(n, t) for n, es in g.succ.items() for t, _ in es])
+
+    def reach(ts):
+        return set(ts).union(*(nx.descendants(graph, t) for t in ts))
+
+    mine, theirs = ({_ret_key(g, t): t for t, _ in g.succ[n]} for n in (b, a))
+    shared = [t for k, t in mine.items() if k in theirs]
+    return bool(reach(shared) & reach([t for k, t in mine.items() if k not in theirs]))
 
 
 def _try(g, a, b, cab, pure):
@@ -456,43 +472,6 @@ def copy_tail(g, x, t, region):
     return set(m.values())
 
 
-def select_entries(g, place):
-    """Give each cycle entered at two nodes from one two-way branch (through copies) a head
-    choosing the entry by a selector variable: the branch's condition, saved on entry, and the
-    entry each retreating edge into an entry takes. ``g.selectors``: ``{head: (lo, hi)}``."""
-    nx_g = nx.DiGraph([(n, t) for n, es in g.succ.items() for t, _ in es])
-    nx_g.add_nodes_from(g.items)
-    preds = g.preds()
-    for scc in sorted(nx.strongly_connected_components(nx_g), key=min):
-        ins = {(p, t) for t in scc for p in nx_g.predecessors(t) if p not in scc}
-        sides = set()
-        for p, _ in ins:
-            while _copies_only(g, p) and len(preds[p]) == 1:
-                p = preds[p][0]
-            sides.add(p)
-        if len({t for _, t in ins}) != 2 or len(sides) != 1 or g.entry in scc:
-            continue
-        s = sides.pop()
-        if len(g.succ[s]) != 2:
-            continue
-        (lo, _), (hi, chi) = sorted(g.succ[s], key=lambda e: place(e[0]))
-        _, _, back = g.dfs(s, within=scc | {lo, hi}, key=place)
-        back = {(n, t) for n, t in back if n in scc}
-        if any(t in scc and t not in (lo, hi) and t in {u for _, u in ins} for _, t in back):
-            continue
-        conds = g.conds
-        head = g.add([])
-        var = conds.var(("v", head))
-        g.succ[head] = [[hi, var], [lo, ~var]]
-        g.succ[s] = [[g.add([("set", head, g.cond(chi))], [[head, None]]), None]]
-        g.selectors[head] = (lo, hi)
-        for n, t in sorted(back):
-            if t in (lo, hi):
-                val = conds.bdd.true if t == hi else conds.bdd.false
-                b = g.add([("set", head, val)], [[head, None]])
-                g.succ[n] = [[b if u == t else u, c] for u, c in g.succ[n]]
-
-
 def _copies_only(g, n):
     """Whether node ``n`` only copies into one successor."""
     return len(g.succ[n]) == 1 and all(it[0] == "copy" for it in g.items[n])
@@ -557,7 +536,6 @@ class Structurer:
         self.g = g
         short_circuit(g, self.hoistable, self.exprable)
         split_tails(g, self.tail)
-        select_entries(g, self.place)
         tails, copies = ending_tails(g, self.shared), {}
         while True:
             out = self.finish(self.place_all())

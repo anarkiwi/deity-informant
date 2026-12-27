@@ -1713,7 +1713,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
     @staticmethod
     def lit_value(key):
         """The value literal ``key`` reads: the condition, or an atom's selector (which
-        dominates every comparison of it); None for a structuring variable."""
+        dominates every comparison of it); None for a state's own."""
         return key[1] if isinstance(key[1], str) else None
 
     def quiet(self, items):
@@ -2899,9 +2899,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
     def literal(self, key, pol):
         """The C condition of literal ``key`` with polarity ``pol``."""
         st = self.over_state(key[1]) if key[0] == "x" else None
-        if key[0] == "v":
-            e = var(self.selector(key[1]), 1)
-        elif key[0] == "c":
+        if key[0] == "c":
             e = truth(self.ex(key[1]))
         elif st is not None:
             e = self.member(st[0], st[1], st[2] == key[2])
@@ -3276,12 +3274,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 self.marked(out, lambda it=it: self.assign(it[1], out), [], "copy")
             elif kind == "return":
                 self.marked(out, lambda it=it: out.extend(self.jump(it[1])), [], "copy")
-            elif kind == "set":
-                f, bdd = it[2], self.f.conds.bdd
-                care = self.f.conds.exclusive(self.f.conds.reads(f))
-                e = self.cond(f, care) if f not in (bdd.true, bdd.false) else None
-                st = cn.assign(self.selector(it[1]), e.node if e else cn.const(int(f == bdd.true)))
-                out.append(self.mark(st, [], "copy"))
             elif kind == "halt":
                 out.append(self.halt())
             elif kind == "site":
@@ -3361,12 +3353,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             c = cn.binop("&&", c, c_ast.ExprList([*post, cn.const(1)]))
         return c_ast.DoWhile(c, cs.braced(body))
 
-    def selector(self, head):
-        """The C variable choosing the entry of the cycle selector ``head`` enters."""
-        if ("sel", head) not in self.names:
-            self.names[("sel", head)] = self.fresh(8)
-        return self.names[("sel", head)]
-
     def halt(self):
         """The return after a ``trap``, which does not return: zero results."""
         rt = self.mod.ret_type(self.f) if self.f.private else "void"
@@ -3394,16 +3380,24 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         items = self.g.items[n] + [it for fx in self.g.effects.get(n, ()) for it in fx[0]]
         return [it[1] for it in items if it[0] == "ops"]
 
+    def own_pc(self, n):
+        """The address of the first instruction graph node ``n`` itself runs, or None."""
+        return next(filter(None, (site_pc(o) for b in self.blocks(n) for o in b.ops)), None)
+
     def first_pc(self, n):
-        """The address of the first instruction graph node ``n`` (or the node its copies
-        lead to) runs."""
-        while not self.blocks(n) and (len(self.g.succ.get(n, ())) == 1 or n in self.g.selectors):
-            n = self.g.selectors[n][0] if n in self.g.selectors else self.g.succ[n][0][0]
-        for b in self.blocks(n):
-            for o in b.ops:
-                if pc := site_pc(o):
-                    return pc
-        return self.source_pc(n)
+        """The address of the first instruction graph node ``n`` runs, or for one of none (its
+        copies, or the choice of where a loop entered at several places starts) the lowest
+        of the nodes it leads to."""
+        seen, todo, found = {n}, [n], []
+        while todo:
+            x = todo.pop()
+            if pc := self.own_pc(x):
+                found.append(pc)
+                continue
+            new = {t for t, _ in self.g.succ.get(x, ())} - seen
+            seen |= new
+            todo += new
+        return min(found) if found else self.source_pc(n)
 
     def falls(self, p, y):
         """Whether the edge from graph node ``p`` to ``y`` is the machine code's fall-through
@@ -3416,9 +3410,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def head_pc(self, h):
         """The address of the instruction loop head ``h`` starts at: its back edge's
-        target; None where no instruction starts it."""
+        target, or the first of a loop entered at several places; None where no instruction
+        starts it."""
         q = self.first_pc(h)
-        for u, v in sorted(self.g.back):
+        for u, v in sorted(self.g.back) if self.own_pc(h) or not self.blocks(h) else ():
             p = self.source_pc(u, h) if v == h else None
             if p and q:
                 img = self.mod.mem.image
@@ -4993,7 +4988,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         address sets) less the cells some lifted access cannot reach as a variable
         (:func:`_expressible`), and mark each access of a cell (``f.promoted``): a
         scalar's address, or a field's struct, field and element (a value of the copy index)."""
-        why, found = np.zeros(0x10000, dtype=np.int8), []
+        why, found, left = np.zeros(0x10000, dtype=np.int8), [], []
         seen = self.live.copy()
         if self.decided is None and self.extents is not None and self.extents.objects is not None:
             self.decided = decide_cells(self.extents, self.objects())
@@ -5031,13 +5026,19 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 if mapped:
                     f.aware.add(id(o))
                     continue
+                if step is not None:
+                    left.append((f, step[1]))
                 for x, y in runs:
                     sel = why[x : y + 1]
                     sel[sel == 0] = kind
         decided = self.decided
         if decided is None:
             decided = Cells(*classify(held, [a for _, _, a, _ in found], why))
-        self.state = st = _read_in_c(_expressible(decided, found, why), found, seen)
+        st = _expressible(decided, found, why)
+        while gone := self.offset_fields(st, found, left) - set(np.flatnonzero(taken).tolist()):
+            why[list(gone)] = INDEXED
+            st = _expressible(st, found, why)
+        self.state = st = _read_in_c(st, found, seen)
         if self.decided is not None:
             _patched_kept(self.decided, st, self.insn & self.cells)
         for a, place in decided.at.items():
@@ -5077,6 +5078,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 by[f"V{s}_f{d:02X}"].add((f.name, arg))
         if self.records.numbers:
             self.numbered(by)
+
+    def offset_fields(self, st, found, left):
+        """The addresses of the fields of ``st`` whose records' offset serves more accesses of
+        bytes (``left``: ``(func, index)`` each) than it has fields of those ``found``: a
+        routine taking them by number would be passed the offset too."""
+        fields, offsets = defaultdict(set), Counter(self.records.offset(*x) for x in left)
+        for f, _, one, v in found:
+            if (at := self.records.offset(f, v)) is not None and st.field_of(one) is not None:
+                fields[at].add(tuple(one))
+        return {a for at, x in fields.items() if offsets[at] > len(x) for one in x for a in one}
 
     def numbered(self, by):
         """Take the accesses of records by their numbers alone (:mod:`records`), a chip's

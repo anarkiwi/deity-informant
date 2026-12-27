@@ -216,7 +216,7 @@ end:
 
 def test_each_voices_high_byte_knows_its_low_one(prefix, tmp_path):
     """The byte the low one's carry and borrow move is its high byte in every voice."""
-    labels, got = moves(prefix, tmp_path, VOICES, gotos=2)
+    labels, got = moves(prefix, tmp_path, VOICES, gotos=1)
     cells = [got["cells"][labels["hi"] + v] for v in range(3)]
     assert [c["lows"] for c in cells] == [[labels["lo"] + v] for v in range(3)]
     assert not any("tests" in c for c in cells)

@@ -48,6 +48,8 @@ class Records:
         #: The arguments passing one record's place on, and the names of the registers taken
         #: by it: ``{(function, argument): names}``.
         self.same, self.registers = UnionFind(), {}
+        #: The evenly spaced arguments that pass one offset on, and those a routine takes.
+        self.passed, self.taken = UnionFind(), set()
 
     def sources(self, f, v):
         """``[(function, op, operand, case)]`` of what passes argument ``v`` of ``f`` a value,
@@ -93,6 +95,10 @@ class Records:
                 bounded &= got.values is not None and got.values[-1] + k <= 0xFF
                 if bounded:
                     seen[got.values + k] = True
+            if u is not None:
+                self.passed.union((f.name, v), (g.name, u))
+            if f.arg_block[v] is f.blocks[0]:
+                self.taken.add((f.name, v))
             sources.append((u, k))
         if not firsts:
             return None
@@ -167,6 +173,13 @@ class Records:
         got = None if v is None else self.spaced(f, v)
         by = got is not None and not k % got.step and not (got.first + off - base) % got.step
         return v if by else None
+
+    def offset(self, f, index):
+        """The offset ``index`` goes by, one for all the arguments passing it on, or None
+        where no routine takes it: known once every index is read (:meth:`argument`)."""
+        v = None if index is None else self.argument(f, index)
+        at = None if v is None else self.passed[f.name, v]
+        return at if at in {self.passed[t] for t in self.taken} else None
 
     def number(self, f, index, first=0, gap=1):
         """The value ``first + gap * (w - base) / k`` of ``index``, ``gap`` a multiple of its

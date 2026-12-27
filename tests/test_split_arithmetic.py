@@ -187,10 +187,12 @@ end:
 
 @pytest.mark.parametrize("setup,op", [("SEC", "SBC"), ("CLC", "ADC")])
 def test_compact_byte_chain(prefix, tmp_path, setup, op):
-    """A stored low byte and an observable high carry stay byte operations."""
+    """A subtraction whose borrow is read stays byte operations; an addition whose carry is
+    read is one of words, the carry its comparison."""
     src = SPLIT.format(setup=setup, op=op, low="STA result", store="")
     c, _, _ = T.check(prefix, tmp_path, src + TABLES, T.entry_calls(range(8)), compact=True)
-    assert not any(node.op == "<<" for node in _binary(c)), c
+    assert sum(node.op == "<<" for node in _binary(c)) == (2 if op == "ADC" else 0), c
+    assert op == "SBC" or re.search(r"if \(v\d+ < v\d+\)", c), c
 
 
 @pytest.mark.parametrize("setup,op", [("SEC", "SBC"), ("CLC", "ADC")])

@@ -18,8 +18,9 @@ from . import mlir
 
 #: LLVM's passes: InstCombine (its fixpoint unverified, as in the standard pipelines), then the
 #: facts of dominating conditions and value ranges (EarlyCSE, CVP, constraint elimination
-#: after sinking each value to its one use) and InstCombine over what they leave. None of them
-#: duplicates, merges or reorders blocks.
+#: after sinking each value to its one use), InstCombine over what they leave, and one head for
+#: each cycle entered at several blocks. None of them duplicates, merges or reorders the lift's
+#: blocks.
 PASSES = ",".join(
     (
         "instcombine<no-verify-fixpoint>",
@@ -28,12 +29,15 @@ PASSES = ",".join(
         "sink",
         "constraint-elimination",
         "instcombine<no-verify-fixpoint>",
+        "fix-irreducible",
     )
 )
-#: LLVM's memory passes: the no-wrap flags that tell two offsets of an index apart, loads of
-#: what is already loaded or stored, and stores nothing reads. They drop accesses and keep
-#: every other one as it is, so each still has the location of its instruction.
-MEMORY = "correlated-propagation,early-cse<memssa>,gvn<no-pre;no-load-pre>,dse"
+#: LLVM's memory passes: the no-wrap flags that tell two offsets of an index apart (SCCP's from
+#: each value's range, CVP's from the branches it is under), loads of what a dominating access
+#: loaded or stored, what an equality decides, and stores nothing reads. They drop accesses and
+#: keep every other one as it is, so each still has the location of its instruction, and make no
+#: value a join must carry (GVN forwards no load: ``no-memdep``).
+MEMORY = "sccp,correlated-propagation,early-cse<memssa>,gvn<no-pre;no-load-pre;no-memdep>,dse"
 #: To LLVM IR; :data:`MEMORY`; :data:`PASSES` and back.
 LOWER = (
     (

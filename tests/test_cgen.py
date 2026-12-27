@@ -31,7 +31,7 @@ import test_pointer_walks as TO
 from _common import locked, striped_ram
 from awhbitahl import provenance, trace
 from deity_informant import NATIVE, cgen, wholeprog
-from deity_informant.cgen import harness, mlir, printer, regions, structure
+from deity_informant.cgen import harness, llvmopt, mlir, printer, regions, structure
 from deity_informant.cgen.__main__ import main, write_states
 
 pytestmark = pytest.mark.skipif(
@@ -1515,7 +1515,8 @@ entry:  AND #$03
         DEC count,X
         BNE skip
 do:     STX $C000
-skip:   RTS
+skip:   STX $C001
+        RTS
 count:  .byte 0,1,2,3
 end:
 """
@@ -2808,9 +2809,9 @@ def test_smc_operand_cells(prefix, tmp_path):
 
 
 def test_smc_opcode_cell(prefix, tmp_path):
-    """An opcode the same call stores is decided where it is stored: each arm's operation."""
+    """An opcode the same call stores is one of two, and what it does with constants each's."""
     c, _, _ = check(prefix, tmp_path, SMCOP, entry_calls([0, 1, 1, 0, 1], 4))
-    assert "0xE9" not in c and "0x69" not in c and "? 0x14 : 0xD;" in c
+    assert "0xE9" in c and "0x69" in c and "? 0x14 : 0xD)" in c
 
 
 OPFLAGS = """
@@ -4445,9 +4446,47 @@ def test_unlabeled_gotos_are_found_per_function(tmp_path):
     assert cmetrics.main([str(tmp_path / "t.c")]) == 0
 
 
-def test_two_entry_loop_jumps_to_its_second_entry(prefix, tmp_path):
-    c, _, _ = check(prefix, tmp_path, IRRED, entry_calls(range(4), 2), gotos=2)
-    assert "for (" not in c
+def test_two_entry_loop_starts_where_it_is_entered(prefix, tmp_path):
+    """A loop entered at two places is one loop that skips to where it was entered, found at
+    the lower of them."""
+    c, _, info = check(prefix, tmp_path, IRRED, entry_calls(range(4), 2))
+    _, labels, _ = assemble(IRRED)
+    assert "for (;;)" in c and info["provenance"]["loops"] == [labels["a"]]
+
+
+#: Voices whose next note is read again from the start of the song at its end mark.
+NOTES = """
+entry:  LDX #2
+voice:  DEC left,X
+        BPL next
+again:  LDY place,X
+        INC place,X
+        LDA song,Y
+        CMP #$FF
+        BNE got
+        LDA #0
+        STA place,X
+        BEQ again
+got:    STA left,X
+next:   STA $C000
+        DEX
+        BPL voice
+        RTS
+song:   .byte 1,2,1,$FF
+left:   .byte 1,2,3
+place:  .byte 0,1,2
+end:
+"""
+
+
+def test_accesses_are_told_apart_wherever_the_program_is(prefix, tmp_path, monkeypatch):
+    """The memory passes know that no sum of an index and an address wraps, in a loop inside
+    the index's too, so what they tell apart is not up to the bits of the addresses."""
+    seen, hide = [], llvmopt.hide
+    monkeypatch.setattr(llvmopt, "hide", lambda text: seen.append(text) or hide(text))
+    placed(prefix, tmp_path, entry_calls([0], 12), [NOTES], (0x1000, 0x27D8))
+    sums = re.findall(r"= add (.*)i16 %\w+, \d+", seen[0])
+    assert len(sums) >= 3 and all("nuw" in flags for flags in sums)
 
 
 def test_switch_from_a_compare_chain(prefix, tmp_path):
@@ -6261,10 +6300,19 @@ def structure_edges(img, p, q):
     return regions.edge(img, p, q)
 
 
+def test_nested_test_with_effects(prefix, tmp_path):
+    """A test whose block has effects (`DEC`) and whose other arm ends is nested in the one it
+    shares a target with, the target after both."""
+    src = EFFECT.replace("skip:   RTS", "        JMP out\nskip:   STX $C001\nout:    RTS")
+    src = src.replace("        BNE skip", "        BEQ do\n        RTS")
+    c, _, info = check(prefix, tmp_path, src, entry_calls(range(4), 3))
+    assert not re.search(r"(\|\||&&) \(", c) and not info["provenance"]["conditions"], c
+
+
 def test_short_circuit_with_effects(prefix, tmp_path):
     """A test entered only from the last, sharing its target, whose block has effects (`DEC`)
-    is one condition: the effects run as the literal's comma expression, exactly when the
-    machine code runs them."""
+    and whose other arm goes on where the target does is one condition: the effects run as the
+    literal's comma expression, exactly when the machine code runs them."""
     c, _, info = check(prefix, tmp_path, EFFECT, entry_calls(range(4), 3))
     _, labels, _ = assemble(EFFECT)
     assert re.search(r"(\|\||&&) \(R\d+\[[^]]*\] = [^,]*, ", c), c
@@ -6273,7 +6321,7 @@ def test_short_circuit_with_effects(prefix, tmp_path):
 
 def test_cycle_entered_at_two_points_selects_its_entry(prefix, tmp_path):
     """A cycle entered at two nodes by one branch (a self-modified direction) is one loop whose
-    first iteration that branch's condition, saved on entry, selects."""
+    first iteration that branch's condition selects."""
     c, _, info = check(prefix, tmp_path, SWEEP, entry_calls([0, 1, 1, 0, 1], 2))
     _, labels, _ = assemble(SWEEP)
     assert info["provenance"]["loops"] == [labels["down"]] and "for (;;)" in c

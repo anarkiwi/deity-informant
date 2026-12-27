@@ -176,7 +176,7 @@ def test_an_element_at_an_address_names_the_address(text, want):
 def test_a_sweep_replays_through_its_accessors(prefix, tmp_path):
     """The voices' sweeps read and write words, their bytes where the program has them, and
     each half's accesses are recorded at its instructions."""
-    T.check(prefix, tmp_path, VOICES, T.entry_calls([0], 40), gotos=2)
+    T.check(prefix, tmp_path, VOICES, T.entry_calls([0], 40), gotos=1)
     img, labels, loaded = T.assemble(VOICES)
     c, h, info = cgen.translate(
         img,

@@ -149,11 +149,12 @@ naming its address in `stored`.
    lift's bytes that are 0 or 1 are tested, inverted and subtracted as the `i1` they were made
    from, a tested bit of a byte is that byte shifted, and a branch decides on the flag itself,
    its sides swapped where it tested the inverse (`cgen.swapped` keeps the machine code's order
-   for the structuring), so LLVM knows the flag on either side. LLVM's memory passes run first and alone (`MEMORY`: CVP for the no-wrap flags that tell
-   two offsets of one index apart, EarlyCSE over MemorySSA, GVN for a byte every way to a join
-   loaded or stored, without PRE, dead store elimination), on the calls as real loads and stores
-   (`expose`, `hide`): a byte already loaded or stored is not loaded again (one a loop steps in
-   memory becomes a value it passes on), and a store overwritten before anything reads it goes.
+   for the structuring), so LLVM knows the flag on either side. LLVM's memory passes run first and alone (`MEMORY`: SCCP and
+   CVP for the no-wrap flags that tell two offsets of one index apart, EarlyCSE over MemorySSA,
+   GVN for what an equality decides, dead store elimination), on the calls as real loads and
+   stores (`expose`, `hide`): a byte already loaded or stored on every way is not loaded again,
+   and a store overwritten before anything reads it goes. GVN forwards no load: across a join
+   or around a loop that makes a value the join must carry, a register where the byte is one.
    They only drop accesses, so each one left keeps its instruction. An access that may reach a
    volatile byte and a store made only inside the array it is bounded to stay calls there
    (`Module.apart`), with what they do to memory declared (`EFFECTS`); every other pass sees
@@ -162,9 +163,11 @@ naming its address in `stored`.
    lift made them, and the words are read from the bytes
    ([words through LLVM](arithmetic.md#words-through-llvm)). On a second trip `opt` runs
    InstCombine (fixpoint unverified, as in the standard pipelines), EarlyCSE,
-   CVP (`correlated-propagation`), `sink`, constraint elimination and InstCombine again: the
+   CVP (`correlated-propagation`), `sink`, constraint elimination, InstCombine again and
+   `fix-irreducible`, which gives a cycle entered at several blocks one head choosing where it
+   was entered (Ghouls' sweeps, entered by a self-modified direction): the
    facts of dominating conditions fold the carries and compares they decide (a value sunk to
-   its one use there). None of the passes duplicates, merges or reorders blocks, so the CFG
+   its one use there). None of the passes duplicates, merges or reorders the lift's blocks, so the CFG
    keeps the machine code's layout the structuring reads. `ipsccp` is not run: the ranges it
    gives parameters turn compares into ones against odd constants (`(int8_t)x > -2`).
    `mlir-translate --import-llvm` brings the module back. Recovery rebuilds
@@ -375,7 +378,7 @@ instruction), an if/else whose arms rejoin at the branch's immediate post-domina
 short-circuit condition, a loop's `continue` (to its head, or to its latch when the latch is
 the loop's `do`/`while` condition) and `break` (to its one follow), a switch arm's `break` (to
 what follows the switch) and fall-through (into the next arm), a tail call (`return f(...)`)
-and `return`. Every other edge is a `goto` to a label; no structuring variables are made. A
+and `return`. Every other edge is a `goto` to a label; no structuring variables are made but LLVM's. A
 block calling `trap`, which does not return, ends its path. Each function goes through these
 steps in order, each deciding on the graph the earlier ones leave:
 
@@ -393,7 +396,8 @@ steps in order, each deciding on the graph the earlier ones leave:
    are its test literal's effects, a comma expression before the literal
    (`a || (R0[x] = v - 1, v != 1)`), kept only where the composed conditions, printed as sums
    of products with no don't-cares and evaluated left to right, read the literal once and
-   exactly where the machine code ran the block. The condition prints as `a && b` / `a || b`
+   exactly where the machine code ran the block, and only where the block's other way on meets
+   the shared target's (one that ends leaves the target after a nested `if`). The condition prints as `a && b` / `a || b`
    (Minato-Morreale ISOP of the composed BDD).
 3. *Tail calls.* A node that only copies and calls lifted functions and returns, or continues
    into such a node, gets a copy per incoming edge, so each jump into a procedure prints in
@@ -401,13 +405,7 @@ steps in order, each deciding on the graph the earlier ones leave:
    unless every path from its immediate dominator reaches it or calls `trap`, some calling
    it: those are noreturn exits, so the node is the join of the others and prints once after
    them.
-4. *Entry selectors.* A cycle entered at two nodes, both from one two-way branch (Ghouls'
-   sweeps, entered by a self-modified direction), gets a head choosing the entry by a
-   selector variable: the branch's own condition, assigned once on entry, and the constant
-   choosing the entry each retreating edge into an entry takes, assigned on that edge. The
-   cycle is then one natural loop whose first iteration the condition selects.
-5. *Loops* (natural loops of the depth-first back edges; the search takes successors in
-   machine-code order, so of a two-entry loop the entry the code falls into is the head). A
+4. *Loops* (natural loops of the depth-first back edges, every cycle being one). A
    back edge is `continue`; a loop's follow, placed after it, is of the exits it dominates that
    do not end the procedure the one all the others reach, else the one most loop edges leave
    to, else the first; an edge to it is `break`. A loop whose one back edge leaves (through
@@ -416,7 +414,7 @@ steps in order, each deciding on the graph the earlier ones leave:
    computations, its test and the back edge's copies as one expression): an edge to the latch
    is `continue`, the latch's label (a `goto`'s, from a loop nested in the body) ends the body
    before the condition, and the latch's exit follows the loop.
-6. *Placement* after Ramsey, "Beyond Relooper: recursive translation of unstructured control
+5. *Placement* after Ramsey, "Beyond Relooper: recursive translation of unstructured control
    flow to structured control flow" (ICFP 2022): each node is followed by the joins it
    immediately dominates (nodes with two or more forward edges in) and, heading a loop, the
    loop's follow, in a topological order of the forward edges that takes the ready node first
@@ -1298,7 +1296,7 @@ out with no column limit, so each line keeps its directive:
 | `check` | the check's index in `checks` plus 1 | a check and its failure arm |
 | `trap` | `k` plus 1 | `trap(k)` |
 | `access` | 1 | the access helpers (`rd`, `wr`, `oob_*`, `rdCj`, `rdBj`, `codechk`, `cgen_var`) |
-| `copy` | 1 | block arguments' copies, results left in `rv*`, structuring selectors |
+| `copy` | 1 | block arguments' copies, results left in `rv*` |
 | `frame` | 1 | function heads and closing braces |
 | `runtime` | 1 | the prologue, init's replay and whatever follows the `.c` (the host's) |
 
@@ -1311,12 +1309,12 @@ its DWARF line table.
 `deity_informant/cgen/harness.c` (`cgen.harness.build`; each build a library of its own path, as the loader hands back one already
 loaded from a path) and compares the volatile writes (and sensitive reads) of many consecutive
 calls, memory persisting, with `wholeprog.reference_call`; it checks relocation and data
-invariance, the gotos (a non-series-parallel join's edges, a two-entry loop's second entry, a
+invariance, the gotos (a non-series-parallel join's edges, a
 computed branch entering one run at three points), pointer reads from split tables an
 unbounded byte indexes with a growing `Y` read through one bounds-checked span, a pointer pair
 reused as scratch between its uses keeping `rd` only where its scratch values reach, and their
 provenance (instruction starts of
-the lift), short-circuit conditions, no structuring variables, the structuring (a shared tail kept in each procedure,
+the lift), short-circuit conditions, the structuring (a shared tail kept in each procedure,
 multi-exit and two-entry loops, switches from compare chains and jump tables, kept callees' parameters, wrapping
 addresses), computed jumps and calls through operands written from tables (in the same call
 or an earlier one), computed transfers switching on their index (carried past its register's
@@ -1390,7 +1388,9 @@ of a block or of a private function that takes evenly spaced values counts recor
 sources are constants, itself stepped round a loop, or another such argument: its value is
 `first + step * number`. `deity_informant/cgen/records.py` passes the number beside the offset,
 through loops and calls alike. Fields and a chip's registers (`SID_V_CTRL(v2)`) go by the number,
-and MLIR's dead-value pass drops an offset nothing else needs, so nothing divides. A loop
+and MLIR's dead-value pass drops an offset nothing else needs, so nothing divides. Where a
+routine is passed an offset that serves more accesses of bytes than it has fields, those fields
+stay bytes too (`Module.offset_fields`), so no routine takes both for a few fields' sake. A loop
 whose end does not bound its counter still counts records: `offset = first + step * number` holds
 modulo 256, and an odd step gives each offset one number. A byte whose low bits are never set
 (`a & 6`) is shifted. Any other offset selects records only where the proven facts say so, and is
