@@ -37,7 +37,7 @@ facts = trace.collect(state, lambda s: [s.call(tick) for _ in range(3000)])
 prog = wholeprog.lift(state, [tick], volatile=[(lo, hi)], facts=facts)   # cycles=False
 prog = wholeprog.lift(image, [init, tick], volatile, entry_sp=0xFD, loaded=(lo, hi))  # static
 prog = wholeprog.lift(image, [(init, {"a": range(3)}), tick], ...)  # entry registers' values
-prog = wholeprog.lift(state, [tick], ..., free={addr: [v, ...]}, alias=[(lo, g, d)])  # *Init*
+prog = wholeprog.lift(state, [tick], ..., free={addr: [v, ...]})  # *Init*
 prog = wholeprog.lift(image, [init], ..., once=True)  # an init run once from image (*Init*)
 # sensitive=[addr, ...]: the volatile reads with effects; other throw-away reads are not made
 prog.functions        # [{"pc", "entry", "recursive", "blocks": [{"pc", "ops"}], "tables", "closed",
@@ -82,7 +82,6 @@ Inputs:
 | `entry_sp` | The SP every entry is called at (after its return address), declared rather than observed: outermost plans are specialized to it and page-1 checks guard the *Stack extent* only. |
 | `loaded` | The `[lo, hi)` the program was loaded to: no table extends past it (*Table extents*). |
 | `free` | `{addr: [values]}`: the variables an init the host ran on `image` left, and their values over its runs (*Init*; a static lift). |
-| `alias` | `[(lo, g, delta)]`: operand pairs of `free` holding pair `g` plus `delta`, which the entries read instead (*Init*). |
 | `once` | Each entry runs once, from `image` (an init): stores into code make cells only of what may run after them (*Init*). |
 | `devices` | A `devices.Model` of what the volatile addresses answer (*Devices*; default none: any byte). |
 | `holds` | `[(lo, hi)]`: bytes past the program the host holds as data besides those the lift's stores write (another lift's stores): part of the data block (*Certified accesses*). |
@@ -371,10 +370,6 @@ each is a variable:
 - its entry value unknown: no byte bound, cell value set or vector is taken from the image;
   a free opcode byte still decodes, beside its values, the values stores of known values
   write to it (an entry storing an `RTS` over the opcode init set).
-
-`alias` (`[(lo, g, delta)]`, from the provenance of init's run, `awhbitahl.provenance.Run`) makes
-an operand pair `lo` read as pair `g` plus `delta`, where all four bytes are free cells no lifted
-store may write: the operands init set from one word at constant offsets are one variable.
 
 `stored` (runs `[lo, hi)`) are the bytes any store of the lift may write: its address set where
 it has one, else its address interval. A host passes as `held` instead of `free` the bytes init

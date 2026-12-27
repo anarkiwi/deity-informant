@@ -1514,8 +1514,7 @@ pub fn reference_calls(
 /// ``loaded`` the ``(lo, hi)`` the program was loaded to, where tables end at the latest;
 /// ``fold=True`` lifts copies of one routine as one function of the copy's index; ``free``
 /// ``[(addr, values)]`` the variables the host's init leaves, of unknown value (their values
-/// over its runs), ``alias`` ``[(lo, g, delta)]`` the operand pairs of them one pointer
-/// variable holds; ``once=True`` runs each entry once from ``image`` (a host's init): a store
+/// over its runs); ``once=True`` runs each entry once from ``image`` (a host's init): a store
 /// into code makes cells only of the instructions that may run after it; ``held`` the bytes
 /// the host's init stored that hold one value after it, the image's; ``hold=True`` holds
 /// besides the bytes of ``free`` of one value on every run no store may write, and both bytes
@@ -1548,7 +1547,7 @@ pub fn reference_calls(
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], alias=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], ran_data=vec![], ran_states=vec![], ran_fetches=vec![], guarded=vec![], fields=vec![], unproven=vec![], proving=vec![]))]
+#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], ran_data=vec![], ran_states=vec![], ran_fetches=vec![], guarded=vec![], fields=vec![], unproven=vec![], proving=vec![]))]
 #[allow(clippy::too_many_arguments)]
 pub fn lift_program(
     py: Python<'_>,
@@ -1564,7 +1563,6 @@ pub fn lift_program(
     fold: bool,
     sensitive: Option<Vec<u16>>,
     free: Vec<(u16, Vec<u8>)>,
-    alias: Vec<(u16, u16, u16)>,
     once: bool,
     held: Vec<u16>,
     hold: bool,
@@ -1598,7 +1596,6 @@ pub fn lift_program(
         loaded,
         fold,
         free,
-        alias,
         held,
         hold,
         once,

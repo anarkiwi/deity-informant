@@ -70,7 +70,6 @@ def lift(
     fold=False,
     sensitive=None,
     free=None,
-    alias=(),
     once=False,
     held=(),
     hold=False,
@@ -102,9 +101,7 @@ def lift(
     volatile addresses whose reads have effects (a throw-away read reaching none is not made).
     ``free`` ``{addr: values}`` are the variables an init the host ran on ``image`` left: bytes
     of unknown value, ``values`` theirs on each of its runs, in order (``docs/cgen.md``,
-    *Init*); ``alias``
-    ``[(lo, g, delta)]`` the operand pairs of them holding pair ``g`` plus ``delta``
-    (from init's run's provenance); ``once=True`` runs each entry once from ``image``
+    *Init*); ``once=True`` runs each entry once from ``image``
     (a host's init): a store into code makes cells only of the instructions that may run after
     it in the same call, and needs no code check (``docs/wholeprog.md``, *Init*); ``held`` the
     bytes such an init stored that hold one value on every run, the image's; ``hold=True``
@@ -156,7 +153,6 @@ def lift(
         fold=fold,
         sensitive=None if sensitive is None else sorted(set(sensitive)),
         free=sorted((int(a), [int(x) for x in v]) for a, v in (free or {}).items()),
-        alias=[tuple(a) for a in alias],
         once=once,
         held=sorted(set(held)),
         hold=hold,
