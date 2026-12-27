@@ -183,10 +183,14 @@ class Paths:
 
     def short(self, when, what):
         """Condition ``when`` of ``what``, or in :data:`NODES` less that is known of it."""
-        if when.dag_size > NODES:
-            may, must = self._parts(when, self.unnamed(when))
-            when = must | may & self.unknown((SHORT, what))
-        return when if when.dag_size <= NODES else self.unknown((SHORT, what))
+        if when.dag_size <= NODES:
+            return when
+
+        def fits(may, must):
+            return (may, must) if may.dag_size + must.dag_size <= NODES else None
+
+        may, must = self._fewer(when, fits)
+        return must | may & self.unknown((SHORT, what))
 
     def reach(self, block, top=None):
         """The condition a call comes to ``block`` under, one that comes to the block named
@@ -438,10 +442,14 @@ class Paths:
         names = {}
         for name in when.support:
             place = self.place[name]
-            if place[0] in ("element", "stream") and place[-1] == index:
-                mine = (*place[:2], *[OWN] * (len(place) - 2))
-                at = [x.var for x in self.bits(place)].index(name)
-                names[name] = self.bits(mine)[at].var
+            if place[0] == "element" and place[2] == index:
+                mine = (*place[:2], OWN, None)
+            elif place[0] == "stream" and place[3] == index:
+                mine = (*place[:2], OWN, OWN)
+            else:
+                continue
+            at = [x.var for x in self.bits(place)].index(name)
+            names[name] = self.bits(mine)[at].var
         return self.bdd.let(names, when) if names else when
 
     def values(self, f, bits):
@@ -507,26 +515,30 @@ class Paths:
         """Condition ``when`` as a list of alternatives, each a list of ``[place, comparison,
         constant]``, None for what is not named: in :data:`MOST`, by as many of the places with
         a name as they are of, those whose loss leaves least of it lost first."""
-        if when in self.said:
-            return self.said[when]
+        if when not in self.said:
+            self.said[when] = self._fewer(when, self._spelled)
+        return self.said[when]
+
+    def _fewer(self, when, fits):
+        """What ``fits`` makes of the conditions ``when`` may and must hold under, by as many of
+        the places with a name as it makes anything of, those whose loss leaves least of it lost
+        first."""
         may, must = self._parts(when, self.unnamed(when))
-        if (out := self._spelled(may, must)) is None:
+        if (out := fits(may, must)) is not None:
+            return out
 
-            def without(*places):
-                less = {x.var for p in places for x in self.vars[p]}
-                return self._parts(may, less)[0], self._parts(must, less)[1]
+        def without(*places):
+            less = {x.var for p in places for x in self.vars[p]}
+            return self._parts(may, less)[0], self._parts(must, less)[1]
 
-            read = sorted(may.support | must.support, key=lambda x: int(x[1:]))
-            order = sorted(
-                dict.fromkeys(self.place[x] for x in read),
-                key=lambda p: sum(f.dag_size for f in without(p)),
-            )
-            few, most = 0, len(order)
-            while few < most:
-                n = (few + most) // 2
-                said = self._spelled(*without(*order[: n + 1]))
-                few, most, out = (n + 1, most, out) if said is None else (few, n, said)
-        self.said[when] = out
+        read = sorted(may.support | must.support, key=lambda x: int(x[1:]))
+        places = dict.fromkeys(self.place[x] for x in read)
+        order = sorted(places, key=lambda p: sum(f.dag_size for f in without(p)))
+        few, most = 0, len(order)
+        while few < most:
+            n = (few + most) // 2
+            made = fits(*without(*order[: n + 1]))
+            few, most, out = (n + 1, most, out) if made is None else (few, n, made)
         return out
 
     def _spelled(self, may, must):

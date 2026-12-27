@@ -275,21 +275,35 @@ class _Loop(mlir.Values):
         if not rest:
             return [(Stream(pair, filled, None, k, False, pc), None, self.paths.always)]
         unknown = Stream(pair, filled, None, k, True, pc)
-        if len(rest) != 1 or (n := next(iter(rest)))[1] != 1:
-            return [(unknown, None, self.paths.always)]
+        out = []
+        for index, base, plus, when in self.indexed(rest):
+            found, own, base = unknown, None, k + base & 0xFFFF
+            if not index and plus == 0:
+                found = Stream(pair, filled, None, base, False, pc)
+            elif index and 0 in (base, plus):
+                found = Stream(pair, filled, index[1], base + plus, True, pc)
+                own = index[2] if index[0] == "element" else None
+            out.append((found, own, when))
+        return out
+
+    def indexed(self, terms):
+        """``[(place, base, plus, condition)]`` of index ``terms``: ``base`` and the byte of
+        ``place`` with ``plus`` added to it, modulo 256; no place and 0 where it is ``base`` alone,
+        and no place and None where it is neither."""
+        if len(terms) != 1 or (n := next(iter(terms)))[1] != 1:
+            return [((), 0, None, self.paths.always)]
         out = []
         for (place, values), when in self.paths.of(n[0]).items():
             values = np.frombuffer(values, np.uint16)
+            first, place_is = int(values[0]), place and place[0] in ("cell", "element")
             if place is None:
-                found = Stream(pair, filled, None, k + int(values[0]) & 0xFFFF, False, pc)
-            elif (
-                place[0] not in ("cell", "element") or (np.diff(values.astype(np.uint8)) != 1).any()
-            ):
-                found = unknown
+                out.append(((), first, 0, when))
+            elif place_is and np.array_equal(values, np.arange(256) + first & 255):
+                out.append((place, 0, first, when))
+            elif place_is and np.array_equal(values, np.arange(256) + first):
+                out.append((place, first, 0, when))
             else:
-                found = Stream(pair, filled, place[1], k + int(values[0]) & 0xFF, True, pc)
-            index = place[2] if found.at is not None and place[0] == "element" else None
-            out.append((found, index, when))
+                out.append(((), 0, None, when))
         return out
 
     @staticmethod
@@ -316,7 +330,15 @@ class _Loop(mlir.Values):
             ]
         if any(self.paths.before(s, o) for s in self.stores.get(k, ())):
             return []
-        return [(("element", k, terms) if terms else ("cell", k), self.paths.always)]
+        if not terms:
+            return [(("cell", k), self.paths.always)]
+        out = []
+        for index, base, plus, when in self.indexed(terms):
+            at = (k + base & 0xFFFF, index[1], plus) if index and index[0] == "cell" else None
+            alone = not index and plus == 0
+            found = ("cell", k + base & 0xFFFF) if alone else ("element", k, terms, at)
+            out.append((found, when))
+        return out
 
     def const_of(self, v):
         """The value of constant ``v``, or None."""
@@ -768,10 +790,16 @@ def _said(stream):
 
 def _place(place):
     """How :func:`info` writes a place of :mod:`conditions`; None where nothing names it."""
-    what, at, *index = place
-    if what == "?" or index and index[-1] not in (None, conditions.OWN):
-        return None
-    return _said(at) if what == "stream" else {what: at}
+    what, *at = place
+    if what == "cell":
+        return {what: at[0]}
+    if what == "stream":
+        return _said(at[0]) if at[2] in (None, conditions.OWN) else None
+    if what == "element" and at[1] == conditions.OWN:
+        return {what: at[0]}
+    if what == "element" and at[2]:
+        return dict(zip((what, "at", "plus"), at[2]))
+    return None
 
 
 def _moves(paths, moves):

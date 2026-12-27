@@ -914,6 +914,7 @@ or `>=`, or `&` with a mask and the value under it.
 | --- | --- |
 | `{"cell": a}` | at address `a` |
 | `{"element": b}` | of the array at `b`, at the index of the element that moves |
+| `{"element": b, "at": a, "plus": k}` | of the array at `b`, at the byte at `a` plus `k`, modulo 256 |
 | `{"stream": [lo, hi], "from": [...], "at": a, "plus": k, "pc": p}` | the instruction at `p` reads through the pointer at `lo` and `hi`, whose bytes come from the state and arrays `from`, at the position in the byte at `a` (null: none) plus `k`; `plus` null: at a position with no name |
 
 Every value is the one the call found, whatever the call has done to the byte before it tests it: a
