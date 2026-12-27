@@ -488,23 +488,36 @@ def analyse(text, entry, reach, prefix):
 
 def follow(cells, text, prefix):
     """Find what may follow each value of the bytes of ``cells`` only constants are stored in
-    or flip: the constants a call entered with it leaves, whatever the other bytes are."""
+    or flip: the constants a call entered with it leaves, whatever the other bytes are; none of
+    a byte a call may leave anything else in."""
     finite = {a: c for a, c in cells.items() if c.finite}
     todo = {(a, k & 255) for a, c in finite.items() for k in c.sets}
     while todo:
-        ways, todo = sorted(todo), set()
-        for (a, k), blocks in zip(ways, llvmopt.entered(text, ways, prefix)):
-            loop = _Loop(blocks)
-            ends = {
-                e for o in loop.walk() if loop.callee(o) == "next" for e in loop.ends(o.args[0])
-            }
-            known = {None if (x := loop.const_of(e)) is None else x & 255 for e in ends}
+        ways = sorted(todo)
+        for (a, k), known in zip(ways, _left(ways, text, prefix)):
             finite[a].after[k] = known
-            todo |= {(a, x) for x in known - {None}}
+        unknown = {a for a, c in finite.items() if None in set().union(*c.after.values())}
+        for a in unknown:
+            finite.pop(a).after = {}
+        todo = {
+            (a, x) for a, _ in ways if a in finite for x in set().union(*finite[a].after.values())
+        }
         todo = {(a, k) for a, k in todo if k not in finite[a].after}
-    for cell in finite.values():
-        if None in set().union(*cell.after.values()):
-            cell.after = {}
+
+
+def _left(ways, text, prefix):
+    """What a call of the loop ``text`` may leave in the byte at ``a`` it finds ``k`` in, for
+    each ``(a, k)`` of ``ways``: constants, and None for anything else."""
+    copies, rest = llvmopt.entered(text, ways, prefix)
+    out = [llvmopt.left(copy) for copy in copies]
+    if joined := [n for n, known in enumerate(out) if known is None]:
+        blocks = llvmopt.loops(rest + "".join(copies[n] for n in joined), prefix)
+        for n in joined:
+            loop = _Loop(blocks[f"{llvmopt.MAIN}.{n}"])
+            calls = (o for o in loop.walk() if loop.callee(o) == "next")
+            ends = (loop.const_of(e) for o in calls for e in loop.ends(o.args[0]))
+            out[n] = {None if x is None else x & 255 for x in ends}
+    return out
 
 
 def kind(cell):
