@@ -1635,16 +1635,21 @@ fn devices_of(d: Option<Lowered>) -> PyResult<di_lift::dev::Devices> {
         return Ok(out);
     };
     for (c, latch, ones, live, ctrl, cmask, sets) in regs {
-        let sets =
-            sets.iter()
-                .map(|b| {
-                    let b: &[u8; 32] = b.as_slice().try_into().map_err(|_| {
-                        pyo3::exceptions::PyValueError::new_err("a set is 32 bytes")
-                    })?;
-                    Ok(di_lift::vsa::Bits::from_bitmap(b))
-                })
-                .collect::<PyResult<Vec<_>>>()?;
+        let sets = sets
+            .iter()
+            .map(|b| {
+                let b: &[u8; 32] = (b.as_slice().try_into())
+                    .map_err(|_| PyValueError::new_err("a set is 32 bytes"))?;
+                Ok(di_lift::vsa::Bits::from_bitmap(b))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
         let ctrl = u16::try_from(ctrl).ok();
+        if ctrl.is_some() && sets.len() > 1 && sets.len() != 1 << cmask.count_ones() {
+            return Err(PyValueError::new_err(format!(
+                "register {c:#06x} has {} sets for control bits {cmask:#04x}",
+                sets.len()
+            )));
+        }
         let reg = di_lift::dev::Reg {
             latch,
             ones,
@@ -1654,6 +1659,11 @@ fn devices_of(d: Option<Lowered>) -> PyResult<di_lift::dev::Devices> {
             sets,
         };
         out.regs.insert(c, reg);
+    }
+    if let Some((a, c)) = addrs.iter().find(|(_, c)| !out.regs.contains_key(c)) {
+        return Err(PyValueError::new_err(format!(
+            "address {a:#06x} names register {c:#06x}, which is not described"
+        )));
     }
     out.canon.extend(addrs);
     Ok(out)
