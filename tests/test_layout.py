@@ -366,6 +366,19 @@ def test_the_translations_own_names_are_reserved(name):
         Layout([(0, 1, name)])
 
 
+def test_a_variables_last_byte_is_its_own_not_the_next_tables(prefix):
+    """The third voice's byte lies right below a table the code may index from there."""
+
+    def close(lb):
+        return [
+            Table(lb["at0"] + 1, 3, "voice_step", lb["at1"] - lb["at0"]),
+            Table(lb["at2"] + 2, 1, "after", before=1),
+        ]
+
+    _, _, (_, _, info) = translated(prefix, VOICES, laid(close))
+    assert [r["used"] for r in info["layout"]] == [["voice_step"], []]
+
+
 def test_the_nearest_start_names_an_address():
     """Lengths may be no more than bounds: tables overlap, and one may start in another."""
     got = Layout([(0x10, 0x20, "a"), (0x18, 3, "b_lo", 4), Table(0x40, 8, "c", before=9)])

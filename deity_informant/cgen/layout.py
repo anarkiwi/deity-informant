@@ -153,12 +153,13 @@ class Names:
         want, self.ran = {}, {} if mod.proof is None else mod.proof.accesses
         for name, addrs, pcs in self._placed():
             self.to[name] = name
-            found = [layout.locate(a) for a in addrs]
-            if found[0] is None:
+            found = layout.locate(addrs[0])
+            if found is None:
                 continue
-            (t, k), self.at[name] = found[0], found[0][0]
+            t, k = found
+            self.at[name] = t
             read = {a for q in pcs for st in (False, True) for a in self.ran.get((q, st), ())}
-            if found != [(t, k + i) for i in range(len(addrs))]:
+            if addrs[1:] and [*t.places[max(k, 0) :]][: len(addrs)] != addrs:
                 self.kept[name] = "its elements are not the table's in order"
             elif read and read.isdisjoint(t.places):
                 self.kept[name] = MISSED

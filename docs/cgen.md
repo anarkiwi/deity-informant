@@ -981,7 +981,7 @@ A `Table` is `length` bytes `stride` apart from `address`, so a record's field, 
 variable and half of a word kept as two arrays or as pairs are each one. `before` is how many
 bytes below `address` the code may index it from (`pitch-1,X`). `points` is what the pointers
 it holds lead to. A length may be only a bound: tables may overlap, and an address belongs to
-the table that starts nearest.
+the table that starts nearest, a field to that of its first byte.
 
 The names are put on the finished C (`deity_informant/cgen/layout.py`): with them mapped back,
 the `.c` and every header are those translated without a layout, up to line breaks. They go by
