@@ -55,9 +55,8 @@ class Recompute:
 
     def _tested(self, term):
         """The values terminator ``term`` reads: its operands and what its condition prints as
-        a comparison of (:meth:`printer.Func.lit_key`), the comparison itself held or not."""
-        keys = self.f.edge_keys(term) if term.name == "cf.cond_br" else ()
-        return [*term.args, *filter(None, (self.f.lit_value(k) for _, k, _ in keys))]
+        read (:meth:`printer.Func.tested`), the comparison itself held or not."""
+        return [*term.args, *self.f.tested(term)]
 
     def _points(self):
         """``{value: [(block, index)]}``: where each value's printing is evaluated, through

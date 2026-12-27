@@ -263,8 +263,9 @@ naming its address in `stored`.
    `update`; the second and later pieces of one role are numbered (`f_update_2`).
    - *Out of SSA*: the variables are congruence classes of SSA values (Boissinot et al., CGO
      2009): a block argument shares the variable of a value its edges pass where their live
-     ranges (liveness over the blocks, uses through the values printed inline) do not
-     intersect or they hold one value, back edges first; only values a copy connects merge.
+     ranges do not intersect or they hold one value, back edges first; only values a copy
+     connects merge. Liveness is over the blocks, uses through the values printed inline; a
+     condition uses the value it is printed as a comparison of (`Func.tested`).
      The copies left are a parallel assignment, sequenced through a temporary where a
      destination is read by another's source.
    - *Positions*: a block argument moved on by a constant, passed on and used in an address, is

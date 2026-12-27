@@ -19,7 +19,7 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
             tests = []
             for b in (it[1] for it in c.g.items[n] if it[0] == "ops"):
                 self.held[b.name] = tuple(tests)
-                tests += [a for k, a in enumerate(b.ops[-1].args) if k not in _edge_args(b.ops[-1])]
+                tests += self.f.tested(b.ops[-1])
         for b in self.blocks:
             self._block(b)
         self.live_in, self.live_out = self._liveness()
@@ -60,8 +60,7 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
             used = frozenset().union(*map(self.reads, f.reads(o)))
             at.append((i, used, frozenset(res)))
         term = b.ops[-1]
-        cond = [a for k, a in enumerate(term.args) if k not in _edge_args(term)]
-        cond += self.held.get(b.name, ())
+        cond = [*f.tested(term), *self.held.get(b.name, ())]
         at.append((len(b.ops) - 1, frozenset().union(*map(self.reads, cond)), frozenset()))
         self.at[b.name] = at
         for succ, idx, _ in term.edges():
@@ -192,8 +191,3 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
         f = self.f
         kind = [(f.width(x) > 8, x in f.kptrs, f.carry(x)) for x in (a, b)]
         return kind[0] == kind[1]
-
-
-def _edge_args(term):
-    """The operand indices of terminator ``term`` its edges pass to block arguments."""
-    return {i for _, idx, _ in term.edges() for i in idx}
