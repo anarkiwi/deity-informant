@@ -12,7 +12,7 @@ from itertools import product
 
 from . import mlir
 from .arithmetic import Forms
-from .carries import carries
+from .carries import carries, is_truth
 from .llvmopt import CELL, endless
 
 SID = range(0xD400, 0xD419)
@@ -31,9 +31,10 @@ KINDS = {"cursor": "pos", "accumulator": "acc"}
 class Cell:
     """What calls do to one state byte.
 
-    ``steps`` are the constants added, ``rates`` the signs of variable amounts added,
-    ``carries`` those of a carry alone, ``flips`` and ``sets`` the constants exclusive-ored and
-    stored; ``reads``: a read's address takes it; ``regs``: the SID registers it reaches;
+    ``steps`` are the constants added, on every call or on a condition, ``rates`` the signs of
+    variable amounts added, ``carries`` those of a carry alone, ``flips`` and ``sets`` the
+    constants exclusive-ored and stored; ``reads``: a read's address takes it; ``regs``: the
+    SID registers it reaches;
     ``lows``: the state bytes whose step's carry moves it, it the high byte of their word;
     ``tests``: a comparison that is no such carry moves it."""
 
@@ -157,22 +158,23 @@ class _Loop(mlir.Values):
         if len(own) != 1 or len(terms) == 1 and not k:
             cell.loads = True
             return
-        ways, rates = {k}, set()
+        ways, rates, joined = {k}, set(), False
         for x, n in terms - set(own):
-            if self.types[x] == "i1":
+            if is_truth(self, x):
                 ways |= {w + n for w in ways}
                 lows = self.lows((x, False), head) | self.lows((x, True), head)
                 cell.lows |= lows
+                joined |= bool(lows)
                 cell.tests |= not lows
             else:
                 rates.add(-1 if n > 127 else 1)
         ways = {(w + 128 & 255) - 128 for w in ways}
         if rates:
             cell.rates |= rates
-        elif len(ways) > 1:
+        elif joined:
             cell.carries |= {1 if w > 0 else -1 for w in ways if w}
         else:
-            cell.steps |= ways
+            cell.steps |= ways - {0}
 
 
 def steps(loop):

@@ -838,20 +838,20 @@ addresses.
 ### What a call does to its state
 
 Every lift with one entry besides init is also read as an endless loop, each call an iteration.
-`llvmopt.endless` shows LLVM a copy of the functions so: the calls inlined, the loops
-over the voices unrolled, and each byte that only accesses at constant addresses store made a
-value of the loop, in turn until no more bytes are found, since a byte made a value may be the
-index another loop unrolls by. What the way back passes for a byte is what one call makes of
-it (`deity_informant/cgen/playloop.py`). LLVM has no closed form for most of these values: a
-position that starts again and a high byte that takes a carry are no recurrence to its scalar
-evolution. So the sums and carries are read by the algebra the words are found by
-([arithmetic](arithmetic.md)). `info["state_moves"]` holds per address the constants added (`steps`), the signs of the
-variable amounts (`rates`) or of a carry (`carries`) added, the constants stored (`sets`) and
-exclusive-ored (`flips`), whether it is `loads`ed anew, whether a read's address takes it
-(`reads`), the SID registers it reaches (`regs`, a voice's by the register a table offsets),
-the byte whose step's carry or borrow moves it (`lows`: it is the high byte of their word),
-whether a comparison that is no such carry does (`tests`) and
-its `role`:
+`llvmopt.endless` shows LLVM a copy of the functions so: the calls inlined, the loops over state
+unrolled as far as a byte index counts, and each byte that only accesses at constant addresses
+store made a value of the loop, in turn until no more bytes are found, since a byte made a value
+may be the index another loop unrolls by. What the way back passes for a byte is what one call
+makes of it (`deity_informant/cgen/playloop.py`). LLVM has no closed form for most of these
+values: a position that starts again and a high byte that takes a carry are no recurrence to its
+scalar evolution. So the sums and carries are read by the algebra the words are found by
+([arithmetic](arithmetic.md)). `info["state_moves"]` holds per address the constants added, on
+every call or on a condition (`steps`), the signs of the variable amounts (`rates`) or of a
+carry (`carries`) added, the constants stored (`sets`) and exclusive-ored (`flips`), whether it
+is `loads`ed anew, whether a read's address takes it (`reads`), the SID registers it reaches
+(`regs`, a voice's by the register a table offsets), the byte whose step's carry or borrow moves
+it (`lows`: it is the high byte of their word), whether a comparison that is no such carry does
+(`tests`: its step is one of `steps`) and its `role`:
 
 | role | moves |
 | --- | --- |
