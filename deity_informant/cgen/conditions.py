@@ -597,6 +597,14 @@ def _signed(x, bits):
     return (x + half & (1 << bits) - 1) - half
 
 
+def _alike(xs):
+    """``(bits, value)`` where the bytes ``xs`` are all those whose ``bits`` are ``value``."""
+    if xs.size == 0:
+        return None
+    same = 255 & ~int(np.bitwise_or.reduce(xs ^ xs[0]))
+    return (same, int(xs[0]) & same) if len(xs) == 1 << 8 - same.bit_count() else None
+
+
 @lru_cache(1 << 12)
 def terms(mask):
     """``[[(comparison, constant, ...)]]``: the ways a byte whose value has its bit set in
@@ -607,14 +615,16 @@ def terms(mask):
         return [[("==", int(xs[0]))]]
     if len(xs) == 255:
         return [[("!=", int(np.flatnonzero(~held)[0]))]]
-    same = 255 & ~int(np.bitwise_or.reduce(xs ^ xs[0]))
-    masked = [[("&", same, int(xs[0]) & same)]] if len(xs) == 1 << 8 - same.bit_count() else None
-    if masked and same == 128:
-        return masked
+    masked, but = _alike(xs), _alike(np.flatnonzero(~held))
+    if masked and masked[0] == 128:
+        return [[("&", *masked)]]
     steps = np.flatnonzero(np.diff(np.concatenate(([0], held, [0])).astype(np.int8)))
     runs = [(int(a), int(b)) for a, b in steps.reshape(-1, 2)]
     if masked and len(runs) > 1:
-        return masked
+        return [[("&", *masked)]]
+    if but and len(runs) > but[0].bit_count():
+        bits = (1 << i for i in range(8) if but[0] >> i & 1)
+        return [[("&", bit, ~but[1] & bit)] for bit in bits]
     return [
         [(">=", a)] * (a > 0) + [("<", b)] * (b < 256) if b - a > 1 else [("==", a)]
         for a, b in runs
