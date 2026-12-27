@@ -87,7 +87,7 @@ class Paths:
         self.rank = rank = {name: i for i, name in enumerate(order)}
         ends = [(b, END) for b in order if first in graph.succ[b] or not graph.succ[b]]
         graph.remove_edges_from([(b, first) for b, _ in ends])
-        self.after = _after(graph, rank)
+        self.after = after(graph, rank)
         graph.add_edges_from(ends)
         #: The blocks a call that comes to its end takes.
         self.graph = graph.subgraph({first} | nx.descendants(graph, first)).copy()
@@ -232,11 +232,12 @@ class Paths:
     def _sources(self, place):
         what, *at = place
         if what in ("cell", "word"):
-            return set(at)
+            return {a[0] if isinstance(a, tuple) else a for a in at}
         if what == TEST:
             return set().union(*(self.sources(x) for x, _ in at[1:]))
         if what == "stream":
-            return {*(at[0].filled or at[0].pointer), *([at[0].at] if at[0].at else [])}
+            near = at[0].at[0] if isinstance(at[0].at, tuple) else at[0].at
+            return {*(at[0].filled or at[0].pointer), *([near] if near else [])}
         if what == "element":
             index = [v for v, _ in at[1]] if isinstance(at[1], frozenset) else []
             return {at[0]}.union(*(self.loop.origins(v, ()) for v in index))
@@ -389,11 +390,15 @@ class Paths:
             if a in loop.cells:
                 at = loop.cells[a]
                 self.known[a] = {_state(at): self.always}
+            elif a in loop.states:
+                self.known[a] = {_state(*loop.states[a]): self.always}
             elif a in loop.arg_src and t in ("i1", "i8", "i16"):
                 if not any(self._turns(o, block.name) for o, *_ in loop.arg_src[a]):
                     self._chosen(a, self.ways(a))
         for o in block.ops:
-            if o.res and loop.types[o.res[0]] in ("i1", "i8", "i16"):
+            if o.res and o.res[0] in loop.states:
+                self.known[o.res[0]] = {_state(*loop.states[o.res[0]]): self.always}
+            elif o.res and loop.types[o.res[0]] in ("i1", "i8", "i16"):
                 self._result(o, o.res[0])
 
     def _chosen(self, v, ways):
@@ -581,8 +586,8 @@ class Paths:
             held = [self._is(p, m) for p, m in cube.items()]
             rest = [*accumulate(held[::-1], cudd.Function.__and__, initial=self.always)]
             wide = self.always
-            for place, own, after in zip(list(cube), held, rest[-2::-1]):
-                others = wide & after
+            for place, own, left in zip(list(cube), held, rest[-2::-1]):
+                others = wide & left
                 if others <= high:
                     del cube[place]
                     continue
@@ -679,7 +684,7 @@ def flow(blocks):
     return graph, next((b for b in order if b in turns), order[0])
 
 
-def _after(graph, rank):
+def after(graph, rank):
     """``{block: bits}``: the blocks that may run after each, a bit a ``rank``, itself where it
     is in a loop."""
     groups, out = nx.condensation(graph), {}
@@ -687,9 +692,9 @@ def _after(graph, rank):
         members = groups.nodes[n]["members"]
         bits = [reduce(int.__or__, (1 << rank[b] for b in members if b in rank), 0)]
         loop = len(members) > 1 or graph.has_edge(*list(members) * 2)
-        after = [bits[0]] if loop else []
-        after += [out[m][0] | out[m][1] for m in groups.succ[n]]
-        out[n] = bits[0], reduce(int.__or__, after, 0)
+        later = [bits[0]] if loop else []
+        later += [out[m][0] | out[m][1] for m in groups.succ[n]]
+        out[n] = bits[0], reduce(int.__or__, later, 0)
     return {b: out[n][1] for n in groups for b in groups.nodes[n]["members"]}
 
 
@@ -707,8 +712,10 @@ def _truths(mask):
     )
 
 
-def _state(at):
-    """The key of the state byte or word, the low first, the call found ``at``."""
+def _state(at, n=None):
+    """The key of the state byte or word, the low first, the call found ``at``, or has made there
+    by ``n``."""
+    at = at if n is None else tuple((a, n) for a in at)
     return ("cell" if len(at) == 1 else "word", *at), _every(8 * len(at))
 
 
