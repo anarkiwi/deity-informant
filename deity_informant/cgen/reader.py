@@ -14,7 +14,7 @@ from pycparser.c_lexer import CLexer
 
 from . import lookaside, uses
 
-__all__ = ["Array", "Lift", "Word"]
+__all__ = ["Array", "Constant", "Lift", "Word"]
 
 #: The kinds of :data:`uses.NUMBERED` by the letters before the number.
 NUMBERED = {"R": "region", "C": "held", "rdC": "reader", "B": "block", "O": "object"}
@@ -37,6 +37,13 @@ class Word(NamedTuple):
 
     lo: str
     hi: str
+
+
+class Constant(NamedTuple):
+    """An enumerator: the enumeration it is of and its value."""
+
+    enum: str
+    value: int
 
 
 @dataclass(frozen=True)
@@ -73,10 +80,20 @@ class Lift:
         """``{name: Word}`` of the words kept as two arrays."""
         return {w: Word(*pair) for w, pair in self.info["words"].items()}
 
+    @cached_property
+    def constants(self):
+        """``{name: Constant}`` of the layout's named values and of the states of each patched
+        opcode, whose enumeration is its cell's name."""
+        cells = self.info["state"]["opcodes"].values()
+        named = {x["name"]: dict(zip(x["enum"], x["values"])) for x in cells} | self.info.get(
+            "enums", {}
+        )
+        return {x: Constant(e, k) for e, ks in named.items() for x, k in ks.items()}
+
     def kind(self, name):
         """What ``name`` is: ``state`` or ``table`` (:attr:`arrays`), ``word``, ``variable`` of
-        the state, ``function``, or a ``region``, ``held`` span, its ``reader``, ``block`` or
-        ``object`` of the image; "" for any other."""
+        the state, ``function``, ``constant`` (:attr:`constants`), or a ``region``, ``held``
+        span, its ``reader``, ``block`` or ``object`` of the image; "" for any other."""
         if name in self.arrays:
             return "state" if self.arrays[name].state else "table"
         if name in self.words:
@@ -85,6 +102,8 @@ class Lift:
             return "variable"
         if name in self.info["provenance"]["functions"]:
             return "function"
+        if name in self.constants:
+            return "constant"
         if any(name in b.get("names", ()) for b in self.info.get("block_objects", {}).values()):
             return "object"
         m = uses.NUMBERED.fullmatch(name)

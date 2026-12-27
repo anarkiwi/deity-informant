@@ -2750,6 +2750,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return self.member(st[0], st[1], st[2] != 0)
         if name == "arith.cmpi":
             pred, w0 = o.int_prop("predicate"), self.f.width(o.args[0])
+            if pred in (0, 1) and (k := self.f.const_of(o.args[1])) is not None:
+                args[1] = self.called(o.args[0], k & (1 << w0) - 1, args[1])
             return self.cmpi(pred, *args, w0)
         if name in MINMAX:
             return ternary(self.cmpi(MINMAX[name], *args, w), *args)
@@ -2914,7 +2916,15 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if x in self.f.flags:
             return self.reloc(k)
         names = self.mod.enum_of(self.state_of(x))
-        return enum_lit(names, k) if names and k in names else lit(k, self.f.width(x))
+        if names and k in names:
+            return enum_lit(names, k)
+        return self.called(x, k, lit(k, self.f.width(x)))
+
+    def called(self, x, k, e):
+        """The constant ``e`` the C tests value ``x`` for, ``k``, carrying the named value it is
+        (:meth:`enums.Enums.tested`)."""
+        got = self.mod.enums and self.mod.enums.tested(self.f, x, k)
+        return replace(e, node=_calling(e.node, got)) if got else e
 
     def cond(self, f, ctx, fx=None):
         """The C condition of ``f`` where ``ctx`` holds; ``fx`` ``[(items, key, _)]``:
@@ -3133,6 +3143,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
     ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
         """The store of value ``val`` (printed ``v``) by ``o`` reaching memory as ``how`` has it
         (:meth:`target`), appended to ``out``."""
+        k = self.f.const_of(val) if self.mod.enums and isinstance(v, c_ast.Constant) else None
+        if k is not None and (got := self.mod.enums.stored(self.f, o, k & 0xFF)):
+            v = _calling(v, got)
         if how[0] == "var":
             ref, p = self.var(o), self.f.promoted[id(o)]
             names = self.mod.enum_of(p[1]) if p[0] == "s" else None
@@ -3545,6 +3558,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             while body and isinstance(body[-1], c_ast.Return) and body[-1].expr is None:
                 body.pop()
         structured = _goto_edges(body)
+        cn.settle(body)
         locals_ = [cn.decl(v, self.types[v]) for v in sorted(self.types, key=cs.order)]
         self.head_decl = head
         got = reduce_function(
@@ -3755,7 +3769,15 @@ def _shared_jump(arms):
     last = arms[0][-1] if arms[0] else None
     if not isinstance(last, JUMPS) or any(not a or cn.key(a[-1]) != cn.key(last) for a in arms):
         return arms, []
+    cn.agree([last], *([a[-1]] for a in arms[1:]))
     return [a[:-1] for a in arms], [last]
+
+
+def _calling(node, value):
+    """A copy of constant ``node`` that is the named value ``value``."""
+    out = copy.copy(node)
+    out.coord = cn.Prov("", 0, called=value)
+    return out
 
 
 def _merge_tails(items):
@@ -3767,6 +3789,7 @@ def _merge_tails(items):
         if isinstance(st, c_ast.If) and not cs.block(st.iffalse) and cs.ends_in_jump(out[:1]):
             then = cs.block(st.iftrue)
             if cn.key(then[-n:]) == cn.key(out[::-1]):
+                cn.agree(out[::-1], then[-n:])
                 if len(then) == n:
                     continue
                 st = cs.rebuild(st, [then[:-n], []])
@@ -3812,6 +3835,7 @@ def fold(defs):
         merged = [(v[0], x) for v in groups.values() for x in v[1:]]
         for keep, x in merged:
             rep[x] = keep
+            cn.agree(nodes[keep], nodes[x])
         if not merged:
             break
     kept = sorted((n for n in nodes if rep[n] == n and _numbered(n)), key=lambda n: int(n[1:]))
@@ -4034,6 +4058,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.bounded, self.cells, self.state = {}, None, Cells()
         #: The cell decisions of darc-cyty (:func:`darc_cyty.cells.cells`), or None.
         self.decided = None
+        #: The layout's named values (:class:`enums.Enums`), or None.
+        self.enums = None
         #: Per opcode cell whose values the lift bounds, its values, ascending.
         self.opcodes = {}
         #: Per instruction start whose opcode is no constant byte, the opcodes lifted at it.
