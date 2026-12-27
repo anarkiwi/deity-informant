@@ -173,6 +173,8 @@ class _Loop(mlir.Values):
         self.forms = {bits: _Forms(self, bits) for bits in (8, 16)}
         #: The index of the element whose moves are read.
         self.stores, self.through, self.index = {}, {}, None
+        #: ``{(value, the one whose making is read): :meth:`makes`}``.
+        self.making = {}
         #: ``[(store, the addresses it may write)]``.
         self.writes = []
         for o in self.walk():
@@ -244,7 +246,7 @@ class _Loop(mlir.Values):
         self.order = {v: turns[p] for v, p in places.items()} | {END: turns[end]}
         self.states = {v: (cell, turns[p]) for v, (cell, p) in self.states.items()}
         self.forms = {bits: _Forms(self, bits) for bits in (8, 16)}
-        self.through = {}
+        self.through, self.making = {}, {}
 
     def _made(self, head, rank, at):
         """``{value: [(value, where it is used)]}`` of what the state of ``head`` is made of."""
@@ -641,7 +643,10 @@ class _Loop(mlir.Values):
     def makes(self, v):
         """``{value: bits}``: the bits of it that bits of ``v`` are, carries aside, or are
         computed from, with no read or comparison between."""
-        seen, todo = {}, [(v, -1)]
+        if (key := (v, self.root)) in self.making:
+            return self.making[key]
+        self.making[key] = seen = {}
+        todo = [(v, -1)]
         while todo:
             v, bits = todo.pop()
             bits &= (1 << (self.width(v) or 64)) - 1

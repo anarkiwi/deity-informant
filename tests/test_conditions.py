@@ -596,6 +596,28 @@ def test_what_takes_too_many_alternatives_is_said_of_fewer_places():
     assert holds(said, ram | {10: 1}) is None and holds(said, ram | {10: 1, 7: 2}) is False
 
 
+@pytest.mark.parametrize("seed", range(6))
+def test_a_cube_is_of_no_place_it_can_do_without(seed):
+    """Each cube of a cover holds only where the condition may, and no longer does with any of
+    its places left out; together they hold wherever it must, but for what is left."""
+    paths, rng = Bare(), np.random.default_rng(seed)
+    try:
+        sets = [paths.among(("cell", a), set(rng.choice(256, 90))) for a in range(5) for _ in "ab"]
+        ways = [reduce(and_, (sets[i] for i in rng.choice(10, 4))) for _ in range(5)]
+        low, high = paths.either(ways[:3]), paths.either(ways)
+        cubes, left = paths.cover(low, high, 9)
+        made = [[paths._is(p, m) for p, m in c.items()] for c in cubes]  # pylint: disable=W0212
+        assert cubes and low <= paths.either(map(paths.both, made)) | left
+        for cube in made:
+            assert paths.both(cube) <= high
+            for i in range(len(cube)):
+                assert not paths.both(cube[:i] + cube[i + 1 :]) <= high
+            del cube
+        del sets, ways, low, high, left, made
+    finally:
+        paths.close()
+
+
 def test_two_bytes_are_compared_by_name(prefix, tmp_path):
     """A count that has come to a tempo kept in another byte is told by the two."""
     labels, got = moves(prefix, tmp_path, VERSUS, gotos=None)
@@ -665,7 +687,7 @@ def test_what_two_turns_find_is_no_contradiction():
     paths = Bare()
     try:
         turn, x = paths.unknown((conditions.TURN, "b", 0, None)), paths.unknown("x")
-        paths.turns |= turn.support
+        paths.turns &= turn
         named = paths.among(("cell", 1), {3})
         before = turn & ~x
         assert paths.beside(named & x, before) == paths.beside(before, named & x) == named & before

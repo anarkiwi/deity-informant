@@ -123,18 +123,22 @@ class Paths:
         self.always, self.never = self.bdd.true, self.bdd.false
         #: The variables of each place, the highest bit's first, and the place of each.
         self.vars, self.place, self.tables, self.said = {}, {}, {}, {}
-        self.split, self.taken, self.since, self.turns = {}, {}, {}, set()
+        self.split, self.taken, self.since = {}, {}, {}
+        #: The cube of the variables that are of one turn of a loop inside.
+        self.turns = self.always
         #: What is left out of each condition kept shorter; the addresses each place turns on.
         self.lost, self.turned = {}, {}
+        #: What :meth:`short` keeps of each condition too large; the cube of each place.
+        self.smaller, self.cubes = {}, {}
 
     def close(self):
         """Release every BDD so the manager can go."""
         self.place.clear()
         all_held = (self.vars, self.tables, self.said, self.split, self.taken, self.since)
-        all_held += self.lost, self.turned
+        all_held += self.lost, self.turned, self.smaller, self.cubes
         for held in (*all_held, self.memo, self.known, self.truth):
             held.clear()
-        self.loop = self.bdd = self.always = self.never = None
+        self.loop = self.bdd = self.always = self.never = self.turns = None
 
     def either(self, conditions):
         """The condition that any of ``conditions`` holds."""
@@ -150,6 +154,24 @@ class Paths:
         """The condition that all ``conditions`` hold."""
         return reduce(cudd.Function.__and__, conditions, self.always)
 
+    def some(self, gone, when):
+        """The condition that ``when`` holds for some values of the variables of cube ``gone``.
+        By the cube: ``dd`` makes one of names by going over every variable there is."""
+        return self.bdd.apply(r"\E", gone, when)
+
+    def every(self, gone, when):
+        """The condition that ``when`` holds for all values of the variables of cube ``gone``."""
+        return self.bdd.apply(r"\A", gone, when)
+
+    def cubed(self, names):
+        """The cube of the variables ``names``, made from the lowest up."""
+        names = sorted(names, key=lambda x: int(x[1:]), reverse=True)
+        return self.both(map(self.bdd.var, names))
+
+    def turned_on(self, when):
+        """Whether condition ``when`` is of one turn of a loop inside."""
+        return self.some(self.turns, when) != when
+
     def add(self, held, key, when):
         """Add to the conditions ``held`` that ``key`` is so under ``when`` too."""
         held[key] = self._or(held[key], when) if key in held else when
@@ -161,6 +183,7 @@ class Paths:
             self.bdd.declare(*names)
             self.place |= dict.fromkeys(names, place)
             self.vars[place] = [self.bdd.var(n) for n in names]
+            self.cubes[place] = self.both(self.vars[place][::-1])
         return self.vars[place]
 
     def unknown(self, what):
@@ -196,17 +219,17 @@ class Paths:
 
     def lasting(self, when):
         """What condition ``when`` of one turn of a loop inside says of every other."""
-        return self.bdd.exist(self.unnamed(when), when)
+        return self.some(self.cubed(self.unnamed(when)), when)
 
     def then(self, when, way):
         """The condition of a value there is under ``when`` where it is one there is under
         ``way``, of a turn before where that goes back to one."""
-        return (when if self.turns.isdisjoint(way.support) else self.lasting(when)) & way
+        return (self.lasting(when) if self.turned_on(way) else when) & way
 
     def beside(self, when, way):
         """The condition of what there is under both ``when`` and ``way``, either of which may
         be of a turn before."""
-        if self.turns.isdisjoint(way.support) and not self.turns.isdisjoint(when.support):
+        if self.turned_on(when) and not self.turned_on(way):
             when, way = way, when
         return self.then(when, way)
 
@@ -218,7 +241,9 @@ class Paths:
         def fits(may, must):
             return (may, must) if may.dag_size + must.dag_size <= NODES else None
 
-        may, must = self._fewer(when, fits)
+        if when not in self.smaller:
+            self.smaller[when] = self._fewer(when, fits)
+        may, must = self.smaller[when]
         self._lose(when, when.support - may.support - must.support, what)
         return must | may & self.unknown((SHORT, what))
 
@@ -231,13 +256,14 @@ class Paths:
         if gone.isdisjoint(when.support):
             return when
         self._lose(when, gone & when.support, what)
-        return self.bdd.forall(gone, when) | self.bdd.exist(gone, when) & bit
+        gone = self.cubed(gone & when.support)
+        return self.every(gone, when) | self.some(gone, when) & bit
 
     def _lose(self, when, gone, what):
         """Note that :meth:`short` leaves the variables ``gone`` of ``when`` out for ``what``."""
         self.lost.setdefault((SHORT, what), set()).update(self.place[x] for x in gone)
-        if not self.turns.isdisjoint(when.support):
-            self.turns |= self.unknown((SHORT, what)).support
+        if self.turned_on(when):
+            self.turns &= self.unknown((SHORT, what))
 
     def named(self, place):
         """How ``place`` is written, None where it has no name."""
@@ -359,7 +385,7 @@ class Paths:
             when = self.edge(o, {home}, case, self.over.get(home))
             if self.returns(o, home):
                 turn = self.unknown((TURN, home, id(o), case))
-                self.turns |= turn.support
+                self.turns &= turn
                 when = self.lasting(when) & turn
             elif home in self.heads:
                 when &= ~self.unknown((TURN, home))
@@ -648,24 +674,27 @@ class Paths:
             cube = self.cube(low)
             held = [self._is(p, m) for p, m in cube.items()]
             rest = [*accumulate(held[::-1], cudd.Function.__and__, initial=self.always)]
-            wide = self.always
+            # What the places after must meet for ``high`` to hold, whatever those kept are.
+            due, kept = high, []
             for place, own, left in zip(list(cube), held, rest[-2::-1]):
-                others = wide & left
-                if others <= high:
+                if left <= due:
                     del cube[place]
                     continue
                 for mask in simpler(cube[place]):
-                    if others & (more := self._is(place, mask)) <= high:
+                    more = self._is(place, mask)
+                    if left <= self.every(self.cubes[place], due | ~more):
                         cube[place], own = mask, more
                         break
-                wide &= own
+                due = self.every(self.cubes[place], due | ~own)
+                kept.append(own)
             out.append(cube)
-            low &= ~wide
+            low &= ~self.both(kept[::-1])
         return out, low
 
     def _parts(self, when, unnamed):
         """The conditions ``when`` may and must hold under, whatever ``unnamed`` are."""
-        return self.bdd.exist(unnamed, when), self.bdd.forall(unnamed, when)
+        unnamed = self.cubed(unnamed)
+        return self.some(unnamed, when), self.every(unnamed, when)
 
     def spelled(self, when):
         """Condition ``when`` as a list of alternatives, each a list of ``[place, comparison,
@@ -703,11 +732,12 @@ class Paths:
             return out
 
         def without(*places):
-            less = {x.var for p in places for x in self.vars[p]}
-            return self.bdd.exist(less, may), self.bdd.forall(less, must)
+            gone = self.both(self.cubes[p] for p in sorted(places, key=at.get, reverse=True))
+            return self.some(gone, may), self.every(gone, must)
 
         read = sorted(may.support | must.support, key=lambda x: int(x[1:]))
         places = dict.fromkeys(self.place[x] for x in read)
+        at = {p: i for i, p in enumerate(places)}
         order = sorted(places, key=lambda p: sum(f.dag_size for f in without(p)))
         few, most = 0, len(order)
         while few < most:
