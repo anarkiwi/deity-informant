@@ -113,4 +113,3 @@ pysayme = "the gate itself"
 
 [tool.pysayme.allow]
 "deity_informant/cgen/printer.py:_merge_tails -> wayward_eagle.c:unique_helpers" = "agree only on inputs neither transforms: _merge_tails folds an if's branch into the jumping statements after it, unique_helpers drops repeated helper definitions"
-"tools/pcodec.py:core -> wayward_eagle.c:unique_helpers" = "agree only on inputs neither transforms: core drops label markers from emitted lines, unique_helpers drops repeated helper definitions from c_ast nodes"

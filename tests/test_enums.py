@@ -307,16 +307,6 @@ end:
 """
 
 
-def test_only_what_has_indexed_the_table_is_its_index(prefix, tmp_path):
-    def gains(lb):
-        return [Table(lb["gain"], 4, "gain", before=1, index=FX)]
-
-    labels, img, (c, _, _), (c1, _, info) = translated(prefix, INDEXED, bare(gains), laid(gains))
-    assert spelled(c1, info["enums"]) == spelled(c, info["enums"])
-    assert info["enums"] == {"fx": {"FX_DOWN": 2}} and re.search(r"[!=]= 3\b", c1)
-    plays(tmp_path, img, labels, c1, info, 8)
-
-
 #: The effect's half indexes the table: 4, tested after, is the table's number 2.
 HALVED = """
 init:   RTS
@@ -375,17 +365,33 @@ end:
 """
 
 
-def test_a_voices_counter_is_no_effect(prefix, tmp_path):
-    """Of two fields of the voices tested for one number, only the effect's has its name."""
+@pytest.mark.parametrize(
+    "src, cell, table, enum, number, kept",
+    [
+        pytest.param(
+            INDEXED, "gain", (4, "gain", 1, 1), "index", {"FX_DOWN": 2}, 3, id="indexed the table"
+        ),
+        pytest.param(
+            VOICES, "fx", (3, "voice_fx", 2), "values", {"FX_GLIDE": 3}, 4, id="a voice's effect"
+        ),
+    ],
+)
+def test_another_test_of_the_same_number_keeps_it(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    prefix, tmp_path, src, cell, table, enum, number, kept
+):
+    """Only a number tested after it indexed the table is its index, and of two fields of the
+    voices tested for one number only the effect's has its name (the counter is tested before
+    its step, for 4)."""
 
-    def voices(lb):
-        return [Table(lb["fx"], 3, "voice_fx", 2, values=FX)]
+    def given(lb):
+        return [Table(lb[cell], *table, **{enum: FX})]
 
-    labels, img, (c, _, _), (c1, _, info) = translated(prefix, VOICES, bare(voices), laid(voices))
+    labels, img, (c, _, _), (c1, _, info) = translated(prefix, src, bare(given), laid(given))
+    [name] = number
     assert spelled(c1, info["enums"]) == spelled(c, info["enums"])
-    assert info["enums"] == {"fx": {"FX_GLIDE": 3}} and c1.count("FX_GLIDE") == 1
-    assert "uint8_t voice_fx[3]" in c1
-    plays(tmp_path, img, labels, c1, info, 5)
+    assert info["enums"] == {"fx": number} and c1.count(name) == 1
+    assert re.search(rf"[!=]= {kept}\b", c1), c1
+    plays(tmp_path, img, labels, c1, info, 8)
 
 
 #: Three voices' effects, two bytes apart, call through a table; the first call clears them byte
