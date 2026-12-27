@@ -4651,12 +4651,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """The addresses the proven facts give instruction ``pc``'s data access of its kind: an
         indirect load's last slot (:attr:`.facts.Facts.slots`), apart from its pointer's bytes,
         where the facts have its slots and it is one in every form (:meth:`modes`); else all its
-        accesses of the kind."""
+        accesses of the kind, an indirect store's loads being its pointer's bytes alone."""
         at = self.proof.accesses.get((pc, store), frozenset())
         if store or not self.modes(pc) <= {"indx", "indy"}:
             return at
         i = self.last_slots(self.proof).get((pc, False))
-        return at if i is None else self.proof.slots[(pc, False, i)]
+        return at if i is None or i < 2 else self.proof.slots[(pc, False, i)]
 
     def run_reads(self, f, o):
         """The addresses the proven runs read as the data of load ``o``'s instruction, at every

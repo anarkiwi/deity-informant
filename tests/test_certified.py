@@ -1328,6 +1328,38 @@ def test_an_indirect_reads_own_addresses_are_its_last_slots():
     assert own(mod, 0x30, False) == {0xFC, 0x2000}
     mod.forms = {0x10: {0xB1, 0xBD}}
     assert own(mod, 0x10, False) == acc[(0x10, False)]
+    image[0x40], acc[(0x40, False)] = 0x81, frozenset({0xFC, 0xFD})
+    slots.update({(0x40, False, 0): {0xFC}, (0x40, False, 1): {0xFD}})
+    mod.last_slot.clear()
+    assert own(mod, 0x40, False) == {0xFC, 0xFD}
+
+
+#: A register number a table holds, stored as the low byte of the pointer it is written through.
+THROUGH = """
+init:   LDA #0
+        STA n
+        RTS
+play:   LDY n
+        LDA regs,Y
+        STA $AA
+        LDA #$C0
+        STA $AB
+        LDX at,Y
+        TYA
+        STA ($AA,X)
+        INC n
+        RTS
+n:      .byte 0
+at:     .byte 0, 0, 0, 0, 2
+regs:   .byte 1, 2, 4, 8
+end:
+"""
+
+
+def test_an_indirect_stores_pointer_is_read_whole(prefix, tmp_path):
+    """The loads of ``STA (zp,X)`` are its pointer's two bytes, whose stores stay."""
+    labels, img, _, (c, _, info) = both(prefix, THROUGH)
+    plays(tmp_path, img, labels, c, info, 4)
 
 
 #: A pointer walks a buffer it stores to, past a store its index could take into the code.
