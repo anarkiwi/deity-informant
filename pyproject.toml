@@ -24,7 +24,7 @@ dependencies = ["jennings>=0.58.0", "cloudchaymber>=0.14.0", "awhbitahl>=0.18.0"
 
 [project.optional-dependencies]
 ghidra = ["pypcode"]
-dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.2.0"]
+dev = ["pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.15"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/deity-informant"
@@ -99,17 +99,9 @@ disable = [
 [tool.pysayme]
 roots = ["deity_informant", "tests", "tools"]
 behaviour = true
-
-[tool.pysayme.ignore-dists]
-pytest = "test runner: tests call it, they do not reimplement it"
-pytest-xdist = "test runner plugin"
-pytest-cov = "test runner plugin"
-pytest-timeout = "test runner plugin"
-build = "packaging tool, never imported"
-black = "formatter, never imported"
-pylint = "linter, never imported"
-maturin = "native build tool, never imported"
-pysayme = "the gate itself"
+vectorize = true
+strict-roots = true
+strict-reasons = true
 
 [tool.pysayme.allow]
 "deity_informant/cgen/printer.py:_merge_tails -> wayward_eagle.c:unique_helpers" = "agree only on inputs neither transforms: _merge_tails folds an if's branch into the jumping statements after it, unique_helpers drops repeated helper definitions"
