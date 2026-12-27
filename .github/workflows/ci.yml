@@ -46,7 +46,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install
         run: |
-          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends clang-format
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/llvm.asc > /dev/null
+          . /etc/os-release
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-22 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends clang-format llvm-22 mlir-22-tools
+          sudo ln -s /usr/lib/llvm-22/bin/mlir-opt /usr/lib/llvm-22/bin/mlir-translate /usr/lib/llvm-22/bin/opt /usr/local/bin/
           pip install -e ".[dev]"
       # The coverage gate measures the native lifter, so the extension is built into the
       # source tree beside the editable install.
