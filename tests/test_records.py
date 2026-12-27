@@ -125,6 +125,7 @@ next:   INC $3000,X
         RTS
 end:
 """
+DOWNWARD = UNBOUNDED.replace("LDX #0", "LDX #14").replace("CLC\n        ADC", "SEC\n        SBC")
 DOUBLED = """
 entry:  AND #3
         ASL A
@@ -137,12 +138,14 @@ end:
 """
 
 
-@pytest.mark.parametrize("src", [UNBOUNDED, DOUBLED], ids=["other counter", "doubled"])
+@pytest.mark.parametrize("src", [UNBOUNDED, DOWNWARD, DOUBLED], ids=["up", "down", "doubled"])
 def test_an_offset_no_loop_bounds_or_a_shift_makes_is_not_divided(prefix, tmp_path, src):
-    """A field goes by the number of an offset another counter ends, and of a doubled byte."""
+    """A field goes by the number of an offset another counter ends, one that goes down past
+    0 wrapped to the element, and of a doubled byte."""
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(4), 3))
-    assert re.search(r"V0_f00\[v\d+\]", c) and "/" not in c, c
-    assert len(info["state"]["vars"]) == (3 if src is UNBOUNDED else 4)
+    index = r"\(uint8_t\)\(v\d+ \+ 2\)" if src is DOWNWARD else r"v\d+"
+    assert re.search(rf"V0_f00\[{index}\]", c) and "/" not in c, c
+    assert len(info["state"]["vars"]) == (4 if src is DOUBLED else 3)
 
 
 SKIPPED = """
