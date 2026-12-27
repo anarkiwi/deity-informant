@@ -3,7 +3,8 @@ entries against the reference interpreter (``docs/cgen.md``, *Validation*).
 
 :func:`build` makes a shared library of the ``.c``, :func:`replay` checks each call's volatile
 writes (and reads of sensitive addresses) against :func:`deity_informant.wholeprog.reference_call`
-or :class:`Overruns`, and :func:`translate_and_replay` runs a program through both.
+or :class:`Overruns`, :func:`replay_answers` its writes and reads in order, each read answered
+as the original's was, and :func:`translate_and_replay` runs a program through both.
 """
 
 import ctypes
@@ -26,6 +27,7 @@ __all__ = [
     "CFLAGS",
     "ENTRY_P",
     "HARNESS",
+    "Answered",
     "Attributed",
     "Overruns",
     "Replayed",
@@ -37,6 +39,7 @@ __all__ = [
     "fresh",
     "parse_calls",
     "replay",
+    "replay_answers",
     "translate_and_replay",
 ]
 
@@ -109,15 +112,15 @@ class Overruns(PcodeVM):
         self.hits.setdefault(self.at, self.calls)
         return self.at in self.applied
 
+    def read(self, a):
+        """The byte the current instruction reads at ``a``, logged where volatile."""
+        b = 0 if self.skipped(a) else self.mem[a]
+        if within(a, self.io):
+            self.log.append((a, b, 0))
+        return b
+
     def _rd(self, addr, sz):
-        val = 0
-        for i in range(sz):
-            a = (addr + i) & 0xFFFF
-            b = 0 if self.skipped(a) else self.mem[a]
-            if within(a, self.io):
-                self.log.append((a, b, 0))
-            val |= b << (8 * i)
-        return val
+        return sum(self.read((addr + i) & 0xFFFF) << (8 * i) for i in range(sz))
 
     def _wr(self, addr, val, sz):
         for i in range(sz):
@@ -139,6 +142,31 @@ class Overruns(PcodeVM):
         run_sub(self, pc, {}, lift)
         self.calls += 1
         return self.log
+
+
+class Answered(Overruns):
+    """The original with each read of the ``inputs`` ranges answered by ``answer(address)``;
+    ``log`` holds those reads and every volatile write in order, but the reads of the
+    instructions ``dropped`` (``info["reads"]["dropped"]``), which a translation does not
+    make. A read of one of ``unsure`` is an AssertionError: whether the translation makes it
+    is not known."""
+
+    __slots__ = ("inputs", "answer", "dropped", "unsure")
+
+    def __init__(self, image, volatile, inputs, answer, reads=None):
+        super().__init__(image, (), volatile)
+        reads = reads or {"dropped": (), "unsure": ()}
+        self.inputs, self.answer = inputs, answer
+        self.dropped, self.unsure = frozenset(reads["dropped"]), frozenset(reads["unsure"])
+
+    def read(self, a):
+        if not within(a, self.inputs):
+            return self.mem[a]
+        assert self.at not in self.unsure, f"${self.at:04X}: a read dropped in places"
+        b = self.answer(a) & 0xFF
+        if self.at not in self.dropped:
+            self.log.append((a, b, 0))
+        return b
 
 
 def _bind(lib, image, sensitive):
@@ -182,6 +210,13 @@ def _wanted(log, keep):
     return [(addr, v, int(w)) for addr, v, w in log if w or addr in keep]
 
 
+def _same(got, want, *call):
+    """AssertionError naming ``call`` where its two logs first differ."""
+    i = next((i for i, (g, w) in enumerate(zip(got, want)) if g != w), None)
+    i = min(len(got), len(want)) if i is None and got != want else i
+    assert i is None, (*call, i, got[i : i + 4], want[i : i + 4])
+
+
 def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     lib,
     image,
@@ -223,9 +258,39 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
         log = [(addr, v, w) for addr, v, _c, w in r["log"]]
         want = _wanted(log, keep)
         assert k < 0, (n, name, "trap", k)
-        i = next((i for i, (g, w) in enumerate(zip(got, want)) if g != w), None)
-        i = min(len(got), len(want)) if i is None and got != want else i
-        assert i is None, (n, name, i, got[i : i + 4], want[i : i + 4])
+        _same(got, want, n, name)
+    return len(calls)
+
+
+def replay_answers(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    lib, image, pcs, calls, volatile, inputs, answer, reads=None, progress=False
+):
+    """Make ``calls`` ``[(name, a)]`` of the original (:class:`Answered`) and of the library,
+    whose reads of ``inputs`` answer in order what the original's did; the number of calls,
+    AssertionError at the first whose reads and writes differ in address, value or order.
+    ``reads``: ``info["reads"]``."""
+    logs = _bind(lib, image, ())
+    spans = [a for lo, hi in inputs for a in range(lo, hi)]
+    recorded = (ctypes.c_uint8 * 0x10000).in_dll(lib, "recorded")
+    values = (ctypes.c_uint8 * (1 << 16)).in_dll(lib, "answerv")
+    given, taken = (ctypes.c_uint32.in_dll(lib, name) for name in ("answern", "answered"))
+    fns = {name: ctypes.cast(getattr(lib, name), ctypes.c_void_p) for name in pcs}
+    original = Answered(image, volatile, inputs, answer, reads)
+    for a in spans:
+        recorded[a] = 1
+    try:
+        for n, (name, a) in enumerate(tqdm(calls, disable=not progress, desc="calls", unit="call")):
+            want = original.call(pcs[name], a)
+            fed = bytes(v for _, v, w in want if not w)
+            assert len(fed) <= len(values), (n, name, "reads", len(fed))
+            values[: len(fed)] = fed
+            given.value, taken.value = len(fed), 0
+            k, got = _made(lib, fns, logs, (name, a), (), ())
+            assert k < 0, (n, name, "trap", k)
+            _same(got, want, n, name)
+    finally:
+        for a in spans:
+            recorded[a] = 0
     return len(calls)
 
 
@@ -298,9 +363,7 @@ def attribute(  # pylint: disable=too-many-arguments,too-many-locals
         k, got = _made(lib, fns, logs, (name, a), noarg, status)
         assert k < 0, (n, name, "trap", k)
         want = _wanted(full.call(pcs[name], a), keep)
-        i = next((i for i, (g, w) in enumerate(zip(got, want)) if g != w), None)
-        i = min(len(got), len(want)) if i is None and got != want else i
-        assert i is None, (n, name, i, got[i : i + 4], want[i : i + 4])
+        _same(got, want, n, name)
         orig.append(_wanted(original.call(pcs[name], a), keep))
         ruled.append(want)
     differ = [(n, d) for n, (g, w) in enumerate(zip(ruled, orig)) if (d := differing(g, w))]

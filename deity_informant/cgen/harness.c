@@ -7,6 +7,10 @@ uint8_t logv[1 << 20];
 uint8_t logw[1 << 20];
 uint16_t sensitive[64];
 int nsensitive;
+uint8_t recorded[65536];
+uint8_t answerv[1 << 16];
+uint32_t answern;
+uint32_t answered;
 static jmp_buf env;
 static int trapped;
 static void put(uint16_t a, uint8_t v, uint8_t w) {
@@ -17,6 +21,12 @@ static void put(uint16_t a, uint8_t v, uint8_t w) {
   }
 }
 uint8_t io_read(uint16_t a) {
+  if (recorded[a]) {
+    uint8_t v = answered < answern ? answerv[answered] : 0;
+    answered++;
+    put(a, v, 0);
+    return v;
+  }
   for (int i = 0; i < nsensitive; i++)
     if (sensitive[i] == a)
       put(a, IO[a], 0);
