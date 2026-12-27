@@ -8,11 +8,11 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-
-import numpy as np
+from itertools import product
 
 from . import mlir
-from .carries import SUMS
+from .arithmetic import Forms
+from .carries import carries
 from .llvmopt import CELL, endless
 
 SID = range(0xD400, 0xD419)
@@ -25,15 +25,6 @@ REGISTERS = dict(enumerate(("freq_lo", "freq_hi", "pw_lo", "pw_hi", "ctrl", "ad"
 }
 #: What an array of a role is called where that is not the role.
 KINDS = {"cursor": "pos", "accumulator": "acc"}
-#: LLVM's integer comparisons by number, of unsigned values; no carry is a signed one.
-PREDICATES = {
-    0: np.equal,
-    1: np.not_equal,
-    6: np.less,
-    7: np.less_equal,
-    8: np.greater,
-    9: np.greater_equal,
-}
 
 
 @dataclass
@@ -78,6 +69,18 @@ class _Loop(mlir.Values):
         starts = ((a, self.callee(self.defs.get(v))) for a, vs in self.passed.items() for v in vs)
         #: ``{value of the loop's head: address}`` of the state bytes.
         self.cells = {a: int(c[len(CELL) :]) for a, c in starts if c.startswith(CELL)}
+        self.forms = Forms(self)
+        #: The sums a call makes a state byte that add to the byte itself.
+        self.sums = {
+            a: {
+                s
+                for v in self.passed[a]
+                for x in self.ends(v)
+                for s in self.ways([(x, 1)])
+                if (a, 1) in s[0] and s != self.forms.of(a)
+            }
+            for a in self.cells
+        }
 
     @staticmethod
     def callee(d):
@@ -118,96 +121,54 @@ class _Loop(mlir.Values):
 
         return self.cells.keys() & self.back(v, through)
 
-    def terms(self, v, sign=1):
-        """``[(value, sign)]`` summing to ``v``."""
-        if d := self.defining(v, *SUMS):
-            a, b = d.args
-            return self.terms(a, sign) + self.terms(b, -sign if d.name == SUMS[1] else sign)
-        return [(v, sign)]
-
-    def truth(self, v):
-        """The truth value ``v`` widens."""
-        while d := self.defining(v, "arith.extui", "arith.extsi"):
-            v = d.args[0]
-        return v
+    def ways(self, terms, k=0):
+        """The sums ``terms`` and ``k`` may be, each term itself or a state byte it may be."""
+        terms, k = self.forms.total(terms, k)
+        ways = product(
+            *([(x, n) for x in {v, *self.cells.keys() & self.ends(v)}] for v, n in terms)
+        )
+        return {self.forms.total(way, k) for way in ways}
 
     def base(self, address):
-        """The constant ``address`` adds to an index, itself where it is one."""
-        k = [s * self.const_of(x) for x, s in self.terms(address) if self.const_of(x) is not None]
-        return sum(k) & 0xFFFF
+        """The constant ``address`` is or adds, last, to an index, or None."""
+        d = self.defining(address, "arith.addi")
+        k = self.const_of(d.args[1] if d else address)
+        return None if k is None else k & 0xFFFF
 
-    def lows(self, v, head):
-        """The state bytes but ``head`` with a step whose carry or borrow the truth value ``v``
-        is: it compares the step's sum with a term of it, or two terms, or for a constant
-        step is the carry of each of the byte's 256 values."""
-        d = self.defining(v, "arith.cmpi")
-        if d is None or d.int_prop("predicate") not in PREDICATES:
-            return set()
-        sides = [set(self.ends(a)) for a in d.args]
-        out = set()
-        for low, a in self.cells.items():
-            for new in {x for v in self.passed[low] for x in self.ends(v)} if low != head else ():
-                terms = {x: s for t, s in self.terms(new) for x in self.ends(t)}
-                if len(terms) != 2 or terms.get(low) != 1:
-                    continue
-                k = next(self.const_of(t) for t in terms if t != low)
-                if k is None:
-                    if all(s & ({new} | terms.keys()) for s in sides):
-                        out.add(a)
-                elif self.carries(d, sides, low, new, k):
-                    out.add(a)
-        return out
-
-    def carries(self, compare, sides, low, new, k):
-        """Whether ``compare`` of the ``sides`` is the carry, or its absence, of the byte
-        ``low`` plus the constant ``k``, ``new``, whichever byte ``low`` is."""
-        byte = np.arange(256)
-        k &= 255
-        at = []
-        for side in sides:
-            c = [self.const_of(x) for x in side]
-            if low in side or new in side:
-                at.append(byte if low in side else byte + k & 255)
-            elif None not in c and len(c) == 1:
-                at.append(np.full(256, c[0] & 255))
-            else:
-                return False
-        got = PREDICATES[compare.int_prop("predicate")](*at)
-        return any((got == (byte + k > 255)).all() for got in (got, ~got))
+    def lows(self, bit, head):
+        """The state bytes but ``head`` one of whose sums has ``bit``, a truth value and
+        whether it is inverted, as its carry."""
+        sums = {w for s in carries(self, self.forms, [bit]) for w in self.ways(s.terms, s.k)}
+        return {self.cells[low] for low, new in self.sums.items() if low != head and sums & new}
 
     def update(self, cell, head, v):
         """Add to ``cell`` what passing ``v`` back for the state byte ``head`` does to it."""
-        d, k = self.defs.get(v), self.const_of(v)
+        d, (terms, k) = self.defs.get(v), self.forms.of(v)
         if v == head:
             return
-        if k is not None:
-            cell.sets.add(k & 255)
+        if not terms:
+            cell.sets.add(k)
             return
         if d and d.name == "arith.xori" and head in self.ends(d.args[0]):
-            if (k := self.const_of(d.args[1])) is not None:
-                cell.flips.add(k & 255)
+            if (flip := self.const_of(d.args[1])) is not None:
+                cell.flips.add(flip & 255)
                 return
-        terms = self.terms(v)
-        own = [t for t in terms if t[1] > 0 and head in self.ends(t[0])]
-        if len(terms) < 2 or len(own) != 1:
+        own = [t for t in terms if t[1] == 1 and head in self.ends(t[0])]
+        if len(own) != 1 or len(terms) == 1 and not k:
             cell.loads = True
             return
-        ways, amounts = {0}, set()
-        for x, sign in (t for t in terms if t is not own[0]):
-            d, k = self.defs.get(x), self.const_of(x)
-            if k is not None:
-                ways = {w + sign * k for w in ways}
-            elif d is not None and tuple(d.types[0]) == ("i1",):
-                bit = -sign if d.name == "arith.extsi" else sign
-                ways |= {w + bit for w in ways}
-                lows = self.lows(self.truth(x), head)
+        ways, rates = {k}, set()
+        for x, n in terms - set(own):
+            if self.types[x] == "i1":
+                ways |= {w + n for w in ways}
+                lows = self.lows((x, False), head) | self.lows((x, True), head)
                 cell.lows |= lows
                 cell.tests |= not lows
             else:
-                amounts.add(sign)
+                rates.add(-1 if n > 127 else 1)
         ways = {(w + 128 & 255) - 128 for w in ways}
-        if amounts:
-            cell.rates |= amounts
+        if rates:
+            cell.rates |= rates
         elif len(ways) > 1:
             cell.carries |= {1 if w > 0 else -1 for w in ways if w}
         else:

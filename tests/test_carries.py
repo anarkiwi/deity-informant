@@ -40,7 +40,7 @@ def read(prefix, body, count=1):
     mod = SimpleNamespace(found=printer.Found(), forget=lambda *_: None)
     f = printer.Func(next(o for o in top.regions[0][0].ops if o.name == "func.func"), mod)
     made = [o.res[0] for o in f.walk() if o.res and f.types[o.res[0]] == "i1"][-count:]
-    forms = arithmetic._Forms(f)  # pylint: disable=protected-access
+    forms = arithmetic.Forms(f)
     return f, made, carries.carries(f, forms, tuple((v, False) for v in made))
 
 
