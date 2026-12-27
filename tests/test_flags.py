@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from deity_informant.cgen import flags, mlir, printer
+from deity_informant.cgen import flags, func, mlir
 
 
 @pytest.fixture(name="prefix", scope="module")
@@ -21,14 +21,14 @@ def settled(prefix, body, args="%a: i8, %b: i8"):
     text = "module {\n  func.func private @io_write(i16, i8)\n"
     text += f"  func.func @f({args}) {{\n    %io = arith.constant -16384 : i16\n{body}  }}\n}}\n"
     top = mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], text))
-    flags.settle(func(top))
-    return func(mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], mlir.generic(top))))
+    flags.settle(lifted(top))
+    return lifted(mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], mlir.generic(top))))
 
 
-def func(top):
+def lifted(top):
     ops = [o for o in top.regions[0][0].ops if o.regions and o.regions[0][0].ops]
-    mod = SimpleNamespace(found=printer.Found(), forget=lambda *_: None)
-    return printer.Func(ops[0], mod)
+    mod = SimpleNamespace(found=func.Found(), forget=lambda *_: None)
+    return func.Func(ops[0], mod)
 
 
 def written(f):

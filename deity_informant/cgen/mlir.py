@@ -37,7 +37,7 @@ PIPELINE = (
     *PRINT,
 )
 #: An operation's discardable attributes, past its properties.
-_ATTRS = re.compile(r"\s*\{([^{}]*)\}")
+ATTRS = re.compile(r"\s*\{([^{}]*)\}")
 _CALLEE = re.compile(r"callee = @(\w+)(, no_inline)?(?=[,}])")
 
 
@@ -227,15 +227,15 @@ class Values:
         return bool(srcs) and all(self.is_flag(o.args[i], seen) for o, i, _ in srcs)
 
 
-_HEAD = re.compile(
+OP_HEAD = re.compile(
     r'^\s*(?:(%[\w$.-]+)(?::(\d+))? = )?"([\w.]+)"\(([^)]*)\)'
     r"(?:\[([^\]]*)\])?\s*(<\{.*?\}>)?\s*(.*)$"
 )
 _TAIL = re.compile(r"^(?:\{.*\}\s*)?:\s*\((.*?)\)\s*->\s*(.*)$")
-_BLOCK = re.compile(r"^\s*\^([\w]+)(?:\((.*)\))?:\s*(?://.*)?$")
+BLOCK_HEAD = re.compile(r"^\s*\^([\w]+)(?:\((.*)\))?:\s*(?://.*)?$")
 
 
-def _types(text):
+def type_list(text):
     """A type list ``(i8, i16)``, ``i8`` or ``()``, split at top-level commas."""
     text = text.strip()
     if text.startswith("(") and text.endswith(")"):
@@ -254,11 +254,11 @@ def _types(text):
 @functools.lru_cache(maxsize=1 << 16)
 def _props(text):
     """``{key: text}`` of printed properties ``text``, quotes stripped, a key's first."""
-    items = (x.partition(" = ") for x in reversed(_types(text.replace("->", "\u2192"))))
+    items = (x.partition(" = ") for x in reversed(type_list(text.replace("->", "\u2192"))))
     return {k.strip(): v.strip().replace("\u2192", "->").strip('"') for k, _, v in items}
 
 
-def _results(name, count):
+def result_names(name, count):
     if name is None:
         return []
     if count is None:
@@ -291,7 +291,7 @@ def _chain(loc):
     return ((int(m.group(1), 16), m.group(2)),) if m else ()
 
 
-def _strip_locs(s):
+def strip_locs(s):
     """``(s without its ``loc(...)`` locations, the instruction address of the last one or
     None, its :func:`_chain`, its text)``: an inlined operation's own instruction, never the
     call's it was inlined through."""
@@ -316,7 +316,7 @@ def _strip_locs(s):
 def _close(op, rest):
     m = _TAIL.match(rest.strip())
     assert m, rest
-    op.types = (_types(m.group(1)), _types(m.group(2)))
+    op.types = (type_list(m.group(1)), type_list(m.group(2)))
 
 
 def generic(op):
@@ -357,14 +357,14 @@ def parse(text):
     """The top-level :class:`Op` of generic-form MLIR ``text``."""
     stack, top = [], None
     for line in text.splitlines():
-        s, pc, chain, where = _strip_locs(line.strip())
+        s, pc, chain, where = strip_locs(line.strip())
         if not s or s.startswith("//") or s.startswith("#"):
             continue
         if s.startswith("^"):
-            m = _BLOCK.match(s)
+            m = BLOCK_HEAD.match(s)
             assert m, s
             args = []
-            for a in _types(m.group(2) or ""):
+            for a in type_list(m.group(2) or ""):
                 n, t = a.split(":", 1)
                 args.append((n.strip(), t.strip()))
             region = stack[-1].regions[-1]
@@ -382,13 +382,13 @@ def parse(text):
             stack.pop()
             _close(op, s[2:])
             continue
-        m = _HEAD.match(s)
+        m = OP_HEAD.match(s)
         assert m, s
         res, count, name, args, succ, props, rest = m.groups()
-        attrs = _ATTRS.match(rest)
+        attrs = ATTRS.match(rest)
         op = Op(
             name,
-            _results(res, count),
+            result_names(res, count),
             [a.strip() for a in args.split(",") if a.strip()],
             ", ".join(filter(None, [(props or "<{}>")[2:-2], attrs and attrs.group(1)])),
             [],

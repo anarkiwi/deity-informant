@@ -252,7 +252,9 @@ naming its address in `stored`.
    the values of the one byte it is computed from decides it, where nothing else reads what lies
    between. A compare of the byte itself keeps its form: its sign's (`(int8_t)v < 0`) or a
    bound's.
-7. **Print** (`printer.py`, `cnodes.py`, `ssa.py`, `recompute.py`, `units.py`). The generic
+7. **Print** (`rendering.py`; the module in `printer.py`, its functions in `func.py`, printed by
+   `cfunc.py` with `exprs.py`, `statements.py`, `cnodes.py`, `ssa.py` and `recompute.py`; the runtime in
+   `runtime.py`, the `.h` in `header.py`; `units.py`). The generic
    text is parsed for the operations the pipeline leaves (`func`, `cf`, `arith`, `memref`,
    `ub.poison`; anything else raises). The structured statements are built as pycparser
    `c_ast` nodes, each expression with its exact range so a cast is printed only where C's
@@ -503,7 +505,7 @@ which are cells from the certified facts
 ([cells](https://github.com/anarkiwi/darc-cyty/blob/main/docs/cells.md)), and the printer keeps
 those every lifted access reaches as one scalar or one field, by the rules below. A cell it
 cannot keep stays a byte of memory, except a byte of a reached instruction (a patched operand
-or opcode): the lift fails (`printer.UnexpressedCell`, naming each) rather than leave code
+or opcode): the lift fails (`promotion.UnexpressedCell`, naming each) rather than leave code
 the facts decided is a variable in memory.
 
 The code span is the hull of the constant bytes and of the reached instructions' bytes, each
@@ -702,7 +704,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   calls `oob_wr` past it: `if ((uint16_t)(a - Rk_ORG) < Rk_LEN) Rk[...] = v; else oob_wr(a,
   v);`, the write-side counterpart of `rdCj`.
 - An access's address interval is met with what the branches on every path to it imply
-  (`printer.Func.context`): each block of its dominator chain entered by one edge, a
+  (`func.Func.context`): each block of its dominator chain entered by one edge, a
   `cond_br` on an unsigned or equality compare of a value (offset by a constant, extended)
   with a constant, its negation, an `||` false or an `&&` true, or a `switch` case, bounds
   that value and the pure values computed from it there. A store past an index guard and the
@@ -1255,7 +1257,7 @@ self-modified operand, [State](#state)), is *mirrored*: wherever play stores the
 redundant assign writes its new value to the view at its address,
 `V2_f00[v6] = v10 - 1; table5[0xD2 + v6] = V2_f00[v6];`, so a read past the extent reads what
 the original reads. The mirrors are the cells play stores among the bytes each clamped read
-may reach from its base (`printer.Module.mirror_spans`): within its interval in the lift, and
+may reach from its base, as darc-cyty decides them: within its interval in the lift, and
 no further than its object's overrun entries reach, as the run facts of every start state of
 the song set prove them, so the `.c` is one for every state; each is written through the view
 of the nearest such read below it, whose length then holds it. A byte no proven index reaches
@@ -1267,7 +1269,7 @@ them, so neither needs one.
 A mirror is made where the store's address may lie in the read's span: by the addresses the
 certified runs give its instruction (every copy's, `printer.Module.run_addrs`), else its
 interval where no copy runs. A store none of whose addresses does has no mirror, one all of
-whose do an unguarded one; otherwise the guard is one comparison (`printer.CFunc.span_test`):
+whose do an unguarded one; otherwise the guard is one comparison (`cfunc.CFunc.span_test`):
 the bound that can fail where the other cannot and no address lies below the view's anchor,
 else the 16-bit unsigned distance from the span's base within its length,
 `if ((uint16_t)(0xFFF4 + v1 * 0x31) <= 0x62)`, as llvm-mos's 16-bit `int` wraps.

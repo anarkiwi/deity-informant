@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from pycparser import c_ast
 
-from deity_informant.cgen import cnodes as cn, printer
+from deity_informant.cgen import cfunc, cnodes as cn, exprs, statements
 
 
 def _branch(yes, no):
@@ -17,7 +17,7 @@ def _branch(yes, no):
 
 def _rewrite(items, params=(), outer=None):
     fd = cn.define(cn.function("play", "void", params), items)
-    printer._conditionals(fd, outer or {})
+    statements.conditionals(fd, outer or {})
     return fd.body.block_items
 
 
@@ -99,7 +99,7 @@ def test_evaluation_order_and_unsigned_conversion(tmp_path):
     guard = cn.when(cn.call("first"), [cn.when(cn.call("second"), [cn.call("emit")])])
     branch = _branch(cn.assign("v", cn.call("yes")), cn.assign("v", cn.call("no")))
     fd = cn.define(cn.function("play", "void", []), [guard, branch])
-    printer._conditionals(fd, {"v": cn.type_decl("uint8_t", "v")})
+    statements.conditionals(fd, {"v": cn.type_decl("uint8_t", "v")})
     text, _ = cn.render([fd], [])
     source = (
         """
@@ -139,7 +139,7 @@ def test_parallel_copies_take_every_value_before_any_is_written(seed):
     names = rng.sample("abcdefgh", rng.randint(1, 8))
     copies = [(n, rng.sample("abcdefgh", 2)) for n in names]
     values = {
-        str(i): printer.E(cn.binop("^", *map(cn.ident, r)), refs=frozenset(r))
+        str(i): exprs.E(cn.binop("^", *map(cn.ident, r)), refs=frozenset(r))
         for i, (_, r) in enumerate(copies)
     }
     fn = SimpleNamespace(
@@ -149,7 +149,7 @@ def test_parallel_copies_take_every_value_before_any_is_written(seed):
         fresh=lambda _, n=itertools.count(): f"t{next(n)}",
     )
     out = []
-    printer.CFunc.assign(fn, [(n, str(i), None) for i, (n, _) in enumerate(copies)], out)
+    cfunc.CFunc.assign(fn, [(n, str(i), None) for i, (n, _) in enumerate(copies)], out)
     state = {n: 1 << i for i, n in enumerate("abcdefgh")}
     want = state | {n: state[x] ^ state[y] for n, (x, y) in copies}
 

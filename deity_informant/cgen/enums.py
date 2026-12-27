@@ -11,7 +11,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from .printer import Unknown
+from .func import Unknown
 
 BYTES = np.arange(256)
 #: Why a name is not used.

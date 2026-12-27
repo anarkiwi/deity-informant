@@ -52,12 +52,6 @@ def ty(size):
     return f"i{8 * size}"
 
 
-def _arg(v, sep=" :"):
-    """The block argument list ``(v : i8)`` passing ``v`` (``sep`` ``":"``: declaring it), or
-    none."""
-    return f"({v}{sep} i8)" if v else ""
-
-
 def _key(v):
     return ("r", v[1]) if v[0] == "r" else ("u", v[1], v[2])
 

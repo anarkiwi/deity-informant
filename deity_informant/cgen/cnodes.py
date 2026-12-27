@@ -34,7 +34,7 @@ class Prov(Coord):
     ``pure`` an assignment of a value with no effect, droppable when nothing reads it,
     ``edges`` a ``goto``'s machine-code edges, ``neg`` an ``if``'s condition negated,
     ``inner`` the record of the node ``rec`` was put around, ``sited`` an array's name at an
-    access whose reach is recorded (:meth:`printer.CFunc.sited`), ``halves`` the names of the
+    access whose reach is recorded (:meth:`cfunc.CFunc.sited`), ``halves`` the names of the
     arrays an accessor reads or writes (:mod:`lookaside`), ``row`` the ``(base, field)`` of an
     array's name at an access to a row's field, at a pointer (None, field) (:mod:`rows`),
     ``also`` the accesses the one at an array's name makes besides its own (:mod:`updates`),

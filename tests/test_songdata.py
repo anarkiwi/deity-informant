@@ -12,7 +12,7 @@ import test_cgen as T
 from test_certified import proven, started
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen
-from deity_informant.cgen import printer
+from deity_informant.cgen import statements
 
 #: A player stepping a position over a song's notes up to the song's length, playing an effect
 #: where the song's mode is set, reading a pattern through the song's pattern pointer and
@@ -130,7 +130,7 @@ def test_a_guarded_store_in_a_condition_is_a_conditional_expression():
     ``cond ? store : 0`` in the comma list; any other statement there is refused."""
     store = c_ast.Assignment("=", c_ast.ID("x"), c_ast.Constant("int", "1"))
     guarded = c_ast.If(c_ast.ID("ok"), c_ast.Compound([store]), None)
-    [got] = printer._expressions([guarded])  # pylint: disable=protected-access
-    assert CGenerator().visit(got) == "(ok) ? (x = 1) : (0)"
+    got = statements.expressions([guarded])
+    assert [CGenerator().visit(x) for x in got] == ["(ok) ? (x = 1) : (0)"]
     with pytest.raises(AssertionError):
-        printer._expressions([c_ast.If(c_ast.ID("ok"), store, store)])
+        statements.expressions([c_ast.If(c_ast.ID("ok"), store, store)])

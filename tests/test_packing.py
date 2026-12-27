@@ -9,8 +9,7 @@ import pytest
 
 import test_certified as C
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant import cgen
-from deity_informant.cgen import cnodes as cn, packing, regions
+from deity_informant.cgen import cnodes as cn, header, packing, regions
 
 
 def test_parts_hold_views_objects_and_accesses():
@@ -95,7 +94,7 @@ def storage_of(packs):
     held = regions.Memory(bytes(0x10000), np.zeros(0x10000, dtype=bool), [], (0x2000, 0x2001))
     held.held, held.blocks, held.blocks_used = [(0x2000, 0x2100)], [(0x2000, 0x2100)], {0}
     held.regions, held.packs = [(0x2080, 0x40)], packs
-    return cgen._storage(held, {"CODE"}, set(), [0])
+    return header.storage_h(held, {"CODE"}, set(), [0])
 
 
 def test_a_slice_of_a_span_in_a_packed_block_sits_at_its_packed_place():
@@ -113,7 +112,7 @@ def test_a_block_holds_the_code_an_index_past_its_region_finds(used):
     mem = regions.Memory(img, np.zeros(0x10000, dtype=bool), [], (0x2000, 0x2020))
     mem.regions, mem.owner[0x2011:0x2015] = [(0x2011, 4)], 0
     mem.held, mem.blocks, mem.blocks_used = [(0x2015, 0x2018)], [(0x2011, 0x201A)], {0}
-    [init] = re.findall(r"#define B0_INIT (.*)", cgen._header(mem, used, {}, {}, []))
+    [init] = re.findall(r"#define B0_INIT (.*)", header.header_text(mem, used, {}, {}, []))
     data = [int(x, 16) for x in re.findall(r"0x(\w+)", init)]
     assert data == [0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0, 0]
 
@@ -160,10 +159,10 @@ def test_a_site_of_no_instruction_keeps_what_it_names_to_its_last_byte():
     text = "R0[4 + v1] array0[v1]"
     for pcs, ends, want in (({0x10}, {}, 0x2005), ({0x10, None}, {"R0": 0x2010}, 0x2011)):
         mem, mod = fused_mod({"R0": pcs}, {0x2088: ("array0", 1, {0x11})}, ends)
-        packs, _ = cgen._packs(mem, mod, text, acc)
+        packs, _ = header.state_packs(mem, mod, text, acc)
         assert packs[0][0] == (0x2000, want)
     mem, mod = fused_mod({"R0": {0x10}}, {0x2088: ("array0", 1, {0x11, None})}, {"array0": 0x20A0})
-    packs, ext = cgen._packs(mem, mod, text, acc)
+    packs, ext = header.state_packs(mem, mod, text, acc)
     assert packs[0] == [(0x2000, 0x2005), (0x2088, 0x20A1)] and ext[0x2088] == (0x2088, 0x2091)
 
 
@@ -173,7 +172,7 @@ def test_a_state_holds_the_fixed_address_of_a_site_it_does_not_run():
     acc = {(0x11, True): frozenset({0x2090})}
     for at, want in (({0x2004}, 0x2005), ({0x2004, 0x2006}, 0x2000)):
         mem, mod = fused_mod({"R0": {0x10}}, {}, {}, {(0x10, False): frozenset(at), **acc})
-        packs, _ = cgen._packs(mem, mod, "R0[4]", acc)
+        packs, _ = header.state_packs(mem, mod, "R0[4]", acc)
         held = [(0x2000, want)] if want > 0x2000 else []
         assert packs[0] == [*held, (0x2090, 0x2091)]
 
@@ -191,13 +190,13 @@ def test_an_array_named_at_no_recorded_site_is_refused():
         cn.render([cn.index(b, cn.ident("v1")) for b in bases], [], unsited=out)
         return out
 
-    cgen._check_sited(mod, unsited(sited, "R1"))
+    header.check_sited(mod, unsited(sited, "R1"))
     with pytest.raises(ValueError, match="no recorded site: R0"):
-        cgen._check_sited(mod, unsited(sited, "R0"))
+        header.check_sited(mod, unsited(sited, "R0"))
     mem.blocks_used = set()
-    cgen._check_sited(mod, unsited("R0"))
+    header.check_sited(mod, unsited("R0"))
     mem.blocks_used, mod.whole_views = {0}, {"R0"}
-    cgen._check_sited(mod, unsited("R0"))
+    header.check_sited(mod, unsited("R0"))
 
 
 #: A song step per state, one on each side of the code, chooses a sample page a pointer then
@@ -299,7 +298,7 @@ def test_an_object_reads_the_same_byte_with_its_origin_folded(runs):
         uses=types.SimpleNamespace(objects={key}), block_objects=lambda b: (spans, {})
     )
     packs = {} if runs is None else {0: runs}
-    text = cgen._block_objects_h(mem, mod, packs, {("obj", *key): (0x2040, 0x2080)})
+    text = header.block_objects_h(mem, mod, packs, {("obj", *key): (0x2040, 0x2080)})
     near, far = "\n".join(text).split("#if UINTPTR_MAX == 0xFFFF\n")[1].split("#else\n")
     want = 0x9000 + (0x45 if runs is None else 0x15)
     for part in (near, far):
@@ -321,4 +320,4 @@ def test_an_array_of_a_read_that_ran_at_no_known_address_is_whole():
     proof.ran = proof.ran.__contains__
     pcs = {"R0": {0x10, 0x11, None}, "R1": {0x12}, "R2": {0x10, 0x13}, "R3": {0x14}}
     mod = types.SimpleNamespace(view_pcs=pcs)
-    assert cgen._unplaced(mod, proof, {(0x12, False): {0x2002}}) == {"R2"}
+    assert header.unplaced(mod, proof, {(0x12, False): {0x2002}}) == {"R2"}

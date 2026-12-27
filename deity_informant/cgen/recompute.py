@@ -43,7 +43,7 @@ def _summaries(functions):
 
 
 class Recompute:
-    """The loads of printed function ``c`` (:class:`printer.CFunc`) to print at their uses."""
+    """The loads of printed function ``c`` (:class:`cfunc.CFunc`) to print at their uses."""
 
     def __init__(self, c):
         self.c, self.f, self.blocks = c, c.f, c.owned_blocks()
@@ -55,7 +55,7 @@ class Recompute:
 
     def _tested(self, term):
         """The values terminator ``term`` reads: its operands and what its condition prints as
-        read (:meth:`printer.Func.tested`), the comparison itself held or not."""
+        read (:meth:`func.Func.tested`), the comparison itself held or not."""
         return [*term.args, *self.f.tested(term)]
 
     def _points(self):

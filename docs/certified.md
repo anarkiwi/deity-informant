@@ -80,9 +80,9 @@ store, but for one the runs only execute (*Start states of different code*). Wha
 outside the set reads is no bound on it: a song whose runs leave these addresses belongs in
 the set.
 
-A scratch byte lives in no memory (`cgen.scratch_bytes`) where the code alone shows it:
+A scratch byte lives in no memory (`cgen.scratch.scratch_bytes`) where the code alone shows it:
 every path through each entry, callees followed, stores it at a constant address before any
-load there (`cgen.stored_first`), it is no instruction byte, and every access
+load there (`cgen.scratch.stored_locally`), it is no instruction byte, and every access
 the facts have reach it takes it at a constant address (the pointer bytes of a `(zp),Y`
 outside an instance function count as such, unless the runs also take one as its data). Its loads and stores are a register of the
 functions, which pass it as they pass `A`, `X` and `Y`, so it is an SSA value of each

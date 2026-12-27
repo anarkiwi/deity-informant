@@ -18,7 +18,17 @@ from cloudchaymber import masks
 from darc_cyty.cells import Cells
 from pycparser import CParser
 from deity_informant import cgen, wholeprog
-from deity_informant.cgen import cnodes as cn, printer
+from deity_informant.cgen import (
+    cfunc,
+    cnodes as cn,
+    header,
+    mlir,
+    printer,
+    program,
+    promotion,
+    rendering,
+    scratch,
+)
 
 pytestmark = T.pytestmark
 
@@ -947,7 +957,7 @@ def test_a_per_copy_table_is_indexed_by_each_called_copys_own_index():
     trap leaves called (here 1 and 2, copy 0's call traps) each read their own entry; an
     index none calls holds a called copy's entry, never one outside the table's object."""
     ks = np.array([1, 2])
-    tab = printer.by_instance(np.array([0, 0x10, 0x1EF]), ks)
+    tab = cfunc.by_instance(np.array([0, 0x10, 0x1EF]), ks)
     assert tab.tolist() == [0x10, 0x10, 0x1EF] and tab.size > int(ks.max())
 
 
@@ -1102,14 +1112,14 @@ def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_
 
 
 def placing(spans, sites, runs, block):
-    """:func:`cgen.placement` of one block ``block`` laid out as ``runs`` with objects
+    """:func:`cgen.header.placement` of one block ``block`` laid out as ``runs`` with objects
     ``spans`` read by ``sites`` (``{site: object}``)."""
     mem = types.SimpleNamespace(blocks_used={0}, blocks={0: block})
     mod = types.SimpleNamespace(
         uses=types.SimpleNamespace(objects={(0, j) for j in range(len(spans))}),
         block_objects=lambda b: (spans, sites),
     )
-    return cgen.placement(mem, mod, {0: runs}, {})
+    return header.placement(mem, mod, {0: runs}, {})
 
 
 def test_a_block_of_two_objects_is_placed_at_the_more_read_one():
@@ -1126,7 +1136,7 @@ def test_a_placed_objects_reads_take_off_its_offset_from_where_it_lies():
     an offset from where it lies reads that much past it; built without, each reads its
     view by a 16-bit offset."""
     at = {0: {"addr": 0x1070, "object": "O0_1", "unfolded": {"O0_0": -0x70, "O0_2": 4}}}
-    h = cgen.placed_h(at, {(0, 0), (0, 1), (0, 2)})
+    h = header.placed_h(at, {(0, 0), (0, 1), (0, 2)})
     at_ = "#define O0_{}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[{}])"
     placed, rest = h[: h.index("#else")], h[h.index("#else") :]
     assert h[0] == "#define B0_ADDR 0x1070" and at_.format(1, "K") in placed
@@ -1447,8 +1457,8 @@ def test_a_byte_the_runs_store_takes_its_orbit_values_at_the_entry():
     )
     free = {0x7C: [0xFF, 0xFF], 0x7D: [1, 1], 0x7E: [2, 2]}
     image = np.zeros(0x10000, dtype=np.uint8)
-    assert cgen.orbit_values(facts, free, image) == {0x7C: [0, 0xFF]}
-    assert cgen.orbit_values(None, free, image) == {}
+    assert program.orbit_values(facts, free, image) == {0x7C: [0, 0xFF]}
+    assert program.orbit_values(None, free, image) == {}
 
 
 def test_a_pointer_pair_the_runs_store_takes_its_pointers_at_the_entry():
@@ -1462,7 +1472,7 @@ def test_a_pointer_pair_the_runs_store_takes_its_pointers_at_the_entry():
         cells={0x04: {7}},
     )
     free = {0x02: [0x46], 0x03: [0x1A], 0x04: [0]}
-    got = cgen.orbit_values(facts, free, image)
+    got = program.orbit_values(facts, free, image)
     assert got == {0x02: [0x00, 0x46], 0x03: [0x1A, 0x2B], 0x04: [7]}
 
 
@@ -1763,7 +1773,7 @@ def test_storage_does_not_depend_on_the_address_class(prefix, tmp_path, monkeypa
     pair, whose bytes the runs hold scratch, stays memory as a whole, since its high byte's
     value crosses the call into the function reading through it; and both states replay."""
     seen = []
-    native = cgen.scratch_bytes
+    native = scratch.scratch_bytes
 
     def scratch_bytes(p, funcs):
         got = native(p, funcs)
@@ -1771,7 +1781,7 @@ def test_storage_does_not_depend_on_the_address_class(prefix, tmp_path, monkeypa
             seen.append((set(p.proof.scratch), set(got)))
         return got
 
-    monkeypatch.setattr(cgen, "scratch_bytes", scratch_bytes)
+    monkeypatch.setattr(rendering, "scratch_bytes", scratch_bytes)
     shapes = []
     for tmp, cnt in (("$F0", "$F1"), ("$2F00", "$2F01")):
         labels, img, _, (c, h, info) = both(prefix, PLACED.format(tmp=tmp, cnt=cnt))
@@ -1915,31 +1925,31 @@ def test_an_unexpressible_patched_code_cell_fails_the_lift():
     """Three bytes darc-cyty decides scalars, one folded access reaching all three: no one
     variable holds them, so the printer keeps them bytes of memory. As data bytes that stands;
     as self-modified instruction bytes the lift refuses them, naming each."""
-    # pylint: disable=protected-access
+
     ops, other = [0x1129, 0x11B1, 0x1239], 0x2000
     decided = Cells(scalars=[*ops, other])
     found = [(None, None, ops, None), (None, None, [other], None)]
-    kept = printer._expressible(decided, found, np.zeros(0x10000, dtype=np.int8))
+    kept = promotion.expressible(decided, found, np.zeros(0x10000, dtype=np.int8))
     assert sorted(kept.at) == [other]
-    printer._patched_kept(decided, kept, masks.mask(at=[other]))
-    with pytest.raises(printer.UnexpressedCell, match=r"\$1129, \$11B1, \$1239$"):
-        printer._patched_kept(decided, kept, masks.mask(at=[*ops, other]))
+    promotion.patched_kept(decided, kept, masks.mask(at=[other]))
+    with pytest.raises(promotion.UnexpressedCell, match=r"\$1129, \$11B1, \$1239$"):
+        promotion.patched_kept(decided, kept, masks.mask(at=[*ops, other]))
 
 
 def test_a_cell_no_lifted_load_reads_is_unread():
     """Two scalars darc-cyty decides, one read by a lifted load and one only fetched as an
     operand byte the lift never loads: the first stays a cell, the second goes to ``unread``
     with the cells darc-cyty left unread; a load through ``seen`` keeps a cell read."""
-    # pylint: disable=protected-access
+
     read, fetched, other = 0x1129, 0x11B1, 0x1239
     decided = Cells(scalars=[read, fetched], unread=[other])
     found = [(None, types.SimpleNamespace(name="memref.load"), [read], None)]
     found.append((None, types.SimpleNamespace(name="memref.store"), [fetched], None))
     seen = np.zeros(0x10000, dtype=bool)
-    st = printer._read_in_c(decided, found, seen)
+    st = promotion.read_in_c(decided, found, seen)
     assert sorted(st.at) == [read] and sorted(st.unread) == [fetched, other]
     seen[fetched] = True
-    assert sorted(printer._read_in_c(decided, found, seen).at) == [read, fetched]
+    assert sorted(promotion.read_in_c(decided, found, seen).at) == [read, fetched]
 
 
 #: Play steps a voice offset over 0, 7 and 14 and counts and flips each voice's two bytes of a
@@ -2480,18 +2490,18 @@ def test_a_byte_some_path_loads_before_storing_is_not_scratch():
     load = ["LOAD", ["u", 1, 2], [["c", 0xFB, 2]], None, 0x0FF0]
     p, funcs = scratch_program([["CBRANCH", None, [["r", 9, 1]], 2, 0x0FF0]])
     funcs[0]["blocks"].append({"pc": 0x0FF0, "ops": [load, ["BRANCH", None, [], 1, 0x0FF0]]})
-    assert not cgen.scratch_bytes(p, funcs)
+    assert not scratch.scratch_bytes(p, funcs)
     callee = {
         "pc": 0x2000,
         "blocks": [{"pc": 0x2000, "ops": [load, ["RETURN", None, [], None, 0x2000]]}],
     }
     p, funcs = scratch_program([["CALL", None, [], 1, 0x0FF0]])
-    assert not cgen.scratch_bytes(p, funcs + [callee])
+    assert not scratch.scratch_bytes(p, funcs + [callee])
     stores = funcs[0]["blocks"][1]["ops"][:2]
     callee["blocks"][0]["ops"][0:1] = stores
-    assert cgen.scratch_bytes(p, funcs + [callee]) == {0xFB, 0xFC}
+    assert scratch.scratch_bytes(p, funcs + [callee]) == {0xFB, 0xFC}
     del funcs[0]["blocks"][1]["ops"][:2]
-    assert not cgen.scratch_bytes(p, funcs + [callee])
+    assert not scratch.scratch_bytes(p, funcs + [callee])
 
 
 def test_the_two_cells_of_a_word_share_one_storage():
@@ -2501,9 +2511,9 @@ def test_the_two_cells_of_a_word_share_one_storage():
     image = bytearray(p.image)
     image[0x1006:0x1008] = bytes([0xB1, 0xFB])
     p.image, p.starts = bytes(image), p.starts | {0x1006}
-    assert cgen.scratch_bytes(p, funcs) == {0xFB, 0xFC}
+    assert scratch.scratch_bytes(p, funcs) == {0xFB, 0xFC}
     p.proof = p.paths = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
-    assert not cgen.scratch_bytes(p, funcs)
+    assert not scratch.scratch_bytes(p, funcs)
 
 
 def test_a_pointer_byte_read_as_data_is_memory():
@@ -2524,7 +2534,7 @@ def test_a_pointer_byte_read_as_data_is_memory():
             at, p.proof.executed, scratch=p.proof.scratch, slots=slots if told else None
         )
         p.paths = facts
-        return cgen.scratch_bytes(p, funcs)
+        return scratch.scratch_bytes(p, funcs)
 
     assert held({0x1945}) == {0xFB, 0xFC}
     assert not held({0xFC, 0x1945})
@@ -2536,7 +2546,7 @@ def test_a_byte_the_runs_do_not_hold_scratch_is_state():
     it scratch: some run reads a value an earlier call left there."""
     p, funcs = scratch_program([])
     p.proof = p.paths = cfacts.Facts(p.proof.accesses, p.proof.executed, scratch=frozenset({0xFB}))
-    assert cgen.scratch_bytes(p, funcs) == {0xFB}
+    assert scratch.scratch_bytes(p, funcs) == {0xFB}
 
 
 #: Init points play's indexed store at an array, which lies past a byte play stores too, by
@@ -2598,7 +2608,7 @@ def test_unrun_code_is_code_no_access_takes(taken, apart):
     )
     init = (None, types.SimpleNamespace(states=states))
     p = types.SimpleNamespace(image=bytes(image), proof=facts, paths=None, init=init)
-    got = cgen.unrun_code(p)
+    got = program.unrun_code(p)
     assert np.flatnonzero(got).tolist() == sorted({0x1005, 0x1006, 0x1007, 0x1008} - set(taken))
     data = {(0x1010, False): [(0x1000, 0x1010)], (0x1012, False): [(0x1006, 0x1007)]}
     want = (
@@ -2606,7 +2616,7 @@ def test_unrun_code_is_code_no_access_takes(taken, apart):
         if not taken
         else [(0x1000, 0x1005), (0x1006, 0x1007), (0x1009, 0x1010)]
     )
-    assert cgen._without(data, got) == {  # pylint: disable=protected-access
+    assert program._without(data, got) == {  # pylint: disable=protected-access
         (0x1010, False): want,
         **({(0x1012, False): [(0x1006, 0x1007)]} if taken else {}),
     }
@@ -2842,7 +2852,7 @@ def test_folded_pointer_blocks_cover_every_voice():
     )
     mod.copy_ivs = functools.partial(printer.Module.copy_ivs, mod)
     func = folded((0x2180, 0x24FF))
-    load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
+    load = mlir.Op("memref.load", [], [], "", [], pc=0x1000)
     assert printer.Module.block(mod, func, load) == [(0x2180, 0x2380), (0x2400, 0x2500)]
     mod.fixed_run = functools.partial(printer.Module.fixed_run, mod)
     mod.path_accesses = {(0x1200, False): {0x01A5, 0x2300}}
@@ -2870,7 +2880,7 @@ def test_a_folded_loads_certified_accesses_are_met_copy_by_copy():
     for name in ("copies_of", "copy_ivs"):
         setattr(mod, name, functools.partial(getattr(printer.Module, name), mod))
     mod.own_accesses = lambda q, store: mod.proof.accesses.get((q, store), ())
-    load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
+    load = mlir.Op("memref.load", [], [], "", [], pc=0x1000)
     apart = folded((0x4B, 0x4D), [(0x4B, 0x4B), (0x4D, 0x4D)])
     assert printer.Module.certified(mod, apart, load) == [0x4B]
     assert printer.Module.certified(mod, folded((0x4B, 0x4D)), load) == [0x4B, 0x4C, 0x4C]
@@ -2890,7 +2900,7 @@ def test_an_io_write_the_paths_keep_to_the_device_touches_no_memory():
         setattr(mod, name, functools.partial(getattr(printer.Module, name), mod))
     func = folded((0, 0xFFFF))
     func.proven_iv = lambda o: None
-    store = printer.Op("func.call", [], ["%a", "%v"], "callee = @io_write", [], pc=0x1000)
+    store = mlir.Op("func.call", [], ["%a", "%v"], "callee = @io_write", [], pc=0x1000)
     assert not printer.Module.touched(mod, func, store, 0, 0xFFFF, None)[0]
     mod.addr_sets = {}
     mod.addr_set = lambda f, o, calls=True: []
@@ -2911,7 +2921,7 @@ def test_a_folded_loads_address_set_is_every_copys():
     mod.copy_ivs = functools.partial(printer.Module.copy_ivs, mod)
     mod.fixed_run = functools.partial(printer.Module.fixed_run, mod)
     func = folded((0x0000, 0xFFFF))
-    load = printer.Op("memref.load", [], [], "", [], pc=0x1000)
+    load = mlir.Op("memref.load", [], [], "", [], pc=0x1000)
     assert printer.Module.addr_set(mod, func, load) == [(0x2200, 0x2310)]
     del sets[0x1100, False]
     assert not printer.Module.addr_set(mod, func, load)
@@ -2997,7 +3007,7 @@ def test_the_extent_of_an_access_is_its_first_bound(op, iv, given, want):
         mem=types.SimpleNamespace(loaded=(0x1000, 0x1800), code=np.zeros(0x10000, dtype=bool)),
     )
     func = types.SimpleNamespace(proven_iv=lambda o: None)
-    access = printer.Op(op, [], [], "", [], pc=0x1000)
+    access = mlir.Op(op, [], [], "", [], pc=0x1000)
     assert printer.Module.extent(mod, func, access, iv, given.get("per")) == want
 
 

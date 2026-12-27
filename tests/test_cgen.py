@@ -32,7 +32,21 @@ import test_pointer_walks as TO
 from _common import locked, striped_ram
 from awhbitahl import provenance, trace
 from deity_informant import NATIVE, cgen, wholeprog
-from deity_informant.cgen import harness, llvmopt, mlir, printer, regions, structure
+from deity_informant.cgen import (
+    cfunc,
+    cnodes as cn,
+    exprs,
+    func,
+    harness,
+    llvmopt,
+    mlir,
+    printer,
+    regions,
+    rendering,
+    runtime,
+    ssa,
+    structure,
+)
 from deity_informant.cgen.__main__ import main, write_states
 
 pytestmark = pytest.mark.skipif(
@@ -2546,7 +2560,7 @@ def test_a_store_that_traps_comes_after_the_accesses_before_it(prefix, tmp_path)
     c, h, _ = translate(prefix, img, labels, loaded)
     lib = compiled(tmp_path, c, h)
     pcs, calls = {"entry": labels["entry"]}, entry_calls([0x40, 0xC1, labels["entry"] >> 8])
-    trap = (2, cgen.OOB_TRAP)
+    trap = (2, runtime.OOB_TRAP)
     harness.replay(lib, img, pcs, calls, [W.IO], (0xC001,), trap=trap)
     logs = [x.in_dll(lib, n) for x, n in LOGS]
     count = ctypes.c_uint32.in_dll(lib, "logn").value
@@ -2577,7 +2591,7 @@ def test_store_past_its_array_into_the_program_traps(prefix, tmp_path):
     c, h, info = translate(prefix, img, labels, loaded)
     [k] = [k for k, (org, n) in enumerate(info["regions"]) if org == labels["stack"]]
     assert info["regions"][k][1] == 3
-    play(tmp_path, c, h, img, labels, entry_calls([5, 6, 7, 8]), trap=(3, cgen.OOB_TRAP))
+    play(tmp_path, c, h, img, labels, entry_calls([5, 6, 7, 8]), trap=(3, runtime.OOB_TRAP))
     assert cgen.lift(img, [(labels["entry"], "entry")], [W.IO], loaded=loaded)[0].bounded == {
         labels["entry"] + 3: (labels["stack"], labels["entry"])
     }
@@ -3002,7 +3016,7 @@ def test_one_toggle_stored_in_two_opcode_cells(prefix, tmp_path):
 def test_opcode_state_names():
     """A state is named by its mnemonic, with its mode where the mnemonic repeats and its
     value where both do."""
-    names = printer.enum_names("S_3", [0x02, 0x12, 0x69, 0xA9, 0xAD])
+    names = exprs.enum_names("S_3", [0x02, 0x12, 0x69, 0xA9, 0xAD])
     assert list(names.values()) == [
         "S_3_JAM_IMPL_02",
         "S_3_JAM_IMPL_12",
@@ -3931,7 +3945,7 @@ def test_branch_conditions_bound_the_values_they_test(cond, value, block, want):
     """The interval of a value where a block runs meets what the conditions of the branches
     every path to it takes imply."""
     text = BRANCHED.replace("{cond}", cond).replace("{term}", BRANCH_TERM if cond else SWITCH_TERM)
-    f = printer.Func(mlir.parse(text).regions[0][0].ops[0], None)
+    f = func.Func(mlir.parse(text).regions[0][0].ops[0], None)
     assert f.iv_at(value, block) == want
 
 
@@ -4022,7 +4036,7 @@ def test_read_outside_the_program_traps_by_default(prefix, tmp_path):
     ``OOB_TRAP``; reads inside it run as before."""
     img, labels, loaded = assemble(ZPPTR)
     c, h, info = translate(prefix, img, labels, loaded, entries=("init", "play"), init=0)
-    assert info["runtime_traps"] == {cgen.OOB_TRAP: "unheld"}
+    assert info["runtime_traps"] == {runtime.OOB_TRAP: "unheld"}
     (tmp_path / "t.c").write_text(c)
     (tmp_path / "t.h").write_text(h)
     flags = [f for f in harness.CFLAGS if f != "-DCGEN_OOB_EXACT"]
@@ -4030,7 +4044,7 @@ def test_read_outside_the_program_traps_by_default(prefix, tmp_path):
     lib.call.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
     fn = {n: ctypes.cast(getattr(lib, n), ctypes.c_void_p) for n in ("init", "play")}
     got = [lib.call(fn[n], a) for n, a in [("init", 0), ("play", 0), ("play", 1)]]
-    assert got[:2] == [-1, -1] and got[2] == cgen.OOB_TRAP
+    assert got[:2] == [-1, -1] and got[2] == runtime.OOB_TRAP
 
 
 def test_no_access_helper_no_runtime_trap(prefix):
@@ -6374,25 +6388,25 @@ RETURNING = """"builtin.module"() ({
 def test_a_block_computing_only_dropped_results_returns_in_place():
     """A block whose operations but its return are dropped (a result no caller reads) only
     returns: each edge into it is a return of its own, and the function owns the block."""
-    f = printer.Func(mlir.parse(RETURNING).regions[0][0].ops[0], None)
+    f = func.Func(mlir.parse(RETURNING).regions[0][0].ops[0], None)
     added, plain = f.blocks[1], f.blocks[2]
     assert f.returns_only(plain) and not f.returns_only(added)
     f.dropped.add(id(added.ops[0]))
     f.live_res = [0]
     g = f.graph(structure.new_ids())
     assert sorted(it[0][0] for it in g.items.values()) == ["ops", "return", "return"]
-    assert printer.CFunc(f, g).owned == {"bb0", "bb1", "bb2"}
+    assert cfunc.CFunc(f, g).owned == {"bb0", "bb1", "bb2"}
 
 
 def test_a_select_of_a_literal_or_zero_is_a_product():
     """``c ? k : 0`` of a truth value ``c`` is ``c * k`` and ``c ? 0 : k`` is ``!c * k``,
     deciding nothing; one of another value or arm is a conditional."""
-    v, k, zero = printer.var("v", 8), printer.lit(0x60, 8), printer.lit(0, 8)
-    c = printer.compare(">", v, printer.lit(3, 8))
-    assert c_text(printer.scaled(c, k, zero).node) == "(v > 3) * 0x60"
-    assert c_text(printer.scaled(c, zero, k).node) == "(v <= 3) * 0x60"
-    assert c_text(printer.scaled(c, printer.lit(1, 8), zero).node) == "v > 3"
-    assert printer.scaled(v, k, zero) is None and printer.scaled(c, k, v) is None
+    v, k, zero = exprs.var("v", 8), exprs.lit(0x60, 8), exprs.lit(0, 8)
+    c = exprs.compare(">", v, exprs.lit(3, 8))
+    assert c_text(exprs.scaled(c, k, zero).node) == "(v > 3) * 0x60"
+    assert c_text(exprs.scaled(c, zero, k).node) == "(v <= 3) * 0x60"
+    assert c_text(exprs.scaled(c, exprs.lit(1, 8), zero).node) == "v > 3"
+    assert exprs.scaled(v, k, zero) is None and exprs.scaled(c, k, v) is None
 
 
 def test_decided_branch_edges():
@@ -7616,7 +7630,7 @@ def test_a_walk_with_no_marker_traps_at_the_code_past_its_run(prefix, tmp_path):
     none of: it traps there, the other runs replaying."""
     c, h, img, labels = walk_c(prefix, TO.OPEN)
     for acc in range(4):
-        trap = (1, cgen.OOB_TRAP) if acc == 3 else None
+        trap = (1, runtime.OOB_TRAP) if acc == 3 else None
         calls = [("init", acc)] + [("play", 0)] * 20
         play(tmp_path, c, h, img, labels, calls, trap=trap)
 
@@ -7775,7 +7789,7 @@ def test_unknown_read_of_unheld_byte(prefix, tmp_path):
     play(tmp_path, c, h, img, labels, entry_calls(pages))
     lib = harness.build(tmp_path / "t.c", tmp_path / "t.so")
     k = lib.call(ctypes.cast(lib.entry, ctypes.c_void_p), labels["entry"] >> 8)
-    assert k == cgen.OOB_TRAP
+    assert k == runtime.OOB_TRAP
 
 
 UNHELD_RMW = UNHELD_PTR.replace(
@@ -8451,7 +8465,7 @@ def test_block_arguments_share_their_incoming_values_variable(prefix, tmp_path, 
     c, _, _ = check(prefix, tmp_path, CARRIED, entry_calls([0]))
     body = body_of(c, "entry")
     assert not re.search(r"\b(v\d+) = (v\d+);", body)
-    monkeypatch.setattr(printer.ssa.Coalescer, "classes", lambda self: {})
+    monkeypatch.setattr(ssa.Coalescer, "classes", lambda self: {})
     plain = body_of(check(prefix, tmp_path, CARRIED, entry_calls([0]))[0], "entry")
     held, before = (set(re.findall(r"\bv\d+\b", part)) for part in (body, plain))
     assert len(held) < len(before)
@@ -8482,7 +8496,7 @@ def test_edges_of_one_branch_to_one_block_each_pass_their_values(tmp_path):
     mod.regfile, mod.lifted = list("abr"), {"f": (0, [])}
     mod.partition()
     mod.structure()
-    text, _ = printer.cn.render(mod.functions(), mod.marks.recs)
+    text, _ = cn.render(mod.functions(), mod.marks.recs)
     assert not re.search(r"^ *v\d+ = 0;", text, re.M)
     get = "unsigned g(uint8_t a, uint8_t b) { f(a, b); return rv0 | rv1 << 8 | rv2 << 16; }"
     (tmp_path / "f.c").write_text(f"#include <stdint.h>\n{text}\n{get}\n")
@@ -8615,7 +8629,7 @@ def test_register_names_need_every_address_in_one_group():
     assert named(0xC90C) == ("TONE_V_AD", 1, 0xC905, 7) and named(0xC90C).addr == 0xC90C
     assert named(0xC918).index is None and named(0xC918).addr == 0xC918
     assert named(0xC938) is None and named(0x1000) is None
-    assert cgen._hw_defines({"TONE_V_AD": named(0xC90C), "TIMER_ICR": named(0xCA0D)}) == (
+    assert rendering._hw_defines({"TONE_V_AD": named(0xC90C), "TIMER_ICR": named(0xCA0D)}) == (
         "#define TIMER_ICR 0xCA0D\n#define TONE_V_AD(k) (0xC905 + 7 * (k))"
     )
 
