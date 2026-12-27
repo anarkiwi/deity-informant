@@ -15,13 +15,14 @@ from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from itertools import product
 
+import networkx as nx
+
 from . import mlir
 
 #: LLVM's passes: InstCombine (its fixpoint unverified, as in the standard pipelines), then the
 #: facts of dominating conditions and value ranges (EarlyCSE, CVP, constraint elimination
-#: after sinking each value to its one use), InstCombine over what they leave, and one head for
-#: each cycle entered at several blocks. None of them duplicates, merges or reorders the lift's
-#: blocks.
+#: after sinking each value to its one use) and InstCombine over what they leave. None of them
+#: duplicates, merges or reorders the lift's blocks.
 PASSES = ",".join(
     (
         "instcombine<no-verify-fixpoint>",
@@ -30,9 +31,12 @@ PASSES = ",".join(
         "sink",
         "constraint-elimination",
         "instcombine<no-verify-fixpoint>",
-        "fix-irreducible",
     )
 )
+#: One head for each cycle entered at several blocks (:func:`entwined`), its critical edges
+#: split first: FixIrreducible fails on a switch into such a cycle, and leaves the phis of a
+#: head one block enters twice an entry short.
+HEADS = "break-crit-edges,fix-irreducible"
 #: LLVM's memory passes: the no-wrap flags that tell two offsets of an index apart (SCCP's from
 #: each value's range, CVP's from the branches it is under), loads of what a dominating access
 #: loaded or stored, what an equality decides, and stores nothing reads. They drop accesses and
@@ -255,6 +259,13 @@ def _declare(name, ins, out, res_attrs=""):
         f'"func.func"() <{{function_type = ({ins}) -> {out}, {attrs}sym_name = "{name}", '
         'sym_visibility = "private"}> ({\n}) : () -> ()'
     )
+
+
+#: A block's label, the blocks a terminator goes to, and a definition up to what follows its
+#: attributes.
+_LABEL = re.compile(r"([\w.$-]+):")
+_TARGET = re.compile(r"label %([\w.$-]+)")
+_DEFINED = re.compile(r"(?m)^define [^@\n]*@([\w.$-]+)\(.*?((?: !dbg !\d+)? \{)$")
 
 
 def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,too-many-statements
@@ -990,6 +1001,50 @@ def hide(text):
     return text + "".join(decls)
 
 
+def _tangled(graph, entry):
+    """Whether a cycle of ``graph``, or of what a cycle holds past its one head, is entered at
+    several nodes; ``entry`` is entered from outside."""
+    todo = [(graph, {entry})]
+    while todo:
+        g, outer = todo.pop()
+        for part in nx.strongly_connected_components(g):
+            if len(part) == 1:
+                continue
+            heads = {b for b in part if b in outer or any(a not in part for a in g.pred[b])}
+            if len(heads) > 1:
+                return True
+            inner = part - heads
+            todo.append((g.subgraph(inner), {b for a in heads for b in g.succ[a]} & inner))
+    return False
+
+
+def entwined(text):
+    """The functions of LLVM IR ``text`` with a cycle entered at several blocks."""
+    out = set()
+    for fn in re.split(r"(?m)^(?=define )", text)[1:]:
+        graph, at = nx.DiGraph(), ""
+        graph.add_node(at)
+        for line in fn[: fn.index("\n}")].splitlines()[1:]:
+            if label := _LABEL.match(line):
+                at = label[1]
+            graph.add_edges_from((at, b) for b in _TARGET.findall(line))
+        if _tangled(graph, ""):
+            out.add(_DEFINED.match(fn)[1])
+    return out
+
+
+def headed(text, prefix):
+    """LLVM IR ``text`` after :data:`HEADS`, run over the functions that need it alone."""
+    names = entwined(text)
+    if not names:
+        return text
+
+    def skip(m):
+        return m[0] if m[1] in names else f"{m[0][: m.start(2) - m.start()]} noinline optnone{m[2]}"
+
+    return mlir.run(prefix, ["opt", f"-passes={HEADS}", "-S"], _DEFINED.sub(skip, text))
+
+
 def _run(prefix, stages, text):
     """``text`` through the tools ``stages`` under ``prefix``."""
     script = " | ".join(shlex.join(s) for s in stages)
@@ -1012,5 +1067,6 @@ def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
     if view:
         view(low, table.reach)
     low = hide(low)
-    stages = (RAISE,) if pure is None else (SCALAR, RAISE)
-    return mlir.run(prefix, list(TIDY), recover(_run(prefix, stages, low), table))
+    if pure is not None:
+        low = headed(mlir.run(prefix, list(SCALAR), low), prefix)
+    return mlir.run(prefix, list(TIDY), recover(mlir.run(prefix, list(RAISE), low), table))

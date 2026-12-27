@@ -441,6 +441,101 @@ def test_shift_chain_folds_end_to_end(prefix):
     assert body[-1].name == "func.return" and len(body[-1].args) == 2
 
 
+#: A switch into both blocks of a cycle, whose exit test goes back to either; ``once`` and
+#: ``nested`` have one-headed cycles, ``inside`` one entered twice within one entered once.
+ENTWINED = """define i8 @twice(i8 %x) {
+  switch i8 %x, label %out [
+    i8 1, label %a
+    i8 2, label %b
+  ]
+a:
+  %p = phi i8 [ %x, %0 ], [ %q, %b ], [ 7, %c ]
+  %n = add i8 %p, 1
+  br label %b
+b:
+  %q = phi i8 [ %x, %0 ], [ %n, %a ], [ 9, %c ]
+  %t = icmp ult i8 %q, 100
+  br i1 %t, label %a, label %c
+c:
+  switch i8 %q, label %out [
+    i8 100, label %a
+    i8 101, label %b
+  ]
+out:
+  %r = phi i8 [ 0, %0 ], [ %q, %c ]
+  ret i8 %r
+}
+
+define i8 @once(i8 %x) {
+  br label %a
+a:
+  %p = phi i8 [ %x, %0 ], [ %n, %a ]
+  %n = add i8 %p, 1
+  %t = icmp ult i8 %n, 100
+  br i1 %t, label %a, label %out
+out:
+  ret i8 %n
+}
+
+define void @nested(i1 %x) {
+  br label %a
+a:
+  br label %b
+b:
+  br i1 %x, label %b, label %c
+c:
+  br i1 %x, label %a, label %out
+out:
+  ret void
+}
+
+define void @inside(i1 %x) {
+  br label %a
+a:
+  br i1 %x, label %b, label %c
+b:
+  br i1 %x, label %c, label %a
+c:
+  br i1 %x, label %b, label %out
+out:
+  ret void
+}
+"""
+
+
+def test_cycles_entered_at_several_blocks_get_one_head(prefix):
+    """They do whatever their terminators, and the other functions stay as they are."""
+
+    def bodies(text):
+        text = re.sub(r" *; preds = .*", "", text)
+        return dict(re.findall(r"(?ms)^define [^\n]*@(\w+)\([^\n]*\n(.*?)^\}", text))
+
+    assert llvmopt.entwined(ENTWINED) == {"twice", "inside"}
+    out = llvmopt.headed(ENTWINED, prefix)
+    assert not llvmopt.entwined(out)
+    was, now = bodies(mlir.run(prefix, ["opt", "-S", "-passes=verify"], ENTWINED)), bodies(out)
+    assert {f for f in was if was[f] != now[f]} == {"twice", "inside"}
+
+
+def test_a_module_of_one_headed_cycles_runs_no_tool():
+    """Its text is given back."""
+    text = ENTWINED[ENTWINED.index("define i8 @once") : ENTWINED.index("define void @inside")]
+    assert llvmopt.headed(text, ["no-such-tool"]) is text
+
+
+def test_operations_are_equal_to_themselves_alone():
+    """Two of one text differ, and comparing those of blocks that hold each other ends."""
+
+    def loop():
+        block = mlir.Block(name="b")
+        block.ops.append(mlir.Op("cf.br", [], [], "", [], parent=block, succs=["b"]))
+        return block
+
+    a, b = loop(), loop()
+    assert a != b and a.ops[0] != b.ops[0]
+    assert [*a.ops, *b.ops].index(b.ops[0]) == 1
+
+
 RANGED = SHIFTS.replace(
     '"func.return"(%4, %5) : (i8, i8) -> () loc("0x100a"("1:8"))',
     """%ten = "arith.constant"() <{value = 10 : i8}> : () -> i8 loc(unknown)
