@@ -1466,7 +1466,7 @@ pub(crate) fn step(code: &Code, pc: u16, v: &Var, st: &St, acc: &mut Vec<Access>
             .and_then(held)
             .or_else(|| code.load(pc, v.op, a, st))
     };
-    absint_ranges(ops, b, bi, &mut env, acc, &load);
+    absint_ranges(ops, bi, &mut env, acc, &load);
     let cur = code.ptr_addrs(pc, v.op, st).and_then(|c| c.hull());
     for a in acc.iter_mut() {
         if let Some(iv) = a.ptr.and_then(|p| st.pointed(p)) {

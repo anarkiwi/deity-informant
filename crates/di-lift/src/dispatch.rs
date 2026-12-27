@@ -1836,7 +1836,7 @@ fn run(
         Some(Iv::exact(v as u32))
     };
     let mut acc = Vec::new();
-    crate::analysis::absint_ranges(t.ops(), b, bi, env, &mut acc, &load);
+    crate::analysis::absint_ranges(t.ops(), bi, env, &mut acc, &load);
     read.extend(seen.into_inner());
     for a in acc.iter().filter(|a| a.store) {
         match (a.addr.value(), a.val.value()) {

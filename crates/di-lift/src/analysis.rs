@@ -220,33 +220,14 @@ pub fn slot_range(slot: Slot, bi: [Iv; 2], size: u32) -> Iv {
     }
 }
 
-/// Interval of operand slot `slot` of an instruction whose operand bytes are `b` (`None`
-/// for a cell).
+/// The interval of each operand byte of `b`: any byte where it is not known (a cell).
+pub fn byte_ivs(b: [Option<u8>; 2]) -> [Iv; 2] {
+    b.map(|x| x.map_or(Iv::full(1), |v| Iv::exact(v as u32)))
+}
+
+/// [`slot_range`] of an instruction whose operand bytes are `b` (`None` for a cell).
 pub fn slot_iv(slot: Slot, b: [Option<u8>; 2], size: u32) -> Iv {
-    let byte = |x: Option<u8>| x.map_or(Iv::full(1), |v| Iv::exact(v as u32));
-    let inc = |x: Option<u8>| x.map_or(Iv::full(1), |v| Iv::exact(v.wrapping_add(1) as u32));
-    let iv = match slot {
-        Slot::Fixed => unreachable!(),
-        Slot::B1 => byte(b[0]),
-        Slot::Word => match b {
-            [Some(lo), Some(hi)] => Iv::exact(u16::from_le_bytes([lo, hi]) as u32),
-            [lo, None] => Iv {
-                lo: lo.unwrap_or(0) as u32,
-                hi: lo.map_or(0xffff, |v| 0xff00 | v as u32),
-            },
-            [None, Some(hi)] => Iv {
-                lo: (hi as u32) << 8,
-                hi: (hi as u32) << 8 | 0xff,
-            },
-        },
-        Slot::B1Inc => inc(b[0]),
-        Slot::B2Inc => inc(b[1]),
-    };
-    if iv.hi > mask(size) {
-        Iv::full(size)
-    } else {
-        iv
-    }
+    slot_range(slot, byte_ivs(b), size)
 }
 
 /// Register intervals (the `lift()` file).
@@ -361,16 +342,14 @@ pub fn absint_known(
     acc: &mut Vec<Access>,
     known: &dyn Fn(u32) -> Option<u8>,
 ) {
-    let bi = b.map(|x| x.map_or(Iv::full(1), |v| Iv::exact(v as u32)));
     let load = |a: Iv| a.value().and_then(known).map(|x| Iv::exact(x as u32));
-    absint_ranges(ops, b, bi, env, acc, &load)
+    absint_ranges(ops, byte_ivs(b), env, acc, &load)
 }
 
-/// [`absint`] with cell operand bytes in the intervals `bi` and byte loads from an address
+/// [`absint`] with operand bytes in the intervals `bi` and byte loads from an address
 /// interval in the values `load` gives.
 pub fn absint_ranges(
     ops: &[Op],
-    b: [Option<u8>; 2],
     bi: [Iv; 2],
     env: &mut Env,
     acc: &mut Vec<Access>,
@@ -387,9 +366,6 @@ pub fn absint_ranges(
         let get = |v: Vn, u: &[Iv], env: &Env| -> Iv {
             match v.space() {
                 Space::Const if v.slot() == Slot::Fixed => Iv::exact(v.off()),
-                Space::Const if (0..2).all(|i| b[i].is_some() || bi[i] == Iv::full(1)) => {
-                    slot_iv(v.slot(), b, v.size())
-                }
                 Space::Const => slot_range(v.slot(), bi, v.size()),
                 Space::Reg => env[v.off() as usize],
                 Space::Unique => u[v.off() as usize],
