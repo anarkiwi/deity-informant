@@ -4202,6 +4202,7 @@ pub fn analyze(
             &sets,
             loaded,
             given.written,
+            &given.inp.ran_at,
         ));
         let (jumps, sels) =
             crate::dispatch::jumps(&code, vars, state, &sets, &objs, &stores, &cellvals);

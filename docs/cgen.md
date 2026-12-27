@@ -1301,8 +1301,9 @@ column at the next object the code accesses, the first of the jump's targets pas
 byte, or the end of `loaded`), and an index guard
 traps before a load past it. A store (or read-modify-write) to a constant base plus such an
 index, whose base lies inside `loaded`, is guarded alike where it reaches past
-`loaded` into bytes no store with an address set writes: it traps before a store there, so its
-interval, and its region, ends with `loaded`. A load past `loaded` reads out of bounds
+`loaded`, and past every address the certified runs store to there, into bytes no store with an
+address set writes: it traps before a store there, so its interval, and its region, ends with
+`loaded` or the runs' last address. A load past `loaded` reads out of bounds
 (`oob_rd`) and a store into code past its array writes out of bounds, as below. A transfer whose target bytes are each a constant or a column of one
 table indexed by one value (`LDA lo,X; STA op+1; LDA hi,X; STA op+2; JMP op`: a `JMP (ind)`
 pointer, an address pushed for `RTS`/`RTI`, a `JMP`/`JSR` operand or a branch offset written

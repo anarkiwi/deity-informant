@@ -2324,9 +2324,10 @@ fn indexed_base(code: &Code, pc: u16, op: u8) -> Option<(u8, u16)> {
 /// The index guards of the stores (read-modify-writes included) to a constant base plus an
 /// index register the code does not bound (neither its index set nor the byte it holds,
 /// [`Sets::held`]) and that starts inside the `loaded` program, at instructions of one
-/// variant: the index values written are those before the first at which the byte stored lies
-/// past the program where no store with an address set writes (`written`), and a store at a
-/// value past them deopts. A load past the program reads
+/// variant: the index values written are those before the first, past every address the
+/// certified runs store to there (`ran_at`), at which the byte stored lies past the program
+/// where no store with an address set writes (`written`), and a store at a value past them
+/// deopts. A load past the program reads
 /// out of bounds instead, and a store into code that follows its table inside the program
 /// writes out of bounds (`Program.bounded`).
 pub(crate) fn access_guards(
@@ -2335,6 +2336,7 @@ pub(crate) fn access_guards(
     sets: &Sets,
     loaded: Option<(u32, u32)>,
     written: &FixedBitSet,
+    ran_at: &crate::steps::Accesses,
 ) -> Vec<Guard> {
     let Some((lo, hi)) = loaded else {
         return Vec::new();
@@ -2358,7 +2360,10 @@ pub(crate) fn access_guards(
         if !(lo..hi).contains(&at(x0)) {
             continue;
         }
-        let n = xs.iter().position(|&x| closes(at(x)));
+        let ran =
+            |x| (ran_at.get(&(pc, true))).is_some_and(|r| r.iter().any(|&a| at(x) == a as u32));
+        let first = xs.iter().rposition(|&x| ran(x)).map_or(0, |i| i + 1);
+        let n = (first..xs.len()).find(|&i| closes(at(xs[i])));
         if let Some(n) = n.filter(|&n| n > 0) {
             let end = at(xs[n]);
             out.push(Guard {
