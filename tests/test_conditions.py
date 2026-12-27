@@ -270,6 +270,14 @@ PROGRAMS = {
 }
 
 
+def carries(v):
+    """What loops inside carry that value ``v`` names, by when a turn starts and number."""
+    if isinstance(v, dict) and "turn" in v:
+        return [(v["turn"], v["carry"])]
+    parts = v.values() if isinstance(v, dict) else v if isinstance(v, list) else ()
+    return [k for x in parts for k in carries(x)]
+
+
 class Call:
     """The values each byte may have at each moment of a call that found ``ram``, None any."""
 
@@ -301,22 +309,31 @@ class Call:
         for how in OPS.keys() & v.keys():
             return self.each(lambda *xs, fn=OPS[how]: reduce(fn, xs) % size, *v[how])
         if "either" in v:
-            got = [self.value(x) for x in v["either"]]
-            return None if None in got else set().union(*got)
+            return self.any(v["either"])
         return self.carried(v["turn"], v["carry"]) if "turn" in v else self.byte(v)
 
     def carried(self, *key):
-        """The values the loop inside carries as ``key`` on any turn, None beyond a byte's."""
+        """The values the loop inside carries as ``key`` on any turn, None beyond a byte's: what
+        a turn makes of those the last added alone, where it is made of no other carried."""
         if key in self.turns:
             return self.turns[key]
-        one, was, now = self.loops[key[0]][key[1]], None, set()
-        while was != now and now is not None:
-            was = self.turns[key] = now
-            got = [self.value(x) for x in one["from"] + one["next"]]
-            now = None if None in got else set().union(*got)
-            now = None if now is None or len(now) > 256 else now
-        self.turns.pop(key)
-        return now
+        one = self.loops[key[0]][key[1]]
+        alone = [key] == [k for x in one["next"] for k in carries(x)]
+        found = new = self.any(one["from"])
+        while new:
+            self.turns[key] = new if alone else found
+            made = self.any(one["next"])
+            new = made and made - found
+            found = None if made is None or len(found | made) > 256 else found | made
+            if found is None:
+                break
+        self.turns.pop(key, None)
+        return found
+
+    def any(self, ways):
+        """The values of any of ``ways``."""
+        got = [self.value(x) for x in ways]
+        return None if None in got else set().union(*got)
 
     def byte(self, place):
         """The values the byte at ``place`` may have."""
