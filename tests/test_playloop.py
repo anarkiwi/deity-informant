@@ -452,10 +452,26 @@ end:
 """
 
 
-def test_a_word_loaded_or_moved_is_one_value(prefix, tmp_path):
-    """The halves of the slide, joined after the choice of the slid word or a note's bytes, are
-    read as the word again."""
-    labels, got = moves(prefix, tmp_path, SLIDE)
+@pytest.mark.parametrize(
+    "test",
+    [
+        "BEQ go",
+        "LDA lo\n BNE go\n LDA hi\n BEQ done",
+        "LDA hi\n BNE go\n LDA lo\n BEQ done",
+        "LDA lo\n BNE go\n LDA hi\n CMP #$80\n BEQ done",
+        "LDA hi\n CMP #$7C\n BNE go\n LDA lo\n BEQ done",
+        "LDA lo\n ORA hi\n BEQ done",
+        "LDA hi\n AND #$7F\n ORA lo\n BEQ done",
+    ],
+    ids=["none", "low-high", "high-low", "sign", "exponent", "both", "both-but-sign"],
+)
+def test_a_word_loaded_or_moved_is_one_value(prefix, tmp_path, test):
+    """The halves of the slide, joined after the choice of the slid word, a note's bytes or the
+    word as it was, are read as the word again, whatever test of its bits follows."""
+    sound = SLIDE[SLIDE.index("out:") + 8 : SLIDE.index("        RTS")]
+    src = SLIDE.replace(sound, f"{test}\ngo:     LDA #$01\n STA $C002\n")
+    src = src.replace("entry:", f"entry:  {sound}").replace("LDA way\n", "LDA way\n BMI out\n")
+    labels, got = moves(prefix, tmp_path, src.replace("        RTS", "done:   RTS"))
     word = got["words"][labels["lo"]]
     assert (word["role"], word["rates"], word["loads"]) == ("sweep", [-1, 1], True)
     assert word["high"] == labels["hi"]
