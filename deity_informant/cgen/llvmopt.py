@@ -87,9 +87,6 @@ ENTERED = "function(sccp,instcombine<no-verify-fixpoint>,simplifycfg,gvn,sccp,si
 #: The function whose result :func:`endless` starts the byte at an address with, or the word
 #: of the bytes at two, the low one's first.
 CELL = "cell."
-#: The type of a word of two state bytes until its calls are inlined: 16 bits no pass splits into
-#: the bytes the program accesses, as SROA splits an integer or a vector and InstCombine a phi.
-WHOLE = "half"
 #: What the calls on words of :func:`endless` compute, once each word is one value.
 WORDS = """
 define internal i16 @__word(i8 %high, i8 %low) {
@@ -172,8 +169,10 @@ _CELL = re.compile(rf"(?:= load i8|store i8 \S+), ptr {_PLACE.pattern}")
 _MAY_STORE = re.compile(r"^  (?:tail )?call void @__st\.M\.d\(i8 \S+, i64 \S+\)(.*)$", re.M)
 _AT_LOAD = re.compile(rf"(%\S+) = load i8, ptr {_PLACE.pattern}")
 _AT_STORE = re.compile(rf"store i8 (%\S+), ptr {_PLACE.pattern}")
-#: :data:`WHOLE` and its constants.
-_HALF = re.compile(r"\bhalf\b|\b0xH([0-9A-F]{4})\b")
+#: An access of a byte at a constant address, by itself: what it loads into or stores.
+_ACCESS = re.compile(
+    rf"^  (?:(%\S+) = load i8|store i8 (\S+)), ptr {_PLACE.pattern}, align 1(.*)$", re.M
+)
 #: The calls on words, as text.
 _JOINED = re.compile(r"call i16 @__word\(i8 (%\S+), i8 (%\S+)\)")
 _BYTE = re.compile(r"(%\S+) = call i8 @__(high|low)\(i16 (%\S+)\)")
@@ -754,20 +753,20 @@ def endless(text, entry, reach, prefix):
     # A byte made a value may be the index another loop unrolls by.
     while cells := _promotable(text, reach) - done:
         words = _words(text, cells)
-        whole = {(low, high): WHOLE for high, low in words.items()}
+        whole = {(low, high): "i16" for high, low in words.items()}
         whole |= {(a,): "i8" for a in sorted(cells - words.keys() - set(words.values()))}
         inits, starts = "", ""
         for at, t in whole.items():
             name = ".".join(map(str, at))
             inits += f"  %of.{name} = alloca {t}\n  %init.{name} = call {t} @{CELL}{name}()\n"
             inits += f"  store {t} %init.{name}, ptr %of.{name}\n"
-            for k, a in enumerate(at):
-                inits += f"  %at.{a} = getelementptr i8, ptr %of.{name}, i64 {k}\n"
+            if len(at) == 1:
+                inits += f"  %at.{name} = getelementptr i8, ptr %of.{name}, i64 0\n"
             starts += f"declare {t} @{CELL}{name}() memory(none)\n"
+        text = _by_words(text, words, f"word{len(done)}")
         text = _PLACE.sub(lambda m, new=cells: f"%at.{m[1]}" if int(m[1]) in new else m[0], text)
         text = _ENTRY.sub(lambda m, inits=inits: m[0] + inits, text) + starts
         text, done = opt(f"{PROMOTE},{FLATTEN}", text), done | cells
-    text = _HALF.sub(lambda m: str(int(m[1], 16)) if m[1] else "i16", text)
     text = re.sub(r"(?m)^declare .*@__(?:word|high|low)\(.*\n", "", text) + WORDS
     last = f"-passes=forceattrs,always-inline,globaldce,{PROMOTE}"
     return mlir.run(prefix, [*ENDLESS, last], text)
@@ -809,7 +808,9 @@ def entered(text, values, prefix):
 
 def _words(text, cells):
     """``{high: low}`` of the bytes of ``cells`` the calls on words join or split, each in the
-    word it is most often a half of."""
+    word it is most often a half of, and accessed at its address alone."""
+    apart = Counter(_PLACE.findall(text)) - Counter(m[3] for m in _ACCESS.finditer(text))
+    cells = cells - set(map(int, apart))
     read = {v: int(a) for v, a in _AT_LOAD.findall(text)}
     halves = {v: (word, half) for v, half, word in _BYTE.findall(text)}
     found, split = Counter(), {}
@@ -827,6 +828,29 @@ def _words(text, cells):
             held.update(pair)
             out[pair[0]] = pair[1]
     return out
+
+
+def _by_words(text, words, name):
+    """LLVM IR ``text`` with each access of a byte of ``words`` (:func:`_words`) one of the whole
+    word, so that SROA has no part of one to split off; new values are called after ``name``."""
+    at = {a: (f"%of.{l}.{h}", 8 * (a == h)) for h, l in words.items() for a in (h, l)}
+    count = iter(range(len(text)))
+
+    def access(m):
+        res, v, a, rest = m.groups()
+        if int(a) not in at:
+            return m[0]
+        (word, shift), x = at[int(a)], f"%{name}.{next(count)}"
+        read = f"  {x} = load i16, ptr {word}, align 1{rest}\n"
+        if res:
+            return f"{read}  {x}.s = lshr i16 {x}, {shift}\n  {res} = trunc i16 {x}.s to i8"
+        return (
+            f"{read}  {x}.k = and i16 {x}, {0xFF00 >> shift}\n  {x}.z = zext i8 {v} to i16\n"
+            f"  {x}.s = shl nuw i16 {x}.z, {shift}\n  {x}.w = or disjoint i16 {x}.k, {x}.s\n"
+            f"  store i16 {x}.w, ptr {word}, align 1{rest}"
+        )
+
+    return _ACCESS.sub(access, text)
 
 
 def _promotable(text, reach):

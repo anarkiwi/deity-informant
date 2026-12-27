@@ -855,7 +855,8 @@ Every lift with one entry besides init is also read as an endless loop, each cal
 unrolled as far as a byte index counts, and each byte that only accesses at constant addresses
 store made a value of the loop, in turn until no more bytes are found, since a byte made a value
 may be the index another loop unrolls by. Two bytes the lift's words
-([arithmetic](arithmetic.md)) are joined of or split into are one 16-bit value there. What the
+([arithmetic](arithmetic.md)) are joined of or split into are one 16-bit value there, each
+access of a byte one of the whole word, so that no pass splits it. What the
 way back passes for a value is what one call makes of it (`deity_informant/cgen/playloop.py`).
 LLVM has no closed form for most of these: a position that starts again is no recurrence to its
 scalar evolution. So the sums are read by the algebra the words are found by.
