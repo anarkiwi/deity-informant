@@ -11,10 +11,10 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
-from . import mlir
+from . import llvmopt, mlir
 from .arithmetic import CASTS, SHIFTS, Forms
 from .carries import SUMS, is_truth
-from .llvmopt import CELL, endless
+from .llvmopt import CELL
 
 SID = range(0xD400, 0xD419)
 #: The registers' names by offset from a voice's first, then from the chip's.
@@ -57,7 +57,8 @@ class Cell:
     ``tests``: a comparison decides a step; ``loads``: any other value is stored; ``reads``: a
     read's address takes it, ``base``: the whole word; ``regs``: the SID registers it reaches;
     ``word``: the addresses of the low and the high byte of the word; ``apart``: some moves are
-    of its bytes one by one, the high one's in units of 256."""
+    of its bytes one by one, the high one's in units of 256;
+    ``after``: the values a call may leave a byte of constants, by the one it finds."""
 
     steps: set = field(default_factory=set)
     rates: set = field(default_factory=set)
@@ -70,11 +71,17 @@ class Cell:
     word: tuple = ()
     base: bool = False
     apart: bool = False
+    after: dict = field(default_factory=dict)
 
     @property
     def bits(self):
         """The width of what moves."""
         return 16 if self.word else 8
+
+    @property
+    def finite(self):
+        """Whether a byte only ever holds constants once one is stored."""
+        return bool(self.sets) and not (self.word or self.loads or self.steps or self.rates)
 
     @property
     def role(self):
@@ -372,8 +379,33 @@ def steps(loop):
 def analyse(text, entry, reach, prefix):
     """:func:`steps` of the loop calling ``entry`` of LLVM IR ``text``
     (:func:`llvmopt.endless`); empty where it does not flatten to one."""
-    blocks = endless(text, entry, reach, prefix)
-    return {} if blocks is None else steps(_Loop(blocks))
+    text = llvmopt.endless(text, entry, reach, prefix)
+    if text is None:
+        return {}
+    cells = steps(_Loop(llvmopt.loops(text, prefix)[llvmopt.MAIN]))
+    follow(cells, text, prefix)
+    return cells
+
+
+def follow(cells, text, prefix):
+    """Find what may follow each value of the bytes of ``cells`` only constants are stored in
+    or flip: the constants a call entered with it leaves, whatever the other bytes are."""
+    finite = {a: c for a, c in cells.items() if c.finite}
+    todo = {(a, k & 255) for a, c in finite.items() for k in c.sets}
+    while todo:
+        ways, todo = sorted(todo), set()
+        for (a, k), blocks in zip(ways, llvmopt.entered(text, ways, prefix)):
+            loop = _Loop(blocks)
+            ends = {
+                e for o in loop.walk() if loop.callee(o) == "next" for e in loop.ends(o.args[0])
+            }
+            known = {None if (x := loop.const_of(e)) is None else x & 255 for e in ends}
+            finite[a].after[k] = known
+            todo |= {(a, x) for x in known - {None}}
+        todo = {(a, k) for a, k in todo if k not in finite[a].after}
+    for cell in finite.values():
+        if None in set().union(*cell.after.values()):
+            cell.after = {}
 
 
 def kind(cell):
@@ -395,6 +427,8 @@ def info(cells):
         if c.word and a != c.word[0]:
             continue
         held = {k: v for k, v in vars(c).items() if v and k != "word"}
+        if c.after:
+            held["after"] = {k: sorted(v) for k, v in sorted(c.after.items())}
         if c.word:
             held |= {"high": c.word[1], "regs": c.regs | cells[c.word[1]].regs}
         row = {k: sorted(v) if isinstance(v, set) else v for k, v in held.items() if v}

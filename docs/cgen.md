@@ -857,7 +857,7 @@ constants stored (`sets`) and exclusive-ored (`flips`), whether it is `loads`ed 
 read's address takes it (`reads`) or the whole word (`base`), the SID registers it reaches
 (`regs`, a voice's by the register a table offsets), whether a comparison decides a step
 (`tests`), whether a word's bytes also move one by one (`apart`; the high one's constants count
-in units of 256) and its `role`:
+in units of 256), what a call may leave in it for each value it finds (`after`) and its `role`:
 
 | role | moves |
 | --- | --- |
@@ -867,6 +867,11 @@ in units of 256) and its `role`:
 | `sweep` | the same, both ways |
 | `flag` | flipped |
 | `latch` | stored only |
+
+`after` is given of a byte that only ever takes constants. LLVM folds the loop once for each of
+them, the byte that constant whenever a call starts (`llvmopt.entered`), and the constants left on
+the way back are what may follow, whatever the other bytes hold: a transition no run takes may be
+among them, one a run takes from a value listed is.
 
 It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no
 loop fixes may reach. Two bytes the lift computes no word of, as a carry of an inverted amount

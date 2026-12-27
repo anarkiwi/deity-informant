@@ -523,3 +523,78 @@ def test_each_half_of_a_word_reaches_its_own_register(prefix, monkeypatch):
         assert halves == [{0xD402}, {0xD403}]
     names = {at: name for name, at in info["arrays"].items()}
     assert (names[labels["lo"]], names[labels["hi"]]) == ("pw0_lo", "pw0_hi")
+
+
+#: A song that plays until a byte of it ends it, is silenced by one call and stays stopped.
+STOPPING = """
+entry:  LDA state
+        BMI over
+        BNE hush
+        LDX pos
+        INC pos
+        LDA song,X
+        STA $C000
+        CMP #$FF
+        BNE done
+        LDA #$40
+        STA state
+        RTS
+hush:   LDA #$00
+        STA $C001
+        LDA #$80
+        STA state
+over:   LDA flip
+        EOR #$01
+        STA flip
+        BNE done
+        LDA #$02
+        STA other
+done:   LDA other
+        STA $C002
+        RTS
+state:  .byte 0
+pos:    .byte 0
+flip:   .byte 0
+other:  .byte 0
+song:   .byte 1,2,3,$FF
+end:
+"""
+
+
+def test_what_may_follow_each_state(prefix, tmp_path):
+    """The constants a call may leave in a byte for each it stores or finds by a comparison;
+    none said of a byte that is stepped."""
+    labels, got = moves(prefix, tmp_path, STOPPING)
+    cells = got["cells"]
+    assert cells[labels["state"]]["after"] == {0: [0, 0x40], 0x40: [0x80], 0x80: [0x80]}
+    assert cells[labels["other"]]["after"] == {2: [2]}
+    assert "after" not in cells[labels["pos"]]
+
+
+def test_states_taken_in_turn(prefix, tmp_path):
+    """Three states taken in turn each time a counter runs out, back to the first: each may
+    stay or go to its next alone."""
+    src = """
+entry:  DEC wait
+        BPL done
+        LDA #$02
+        STA wait
+        LDA state
+        BEQ one
+        CMP #$01
+        BEQ two
+        LDA #$00
+        BEQ set
+one:    LDA #$01
+        BNE set
+two:    LDA #$05
+set:    STA state
+        STA $C000
+done:   RTS
+state:  .byte 0
+wait:   .byte 0
+end:
+"""
+    labels, got = moves(prefix, tmp_path, src, 24)
+    after = got["cells"][labels["state"]]["after"]
+    assert after == {0: [0, 1], 1: [1, 5], 5: [0, 5]}
