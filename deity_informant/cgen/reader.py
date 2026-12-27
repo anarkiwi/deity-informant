@@ -22,8 +22,8 @@ NUMBERED = {"R": "region", "C": "held", "rdC": "reader", "B": "block", "O": "obj
 
 class Array(NamedTuple):
     """A named array: its address, whether the program stores to it, what a call does to its
-    first byte (``role``, "" unknown), and the ``word`` it is the ``half`` (``lo`` or ``hi``)
-    of, "" where it is none's."""
+    first byte or the word that is a half of (``role``, "" unknown), and the ``word`` it is
+    the ``half`` (``lo`` or ``hi``) of, "" where it is none's."""
 
     address: int
     state: bool
@@ -57,13 +57,16 @@ class Lift:
     def arrays(self):
         """``{name: Array}`` of the arrays named for their data, and of the state's fields,
         an element a copy, each at its first copy's address."""
-        cells = {int(a): m for a, m in self.info["state_moves"]["cells"].items()}
+        moves = self.info["state_moves"]
+        roles = {int(a): m["role"] for a, m in moves["cells"].items()}
+        for low, m in moves.get("words", {}).items():
+            roles |= {int(low): m["role"], m["high"]: m["role"]}
         halves = {a: (w, h) for w, pair in self.words.items() for h, a in zip(Word._fields, pair)}
         return {
             name: Array(
                 at["address"],
                 at["state"],
-                cells.get(at["address"], {}).get("role", "") if at["state"] else "",
+                roles.get(at["address"], "") if at["state"] else "",
                 *halves.get(name, ("", "")),
             )
             for name, at in (self.info["objects"] | self._fields).items()

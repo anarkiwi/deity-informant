@@ -6,6 +6,7 @@ import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from awhbitahl import runfacts
 from deity_informant import cgen
+from deity_informant.cgen import playloop
 from deity_informant.cgen.playloop import Cell, kind
 
 pytestmark = T.pytestmark
@@ -130,7 +131,7 @@ def test_a_cursor_names_its_array(prefix):
         (Cell(rates={1}), "acc"),
         (Cell(rates={1, -1}), "sweep"),
         (Cell(rates={1, -1}, regs={0xD40A}), "pw_hi"),
-        (Cell(carries={1}, regs={0xD416}), "cutoff_hi"),
+        (Cell(rates={1}, regs={0xD416}), "cutoff_hi"),
         (Cell(rates={1}, regs={0xD400, 0xD402}), "acc"),
     ],
 )
@@ -140,18 +141,23 @@ def test_an_array_is_called_after_what_its_bytes_do(cell, name):
 
 
 def test_a_word_moved_both_ways_is_a_sweep(prefix, tmp_path, monkeypatch):
-    """Both bytes of the word are a sweep reaching their registers, the way a flag, the tempo
-    a counter that starts again and the rate a byte loaded."""
+    """The word is one sweep reaching both registers, the way a flag, the tempo a counter
+    that starts again and the rate a byte loaded."""
     monkeypatch.setattr(T.W, "IO", (0xD400, 0xD800))
     labels, got = moves(prefix, tmp_path, SWEEP)
-    cells = {n: got["cells"][labels[n]] for n in ("lo", "hi", "way", "tick", "rate")}
-    assert cells["lo"]["role"] == cells["hi"]["role"] == "sweep"
-    assert cells["lo"]["rates"] == cells["hi"]["carries"] == [-1, 1]
-    assert cells["lo"]["regs"] == [0xD402] and cells["hi"]["regs"] == [0xD403]
+    cells = {n: got["cells"][labels[n]] for n in ("way", "tick", "rate")}
+    assert got["words"] == {
+        labels["lo"]: {
+            "role": "sweep",
+            "rates": [-1, 1],
+            "high": labels["hi"],
+            "regs": [0xD402, 0xD403],
+        }
+    }
     assert cells["way"]["role"] == "flag" and cells["way"]["flips"] == [1]
     assert cells["tick"]["role"] == "counter" and cells["tick"]["sets"] == [5]
     assert cells["rate"]["role"] == "latch" and cells["rate"]["loads"]
-    assert got["roles"] == {"counter": 1, "flag": 1, "latch": 1, "sweep": 2}
+    assert got["roles"] == {"counter": 1, "flag": 1, "latch": 1, "sweep": 1}
 
 
 def test_a_byte_an_indexed_store_may_reach_is_left_out(prefix, tmp_path):
@@ -214,12 +220,13 @@ end:
 """
 
 
-def test_each_voices_high_byte_knows_its_low_one(prefix, tmp_path):
+def test_each_voices_two_bytes_are_a_word(prefix, tmp_path):
     """The byte the low one's carry and borrow move is its high byte in every voice."""
     labels, got = moves(prefix, tmp_path, VOICES, gotos=1)
-    cells = [got["cells"][labels["hi"] + v] for v in range(3)]
-    assert [c["lows"] for c in cells] == [[labels["lo"] + v] for v in range(3)]
-    assert not any("tests" in c for c in cells)
+    assert {lo: w["high"] for lo, w in got["words"].items()} == {
+        labels["lo"] + v: labels["hi"] + v for v in range(3)
+    }
+    assert all(w["rates"] == [-1, 1] and "tests" not in w for w in got["words"].values())
 
 
 @pytest.mark.parametrize(
@@ -249,11 +256,12 @@ hi:     .byte 0
 end:
 """,
     )
-    high = got["cells"][labels["hi"]]
-    assert high.get("lows") == ([labels["lo"]] if carry else None)
-    assert high.get("carries") == ([1] if carry else None)
-    assert high.get("steps") == (None if carry else [1])
-    assert high.get("tests", False) is not carry
+    if carry:
+        word = got["words"][labels["lo"]]
+        assert (word["high"], word["steps"]) == (labels["hi"], [step]) and "tests" not in word
+    else:
+        high = got["cells"][labels["hi"]]
+        assert high["steps"] == [1] and high["tests"] and not got["words"]
 
 
 #: A song as long as a byte position reaches.
@@ -287,21 +295,22 @@ end:
         ("NOP", "BCC", [1], True),
         ("CLC\n        ADC more", "BCC", [1], True),
         ("NOP", "CMP #$40\n        BCC", [1], False),
-        ("EOR #$FF", "BCC", [-1], True),
+        ("EOR #$FF", "BCC", [-1], False),
     ],
 )
 def test_the_carry_of_a_computed_amount_joins_two_bytes(
     prefix, tmp_path, amount, carry, rates, joined
 ):
-    """However the amount added is made, its carry moves the high byte and a comparison of
-    the sum does not; an inverted amount is taken off."""
+    """An amount and its carry move a word, a comparison of the sum only the high byte. An
+    inverted amount is taken off its byte, whose carry the C keeps apart from the high one."""
     src = AMOUNT.format(amount=amount, carry=carry)
     labels, got = moves(prefix, tmp_path, src)
-    low, high = (got["cells"][labels[n]] for n in ("lo", "hi"))
-    assert low["rates"] == rates and high["carries" if joined else "steps"] == [1]
-    assert (high.get("lows"), high.get("tests")) == (
-        ([labels["lo"]], None) if joined else (None, True)
-    )
+    if joined:
+        word = got["words"][labels["lo"]]
+        assert (word["high"], word["rates"]) == (labels["hi"], rates) and "tests" not in word
+    else:
+        low, high = (got["cells"][labels[n]] for n in ("lo", "hi"))
+        assert low["rates"] == rates and high["steps"] == [1] and high["tests"]
 
 
 def test_state_a_long_loop_clears_is_still_seen(prefix, tmp_path):
@@ -357,3 +366,160 @@ wait:   .byte 2,1,0
     labels, got = moves(prefix, tmp_path, src + SONG + "end:\n")
     cell = got["cells"][labels["pos"] + voice]
     assert (cell["role"], cell["steps"]) == ("cursor", [1]) and "carries" not in cell
+
+
+def test_a_pointer_moved_on_by_a_record_is_a_cursor(prefix, tmp_path):
+    """The word a read goes through, stepped by one constant and started again at the end of
+    its song, is one cursor."""
+    src = """
+entry:  LDY #$00
+        LDA (ptr),Y
+        STA $C000
+        INY
+        LDA (ptr),Y
+        STA $C001
+        LDA ptr
+        CLC
+        ADC #$03
+        STA ptr
+        BCC near
+        INC ptr+1
+near:   LDY #$00
+        LDA (ptr),Y
+        BNE done
+        LDA #lo(song)
+        STA ptr
+        LDA #hi(song)
+        STA ptr+1
+done:   RTS
+ptr     = $FB
+"""
+    src = src.replace("ptr     = $FB\n", "").replace("ptr", "$FB").replace("$FB+1", "$FC")
+    song = "song:   .byte 1,2,3,4,5,6,7,8,9,0,0,0\nend:\n"
+    start = "entry:  LDA $FC\n        BNE play\n        LDA #lo(song)\n        STA $FB\n"
+    start += "        LDA #hi(song)\n        STA $FC\nplay:"
+    src = src.replace("entry:", start) + song
+    labels, got = moves(prefix, tmp_path, src)
+    word = got["words"][0xFB]
+    assert (word["role"], word["high"], word["steps"]) == ("cursor", 0xFC, [3])
+    assert word["base"] and labels["song"] in word["sets"]
+
+
+#: A pitch a note's two bytes start, slid by a rate until the note ends.
+SLIDE = """
+entry:  DEC wait
+        BPL slide
+        LDA #$04
+        STA wait
+        LDY note
+        LDA low,Y
+        STA lo
+        LDA high,Y
+        STA hi
+        JMP out
+slide:  LDA way
+        BNE down
+        LDA lo
+        CLC
+        ADC rate
+        STA lo
+        LDA hi
+        ADC #$00
+        STA hi
+        JMP out
+down:   LDA lo
+        SEC
+        SBC rate
+        STA lo
+        LDA hi
+        SBC #$00
+        STA hi
+out:    LDA lo
+        STA $C000
+        LDA hi
+        STA $C001
+        RTS
+lo:     .byte 0
+hi:     .byte 9
+way:    .byte 1
+wait:   .byte 0
+rate:   .byte 40
+note:   .byte 1
+low:    .byte 3,130
+high:   .byte 4,5
+end:
+"""
+
+
+def test_a_word_loaded_or_moved_is_one_value(prefix, tmp_path):
+    """The halves of the slide, joined after the choice of the slid word or a note's bytes, are
+    read as the word again."""
+    labels, got = moves(prefix, tmp_path, SLIDE)
+    word = got["words"][labels["lo"]]
+    assert (word["role"], word["rates"], word["loads"]) == ("sweep", [-1, 1], True)
+    assert word["high"] == labels["hi"]
+
+
+def test_a_word_whose_bytes_also_move_one_by_one(prefix, tmp_path):
+    """A step of the high byte alone counts in units of 256, a rate taken off the low one
+    alone as one of the word."""
+    src = """
+entry:  LDA way
+        BEQ word
+        LDA lo
+        SEC
+        SBC rate
+        STA lo
+        DEC hi
+        JMP out
+word:   LDA lo
+        CLC
+        ADC rate
+        STA lo
+        LDA hi
+        ADC #$00
+        STA hi
+out:    LDA lo
+        STA $C000
+        LDA hi
+        STA $C001
+        LDA way
+        EOR #$01
+        STA way
+        RTS
+lo:     .byte 0
+hi:     .byte 0
+way:    .byte 0
+rate:   .byte 9
+end:
+"""
+    labels, got = moves(prefix, tmp_path, src)
+    word = got["words"][labels["lo"]]
+    assert word["apart"] and "loads" not in word
+    assert (word["rates"], word["steps"]) == ([-1, 1], [-256])
+
+
+def test_each_half_of_a_word_reaches_its_own_register(prefix, monkeypatch):
+    """A half of a voice's pulse width reaches its register and not the other half's, and the
+    arrays are called for them."""
+    monkeypatch.setattr(T.W, "IO", (0xD400, 0xD800))
+    seen, real = [], playloop.info
+    monkeypatch.setattr(playloop, "info", lambda cells: seen.append(cells) or real(cells))
+    src = VOICES.replace("out:    LDA lo,X", "out:    LDY regs,X\n        LDA lo,X")
+    src = src.replace("STA $C000,X", "STA $D402,Y").replace("STA $C003,X", "STA $D403,Y")
+    src = src.replace("end:", "regs:   .byte 0,7,14\nend:")
+    assert "$C0" not in src
+    img, labels, loaded = T.assemble(src)
+    _, _, info = cgen.translate(
+        img,
+        [(labels["entry"], "entry")],
+        [T.W.IO],
+        loaded=loaded,
+        prefix=prefix,
+        proof=runfacts.certify([bytes(img)], labels["entry"], [T.W.IO]),
+    )
+    for voice in range(3):
+        halves = [seen[0][labels[n] + voice].regs for n in ("lo", "hi")]
+        assert halves == [{0xD402}, {0xD403}]
+    names = {at: name for name, at in info["arrays"].items()}
+    assert (names[labels["lo"]], names[labels["hi"]]) == ("pw0_lo", "pw0_hi")

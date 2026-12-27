@@ -4119,21 +4119,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def combine(self, prefix):
         """Take the functions after LLVM's passes, its tools run under ``prefix``, the results
-        they forward read as the arguments first (:meth:`forward`), and find what a call of
-        the one entry does to its state (:mod:`playloop`)."""
+        they forward read as the arguments first (:meth:`forward`)."""
         self.prefix = prefix
         self.forward()
         self.calls()
         for f in self.funcs:
             f.fold_known_addresses()
             flags.settle(f)
-        entries = [f.name for f in self.funcs if not f.private]
-
-        def view(low, reach):
-            if len(entries) == 1:
-                self.calls_do = playloop.analyse(low, entries[0], reach, prefix)
-
-        self.optimize(view=view)
+        self.optimize()
 
     def optimize(self, **kw):
         """Replace the functions by LLVM's of them (:func:`llvmopt.combined`), the intervals of
@@ -4677,11 +4670,18 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def simplify(self):
         """Take the functions after LLVM's passes over their words, each of memory's two
-        bytes one value to it (:func:`arithmetic.hide`)."""
+        bytes one value to it (:func:`arithmetic.hide`), and find what a call of the one entry
+        does to its state (:mod:`playloop`)."""
+        entries = [f.name for f in self.funcs if not f.private]
+
+        def view(low, reach):
+            if len(entries) == 1:
+                self.calls_do = playloop.analyse(low, entries[0], reach, self.prefix)
+
         for f in self.funcs:
             arithmetic.hide(f)
         self.idioms["store"] += self.stores()
-        self.optimize(pure=arithmetic.CALLS)
+        self.optimize(view=view, pure=arithmetic.CALLS)
         self.idioms["store"] -= self.stores()
         ops = self.top.regions[0][0].ops
         ops[:] = [o for o in ops if o.prop("sym_name") not in arithmetic.CALLS]

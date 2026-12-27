@@ -41,6 +41,15 @@ def test_arrays_are_known_by_address_role_and_word(lifts):
     assert (lift.arrays[word.lo], lift.arrays[word.hi]) == (lo, hi)
 
 
+def test_moves_of_bytes_alone_are_read(lifts):
+    """An ``info`` whose moves hold no words says what it does of the bytes."""
+    _, lift, _ = lifts[VOICES]
+    cells = lift.info["state_moves"]["cells"]
+    bare = reader.Lift(lift.c, lift.info | {"state_moves": {"cells": cells}})
+    flags = [a for a in bare.arrays.values() if a.role == "flag"]
+    assert flags and flags == [a for a in lift.arrays.values() if a.role == "flag"]
+
+
 def test_each_name_has_a_kind(lifts):
     _, lift, _ = lifts[VOICES]
     kinds = {lift.kind(x) for x in lift.arrays}
