@@ -897,6 +897,36 @@ of index and base, held when it was read (`playloop.elements`): `elements` has a
 kind for each array stored to so, by the address the index adds to. Two arrays the program reads
 as the halves of a word at one index have one row, with the `high` one's address.
 
+`moves` lists each move of a row with the condition a call makes it `when`
+(`deity_informant/cgen/conditions.py`):
+
+```json
+{"step": -1, "when": [[[{"cell": 4185}, ">=", 1], [{"cell": 4185}, "<", 129]]]}
+```
+
+The move is one of `set`, `step`, `flip` and `rate`, with its constant or sign, or `load`, with
+the `source` the value is computed from and the `streams` of the reads through a pointer among it.
+`when` is a list of alternatives, one of which holds; an alternative is a list of terms, all of
+which do; `[[]]` is every call. A term is a place, a comparison and its constant: `==`, `!=`, `<`
+or `>=`, or `&` with a mask and the value under it.
+
+| place | the byte |
+| --- | --- |
+| `{"cell": a}` | at address `a` |
+| `{"element": b}` | of the array at `b`, at the index of the element that moves |
+| `{"stream": [lo, hi], "from": [...], "at": a, "plus": k, "pc": p}` | the instruction at `p` reads through the pointer at `lo` and `hi`, whose bytes come from the state and arrays `from`, at the position in the byte at `a` (null: none) plus `k`; `plus` null: at a position with no name |
+
+Every value is the one the call found, whatever the call has done to the byte before it tests it: a
+counter stepped, then tested, is told by what it was. A `null` term stands for something more that
+no place names, such as a comparison of two bytes: under an alternative with one the move may be
+made, under one without it is. A move under no alternative that may hold is not made.
+
+A condition is a BDD over the bits of the bytes found, relative to the last block every way to it
+takes; what has no name is quantified out of it where it is written. One of a value joined from
+too many ways, or too large to follow, is null; one of more than sixteen alternatives is written
+with fewer of its places named. On another turn of a loop left in the call only what is fixed for
+the whole call is taken to hold. No order is given between two moves one call makes.
+
 It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no
 loop fixes may reach. Two bytes the lift computes no word of, as a carry of an inverted amount
 into a byte incremented, are two cells. The C is not printed from this view but for the names of
