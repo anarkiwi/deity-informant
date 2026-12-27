@@ -34,7 +34,8 @@ typedef uint16_t __attribute__((may_alias, aligned(1))) cgen_word;
 #define word_at(a, i) ((uint16_t)((a)[i] | (a)[(i) + 1] << 8))
 #endif""",
     DATA: "#define data_at(o, a) (o[(uint16_t)((a) - o##_ORG)])",
-    ROW: "#define row_at(o, a) ((const struct o##_row *)((uintptr_t)(o) - o##_ORG + (a)))",
+    ROW: "#define row_at(o, a) \\\n"
+    "  ((const struct o##_row *)((uintptr_t)(o) - o##_ORG + (uint16_t)(a)))",
 }
 
 

@@ -579,3 +579,50 @@ func.func @dispatch(%x: i8) -> i8 {{
     top = mlir.parse(mlir.optimize(src, prefix))
     switch = next(op for op in ops(top.regions[0][0].ops[0]) if op.name == "cf.switch")
     assert [v & 255 for _, _, v in switch.edges()[1:]] == cases
+
+
+def test_only_a_function_that_cannot_trap_is_said_to_return():
+    """An access that may reach a device may trap instead: only pure functions return."""
+    text = "".join(
+        f"declare {t} @{n}({a})\n"
+        for t, n, a in (
+            ("i8", "__ld.M.d", "i64"),
+            ("void", "__st.M.d", "i8, i64"),
+            ("i8", "io_read.d", "i16"),
+            ("void", "io_write.d", "i16, i8"),
+            ("i16", "__word", "i8, i8"),
+        )
+    )
+    got = {
+        x.split("@")[1].split("(")[0]: x
+        for x in llvmopt.expose(text, ("__word",)).splitlines()
+        if x.startswith("declare")
+    }
+    assert len(got) == 5 and all("memory(" in x for x in got.values())
+    assert {n for n, x in got.items() if "willreturn" in x} == {"__word"}
+
+
+def test_no_pass_moves_a_load_ahead_of_an_access_that_may_trap(prefix):
+    """The play loop reads a byte after an access that may trap where the program does."""
+    text = """@M = external global [65536 x i8]
+declare i8 @io_read.d(i16)
+declare void @use(i8)
+define i8 @f(i1 %c, i64 %i) {
+  %p = getelementptr i8, ptr @M, i64 %i
+  br i1 %c, label %a, label %b
+a:
+  %x = load i8, ptr %p, align 1
+  call void @use(i8 %x) memory(none)
+  br label %j
+b:
+  br label %j
+j:
+  %d = call i8 @io_read.d(i16 54299)
+  %y = load i8, ptr %p, align 1
+  %z = add i8 %d, %y
+  ret i8 %z
+}
+"""
+    stage = [*llvmopt.ENDLESS, f"-passes={llvmopt.PROMOTE}"]
+    out = mlir.run(prefix, stage, llvmopt.expose(text))
+    assert "= load i8" in out.split("call i8 @io_read.d(")[1]

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 
 import numpy as np
 from pycparser import c_ast
@@ -165,17 +166,42 @@ def _row(x):
     return x.name.coord.row if isinstance(x.name.coord, cn.Prov) else None
 
 
-def access(nodes, strides, origins):
+@dataclass(frozen=True)
+class Row:
+    """The rows of ``stride`` bytes at ``base`` that ``arrays`` (``{name: address}``) are the
+    fields of, all laid out in the one array region ``place`` is of."""
+
+    base: int
+    stride: int
+    place: object
+    arrays: dict
+
+    def nearest(self):
+        """``(array, offset)``: the last array at or before the base, else the first, and how
+        far past its start the base lies."""
+        at = [a for a in self.arrays.values() if a <= self.base]
+        name = min(self.arrays, key=lambda n: abs(self.arrays[n] - (max(at, default=self.base))))
+        return name, self.base - self.arrays[name]
+
+
+def access(nodes, strides, origins, holding):
     """``(nodes, rows, widths)``: ``nodes`` with each element that is a field of a row read and
-    written by the row's accessor, ``rows`` (``{name: (base, stride)}``) those at a byte offset
+    written by the row's accessor, ``rows`` (``{name: Row}``) those at a byte offset
     and ``widths`` (``{object: bytes}``) those at a pointer into an object. ``origins`` is
-    ``{array: address}``; rows with an array whose name says what it holds keep their arrays."""
-    each = ((_row(x), x) for n in nodes for x in cn.walk(n))
-    named = {row[0] for row, x in each if row and row[0] and not PLAIN.fullmatch(x.name.name)}
+    ``{array: address}``; rows with an array whose name says what it holds keep their arrays,
+    as do those ``holding(base, arrays)`` finds no one place for."""
+    fields = defaultdict(dict)
+    for x in (x for n in nodes for x in cn.walk(n)):
+        if (row := _row(x)) and row[0] is not None:
+            fields[row[0]][x.name.name] = origins[x.name.name]
+    places = {
+        base: holding(base, arrays) if all(map(PLAIN.fullmatch, arrays)) else None
+        for base, arrays in fields.items()
+    }
     rows, widths = {}, {}
 
     def whole(x):
-        if (row := _row(x)) is None or row[0] in named:
+        if (row := _row(x)) is None or places.get(row[0], row) is None:
             return None
         base, k = row
         if base is None:
@@ -194,7 +220,8 @@ def access(nodes, strides, origins):
         return c_ast.StructRef(out, "->", cn.ident(member(k)))
 
     nodes = [cq.replaced(n, whole) for n in nodes]
-    return nodes, {name: (b, strides[b]) for b, name in rows.items()}, widths
+    found = {name: Row(b, strides[b], places[b], fields[b]) for b, name in rows.items()}
+    return nodes, found, widths
 
 
 def struct(name, n):

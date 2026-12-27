@@ -74,7 +74,9 @@ start states, `"replayed"` (`prologue`, with a prologue) and each state's `.h` b
 original instruction and per check (`emission`, *Translation cost*).
 
 The host supplies `uint8_t io_read(uint16_t)`, `void io_write(uint16_t, uint8_t)` and
-`void trap(uint16_t k)`, which must not return (`longjmp`, or abort the call). Each entry
+`void trap(uint16_t k)`, which must not return (`longjmp`, or abort the call). A call that
+traps has made every device access before the trap, in order; what it leaves in memory is not
+specified, as a store it would have overwritten later may be gone. Each entry
 starts as `wholeprog`'s `Program.call` does: `X = Y = 0`, `I` and `D` clear, `SP = $FD`
 below the caller's return address. `C`, `Z`, `V` and `N` are what the host's code before the
 call leaves: an entry whose code reads one before writing it takes the status byte `p` (bit
@@ -157,7 +159,8 @@ naming its address in `stored`.
    or around a loop that makes a value the join must carry, a register where the byte is one.
    They only drop accesses, so each one left keeps its instruction. An access that may reach a
    volatile byte and a store made only inside the array it is bounded to stay calls there
-   (`Module.apart`), with what they do to memory declared (`EFFECTS`); every other pass sees
+   (`Module.apart`), with what they do to memory declared (`EFFECTS`) and not that they return,
+   since they may trap; every other pass sees
    calls, since InstCombine would merge accesses of different instructions. A load of bytes no
    store of the lift reaches is marked `!invariant.load`. Carries are then still spelled as the
    lift made them, and the words are read from the bytes
@@ -926,8 +929,12 @@ the stores of the bytes it is kept in, with what the start states leave there. A
 program's data may be any, so rows that only the data spaces, as where one gives the next one's
 offset, stay arrays (`table1[1 + v2]`). So do rows the program writes every byte of, its state,
 and those with an array the layout names or whose name
-says what a call does to it. `info["rows"]` gives each row's `array`, which it is placed by, and
-`stride`.
+says what a call does to it. A row's fields have to lie as far apart in the C as in the program.
+So a row is one only where a single array of the C, a region or a data block, holds its first byte
+and all its fields, and each state's header keeps every byte of that array from a row's first to
+the last any of its fields takes in the state's run, bytes nothing reads among them
+(`_row_views`). `info["rows"]` gives each row's `stride`, the `array` nearest its first byte and
+the byte's `offset` there.
 
 Bytes read at several constants from one pointer are the fields of the row it is at,
 `row_at(O1_0, v19)->f07`, of `struct O1_0_row`. A pointer also read at a byte the code computes is
