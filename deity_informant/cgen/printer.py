@@ -39,6 +39,7 @@ from . import (
     rows as table_rows,
     ssa,
     unused,
+    updates,
     uses,
 )
 from .structure import Conds, Graph, Structurer, new_ids
@@ -293,6 +294,7 @@ OFFSETS = {
     "arith.subi": lambda k, c: k + c,
     "arith.xori": lambda k, c: k ^ c,
 }
+STEPS = ("arith.addi", "arith.subi")
 #: The pure operations whose intervals :meth:`Func.iv` derives from their operands'.
 DERIVED = CASTS | set(BINOP) | set(SIGNED) | set(MINMAX) | {"arith.select", "arith.extsi"}
 #: Most combinations of inputs a flag is evaluated over (:meth:`Func.flag_value`).
@@ -1608,8 +1610,8 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
 
     def lit_key(self, c):
         """``(key, polarity)`` of branch condition ``c``: an atom ``x == k`` of a comparison
-        with a constant (``x`` with its zero extensions stripped; one of an ``i1`` is that
-        value), else the value."""
+        with a constant (``x`` with its zero extensions and what it is offset by stripped, but
+        a counter's step, :meth:`updated`; one of an ``i1`` is that value), else the value."""
         d = self.defs.get(c)
         if d is not None and d.name == "arith.xori" and self.const_of(d.args[1]) in (1, -1):
             key, pol = self.lit_key(d.args[0])
@@ -1623,7 +1625,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                     if dx.name in ("arith.extui", "arith.index_castui"):
                         if k >> self.width(dx.args[0]):
                             break
-                    elif c is None:
+                    elif c is None or self.updated(dx):
                         break
                     else:
                         k = OFFSETS[dx.name](k, c) & (1 << self.width(x)) - 1
@@ -1829,6 +1831,26 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             if c is not None:
                 return d.args[0], (c if d.name == "arith.addi" else -c) & 0xFF
         return x, 0
+
+    def updated(self, o):
+        """Whether ``o`` steps by a constant a byte that nothing else reads and that is kept
+        where it was loaded from, one other operation at most reading what it steps to: the
+        update gives it that (:mod:`updates`). One that more read is a value of its own."""
+        d = self.defining(o.args[0], "memref.load") if o.name in STEPS else None
+        if d is None or self.const_of(o.args[1]) is None or self.types[o.res[0]] != "i8":
+            return False
+        users = self.users.get(o.res[0], ())
+        kept = [u for u in users if u.name == "memref.store" and u.args[0] == o.res[0]]
+        alone = self.users[d.res[0]] == [o] and len(users) <= 2 and len(kept) == 1
+        return alone and self.one_place(d, kept[0])
+
+    def one_place(self, d, o):
+        """Whether load ``d`` and store ``o`` are of one byte of memory."""
+        at = self.promoted.get(id(d)), self.promoted.get(id(o))
+        if at != (None, None):
+            return at[0] == at[1]
+        a, b = self.address(d), self.address(o)
+        return a == b or self.split(a) == self.split(b)
 
     def split(self, a):
         """``(constant, rest)`` of an address value: ``rest`` is None or a value."""
@@ -2191,7 +2213,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         ops = [o for b in self.owned_blocks() for o in b.ops[:-1]]
         for o in ops:
             if len(o.res) == 1 and (self.uses.get(o.res[0]) or 0) > 1:
-                d = o
+                d = None if f.updated(o) else o
                 while d is not None and self.offset_of(d) is not None:
                     root = self.offset_of(d)
                     forced.add(root)
@@ -2212,7 +2234,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 self.inline.add(v)
                 continue
             if self.uses.get(v) != 1:
-                if not mem and self.cheap(o):
+                if not mem and not f.updated(o) and self.cheap(o):
                     (self.steps if self.stepped(o) else self.inline).add(v)
                 continue
             if mem and not self.adjacent(o, self.user[v]):
@@ -5868,6 +5890,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         origins = {name: a for a, (name, _, _) in self.dobjs.items()}
         nodes = lookaside.adjacent(nodes, volatile)
         nodes, self.row_names, self.row_widths = table_rows.access(nodes, self.strides, origins)
+        updates.settle(nodes, volatile, self.state_c())
         nodes = lookaside.addressed(nodes)
         self.uses.symbols |= uses.of(nodes, views).symbols
         self.mem.blocks_used = self.uses.blocks

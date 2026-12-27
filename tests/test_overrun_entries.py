@@ -218,7 +218,7 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert entries(info, hi) == [[tick, tick, "variable"], [tick + 1, tick + 1, "data"]]
     assert info["extents"]["counts"]["entries_variable"] == 1 and not info["unmirrored"]
     body = T.body_of(c, "play")
-    m = re.search(r"(S_\w+) = v\d+ \+ 1;\n  (table\d+)\[3\] = \1;", body)
+    m = re.search(r"\+\+(S_\w+);\n  (table\d+)\[3\] = \1;", body)
     assert m and re.search(rf"io_write\(0xC002, {m[2]}\[R\d+\[0\]\]\)", body)
     assert headers(info, rf"#define {m[2]}_ORG 0x{hi:04X}\b")
     assert headers(info, rf"#define {m[2]} \(\(uint8_t \*\)")

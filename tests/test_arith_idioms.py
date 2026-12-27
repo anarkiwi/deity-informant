@@ -166,7 +166,8 @@ end:
 """
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(4), 70))
     body = T.body_of(c, "entry")
-    assert idioms(info) and len(re.findall(r"\] = ", body)) == 1 and "+ 2" in body, c
+    assert idioms(info) and len(re.findall(r"R0\[\w+\] \+= 2;", body)) == 1, c
+    assert body.count("R0[") == 1, c
 
 
 def test_read_between_stores_keeps_both(prefix, tmp_path):

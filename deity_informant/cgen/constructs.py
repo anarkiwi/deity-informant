@@ -240,26 +240,39 @@ def records(c_text, info, image, paths):
 
 
 _ACCESS = re.compile(
-    _IGNORED
-    + r"""|\b(?P<name>io_write(?=\s*\()|\w+(?=\s*\[))|\bword(?:_set)?\s*\(\s*(?P<word>\w+)""",
+    _IGNORED + r"""|\b(?P<name>(?:io_write|row\d+)(?=\s*\()|\w+(?=\s*\[))"""
+    r"""|\bword(?:_set)?\s*\(\s*(?P<word>\w+)"""
+    r"""|\b(?:(?:data|row)_at|(?P<two>word_at))\s*\(\s*(?P<array>\w+)""",
     re.DOTALL,
 )
 
 
+def _each(sites):
+    """The accesses at each of ``sites``: ``(pcs, store)``, and those it makes besides."""
+    return [((pcs, store), *also) for pcs, store, *also in sites]
+
+
 def _aligned(c_text, accesses):
     """Match print order within each function and base, rejecting incomplete groups."""
-    positions = {key: [] for key, sites in accesses.items() if any(pcs for pcs, _ in sites)}
+    positions = {
+        key: []
+        for key, sites in accesses.items()
+        if any(pcs for each in _each(sites) for pcs, _ in each)
+    }
     starts = [0, *(m.end() for m in re.finditer("\n", c_text))]
     for fn, _, start, end in _definitions(c_text):
         for token in _ACCESS.finditer(c_text, start, end):
-            word = token["word"]
-            for name in (word + "_lo", word + "_hi") if word else (token["name"],):
+            word, array = token["word"], token["array"]
+            names = (word + "_lo", word + "_hi") if word else (token["name"] or array,)
+            for name in names * (1 + bool(token["two"])):
                 if (key := (fn, name)) in positions:
                     line = bisect_right(starts, token.start())
                     positions[key].append((line, token.start() - starts[line - 1] + 1))
     for key, places in positions.items():
         if key[0] is not None and len(places) == len(accesses[key]):
-            for position, (pcs, store) in zip(places, accesses[key]):
+            for position, (pcs, store) in (
+                (at, x) for at, each in zip(places, _each(accesses[key])) for x in each
+            ):
                 if pcs and None not in pcs:
                     yield key, position, tuple(map(int, pcs)), store
 
@@ -282,7 +295,8 @@ def access_records(c_text, accesses, paths, proof, addr_sets):
     """Bind printed accesses to instruction sites and separate proof from path evidence."""
     if paths is None:
         return []
-    uses = Counter((pc, store) for sites in accesses.values() for pcs, store in sites for pc in pcs)
+    each = (x for sites in accesses.values() for at in _each(sites) for x in at)
+    uses = Counter((pc, store) for pcs, store in each for pc in pcs)
     out = []
     for (fn, name), (line, column), pcs, store in _aligned(c_text, accesses):
         facts = [

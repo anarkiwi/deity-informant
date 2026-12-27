@@ -49,7 +49,7 @@ RAW = {"offset used": "STA $C000,X", "offset unused": "STA $C000"}
 def test_a_number_goes_down_calls_beside_the_offset(prefix, tmp_path, raw):
     """Every function takes the number of the record; the offset only what still needs it."""
     c, _, info = T.check(prefix, tmp_path, PASSED.format(raw=RAW[raw]), T.entry_calls([0], 6))
-    assert "/" not in c and re.search(r"V0_f01\[v\d+\] = ", c), c
+    assert "/" not in c and re.search(r"V0_f01\[v\d+\] \+= ", c), c
     rows = info["provenance"]["indices"]
     assert rows and all(r["inputs"] == [0, 7, 14] and r["stride"] == STRIDE for r in rows)
     kept = raw == "offset used"

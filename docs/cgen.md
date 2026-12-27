@@ -244,8 +244,9 @@ naming its address in `stored`.
 6. **Structure** (`structure.py`): the dominator-tree translation below, each function whole.
    First each compare that tests one bit of a byte is a test of that bit, `(v & 0x40) != 0`
    (`flags.bits`), which LLVM leaves as the sign of the byte shifted: tabulating the compare over
-   the values of the one byte it is computed from decides it. A compare of the byte itself keeps
-   its form: its sign's (`(int8_t)v < 0`) or a bound's.
+   the values of the one byte it is computed from decides it, where nothing else reads what lies
+   between. A compare of the byte itself keeps its form: its sign's (`(int8_t)v < 0`) or a
+   bound's.
 7. **Print** (`printer.py`, `cnodes.py`, `ssa.py`, `recompute.py`, `units.py`). The generic
    text is parsed for the operations the pipeline leaves (`func`, `cf`, `arith`, `memref`,
    `ub.poison`; anything else raises). The structured statements are built as pycparser
@@ -930,6 +931,18 @@ Bytes read at several constants from one pointer are the fields of the row it is
 `row_at(O1_0, v19)->f07`, of `struct O1_0_row`. A pointer also read at a byte the code computes is
 at a program, the byte a position in it, and keeps `data_at(O1_0, v8 + v10)`. The compact form has
 no rows.
+
+### Updates in the C
+
+A byte of memory given what it holds and more is updated in place, `++x`, `--t[v1]` or
+`acc0[v1] += table0[v1]` (`deity_informant/cgen/updates.py`). A byte loaded, stepped by a constant
+and stored back is a counter where nothing reads it before the step and one other operation reads
+what it steps to: a test is then of the stepped byte, for the number the program tests it for, and
+holds a step by one where it evaluates it first (`if ((int8_t)--t[v1] < 0)`). A variable given the
+sum a place is stepped to takes the update's value (`uint8_t v4 = acc0[v1] += table0[v1]`). A byte
+read before its step too, or read by several after, stays in a variable, a number with it. A step
+of a variable is an assignment, `v1 = v1 - 1`, and nothing volatile is updated.
+`info["provenance"]["constructs"]` lists the read and the write of an update at its one place.
 
 ### Reading a lift
 

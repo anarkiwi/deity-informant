@@ -220,6 +220,8 @@ def test_interleaved_rows_are_read_by_their_fields(prefix, tmp_path):
     [(name, row)] = info["rows"].items()
     assert name == "row0" and row["stride"] == 5 and "table" not in c
     assert "->" not in Lift(c, info).bytewise and f"{row['array']}[3 + (" in Lift(c, info).bytewise
+    reads = [r for r in info["provenance"]["constructs"] if r["c"] == "row0"]
+    assert len(reads) == c.count("row0(") and all(r["addrs"] for r in reads)
 
 
 def test_a_row_only_the_data_spaces_keeps_its_arrays(prefix, tmp_path):
@@ -286,10 +288,61 @@ end:
 def test_bytes_at_constants_from_a_pointer_are_fields(prefix, tmp_path, last, row):
     """A pointer read at several constants is at a row; one read at a position the program
     keeps too is at a program, whose bytes are found from the pointer."""
-    src = RECORD.format(last).replace("INC num\n        LDA num", "INC num\n        LDA num")
+    src = RECORD.format(last)
     if not row:
         src = src.replace("        LDY num", "        LDA num\n        AND #$03\n        TAY")
     c, h, _ = tune(prefix, tmp_path, src)
     fields = re.findall(r"row_at\(O0_0, v\d+\)->f(\w\w)", c)
     assert fields == (["00", "03", "05"] if row else []) and ("struct O0_0_row" in h) == row
     assert row or re.search(r"data_at\(O0_0, 3 \+ v\d+\)", c)
+
+
+#: Three voices' counters: one ends below zero and one at zero, a number is added to a byte the
+#: chip gets, and a position is read before it is stepped.
+COUNTERS = """
+init:   LDA #$00
+        STA pos
+        RTS
+play:   LDX #$02
+voice:  DEC len,X
+        BPL held
+        LDA #$02
+        STA len,X
+held:   DEC gate,X
+        BNE on
+        LDA #$05
+        STA gate,X
+        STA $C000,X
+on:     LDA sum,X
+        CLC
+        ADC rate,X
+        STA sum,X
+        STA $C003,X
+        DEX
+        BPL voice
+        LDY pos
+        TYA
+        INC pos
+        STA $C007
+        RTS
+pos:    .byte 0
+len:    .byte 0,1,2
+gate:   .byte 3,4,5
+sum:    .byte 0,0,0
+rate:   .byte 1,2,3
+end:
+"""
+
+
+def test_a_byte_stepped_in_place_is_one_update(prefix, tmp_path):
+    """A counter is stepped where it is tested, for the number the program tests it for after
+    the step, and what is added to a byte is added to it; a byte read before its step keeps
+    its variable, and the step of a variable is an assignment."""
+    c, _, info = tune(prefix, tmp_path, COUNTERS)
+    assert re.search(r"if \(\(int8_t\)--(\w+)\[v\d+\] < 0\) \{\s*\1\[v\d+\] = 2;", c)
+    assert re.search(r"if \(--(\w+)\[v\d+\] == 0\) \{\s*\1\[v\d+\] = 5;", c)
+    assert re.search(r"uint8_t (v\d+) = \w+\[v\d+\] \+= \w+\[v\d+\];\s*io_write\([^;]*, \1\);", c)
+    assert re.search(r"(v\d+) = (\S+);\s*\2 = \1 \+ 1;", c) and not re.search(r"--v|\+\+v", c)
+    _, labels, _ = T.assemble(COUNTERS)
+    steps = [x for x in info["provenance"]["constructs"] if labels["gate"] in x["addrs"]]
+    assert {x["construct"] for x in steps} == {"table-read", "table-write"}

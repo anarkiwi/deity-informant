@@ -100,21 +100,13 @@ class _Flags:
 
     def read(self, v):
         """The byte a test of ``v`` is one of: ``v``, or what it is made of by constants alone,
-        the same in every copy, where nothing but tests read ``v``."""
+        the same in every copy, where nothing else reads what lies between."""
         while (d := self.f.defs.get(v)) and d.name[:6] == "arith." and d.name != "arith.kfam":
             made = [a for a in d.args if self.f.const_of(a) is None]
-            if len(made) != 1 or self.f.types[v] == "i8" and not self.only_tested(v):
+            if len(made) != 1 or len(self.f.users.get(v, ())) > 1:
                 break
             v = made[0]
         return v
-
-    def only_tested(self, v):
-        """Whether nothing but compares read ``v``, itself or masked."""
-        masks = ("arith.andi", "arith.extui")
-        return all(
-            u.name == "arith.cmpi" or u.name in masks and self.only_tested(u.res[0])
-            for u in self.f.users.get(v, ())
-        )
 
     def single(self, o):
         """``(byte, mask, set)`` where compare ``o`` is whether bit ``mask`` of a byte is ``set``,

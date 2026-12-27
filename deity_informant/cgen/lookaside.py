@@ -4,7 +4,8 @@ An array read at one index as the low byte of a word and another as its high byt
 halves ``<w>_lo`` and ``<w>_hi`` of word array ``w``: ``word(w, i)`` reads an entry and
 ``word_set(w, i, x)`` writes one; ``word_at(a, i)`` reads elements ``i`` and ``i + 1`` of one
 array, low byte first. ``data_at(o, a)`` is the byte of array ``o`` at the program's address
-``a``, and ``row_at(o, a)`` the row there (:mod:`rows`). The bytes stay where the header puts each array.
+``a``, and ``row_at(o, a)`` the row there (:mod:`rows`). The bytes stay where the header puts
+each array.
 """
 
 from __future__ import annotations
