@@ -67,6 +67,41 @@ tab:    .byte 1,2,3
 nxt:    .byte 4,5,6
 end:
 """
+#: Play stores the entries of a table and of the neighbour that ends it, then reads the table past
+#: both, at an opcode of the code there.
+CODED = """
+init:   LDA #0
+        STA cnt
+        RTS
+tab:    .byte 1,2,3
+nxt:    .byte 4,5,6
+play:   LDX cnt
+        CPX #3
+        BCS far
+        TXA
+        STA tab,X
+        STA nxt,X
+        JSR send
+        JMP step
+far:    JSR send
+        STX $C002
+step:   INX
+        CPX #3
+        BNE more
+        LDX #11
+more:   CPX #12
+        BNE keep
+        LDX #0
+keep:   STX cnt
+        RTS
+send:   LDA tab,X
+        STA $C000
+        LDA nxt
+        STA $C003
+        RTS
+cnt:    .byte 0
+end:
+"""
 #: Play bumps a second array from a first by a counter one past their entries; it sends `after`.
 STORES = """
 init:   LDA #0
@@ -209,6 +244,15 @@ def test_a_read_past_bytes_no_run_takes_reads_one_array(prefix, tmp_path):
         assert re.search(r"#define table0_LEN 10\b", h)
         length = int(re.search(r"#define C0_LEN (\d+)", h)[1])
         assert length >= labels["tab"] + 10 - int(re.search(r"#define C0_ORG 0x(\w+)", h)[1], 16)
+    assert replays(tmp_path, img, labels, c, info)
+
+
+def test_a_view_is_in_the_array_holding_all_its_sites_read(prefix, tmp_path):
+    """A table stored at one site and read at a later one past its region, into the code, is a
+    view of the array holding both: both states replay exactly as the original."""
+    labels, img, _, (c, _, info) = both(prefix, CODED)
+    for h in info["headers"].values():
+        assert re.search(r"#define array0_LEN 12\b", h) and re.search(r"#define C0_LEN 12\b", h)
     assert replays(tmp_path, img, labels, c, info)
 
 

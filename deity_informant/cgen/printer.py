@@ -4488,8 +4488,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         its first byte (:func:`playloop.kind`) and a number, else ``table<n>``, by first use;
         None for any other access. The code alone
         decides the views and their names: the run facts give their lengths in the ``.h``.
-        Sites of one anchor share its view whichever span holds them, as one block holds
-        the anchor's bytes."""
+        Sites of one anchor share its view, in the held span where one of them lies in it: a
+        region in a span is its slice."""
         c = indexed_base(f, o)
         org, n = span_of(self.mem, k)
         if c is None or self.proof is None:
@@ -4520,7 +4520,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
             else:
                 name = f"table{len(self.dobjs) - len(self.arrays)}"
             self.dobjs[anchor] = (name, k, set())
-        name, _, pcs = self.dobjs[anchor]
+        name, at, pcs = self.dobjs[anchor]
+        if isinstance(k, tuple) and not isinstance(at, tuple):
+            self.dobjs[anchor] = name, k, pcs
         pcs.update(self.copies_of(f.name, o.pc))
         ext = self.site_extent(f, o)
         if ext is not None:
@@ -5406,8 +5408,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 if seen and write and seen[-1] - seen[0] < regions.BOUNDED:
                     across.append((seen[0], seen[-1]))
                 # One array holds a clamped read's extent and overrun entries, as its view does.
-                if not write and (reach := self.run_reach(f, o)) is not None:
-                    writes.append(reach)
+                site = None if write else self.site_extent(f, o)
+                if site is not None and site[2] > site[1]:
+                    joined.append((site[0], site[2] - 1))
                 # An address the proven facts give it past its interval is touched and held too.
                 if seen and (seen[0] < lo or seen[-1] > hi):
                     ranges.extend(held_runs(seen))
