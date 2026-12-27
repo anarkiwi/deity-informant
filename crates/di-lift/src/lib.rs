@@ -1265,15 +1265,20 @@ impl Layout {
     /// Stack bytes below SP are not in memory while the stack is private and a deopt cannot
     /// restore those of returned frames, so pushes also store where a load, whatever the
     /// facts saw, may reach page 1: a read of them is then
-    /// exact. A static lift (declared entry SP) relies on its zone checks.
-    fn shadow(&self, entry_sp: Option<u8>) -> bool {
-        let page1 = |a: &analysis::Access| match entry_sp {
-            Some(_) => a.page1(),
+    /// exact. A static lift's pointer loads have no zone check: theirs do where the certified
+    /// runs `ran` take one to the bytes of its `stack`.
+    fn shadow(&self, stack: Option<Iv>, ran: &[(u16, bool, Vec<u16>)]) -> bool {
+        let read: FxHashSet<u16> = (ran.iter().filter(|e| !e.1))
+            .filter(|e| stack.is_some_and(|s| e.2.iter().any(|&a| s.meets(a as u32, a as u32 + 1))))
+            .map(|e| e.0)
+            .collect();
+        let page1 = |pc: u16, a: &analysis::Access| match stack {
+            Some(_) => a.page1() || read.contains(&pc) && a.addr.page1(),
             None => a.addr.page1(),
         };
         self.private
             && (self.plans.iter().flat_map(|p| self.vars(p)))
-                .any(|(pc, v)| self.page1(pc, v, page1).0)
+                .any(|(pc, v)| self.page1(pc, v, |a| page1(pc, a)).0)
     }
 
     /// The constant code bytes: code the program does not write nor the bank map's ROM holds.
@@ -1505,17 +1510,18 @@ fn lift_holding(cx: &Cx, facts: &Facts, hold: Option<&mut analysis::Hold>) -> Op
     let constcode = l.constcode();
     let mut constant = constcode.clone();
     constant.extend(g.tables.iter().map(|&a| a as usize));
+    let stack = (opts.entry_sp)
+        .filter(|_| private)
+        .map(|s| extent(plans, &l.fidx, g, s, &facts.heights));
     let sh = emit::Shared {
         guarded: opts.guarded.iter().copied().collect(),
-        stack: (opts.entry_sp)
-            .filter(|_| private)
-            .map(|s| extent(plans, &l.fidx, g, s, &facts.heights)),
+        stack,
         img,
         g,
         volatile,
         constcode: emit::prefix(&constant),
         private,
-        shadow: l.shadow(opts.entry_sp),
+        shadow: l.shadow(stack, &opts.ran_accesses),
         cont: continuations(plans, &l.fidx, &promote, bank.is_some()),
         promote,
         recursive: l.recursive.clone(),
