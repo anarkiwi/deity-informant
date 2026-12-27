@@ -1825,6 +1825,12 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                     return self.const_of(x) & top, y
         return 0, a
 
+    def pointed(self, v):
+        """Whether value ``v`` is 16 bits that extend no byte: a pointer, as an address's."""
+        d = self.defs.get(v)
+        byte = d is not None and d.name == "arith.extui" and self.width(d.args[0]) == 8
+        return self.width(v) == 16 and not byte
+
     def stream(self, o):
         """Where the 16-bit pointer access ``o`` goes through comes from: the constants the
         loads making it add to their index, and this function's own values it is made of. The
@@ -2281,7 +2287,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if edge is not None and w == 16 and (id(edge[0]), edge[1]) in f.addr_edges:
             c = f.const_of(v)
             if c is not None:
-                return self.reloc(c & 0xFFFF)
+                o, i = edge
+                return self.based(c & 0xFFFF, o.args[1 - i] if o.name == "arith.addi" else None)
         if v in self.inline or (f.remat(v) and v not in self.names):
             return self.build(f.defs[v])
         lo, hi = f.iv(v)
@@ -2295,6 +2302,13 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return lit(c, 16)
         node = cn.binop("+", cn.ident(sym), lit(off, 16).node) if off else cn.ident(sym)
         return E(node, c, c, True)
+
+    def based(self, c, rest):
+        """The constant ``c`` of an address that is ``c`` more than the value ``rest`` (None: of
+        none): relocated (:meth:`reloc`), but as a number where ``rest`` is itself a pointer and
+        no relocation moves ``c``, which then only displaces it."""
+        apart = rest is not None and self.f.pointed(rest) and not self.mod.mem.moves(c)
+        return lit(c, 16) if apart else self.reloc(c)
 
     def indexed(self, o):
         """``(base, index)`` expressions of the address of access ``o`` when it is a 16-bit
@@ -2360,7 +2374,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return self.reloc(c)
         if not c:
             return self.ex(rest)
-        return binary("+", self.reloc(c), self.ex(rest), 16)
+        return binary("+", self.based(c, rest), self.ex(rest), 16)
 
     def hw_addr(self, o):
         """The address of I/O call ``o`` named by the register at its constant
@@ -2471,9 +2485,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """Whether access ``o``'s address is a constant plus a value no byte extends: a
         pointer, not an indexed constant base."""
         rest = self.f.split(self.f.address(o))[1]
-        d = self.f.defs.get(rest)
-        byte = d is not None and d.name == "arith.extui" and self.f.width(d.args[0]) == 8
-        return rest is not None and self.f.width(rest) == 16 and not byte
+        return rest is not None and self.f.pointed(rest)
 
     def terms(self, a, top=True):
         """``(constant, [values])`` summing to the 16-bit address value ``a``: its additions
@@ -3871,9 +3883,7 @@ def indexed_base(f, o):
     c, rest = f.split(a)
     if rest is None or f.width(a) != 16:
         return None
-    d = f.defs.get(rest)
-    byte = d is not None and d.name == "arith.extui" and f.width(d.args[0]) == 8
-    return c & 0xFFFF if f.width(rest) == 8 or byte else None
+    return None if f.pointed(rest) else c & 0xFFFF
 
 
 def met(runs, iv):
