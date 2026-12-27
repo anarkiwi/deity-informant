@@ -1135,11 +1135,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if o.name == "func.call":
             return False
         lo, hi = self.mem.code_span
-        cells = self.cells
-        hit = [
-            np.flatnonzero(cells[x : y + 1]) + x for x, y in runs
-        ]  # pylint: disable=unsubscriptable-object
-        hit = np.concatenate(hit)
+        hit = np.flatnonzero(masks.mask(runs, True) & self.cells)
         if not hit.size or hit.min() < lo or hit.max() >= hi:
             return False
         if hull or kind == UNKNOWN:
