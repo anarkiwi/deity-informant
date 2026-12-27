@@ -30,16 +30,14 @@ def test_a_piece_is_named_by_its_role():
         ("static void f(uint8_t a) { if (a) { a = 2; } }", "f_update"),
     ]
     for src, want in cases:
-        assert (
-            statements.namer(hw)("f", piece(src)) == want
-        ), src  # pylint: disable=protected-access
+        assert statements.namer(hw)("f", piece(src)) == want, src
 
 
 def test_pieces_of_one_role_are_numbered_from_the_second():
     """The second and later pieces of one role take a number; another function's count
     afresh, and a name is the same each time."""
     update = piece("static void g(void) { }")
-    name = statements.namer({})  # pylint: disable=protected-access
+    name = statements.namer({})
     assert [name("f", update) for _ in range(3)] == ["f_update", "f_update_2", "f_update_3"]
     assert name("h", update) == "h_update"
-    assert statements.namer({})("f", update) == "f_update"  # pylint: disable=protected-access
+    assert statements.namer({})("f", update) == "f_update"

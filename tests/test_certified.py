@@ -1925,7 +1925,7 @@ def test_an_unexpressible_patched_code_cell_fails_the_lift():
     """Three bytes darc-cyty decides scalars, one folded access reaching all three: no one
     variable holds them, so the printer keeps them bytes of memory. As data bytes that stands;
     as self-modified instruction bytes the lift refuses them, naming each."""
-    # pylint: disable=protected-access
+
     ops, other = [0x1129, 0x11B1, 0x1239], 0x2000
     decided = Cells(scalars=[*ops, other])
     found = [(None, None, ops, None), (None, None, [other], None)]
@@ -1940,7 +1940,7 @@ def test_a_cell_no_lifted_load_reads_is_unread():
     """Two scalars darc-cyty decides, one read by a lifted load and one only fetched as an
     operand byte the lift never loads: the first stays a cell, the second goes to ``unread``
     with the cells darc-cyty left unread; a load through ``seen`` keeps a cell read."""
-    # pylint: disable=protected-access
+
     read, fetched, other = 0x1129, 0x11B1, 0x1239
     decided = Cells(scalars=[read, fetched], unread=[other])
     found = [(None, types.SimpleNamespace(name="memref.load"), [read], None)]

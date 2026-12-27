@@ -469,7 +469,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         form (:meth:`modes`), a byte of it a cell."""
         operand = {"zp": (1,), "abs": (1, 2)}
         at = [[(pc + i) & 0xFFFF for i in operand.get(m, ())] for m in self.modes(pc)]
-        return all(x and self.cells[x].any() for x in at)
+        return all(x and self.cells[x].any() for x in at)  # pylint: disable=unsubscriptable-object
 
     def modes(self, pc):
         """The addressing modes of the instruction at ``pc``: those of the opcodes the lift gives
@@ -1135,7 +1135,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if o.name == "func.call":
             return False
         lo, hi = self.mem.code_span
-        hit = np.concatenate([np.flatnonzero(self.cells[x : y + 1]) + x for x, y in runs])
+        cells = self.cells
+        hit = [
+            np.flatnonzero(cells[x : y + 1]) + x for x, y in runs
+        ]  # pylint: disable=unsubscriptable-object
+        hit = np.concatenate(hit)
         if not hit.size or hit.min() < lo or hit.max() >= hi:
             return False
         if hull or kind == UNKNOWN:

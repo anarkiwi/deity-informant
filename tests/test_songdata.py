@@ -130,7 +130,7 @@ def test_a_guarded_store_in_a_condition_is_a_conditional_expression():
     ``cond ? store : 0`` in the comma list; any other statement there is refused."""
     store = c_ast.Assignment("=", c_ast.ID("x"), c_ast.Constant("int", "1"))
     guarded = c_ast.If(c_ast.ID("ok"), c_ast.Compound([store]), None)
-    [got] = statements.expressions([guarded])  # pylint: disable=protected-access
-    assert CGenerator().visit(got) == "(ok) ? (x = 1) : (0)"
+    got = statements.expressions([guarded])
+    assert [CGenerator().visit(x) for x in got] == ["(ok) ? (x = 1) : (0)"]
     with pytest.raises(AssertionError):
         statements.expressions([c_ast.If(c_ast.ID("ok"), store, store)])
