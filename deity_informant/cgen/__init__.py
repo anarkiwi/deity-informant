@@ -33,6 +33,7 @@ from .. import underlay, wholeprog
 from . import cnodes as cn, cost, emit, lookaside, mlir, packing, playloop, printer
 from . import constructs, folds, infojson, structure, traps as trapinfo, units
 from .infojson import info_json
+from .enums import Enums
 from .layout import Layout, Names
 from .cnodes import hexes
 from .regions import Memory, background, code_bytes, pointer_pairs
@@ -1283,6 +1284,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     vars(mod).update(vars(_facts(p)))
     mod.regfile = regfile = [r for r, _ in regfile]
     mod.kpos = regfile.index(emit.KREG) if emit.KREG in regfile else None
+    if layout is not None and layout.kinds:
+        mod.enums = Enums(layout, mod)
     mod.combine(run)
     mod.prune()
     mod.partition()
@@ -1400,7 +1403,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         mem.packs, extents = _packs(mem, mod, c_text, states[k]) if states else ({}, {})
         at = placement(mem, mod, mem.packs, extents) if placed else None
         placements[k] = at
-        store = _storage(mem, used, helpers, regions, at)
+        store = [] if named is None else named.header()
+        store += _storage(mem, used, helpers, regions, at)
         if at is not None:
             objects = {key for key in mod.uses.objects if len(key) == 2 and key[0] in at}
             store += placed_h(at, objects)

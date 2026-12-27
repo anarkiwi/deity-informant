@@ -46,7 +46,7 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `synthetic` | play's synthetic facts (`awhbitahl.synth.Synthesized`; default none): joined to `proof` for the code's paths only, its unreachable sides folded ([certified](certified.md)) |
 | `under` | the bank port that maps the devices, and where runs show it to (`underlay.Under`; default none: `volatile` addresses are always the devices'; needs `proof`) ([underlay](underlay.md)) |
 | `live` | `[(lo, hi)]` bytes the caller reads between calls: their stores are kept though no entry reads them back (*Live bytes*; default none; not with `proof`; CLI `--live LO-HI`) |
-| `layout` | what the caller knows the program's data to be: `cgen.layout.Table` each, or tuples of its fields (*Layout names*; default none) |
+| `layout` | what the caller knows the program's data to be: `cgen.layout.Table` each, or tuples of its fields (*Layout names*, *Named values*; default none) |
 
 `info` holds the stage times (`lift`, and of it `lift.tables` the table layout, `lift.synthetic`
 a callable giving the synthetic facts and `lift.native` the native lifts, `lifts` of them: one
@@ -887,9 +887,10 @@ accessor's spelling. `Lift(c, info)` takes the `.c` and the `info`, or its JSON:
 
 | | |
 | --- | --- |
-| `kind(name)` | `state`, `table`, `word`, `variable`, `function`, `region`, `held`, `reader`, `block` or `object`, "" for any other name |
+| `kind(name)` | `state`, `table`, `word`, `variable`, `function`, `constant`, `region`, `held`, `reader`, `block` or `object`, "" for any other name |
 | `arrays` | `{name: Array(address, state, role, word, half)}` |
 | `words` | `{name: Word(lo, hi)}`, the arrays of each |
+| `constants` | `{name: Constant(enum, value)}`, the named values and the states of patched opcodes |
 | `bytewise` | the same C, line for line, with each word read and written as its two bytes |
 
 `info["objects"]`, `info["words"]` and `info["block_objects"]` hold what these answer from.
@@ -1013,6 +1014,51 @@ address, a `points` that is a table's name, and a name that is no C identifier s
 a letter, is a word of C, the header or the runtime, or is of a kind the translation makes:
 a part in capitals (`x_ORG`, `S_1F`, `MEM_K12`), one or two letters and a number (`v1`), a role
 or register and a number (`table3`, `pw_lo0`), or an ending `_t`, `_x`, `_at<n>` or `_less<n>`.
+
+### Named values
+
+A `Table` may also say what its bytes are (`values`) and what the program indexes it by
+(`index`), each an `Enum` of the numbers' names:
+
+```python
+from deity_informant.cgen.layout import Enum, Table
+
+command = Enum("command", {0: "CMD_NONE", 1: "CMD_UP", 2: "CMD_DOWN", 3: "CMD_GLIDE"})
+layout = [
+    Table(0x13A1, 3, "voice_command", stride=7, values=command),
+    Table(0x1A00, 3, "command_code_lo", stride=2, before=2, index=command),
+]
+```
+
+With `index`, number `n` reads the byte at `address - before + n * stride`: a table of words that
+starts with effect 1 and is read as `LDA words-2,Y` has `stride=2, before=2`, one indexed by a
+high nibble from 2 `before=2`. The `.h` defines the names the `.c` has (`enum command { CMD_NONE =
+0, ... };`), which prints them as `case CMD_UP:`, `== CMD_UP` and `voice_command[v1] = CMD_NONE`.
+
+Names replace constants alone, in `deity_informant/cgen/enums.py`; with the numbers put back the
+C is that without them. A constant has a name where it is proven to be that value:
+
+- it is a `case` of a `switch`, or compared by `==` or `!=`, with a byte that every path to it
+  (through locals, parameters and results) loads from the table's bytes;
+- or with a byte that has indexed the table before, at every test the instruction makes, as a
+  dispatch does: also what the byte is after arithmetic, `v >> 4`, where that is the number the
+  table was read by;
+- or it is stored in the table.
+
+Every other constant stays a number: one tested by `<`, or as `!x`; one the byte is tested for
+after arithmetic that changes it; a `default`; one of a byte several tables give under different
+names, or that another source gives too; one in code printed once for routines that differ in it;
+a byte passed on without a load of the table, as where LLVM forwards what was just stored in it.
+
+What a load or store reaches is what the proven runs access by it, else what the code bounds it to.
+So, as with an array's name, two song sets lifted apart may differ in a constant's where only one
+reads past the table.
+
+`info["enums"]` is `{enum: {name: value}}` of those the C has (`Lift.constants`). A table's row in
+`info["layout"]` has for `values` and `index` the `enum`, the names `used`, and the `unused` with
+why. `ValueError` refuses an enumerator that is no C identifier, is the header's or the runtime's
+(`x_ORG`, `R0_LEN`, `INT8_MAX`) or names two things, a number that is no byte, and two
+enumerations of one name.
 
 ### Certified facts
 
