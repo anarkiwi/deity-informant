@@ -105,6 +105,19 @@ def test_a_slice_of_a_span_in_a_packed_block_sits_at_its_packed_place():
     assert "#define R0 (C0 + (R0_ORG - C0_ORG))" in storage_of({})
 
 
+@pytest.mark.parametrize("used", [set(), {"CODE"}], ids=["span unnamed", "span named"])
+def test_a_block_holds_the_code_an_index_past_its_region_finds(used):
+    """The bytes of a block a held span covers are its own whether or not the ``.c`` names the
+    span: another song's index may run on into them. Those of neither are zero."""
+    img = bytes(a & 0xFF for a in range(0x10000))
+    mem = regions.Memory(img, np.zeros(0x10000, dtype=bool), [], (0x2000, 0x2020))
+    mem.regions, mem.owner[0x2011:0x2015] = [(0x2011, 4)], 0
+    mem.held, mem.blocks, mem.blocks_used = [(0x2015, 0x2018)], [(0x2011, 0x201A)], {0}
+    [init] = re.findall(r"#define B0_INIT (.*)", cgen._header(mem, used, {}, {}, []))
+    data = [int(x, 16) for x in re.findall(r"0x(\w+)", init)]
+    assert data == [0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0, 0]
+
+
 def fused_mod(view_pcs, dobjs, ends, taken=None):
     """A module with one block over two regions, its runs' accesses ``taken``, the ``.c`` naming
     the first region as ``view_pcs`` has it, holding the data objects ``dobjs``, and the last

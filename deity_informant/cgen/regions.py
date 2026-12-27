@@ -323,20 +323,20 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         """The index of the block array holding ``[lo, hi]``, else None."""
         return _within(self.blocks, lo, hi)
 
-    def padding(self, j, held=True):
-        """The bytes of block array ``j`` neither a region's nor (``held``) a held span's: its
-        padding, zero."""
+    def padding(self, j):
+        """The bytes of block array ``j`` neither a region's nor a held span's, which an index
+        past a region finds: its padding, zero."""
         lo, hi = self.blocks[j]
         pad = self.owner[lo:hi] < 0
-        for a, b in self.held if held else ():
+        for a, b in self.held:
             pad[max(a, lo) - lo : max(min(b, hi) - lo, 0)] = False
         return pad
 
-    def block_init(self, j, held=True):
+    def block_init(self, j):
         """The initial bytes of block array ``j``: its padding zero."""
         lo, hi = self.blocks[j]
         b = np.frombuffer(self.init, np.uint8)[lo:hi].copy()
-        b[self.padding(j, held)] = 0
+        b[self.padding(j)] = 0
         return bytes(b)
 
     def moves(self, addr, origin=False):

@@ -130,7 +130,7 @@ def _header(mem, used, traps, konsts, store, regions=None):
         if slices[k] is None and _block(mem, org, org + n) is None and k in (regions or {k}):
             out.append(f"#define R{k}_INIT {hexes(mem.init[org : org + n])}")
     for b in sorted(mem.blocks_used):
-        init = mem.block_init(b, "CODE" in used)
+        init = mem.block_init(b)
         out += packing.block_h(
             b, mem.blocks[b], packs.get(b), init, b in mem.direct, b in mem.searched
         )
@@ -1460,7 +1460,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
                 "len": mem.blocks[b][1] - mem.blocks[b][0],
                 "padding": [
                     (mem.blocks[b][0] + int(lo), mem.blocks[b][0] + int(lo) + int(n) - 1)
-                    for lo, n in masks.runs(mem.padding(b, "CODE" in used))
+                    for lo, n in masks.runs(mem.padding(b))
                 ],
             }
             for b in sorted(mem.blocks_used)
