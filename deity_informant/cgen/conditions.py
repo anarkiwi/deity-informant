@@ -529,7 +529,7 @@ class Paths:
 
         def without(*places):
             less = {x.var for p in places for x in self.vars[p]}
-            return self._parts(may, less)[0], self._parts(must, less)[1]
+            return self.bdd.exist(less, may), self.bdd.forall(less, must)
 
         read = sorted(may.support | must.support, key=lambda x: int(x[1:]))
         places = dict.fromkeys(self.place[x] for x in read)
