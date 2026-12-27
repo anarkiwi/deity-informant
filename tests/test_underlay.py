@@ -131,17 +131,55 @@ end:
 """
 
 
-def program(src, port=IN, patch=None):
-    """``(image, labels, loaded range)`` of ``src`` entered with ``port``."""
+#: Three parallel tables below the registers, between the code and a routine past them, read at
+#: the same indices: the first four entries of each, none of the next four, and one of the
+#: table after it.
+GAPPED = f"""
+play:   JSR ${IO[1]:04X}
+        LDX count
+        INC count
+        LDY order,X
+        LDA #${OUT:02X}
+        STA $01
+        LDA $C040,Y
+        STA vals
+        LDA $C048,Y
+        STA vals+1
+        LDA $C050,Y
+        STA vals+2
+        LDA #${IN:02X}
+        STA $01
+        LDA vals
+        STA $C010
+        LDA vals+1
+        STA $C011
+        LDA vals+2
+        STA $C012
+        RTS
+order:  .byte {", ".join(str((0, 1, 2, 3, 9)[i % 5]) for i in range(CALLS))}
+vals:   .byte 0, 0, 0
+count:  .byte 0
+end:
+"""
+
+
+def program(src, port=IN, patch=None, ram=None):
+    """``(image, labels, loaded range)`` of ``src`` entered with ``port``, the bytes ``ram``
+    (``(address, bytes)``) past its code loaded with it."""
     img, labels, loaded = T.assemble(src, patch=patch)
     img[0], img[1] = 0xFF, port
+    if ram is not None:
+        at, data = ram
+        img[at : at + len(data)] = data
+        loaded = loaded[0], at + len(data)
     return bytes(img), labels, loaded
 
 
-def translated(prefix, src, port=IN, mapped=True, syn=False, calls=CALLS, sensitive=()):
-    """``(c, h, info, image, labels)`` of ``play`` of ``src``: its facts of ``calls`` calls
-    ``mapped`` by the port or of flat memory, with synthetic ones where ``syn``."""
-    img, labels, loaded = program(src, port)
+def translated(prefix, src, port=IN, mapped=True, syn=False, calls=CALLS, sensitive=(), ram=None):
+    """``(c, h, info, image, labels)`` of ``play`` of ``src`` (``ram``: :func:`program`): its
+    facts of ``calls`` calls ``mapped`` by the port or of flat memory, with synthetic ones where
+    ``syn``."""
+    img, labels, loaded = program(src, port, ram=ram)
     pc = labels["play"]
     count = None if calls is None else (calls,)
     under = underlay.Under(PORT, {pc: {port}}, underlay.runs([img], pc, PORT, count))
@@ -192,6 +230,16 @@ def test_a_shadow_below_the_registers_is_memory(prefix, tmp_path, src, writes):
     assert "0xC010" in h
     assert not info["traps"]
     assert replay(tmp_path, c, h, img, labels) == CALLS
+
+
+def test_a_table_below_the_registers_is_one_array(prefix, tmp_path):
+    """The entries of a table no run reads, between its own and those a read past its end takes,
+    are RAM of its array too, at their place in it."""
+    data = bytes(range(0x40, 0x40 + 0x18)).ljust(IO[1] - 0xC040) + b"\x60"
+    c, h, info, img, labels = translated(prefix, GAPPED, ram=(0xC040, data))
+    assert "_OVERRUN" in h
+    assert replay(tmp_path, c, h, img, labels) == CALLS
+    assert any(lo <= 0xC040 and 0xC049 < lo + n for lo, n in info["regions"])
 
 
 def test_every_call_may_be_certified(prefix, tmp_path):

@@ -270,9 +270,10 @@ naming its address in `stored`.
      2009): a block argument shares the variable of a value its edges pass where their live
      ranges do not intersect or they hold one value, back edges first; only values a copy
      connects merge. Liveness is over the blocks, uses through the values printed inline; a
-     condition uses the value it is printed as a comparison of (`Func.tested`).
+     condition uses the value it is printed as a comparison of (`Func.tested`). Every edge
+     between two blocks passes its own values: a `switch`'s cases may share a successor.
      The copies left are a parallel assignment, sequenced through a temporary where a
-     destination is read by another's source.
+     destination is read by another's source; an argument an edge passes `ub.poison` is not set.
    - *Positions*: a block argument moved on by a constant, passed on and used in an address, is
      stepped by an assignment (`v = v + 1; ... t[v]`), not an expression at each use, where the
      stepped value can share its variable.
@@ -800,7 +801,8 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   (power-on RAM), named by its address (`MEM_K31F0`), as a different machine model changes
   the `.h` alone.
 - `oob_rd`, a read outside every array its site may address, calls `trap(0xFFFF)`
-  (`OOB_TRAP`). Where the `.h`'s `CGEN_OOB_EXACT` (0 unless the build defines it) holds it is `cgen_rd`, the byte the 6502 reads there:
+  (`OOB_TRAP`). A read the certified runs take past its array to a volatile address is
+  `rd`'s, which reads both. Where the `.h`'s `CGEN_OOB_EXACT` (0 unless the build defines it) holds it is `cgen_rd`, the byte the 6502 reads there:
   a region's or span's live byte, an I/O register, and where no array holds the byte either a
   trap (`OOB_TRAP`: a byte of `loaded` or one init stores, data of the program the lift holds
   none of for the read, the `.h`'s `CGEN_PROG_ORG`/`_LEN` runs) or the machine's entry byte
@@ -1300,8 +1302,9 @@ column at the next object the code accesses, the first of the jump's targets pas
 byte, or the end of `loaded`), and an index guard
 traps before a load past it. A store (or read-modify-write) to a constant base plus such an
 index, whose base lies inside `loaded`, is guarded alike where it reaches past
-`loaded` into bytes no store with an address set writes: it traps before a store there, so its
-interval, and its region, ends with `loaded`. A load past `loaded` reads out of bounds
+`loaded`, and past every address the certified runs store to there, into bytes no store with an
+address set writes: it traps before a store there, so its interval, and its region, ends with
+`loaded` or the runs' last address. A load past `loaded` reads out of bounds
 (`oob_rd`) and a store into code past its array writes out of bounds, as below. A transfer whose target bytes are each a constant or a column of one
 table indexed by one value (`LDA lo,X; STA op+1; LDA hi,X; STA op+2; JMP op`: a `JMP (ind)`
 pointer, an address pushed for `RTS`/`RTI`, a `JMP`/`JSR` operand or a branch offset written

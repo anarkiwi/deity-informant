@@ -739,6 +739,29 @@ fn unbounded_stores_stay_inside_the_program() {
     }
 }
 
+/// An address past the loaded program the certified runs give a store through an unbounded
+/// index is inside its table, as those before it are, and one past it deopts.
+#[test]
+fn an_unbounded_store_reaches_what_the_runs_store_to() {
+    let prog: &[u8] = &[
+        0xa8, 0xad, 0x00, 0xc0, 0x99, 0x0b, 0x10, 0x8d, 0x01, 0xc0, 0x60, 0x11, 0x22, 0x33, 0x44,
+    ];
+    let img = image(&[(0x1000, prog)]);
+    let end = 0x1000 + prog.len() as u32;
+    let ran = (0x1004, true, vec![0x100b, 0x1013]);
+    for (ran, past) in [(vec![], 4), (vec![ran], 9)] {
+        let opts = Opts {
+            loaded: Some((0x1000, end)),
+            ran_accesses: ran,
+            ..Opts::default()
+        };
+        let p = bare(&img, &[0x1000], opts);
+        let inside: Vec<u8> = (0..past).collect();
+        assert_eq!(diff(&img, &p, &acc_calls(&inside), IO), 0);
+        assert!(diff(&img, &p, &acc_calls(&[past]), IO) > 0);
+    }
+}
+
 /// A register stored to a cell, overwritten, then read past a guarded store into a table that
 /// ends the loaded program: the cell's reload is forwarded from the register, whose
 /// overwriting copy only the guard's deopt reads, so no load of the cell follows the store.

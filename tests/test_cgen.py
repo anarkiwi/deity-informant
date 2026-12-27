@@ -8457,6 +8457,44 @@ def test_block_arguments_share_their_incoming_values_variable(prefix, tmp_path, 
     assert len(held) < len(before)
 
 
+JOINED = """
+"builtin.module"() ({
+  "func.func"() <{function_type = (i8, i8) -> (i8, i8, i8), sym_name = "f"}> ({
+  ^bb0(%a: i8, %b: i8):
+    %n = "ub.poison"() <{value = #ub.poison}> : () -> i8
+    %s = "arith.xori"(%a, %b) : (i8, i8) -> i8
+    %t = "arith.cmpi"(%a, %b) <{predicate = 6 : i64}> : (i8, i8) -> i1
+    "cf.cond_br"(%t, %a, %b, %n, %b, %b, %s)[^bb1, ^bb1]
+      <{operandSegmentSizes = array<i32: 1, 3, 3>}> : (i1, i8, i8, i8, i8, i8, i8) -> ()
+  ^bb1(%p: i8, %q: i8, %r: i8):
+    %x = "arith.addi"(%p, %r) : (i8, i8) -> i8
+    "func.return"(%p, %q, %x) : (i8, i8, i8) -> ()
+  }) : () -> ()
+}) : () -> ()
+"""
+
+
+def test_edges_of_one_branch_to_one_block_each_pass_their_values(tmp_path):
+    """Block arguments that differ along either of two edges between the same blocks are two
+    variables, and an argument an edge passes no value (poison) is not set there."""
+    mem = regions.Memory(bytes(0x10000), np.zeros(0x10000, dtype=bool), [], (0, 0))
+    mod = printer.Module(mlir.parse(JOINED.replace("]\n      <", "] <")), mem)
+    mod.regfile, mod.lifted = list("abr"), {"f": (0, [])}
+    mod.partition()
+    mod.structure()
+    text, _ = printer.cn.render(mod.functions(), mod.marks.recs)
+    assert not re.search(r"^ *v\d+ = 0;", text, re.M)
+    get = "unsigned g(uint8_t a, uint8_t b) { f(a, b); return rv0 | rv1 << 8 | rv2 << 16; }"
+    (tmp_path / "f.c").write_text(f"#include <stdint.h>\n{text}\n{get}\n")
+    out = tmp_path / "f.so"
+    subprocess.run(["gcc", "-shared", "-fPIC", "-o", out, tmp_path / "f.c"], check=True)
+    g = ctypes.CDLL(str(out)).g
+    for a, b in ((1, 2), (2, 1), (7, 7), (0, 255), (255, 0)):
+        got = g(a, b)
+        assert (got & 0xFF, got >> 8 & 0xFF) == (min(a, b), b)
+        assert a < b or got >> 16 == (b + (a ^ b)) & 0xFF
+
+
 @pytest.mark.parametrize("late", [False, True])
 def test_loads_of_a_cell_recompute_where_no_write_reaches(prefix, tmp_path, late):
     """A cell's load used several times prints at each use while no store to the cell lies

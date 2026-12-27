@@ -3630,3 +3630,80 @@ def test_a_synthetic_load_of_its_own_pointer_reaches_no_cell(prefix, tmp_path):
     )
     assert labels["op"] + 1 in info["state"]["vars"].values() and "cgen_var" not in c
     T.play(tmp_path, c, h, img, labels, [("play", 0)] * 9)
+
+
+#: A table that ends where a device begins, read on past its end.
+PAST = """
+init:   LDA #$00
+        STA pos
+        RTS
+play:   LDY pos
+        LDA tab,Y
+        STA $C080
+        INY
+        TYA
+        AND #$07
+        STA pos
+        RTS
+pos:    .byte 0
+tab:    .byte 17,34,51,68
+end:
+"""
+
+
+def test_a_read_runs_take_past_its_table_to_a_device_is_exact(prefix, tmp_path):
+    """A read the certified runs take past the array it starts in, to a device's address, reads
+    both: no array's reader, which traps past the array."""
+    lo, hi = T.assemble(PAST)[2]
+    img, labels, loaded = T.assemble(PAST, T.W.IO[0] - (hi - lo))
+    assert labels["end"] == T.W.IO[0]
+    ents, states, name = started(img, labels, ("init", "play"), [0])
+    memories = [s.memory for s in states]
+    facts = runfacts.certify(memories, labels["play"], [T.W.IO], inputs=[T.W.IO])
+    kw = {"loaded": loaded, "prefix": prefix, "states": states, "prologue": name}
+    c, _, info = cgen.translate(img, ents, [T.W.IO], proof=facts, header="t.h", **kw)
+    body = T.body_of(c, "play")
+    assert "rd(" in body and not re.search(r"\b(?:oob_rd|rd[CR]\d+)\(", body)
+    plays(tmp_path, img, labels, c, info, 20, [0])
+
+
+#: Pointers of a table the image alone gives, two of them to the bytes the return address of a
+#: call was pushed to.
+STACKED = """
+init:   LDA #$00
+        STA pos
+        RTS
+play:   JSR step
+        LDX pos
+        LDA lo,X
+        STA $FB
+        LDA hi,X
+        STA $FC
+        LDY #$00
+        LDA ($FB),Y
+        STA $C000
+        RTS
+step:   LDX pos
+        INX
+        TXA
+        AND #$03
+        STA pos
+        RTS
+pos:    .byte 0
+lo:     .byte $FC,$FD,lo(data),lo(data+1)
+hi:     .byte $01,$01,hi(data),hi(data+1)
+data:   .byte 7,9
+end:
+"""
+
+
+def test_a_pointer_the_runs_take_to_the_stack_reads_what_was_pushed(prefix, tmp_path):
+    """A load through a pointer that reaches the stack page on a run reads the return addresses
+    calls left there."""
+    img, labels, loaded = T.assemble(STACKED)
+    ents, states, name = started(img, labels, ("init", "play"), [0])
+    facts = proof(img, labels, ("init", "play"), accs=[0])
+    assert 0x01FD in {a for (_, store), at in facts.accesses.items() if not store for a in at}
+    kw = {"loaded": loaded, "header": "t.h", "prefix": prefix, "states": states, "prologue": name}
+    c, _, info = cgen.translate(img, ents, [T.W.IO], proof=facts, **kw)
+    plays(tmp_path, img, labels, c, info, 8, [0])

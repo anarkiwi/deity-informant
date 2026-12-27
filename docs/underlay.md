@@ -57,3 +57,6 @@ where that code uses a device's address.
 
 `Unmapped` also refuses, by its address, an instruction whose RAM access no fact bounds: the
 helpers that find memory at run time (`rd`, `wr`) take a volatile address for the device's.
+
+A table read below a device is one array over its extent and overrun entries: the bytes between
+them that no run reads are its RAM too, not the device's.

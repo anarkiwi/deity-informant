@@ -958,7 +958,8 @@ and the code using it deopts or traps.
 - Instruction bytes in volatile ranges are treated as memory.
 - With the stack private, stack bytes below SP (popped pushes, returned frames) are not in
   memory unless a load other than a pull may reach page 1 (by its address interval alone,
-  whatever the facts saw): then every push and every `CALL`
+  whatever the facts saw; a static lift's pointer load of unknown page where the certified runs
+  take it to the stack's bytes): then every push and every `CALL`
   also stores its bytes, so a read of them, by lifted code or by the reference after a deopt,
   sees what the machine's stack holds. Code that sets SP (`TXS`, `TAS`, `LAS`) can still expose
   bytes the program never stored, so the random-program tests never store those opcodes.

@@ -2512,7 +2512,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 return how
         if mem.is_code(*iv):
             return ("code",)
-        found = None if store else mem.bounded(*iv)
+        # Runs reading a device past the array are valid: only the helper reads both.
+        apart = store or mod.reads_device(self.f, o)
+        found = None if apart else mem.bounded(*iv)
         return ("any",) if found is None else ("bounded", *found)
 
     def view_run(self, o, got):
@@ -3363,7 +3365,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 for o in it[1].ops[:-1]:
                     self.marked(out, lambda o=o: self.stmt(o, out), [o])
             elif kind == "copy":
-                self.marked(out, lambda it=it: self.assign(it[1], out), [], "copy")
+                copies = [x for x in it[1] if self.f.defining(x[1], "ub.poison") is None]
+                self.marked(out, lambda copies=copies: self.assign(copies, out), [], "copy")
             elif kind == "return":
                 self.marked(out, lambda it=it: out.extend(self.jump(it[1])), [], "copy")
             elif kind == "halt":
@@ -4316,6 +4319,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         where the proven facts (:attr:`proof`) give them (:meth:`certified`); None for an I/O
         call, which prints by its address set (:meth:`io_set`)."""
         return self.certified(f, o) if o.name in ("memref.load", "memref.store") else None
+
+    def reads_device(self, f, o):
+        """Whether a run of the proven facts takes I/O call ``o`` of function ``f`` to a
+        device's address."""
+        got = self.certified(f, o) if o.name == "func.call" else None
+        return bool(got) and bool(self.mem.io[got].any())
 
     def idle(self, f, o):
         """Whether the proven facts have no run take access ``o`` of function ``f``."""
@@ -5412,6 +5421,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 site = None if write else self.site_extent(f, o)
                 if site is not None and site[2] > site[1]:
                     joined.append((site[0], site[2] - 1))
+                    if self.below is not None and o.name == "memref.load":
+                        # It has the RAM below a device, at the bytes no run takes too.
+                        self.mem.vol[site[0] : site[2]] = False
                 # An address the proven facts give it past its interval is touched and held too.
                 if seen and (seen[0] < lo or seen[-1] > hi):
                     ranges.extend(held_runs(seen))
