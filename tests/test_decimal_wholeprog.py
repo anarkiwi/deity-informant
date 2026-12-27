@@ -217,10 +217,10 @@ def test_a_flags_pull_is_guarded_to_leave_the_decimal_flag_clear(source):
         mem[0xF0] = pulled
         mem[0x80], mem[0x81] = rng.randrange(256), rng.randrange(256)
         differential(img, prog, pcs, [(0, 0)], mem=mem)
-        run = bytearray(mem)
-        prog.call(run, 0)
+        ram = bytearray(mem)
+        prog.call(ram, 0)
         d = pulled >> 3 & 1
         total = alu.adc(mem[0x80], mem[0x81], 0, d, flags=True)
-        assert run[0x82] == total[0]
-        assert run[0x83] == alu.sbc(mem[0x80], mem[0x81], total[4], d, flags=True)[0]
+        assert ram[0x82] == total[0]
+        assert ram[0x83] == alu.sbc(mem[0x80], mem[0x81], total[4], d, flags=True)[0]
     assert sum(prog.deopts.values()) > 0
