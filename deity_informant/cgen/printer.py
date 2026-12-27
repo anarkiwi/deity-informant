@@ -5405,6 +5405,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 seen = None if kind in ("io", "block") else self.proven_set(f, o)
                 if seen and write and seen[-1] - seen[0] < regions.BOUNDED:
                     across.append((seen[0], seen[-1]))
+                # One array holds a clamped read's extent and overrun entries, as its view does.
+                if not write and (reach := self.run_reach(f, o)) is not None:
+                    writes.append(reach)
                 # An address the proven facts give it past its interval is touched and held too.
                 if seen and (seen[0] < lo or seen[-1] > hi):
                     ranges.extend(held_runs(seen))
