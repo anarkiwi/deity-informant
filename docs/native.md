@@ -13,6 +13,7 @@ caller's `Bus`.
 | Path | Role |
 |---|---|
 | `cloudchaymber-pcode` (crate `di-pcode`) | IR types, templates, `instantiate`/`decode_range`, `Bus`, `Cpu`, from cloudchaymber's tag `v0.2.0`. Its `templates_gen.rs` is generated here (*Generation*). |
+| `cloudchaymber-sem` (crate `di-sem`) | Each opcode's roles; `di-lift` takes the index register of an addressing mode from it. |
 | `cloudchaymber-flow` (crate `di-flow`) | The dataflow solver's `Worklist` and `Fixpoint`, which `di-lift` runs on. |
 | `crates/di-lift` | Whole-program lifting to optimized, executable P-Code; see [wholeprog.md](wholeprog.md). |
 | `crates/di-py` | PyO3 extension `deity_informant._native` (abi3): `lift`, `Cpu`, `lift_program`, `lift_many`, `reference_call`. |

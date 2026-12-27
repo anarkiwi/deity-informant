@@ -1149,8 +1149,6 @@ pub(crate) struct Code<'a> {
     pub(crate) ram: Vec<(u32, u32)>,
     /// The bytes of the volatile ranges: a device answers them, so none is constant.
     pub(crate) dev: FixedBitSet,
-    /// The volatile ranges `[lo, hi)`.
-    volatile: &'a [(u32, u32)],
     /// What the volatile addresses answer ([`crate::dev`]).
     pub(crate) devices: &'a crate::dev::Devices,
     /// Carry classes: per instruction and register `pc << 2 | r` writing it, the least of its
@@ -1205,7 +1203,6 @@ impl<'a> Code<'a> {
             seeds: FxHashMap::default(),
             ram: Vec::new(),
             dev: FixedBitSet::new(),
-            volatile: &[],
             devices,
             classes: FxHashMap::default(),
             meets: Default::default(),
@@ -1374,15 +1371,19 @@ impl<'a> Code<'a> {
             Some(c) => (Iv::exact(c as u32), false),
             None => {
                 let wide = !self.devices.canon.is_empty() && a.value().is_none();
-                let hit = |&(lo, hi): &(u32, u32)| lo < hi && a.meets(lo, hi);
-                (a, wide && self.volatile.iter().any(hit))
+                let end = (a.hi as usize + 1).min(self.dev.len());
+                let hit = (a.lo as usize) < end;
+                (
+                    a,
+                    wide && hit && self.dev.contains_any_in_range(a.lo as usize..end),
+                )
             }
         }
     }
     /// The pointer pair, by its low byte, of the `(zp),Y` access of opcode `op` at `pc`.
     pub(crate) fn zpy(&self, pc: u16, op: u8) -> Option<u8> {
         let t = Template::of(op);
-        if t.len != 2 || crate::dispatch::index_reg(t) != Some(di_pcode::reg::Y) {
+        if t.len != 2 || crate::dispatch::index_reg(op) != Some(di_pcode::reg::Y) {
             return None;
         }
         let mut env = TOP_ENV;
@@ -1413,7 +1414,7 @@ impl<'a> Code<'a> {
     /// The addresses the load of opcode `op` at `pc` reads in state `st` from its operand
     /// plus its index register's values.
     pub(crate) fn set_addrs(&self, pc: u16, op: u8, st: &St) -> Option<Vec<u32>> {
-        let r = crate::dispatch::index_reg(Template::of(op));
+        let r = crate::dispatch::index_reg(op);
         let base = self.base(pc, op, r.unwrap_or(NOREG as usize))?;
         let xs = r.map_or(Bits([1, 0, 0, 0]), |r| st.vals(r));
         Some(xs.values().filter_map(|x| self.at(pc, base, x)).collect())
@@ -1425,7 +1426,7 @@ impl<'a> Code<'a> {
     /// address.
     pub(crate) fn load(&self, pc: u16, op: u8, a: Iv, st: &St) -> Option<Iv> {
         let byte = |x: u32| self.byte(x, st);
-        let r = crate::dispatch::index_reg(Template::of(op));
+        let r = crate::dispatch::index_reg(op);
         if let Some((r, base)) = r.and_then(|r| Some((r, self.base(pc, op, r)?))) {
             let xs = (st.vals(r).values())
                 .filter_map(|x| self.at(pc, base, x))
@@ -2031,7 +2032,7 @@ fn store_base(t: &Template, b: [Option<u8>; 2]) -> Option<u16> {
 /// The tag of the byte the instruction `op` at `pc` loads when its address is its operand
 /// plus at most one index register (no memory pointer, no cell operand).
 pub(crate) fn table(code: &Code, pc: u16, op: u8) -> Option<Tab> {
-    let reg = crate::dispatch::index_reg(Template::of(op)).map_or(NOREG, |r| r as u8);
+    let reg = crate::dispatch::index_reg(op).map_or(NOREG, |r| r as u8);
     crate::dispatch::load_addr(code, pc, op, reg, 0)?;
     Some(Tab::T {
         pc,
@@ -3017,8 +3018,6 @@ impl Asked {
             ref seeds,
             ref ram,
             ref dev,
-            // The bytes of `dev`.
-            volatile: _,
             devices,
             ref classes,
             // What the joins note, no input.
@@ -3638,7 +3637,7 @@ fn reach(
             let (mut acc, mut base) = (Vec::new(), Vec::new());
             step(&c, pc, v, &st, &mut acc);
             step(&c, pc, v, &zero, &mut base);
-            let ix = crate::dispatch::index_reg(t);
+            let ix = crate::dispatch::index_reg(v.op);
             for (ai, (a, b)) in acc.iter().zip(&base).enumerate() {
                 // Every access of no one address: its hull and its base's, the index
                 // registers zero.
@@ -3668,7 +3667,7 @@ fn reach(
 /// value its index register may hold in state `st`, ascending; None without an index register
 /// or when a value does not fix the address.
 fn indexed(code: &Code, pc: u16, op: u8, st: &St) -> Option<Vec<u16>> {
-    let r = crate::dispatch::index_reg(Template::of(op))?;
+    let r = crate::dispatch::index_reg(op)?;
     let mut out = (st.vals(r).values())
         .map(|x| crate::dispatch::load_addr(code, pc, op, r as u8, x as u8))
         .collect::<Option<Vec<u16>>>()?;
@@ -3695,7 +3694,7 @@ fn bounded_stores(
     for (&pc, vs) in vars {
         for v in vs {
             let t = Template::of(v.op);
-            let Some(r) = crate::dispatch::index_reg(t).filter(|_| t.len == 3) else {
+            let Some(r) = crate::dispatch::index_reg(v.op).filter(|_| t.len == 3) else {
                 continue;
             };
             let Some(ai) = v.acc.iter().position(|a| a.store && !a.dummy) else {
@@ -3799,7 +3798,6 @@ fn code_of<'a>(
         aimed: given.aimed.clone(),
         ram: ram(given),
         dev,
-        volatile: given.inp.volatile,
         steps: given.steps,
         solves: Some(given.inp.solves),
         ..Code::new(img, cells, &given.inp.known, given.inp.devices, given.ran)
