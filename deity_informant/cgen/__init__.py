@@ -1071,6 +1071,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                 funcs,
                 [q for q, _ in played],
                 volatile,
+                # The generated C enters every entry with the decimal flag clear.
+                decimal=False,
             )
         )
         # The opcodes of code the start states differ in, which no store of the runs patches.
