@@ -171,3 +171,19 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Run Ghidra headless integration test
         run: docker run --rm di-ghidra:ci
+
+  # The one check the ruleset of main requires: a skipped check counts as passed there, so this
+  # job always runs. Only the dependabot preflight may be skipped.
+  ci:
+    needs: [cargo-preflight, test, rust, native, sdist, ghidra-integration]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job
+        env:
+          PREFLIGHT: ${{ needs.cargo-preflight.result }}
+          RESULTS: ${{ needs.test.result }} ${{ needs.rust.result }} ${{ needs.native.result }} ${{ needs.sdist.result }} ${{ needs.ghidra-integration.result }}
+        run: |
+          echo "preflight: $PREFLIGHT; jobs: $RESULTS"
+          case $PREFLIGHT in success | skipped) ;; *) exit 1 ;; esac
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
