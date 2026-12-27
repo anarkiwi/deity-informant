@@ -1734,6 +1734,14 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         dominates every comparison of it); None for a state's own."""
         return key[1] if isinstance(key[1], str) else None
 
+    def tested(self, term):
+        """The values terminator ``term`` prints as read, but those it passes on: of a
+        condition a comparison's selector (:meth:`lit_key`), which need not be its operand."""
+        if term.name == "cf.cond_br":
+            return [self.lit_value(self.lit_key(term.args[0])[0])]
+        passed = {i for _, idx, _ in term.edges() for i in idx}
+        return [a for i, a in enumerate(term.args) if i not in passed]
+
     def quiet(self, items):
         """Whether statements ``items`` are a block that prints nothing: its operations are
         pure and only its own operations and branch condition read them."""
