@@ -67,10 +67,11 @@ ENDLESS = (
     f"-internalize-public-api-list={MAIN}",
     "-unroll-threshold=100000",
 )
-#: Inline every call and unroll the loops over the voices.
+#: Inline every call and unroll the loops over state, as many turns as a byte index counts, no
+#: call peeled off the endless one.
 FLATTEN = (
     "forceattrs,internalize,always-inline,globaldce,function(instcombine<no-verify-fixpoint>,"
-    "loop-simplify,loop(loop-rotate,indvars),loop-unroll<full-unroll-max=8;O3>,"
+    "loop-simplify,loop(loop-rotate,indvars),loop-unroll<no-peeling;full-unroll-max=256;O3>,"
     "instcombine<no-verify-fixpoint>,simplifycfg)"
 )
 #: Make the state bytes values of the loop.

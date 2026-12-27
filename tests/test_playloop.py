@@ -228,9 +228,9 @@ def test_each_voices_high_byte_knows_its_low_one(prefix, tmp_path):
 )
 def test_only_the_carry_of_a_constant_step_joins_two_bytes(prefix, tmp_path, step, limit, carry):
     """A byte raised where the other's step passes its end is its high byte; one raised
-    where that reaches any other value is not."""
+    where that reaches any other value is stepped on a condition."""
     test = "BNE" if limit == "$00" or limit == "$40" else "BCS"
-    _, got = moves(
+    labels, got = moves(
         prefix,
         tmp_path,
         f"""
@@ -249,9 +249,15 @@ hi:     .byte 0
 end:
 """,
     )
-    raised = [m for m in got["cells"].values() if "carries" in m]
-    assert [("lows" in m, m.get("tests", False)) for m in raised] == [(carry, not carry)]
+    high = got["cells"][labels["hi"]]
+    assert high.get("lows") == ([labels["lo"]] if carry else None)
+    assert high.get("carries") == ([1] if carry else None)
+    assert high.get("steps") == (None if carry else [1])
+    assert high.get("tests", False) is not carry
 
+
+#: A song as long as a byte position reaches.
+SONG = f"song:   .byte {','.join(str(k & 15) for k in range(256))}\n"
 
 AMOUNT = """
 entry:  LDA rate
@@ -292,7 +298,62 @@ def test_the_carry_of_a_computed_amount_joins_two_bytes(
     src = AMOUNT.format(amount=amount, carry=carry)
     labels, got = moves(prefix, tmp_path, src)
     low, high = (got["cells"][labels[n]] for n in ("lo", "hi"))
-    assert low["rates"] == rates and high["carries"] == [1]
+    assert low["rates"] == rates and high["carries" if joined else "steps"] == [1]
     assert (high.get("lows"), high.get("tests")) == (
         ([labels["lo"]], None) if joined else (None, True)
     )
+
+
+def test_state_a_long_loop_clears_is_still_seen(prefix, tmp_path):
+    """A loop over every voice's state fixes each address it stores to, however many turns
+    it takes, and the first call, the only one to clear, stays one of the loop's: the
+    positions are cursors."""
+    src = """
+entry:  LDA again
+        BEQ play
+        LDX #$29
+        LDA #$00
+clear:  STA pos,X
+        DEX
+        BPL clear
+        STA again
+play:   LDY pos
+        LDA song,Y
+        STA $C000
+        INC pos
+        LDY pos+41
+        LDA song,Y
+        STA $C001
+        INC pos+41
+        RTS
+again:  .byte 1
+"""
+    src += f"pos:    .byte {','.join('0' * 42)}\n{SONG}end:\n"
+    labels, got = moves(prefix, tmp_path, src)
+    for at in (labels["pos"], labels["pos"] + 41):
+        cell = got["cells"][at]
+        assert (cell["role"], cell["steps"]) == ("cursor", [1])
+
+
+@pytest.mark.parametrize("voice", [0, 1, 2])
+def test_a_position_stepped_on_a_condition_is_a_cursor(prefix, tmp_path, voice):
+    """The step a comparison alone decides is a step of its constant, no carry."""
+    src = """
+entry:  LDX #$02
+voice:  LDY pos,X
+        LDA song,Y
+        STA $C000,X
+        DEC wait,X
+        BPL held
+        LDA #$02
+        STA wait,X
+        INC pos,X
+held:   DEX
+        BPL voice
+        RTS
+pos:    .byte 0,1,2
+wait:   .byte 2,1,0
+"""
+    labels, got = moves(prefix, tmp_path, src + SONG + "end:\n")
+    cell = got["cells"][labels["pos"] + voice]
+    assert (cell["role"], cell["steps"]) == ("cursor", [1]) and "carries" not in cell
