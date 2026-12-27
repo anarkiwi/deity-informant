@@ -5931,12 +5931,29 @@ class Module:  # pylint: disable=too-many-instance-attributes
         }
         origins = {name: a for a, (name, _, _) in self.dobjs.items()}
         nodes = lookaside.adjacent(nodes, volatile)
-        nodes, self.row_names, self.row_widths = table_rows.access(nodes, self.strides, origins)
+        nodes, self.row_names, self.row_widths = table_rows.access(
+            nodes, self.strides, origins, self.holding
+        )
         updates.settle(nodes, volatile, self.state_c())
         nodes = lookaside.addressed(nodes)
         self.uses.symbols |= uses.of(nodes, views).symbols
         self.mem.blocks_used = self.uses.blocks
         return nodes
+
+    def holding(self, base, arrays):
+        """The region or held span holding ``base`` whose array also holds each of ``arrays``
+        (``{name: address}``), itself or in the block both lie in, else None: an address less
+        ``base`` is then an offset in that array, in every state's layout that keeps the bytes
+        between (:func:`_packs` does a row's)."""
+        views = {name: k for name, k, _ in self.dobjs.values()}
+        places, found = set(), None
+        for name in arrays:
+            org, n = span_of(self.mem, views[name])
+            b = self.mem.block_of(org, org + n - 1)
+            places.add(("block", b) if b in self.uses.blocks else views[name])
+            found = views[name] if org <= base < org + n else found
+        moved = {self.mem.moves(a) for a in (base, *arrays.values())}
+        return found if len(places) == len(moved) == 1 else None
 
     def word_arrays(self, nodes):
         """The arrays ``nodes`` join as words (:func:`lookaside.pairs`) as ``{low: high}``, each

@@ -183,6 +183,7 @@ class Lift:
             if name in rows or name == lookaside.ROW:
                 part = FIELD.match(text, end)
                 k, end = int(part[1], 16), part.end()
+                k += rows[name]["offset"] if name in rows else 0
                 rest = [f"{k} + ({x})" if k else x for x in rest]
             if name in rows:
                 made = f"{rows[name]['array']}[{rest[0]}]"

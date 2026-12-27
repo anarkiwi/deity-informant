@@ -448,6 +448,11 @@ def _defined(defs, placed=None):
     return ["#ifdef CGEN_PLACED", *lines(kept), "#else", *lines(defs), "#endif"]
 
 
+def _array(k):
+    """The array of region ``k`` or held span ``("held", j)``."""
+    return f"C{k[1]}" if isinstance(k, tuple) else f"R{k}"
+
+
 def _objects_h(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     mem, dobjs, packs, extents, acc=None, written=(), proven=None
 ):
@@ -472,19 +477,31 @@ def _objects_h(  # pylint: disable=too-many-arguments,too-many-positional-argume
         size = org + n - base if acc is None else (0 if ext is None else ext[1] - base)
         size = proven.get(base, size)
         out.append(f"#define {name}_LEN {size}")
-        arr = f"C{k[1]}" if isinstance(k, tuple) else f"R{k}"
+        arr = _array(k)
         at = f"{arr} + ({name}_ORG - {arr}_ORG)"
         out.append(f"#define {name} {packing.typed_view(at, typed)}")
     return out
 
 
-def _rows_h(mod):
+def _rows_h(mem, mod):
     """The ``.h`` lines of the rows the ``.c`` reads (:mod:`rows`): each one's struct, and of
-    those at a byte offset the accessor from the view of their first field."""
-    out = []
-    for name, (base, stride) in mod.row_names.items():
-        out.append(table_rows.struct(name, stride))
-        out.append(f"#define {name}(at) ((struct {name} *)({mod.dobjs[base][0]} + (at)))")
+    those at a byte offset the accessor from where their first byte lies. The array may end
+    inside the last row, after the last field read there: where pointers are wider than the
+    program's the row's address is computed as a number, so that no compiler takes the whole
+    row to be in the array."""
+    out, near, far = [], [], []
+    for name, row in mod.row_names.items():
+        org, n = printer.span_of(mem, row.place)
+        b = _block(mem, org, org + n)
+        if b in mem.packs:
+            at = packing.position(b, mem.packs[b], row.base)
+        else:
+            at = f"{_array(row.place)} + {row.base - org}"
+        out.append(table_rows.struct(name, row.stride))
+        near.append(f"#define {name}(at) ((struct {name} *)({at} + (at)))")
+        far.append(f"#define {name}(at) ((struct {name} *)((uintptr_t)({at}) + (at)))")
+    if out:
+        out += ["#if UINTPTR_MAX == 0xFFFF", *near, "#else", *far, "#endif"]
     return out + [table_rows.struct(f"{o}_row", n) for o, n in sorted(mod.row_widths.items())]
 
 
@@ -539,6 +556,23 @@ def _fixed(mod, pcs, acc):
     return {a for at in taken if len(at) == 1 for a in at}
 
 
+def _row_views(mem, mod, b, views, objs, acc):
+    """The ``(origin, length)`` of each row in block ``b`` some field of which the state's
+    ``views`` or the runs of its objects ``objs`` take a byte of: every byte from the row's
+    first, unread ones too, so that the row's fields lie as far apart as the code has them."""
+    out = []
+    for row in mod.row_names.values():
+        org, n = printer.span_of(mem, row.place)
+        if _block(mem, org, org + n) != b:
+            continue
+        starts = set(row.arrays.values())
+        runs = [packing.extent(mem.blocks[b], o, objs[o], acc) for o in starts & objs.keys()]
+        ends = [o + n for o, n in views if o in starts] + [run[1] for run in runs if run]
+        if max(ends, default=0) > row.base:
+            out.append((row.base, max(ends) - row.base))
+    return out
+
+
 def _packs(mem, mod, text, acc):
     """``(packs, extents)``: per block the runs of one state's layout (:func:`packing.parts`;
     its accesses ``acc``, the ``.c`` ``text``), and per object base its extent: an array the
@@ -546,7 +580,8 @@ def _packs(mem, mod, text, acc):
     a site of no instruction (operations the lift fused, whose reads no fact places) names
     also from its origin to the last byte such a site may reach (``view_ends``); one holding a
     site's own operand (``view_operands``), which no access records, also to that operand; one
-    a site no run of the state takes names at one address (:func:`_fixed`), to that byte."""
+    a site no run of the state takes names at one address (:func:`_fixed`), to that byte. The
+    rows the ``.c`` reads are each one view, from their first byte to the last of any field."""
     names, packs, extents = packing.named(text), {}, {}
     arrays = [(x, o, n) for x, (o, n) in _arrays(mem).items()]
     for b in sorted(mem.blocks_used):
@@ -586,6 +621,7 @@ def _packs(mem, mod, text, acc):
             ext = packing.hull(span, mod.object_sites(b, j), acc)
             extents[("obj", b, j)] = ext
             views += [(ext[0], ext[1] - ext[0])] if ext else []
+        views += _row_views(mem, mod, b, views, objs, acc)
         packs[b], ext = packing.parts((lo, hi), views, objs, acc)
         extents.update(ext)
     return packs, extents
@@ -1427,7 +1463,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         store += _overrun_h(mod.dobjs, mod.ext_len, mod.ext_end)
         store += mod.state_h()
         store += _block_objects_h(mem, mod, mem.packs, extents)
-        store += _rows_h(mod)
+        store += _rows_h(mem, mod)
         store += ([] if writes is None else _io_h(writes)) + unheld
         for name, text in (("CGEN_IX", IX), *lookaside.MACROS.items()):
             store += text.splitlines() if name in used else []
@@ -1463,8 +1499,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             for a, (name, _, _) in mod.dobjs.items()
         },
         "rows": {
-            name: {"array": mod.dobjs[base][0], "stride": stride}
-            for name, (base, stride) in mod.row_names.items()
+            name: dict(zip(("array", "offset"), row.nearest()), stride=row.stride)
+            for name, row in mod.row_names.items()
         },
         "words": {low.removesuffix("_lo"): [low, high] for low, high in mod.words.items()},
         "idioms": {k: mod.idioms[k] for k in ("add", "sub", "shl", "shr", "store")},

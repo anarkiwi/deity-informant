@@ -926,8 +926,12 @@ the stores of the bytes it is kept in, with what the start states leave there. A
 program's data may be any, so rows that only the data spaces, as where one gives the next one's
 offset, stay arrays (`table1[1 + v2]`). So do rows the program writes every byte of, its state,
 and those with an array the layout names or whose name
-says what a call does to it. `info["rows"]` gives each row's `array`, which it is placed by, and
-`stride`.
+says what a call does to it. A row's fields have to lie as far apart in the C as in the program.
+So a row is one only where a single array of the C, a region or a data block, holds its first byte
+and all its fields, and each state's header keeps every byte of that array from a row's first to
+the last any of its fields takes in the state's run, bytes nothing reads among them
+(`_row_views`). `info["rows"]` gives each row's `stride`, the `array` nearest its first byte and
+the byte's `offset` there.
 
 Bytes read at several constants from one pointer are the fields of the row it is at,
 `row_at(O1_0, v19)->f07`, of `struct O1_0_row`. A pointer also read at a byte the code computes is
