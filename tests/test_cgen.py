@@ -1539,6 +1539,21 @@ step:   .byte 2,2,2,2
 high:   .byte 1,2,3,0
 end:
 """
+TRIPLED = """
+entry:  LDX kind
+        CPX #$F9
+        BNE out
+        SBC #$01
+        STA val
+        ADC val
+        ADC val
+        SBC #$01
+        STA $C000
+out:    RTS
+kind:   .byte $F9
+val:    .byte 0
+end:
+"""
 SWEEP = """
 entry:  AND #$01
         STA dir+1
@@ -6419,6 +6434,10 @@ def test_an_effect_before_a_loop_test_runs_once(prefix, tmp_path):
     """A block with an effect (`DEC`) between a loop's exit and its latch's test: the effect
     runs once a pass, whether or not the two tests make one condition."""
     check(prefix, tmp_path, BORROW, entry_calls(range(4), 3))
+
+
+def test_a_byte_added_to_itself_with_carry_is_added_twice(prefix, tmp_path):
+    check(prefix, tmp_path, TRIPLED, entry_calls(range(256)))
 
 
 def test_cycle_entered_at_two_points_selects_its_entry(prefix, tmp_path):
