@@ -4200,7 +4200,6 @@ pub fn analyze(
             &code,
             vars,
             &sets,
-            &objs,
             loaded,
             given.written,
         ));

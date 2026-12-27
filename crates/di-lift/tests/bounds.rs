@@ -149,3 +149,34 @@ fn a_column_the_facts_saw_read_past_its_partners_extent_is_read_alone() {
     let without = guards(&lift_columns(Vec::new()), 0x1008);
     assert!(!without.is_empty() && without.iter().all(|w| w.ok == [(0, 3)]));
 }
+
+/// A store to `$1100` by an index the device gives, in a program loaded up to `$1110` whose
+/// table at `$1100` has a second column at `$1108`, read by another index.
+#[test]
+fn a_store_is_bounded_by_where_it_leaves_the_program_itself() {
+    let code: &[u8] = &[
+        0xae, 0x00, 0xc0, // LDX $C000
+        0xbd, 0x00, 0x11, // LDA $1100,X
+        0x5d, 0x08, 0x11, // EOR $1108,X
+        0xac, 0x01, 0xc0, // LDY $C001
+        0x99, 0x00, 0x11, // STA $1100,Y
+        0x60, // RTS
+    ];
+    let opts = Opts {
+        loaded: Some((0x1000, 0x1110)),
+        ..Opts::default()
+    };
+    let p = lift_with(
+        &image(&[(0x1000, code)]),
+        &entries(&[0x1000]),
+        &[(0xc000, 0xc100)],
+        &Facts::default(),
+        opts,
+    );
+    let g = guards(&p, 0x100c);
+    assert!(!g.is_empty() && g.iter().all(|w| w.ok == [(0, 0x0f)]));
+    assert!(g
+        .iter()
+        .flat_map(|w| &w.tables)
+        .all(|e| (e.base, e.end) == (0x1100, 0x1110)));
+}
