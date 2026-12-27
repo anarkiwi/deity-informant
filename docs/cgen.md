@@ -262,6 +262,9 @@ naming its address in `stored`.
      intersect or they hold one value, back edges first; only values a copy connects merge.
      The copies left are a parallel assignment, sequenced through a temporary where a
      destination is read by another's source.
+   - *Positions*: a block argument moved on by a constant, passed on and used in an address, is
+     stepped by an assignment (`v = v + 1; ... t[v]`), not an expression at each use, where the
+     stepped value can share its variable.
    - *Recomputation*: a load of one fixed, non-volatile cell prints at each use (one use
      included, a check that traps between them) when no operation that may write the cell (a store whose address interval
      holds it, a call) lies on a path from the load to a use.
