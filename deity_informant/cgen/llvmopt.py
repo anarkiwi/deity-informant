@@ -144,7 +144,15 @@ DROPPED = {"llvm.insertvalue", "llvm.extractvalue", "llvm.intr.assume", *TRANSPA
 #: ``arith.cmpi`` predicates, which ``llvm.icmp`` numbers alike.
 EQ, NE, SLT, SLE, SGT, SGE, ULT, ULE, UGT, UGE = range(10)
 
+#: A function's value, its operation and the rest of the line; a phi's values; the integers a
+#: cast or choice is of, past a condition; a masked word; and what is left of a word's bytes.
+_VALUE = re.compile(r"^  (%\S+) = (?:tail )?(\w+) (.*)$", re.M)
+_WAYS = re.compile(r"\[ (\S+), %\S+ \]")
+_OF = re.compile(r"\bi(?:8|16|32|64) ([^\s,]+)")
+_MASKED = re.compile(r"i\d+ (\S+), (-?\d+)")
+_LEFT = re.compile(r"^  (?:tail )?call void @next\(i8 (?:\w+ )*(\S+)\)", re.M)
 _LOC = re.compile(r'"o":(\d+):1(?!\d)')
+_DBG = re.compile(r", !dbg !\d+")
 _FUSED = re.compile(r"fused<#llvm\.di_subprogram<.*?>>\[(.*?)\]")
 _MEM = re.compile(r'"memref\.(load|store)"\(([^)]*)\) : \(([^)]*)\) -> (\S+)')
 _GET = re.compile(r'^(%[\w$.-]+) = "memref\.get_global"\(\) <\{name = @(\w+)\}>')
@@ -786,11 +794,11 @@ def loops(text, prefix):
 
 
 def entered(text, values, prefix):
-    """The blocks of the loop ``text`` (:func:`endless`) once for each ``(address, value)`` of
-    ``values``: the byte at the address has the value whenever a call starts, and what the
-    call leaves in it is the argument of ``@next``."""
-    body = re.search(rf"(?ms)^define void @{re.escape(MAIN)}\(.*?^\}}\n", text)[0]
-    copies = []
+    """LLVM IR of the loop ``text`` (:func:`endless`) once for each ``(address, value)`` of
+    ``values``, each a text: the byte at the address has the value whenever a call starts, and
+    what the call leaves in it is the argument of ``@next``; and what they share."""
+    whole = re.search(rf"(?ms)^define void @{re.escape(MAIN)}\(.*?^\}}\n", text)[0]
+    body, copies = _DBG.sub("", whole), []
     for n, (a, k) in enumerate(values):
         head = re.search(rf"(?m)^  %\S+ = phi i8 (?=.*%init\.{a},)(.*)$", body)
         ways = re.findall(r"\[ (\S+), %(\S+) \]", head[1])
@@ -800,11 +808,42 @@ def entered(text, values, prefix):
         end = re.search(rf"(?ms)^{re.escape(latch)}:.*?(?=^  br )", copy).end()
         copy = f"{copy[:end]}  call void @next(i8 {after})\n{copy[end:]}"
         copies.append(copy.replace(f"@{MAIN}(", f"@{MAIN}.{n}(", 1))
-    text = text.replace(body, "".join(copies)) + "declare void @next(i8)\n"
-    found = loops(
-        mlir.run(prefix, ["opt", "-S", "-strip-debug", f"-passes={ENTERED}"], text), prefix
-    )
-    return [found[f"{MAIN}.{n}"] for n in range(len(values))]
+    text = text.replace(whole, "".join(copies)) + "declare void @next(i8)\n"
+    text = mlir.run(prefix, ["opt", "-S", "-strip-debug", f"-passes={ENTERED}"], text)
+    made = re.compile(rf"(?ms)^define void @{re.escape(MAIN)}\.(\d+)\(.*?^\}}\n")
+    found = {int(m[1]): m[0] for m in made.finditer(text)}
+    return [found[n] for n in range(len(values))], made.sub("", text)
+
+
+def left(copy):
+    """The constants the argument of ``@next`` in ``copy`` (:func:`entered`) may be, with None
+    where it may be anything else, by the choices, casts and masks it is made with alone; None
+    where a word it is a byte of is joined or shifted."""
+    defs = {m[1]: m for m in _VALUE.finditer(copy)}
+    out, seen, todo = set(), set(), _LEFT.findall(copy)
+    while todo:
+        if (v := todo.pop()) in seen:
+            continue
+        seen.add(v)
+        if re.fullmatch(r"-?\d+", v):
+            out.add(int(v) & 255)
+            continue
+        op, rest = defs[v].groups()[1:] if v in defs else ("", "")
+        if op in ("lshr", "or", "add") and not re.search(r"\bi8 ", rest):
+            return None
+        ways = []
+        if op == "phi":
+            ways = _WAYS.findall(rest)
+            if any(x in defs and f"@{CELL}" in defs[x][3] for x in ways):
+                ways = []
+        elif op in ("select", "freeze", "trunc", "zext"):
+            ways = _OF.findall(rest.split(" to ")[0])
+        elif op == "and" and (m := _MASKED.match(rest)) and int(m[2]) & 255 == 255:
+            ways = [m[1]]
+        if not ways:
+            return {None}
+        todo += ways
+    return out
 
 
 def _words(text, cells):

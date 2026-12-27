@@ -6,7 +6,7 @@ import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from awhbitahl import runfacts
 from deity_informant import cgen
-from deity_informant.cgen import playloop
+from deity_informant.cgen import llvmopt, playloop
 from deity_informant.cgen.playloop import Cell, kind
 
 pytestmark = T.pytestmark
@@ -704,3 +704,36 @@ end:
     labels, got = moves(prefix, tmp_path, src)
     found = got["elements"][labels["data"] + 1]
     assert (found["role"], found["loads"]) == ("latch", True) and "steps" not in found
+
+
+@pytest.mark.parametrize(
+    "made, want",
+    [
+        ("", {5}),
+        ("%x = select i1 %c, i8 3, i8 -1", {3, 255}),
+        ("%x = phi i8 [ 1, %a ], [ %y, %b ]\n  %y = freeze i8 2", {1, 2}),
+        ("%x = phi i8 [ 1, %a ], [ %x, %b ]", {1}),
+        ("%x = trunc i16 %y to i8\n  %y = select i1 %c, i16 258, i16 7", {2, 7}),
+        ("%x = trunc i16 %y to i8\n  %y = and i16 %z, 255\n  %z = zext i8 4 to i16", {4}),
+        ("%x = trunc i16 %y to i8\n  %y = and i16 %z, 15", {None}),
+        ("%x = zext i1 %c to i8", {None}),
+        ("%x = load i8, ptr %p, align 1", {None}),
+        ("%x = tail call i8 @io_read(i64 1)", {None}),
+        ("%x = add i8 %y, 1", {None}),
+        ("%x = phi i8 [ %init.7, %a ], [ 1, %b ]\n  %init.7 = call i8 @cell.7()", {None}),
+        ("%x = trunc i16 %y to i8\n  %y = lshr i16 %z, 8", None),
+        ("%x = trunc nuw i16 %y to i8\n  %y = or disjoint i16 %z, %w", None),
+    ],
+)
+def test_what_a_call_leaves_is_read_through_choices_and_casts(made, want):
+    copy = f"define void @f() {{\n  {made}\n  call void @next(i8 {'%x' if made else 5})\n}}\n"
+    assert llvmopt.left(copy) == want
+
+
+def test_a_copy_read_as_text_is_as_one_imported(prefix, tmp_path, monkeypatch):
+    """The import read where a word is joined finds what the text gives."""
+    for src in (STOPPING, SWEEP, CURSOR):
+        _, got = moves(prefix, tmp_path, src)
+        with monkeypatch.context() as patch:
+            patch.setattr(llvmopt, "left", lambda copy: None)
+            assert moves(prefix, tmp_path, src)[1] == got
