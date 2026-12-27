@@ -24,6 +24,9 @@ WAYS = 8
 NODES = 256
 #: Entries of the cache of the BDDs, which else grows with what they are asked.
 CACHE = 1 << 20
+#: The managers BDDs may be left of. One collected in a cycle with its BDDs may go before them,
+#: and they read it as they go: held here it is in none.
+_MANAGERS = []
 #: Alternatives a condition is written in; one of more is written with less of it named.
 MOST = 16
 
@@ -119,6 +122,7 @@ class Paths:
         """Start with no place known, each named by ``name``."""
         self.loop, self.name, self.fresh = None, name, count()
         self.bdd = cudd.BDD()
+        _MANAGERS.append(self.bdd)
         self.bdd.configure(reordering=False, max_cache_hard=CACHE)
         self.always, self.never = self.bdd.true, self.bdd.false
         #: The variables of each place, the highest bit's first, and the place of each.
@@ -132,13 +136,14 @@ class Paths:
         self.smaller, self.cubes = {}, {}
 
     def close(self):
-        """Release every BDD so the manager can go."""
+        """Release every BDD, and each manager none is left of."""
         self.place.clear()
         all_held = (self.vars, self.tables, self.said, self.split, self.taken, self.since)
         all_held += self.lost, self.turned, self.smaller, self.cubes
         for held in (*all_held, self.memo, self.known, self.truth):
             held.clear()
         self.loop = self.bdd = self.always = self.never = self.turns = None
+        _MANAGERS[:] = [bdd for bdd in _MANAGERS if len(bdd)]
 
     def either(self, conditions):
         """The condition that any of ``conditions`` holds."""

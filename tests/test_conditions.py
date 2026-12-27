@@ -1,6 +1,8 @@
 """Under what state a call makes each move, by what the calls of the program itself do."""
 
+import gc
 import itertools
+import sys
 from functools import reduce
 from itertools import product
 from operator import add, and_, eq, ge, lt, ne, or_, sub, xor
@@ -697,6 +699,22 @@ def test_what_two_turns_find_is_no_contradiction():
         del turn, x, named, before, kept
     finally:
         paths.close()
+
+
+def test_a_manager_outlives_the_conditions_collected_with_it(monkeypatch):
+    """Conditions in a cycle with their unclosed paths go in no order, and none after the
+    manager; a manager with none left goes at the next close."""
+    said = []
+    monkeypatch.setattr(sys, "unraisablehook", lambda what: said.append(str(what.exc_value)))
+    paths = Bare()
+    held = [paths.unknown("x"), paths]
+    held.append(held)
+    manager = id(paths.bdd)
+    del paths, held
+    gc.collect()
+    assert manager in map(id, conditions._MANAGERS)
+    Bare().close()
+    assert not said and manager not in map(id, conditions._MANAGERS)
 
 
 def test_a_load_says_what_it_stores(prefix, tmp_path):

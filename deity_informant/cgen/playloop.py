@@ -1173,6 +1173,7 @@ def analyse(text, entry, reach, prefix, pointers=None):
     for at, cell in arrays.items():
         cell.moves = _moves(loop.paths, stored[at].moves) if at in stored else []
     turns = loop.turns()
+    del made, stored
     loop.paths.close()
     follow(cells, text, prefix)
     return cells, arrays, turns
