@@ -141,6 +141,12 @@ ALIAS = {f"llvm.{k}": f"arith.{v}" for k, v in BINARY.items()} | {
     "llvm.select": "arith.select",
     "llvm.mlir.constant": "arith.constant",
 }
+#: A call of a minimum, a maximum or a saturating sum or difference: its result, name, type,
+#: operands and location.
+_CHOSEN = re.compile(
+    r"(?m)^  %(\S+) = (?:tail )?call (?:range\(.*?\) )?i\d+ "
+    r"@llvm\.([su](?:min|max)|u(?:add|sub)\.sat)\.(i\d+)\(i\d+ (?:noundef )?([^ ,]+), i\d+ (?:noundef )?([^ )]+)\)(?: #\d+)?(.*)\n"
+)
 MINMAX = {"smax": "maxsi", "smin": "minsi", "umax": "maxui", "umin": "minui"}
 #: Operations recovered as the value they pass on, or as nothing.
 TRANSPARENT = {"llvm.freeze", "llvm.intr.expect"}
@@ -749,6 +755,21 @@ def _imported(text):
     return mlir.parse(_FUSED.sub(r"\1", text)).regions[0][0].ops
 
 
+def _spelled(m):
+    """The lines of LLVM IR that choose by a comparison what call ``m`` of :data:`_CHOSEN` does."""
+    x, name, t, a, b, rest = m.groups()
+    made, less, ways = "", f"{a}, {b}", (a, b)
+    when = f"{name[0]}{'gt' if name.endswith('max') else 'lt'}"
+    if name.endswith(".sat"):
+        new, when = f"%made.{x}", "uge"
+        made = f"  {new} = {name[1:4]} {t} {less}{rest}\n"
+        less, ways = (less, (new, 0)) if name == "usub.sat" else (f"{new}, {a}", (new, -1))
+    return (
+        f"{made}  %when.{x} = icmp {when} {t} {less}{rest}\n"
+        f"  %{x} = select i1 %when.{x}, {t} {ways[0]}, {t} {ways[1]}{rest}\n"
+    )
+
+
 def endless(text, entry, reach, prefix):
     """LLVM IR of a loop calling ``entry`` of LLVM IR ``text``, None where a call is left.
 
@@ -796,7 +817,7 @@ def loops(text, prefix):
     """``{name: blocks}`` of the functions of LLVM IR ``text`` that are :data:`MAIN` or copies
     of it, the operations with their :data:`ALIAS`."""
     out = {}
-    for f in _imported(mlir.run(prefix, RAISE, text)):
+    for f in _imported(mlir.run(prefix, RAISE, _CHOSEN.sub(_spelled, text))):
         if (name := f.prop("sym_name") or "").startswith(MAIN) and f.regions[0]:
             out[name] = f.regions[0]
             for o in (o for b in out[name] for o in b.ops):
@@ -1056,7 +1077,7 @@ def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
     :data:`OVERWRITTEN` and :data:`PASSES`, given the loads' ``ranges`` and what may reach a
     ``device`` (:func:`lower`), in the same dialects with the same locations and attributes;
     the tools run under ``prefix`` (:func:`mlir.runner`). ``view`` is called with the LLVM IR
-    after the memory passes and each access's address interval by location number. ``pure``:
+    after the memory passes and the :class:`Table`. ``pure``:
     the types ``(ins, out)`` by name of functions of their arguments alone it calls and does
     not declare."""
     head, rest = text.split("\n", 1)
@@ -1065,7 +1086,7 @@ def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
     reduce = ("opt", f"-passes={MEMORY if pure is None else OVERWRITTEN}", "-S")
     low = _run(prefix, [reduce], expose(_run(prefix, LOWER, low), pure or ()))
     if view:
-        view(low, table.reach)
+        view(low, table)
     low = hide(low)
     if pure is not None:
         low = headed(mlir.run(prefix, list(SCALAR), low), prefix)

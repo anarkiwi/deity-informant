@@ -4751,9 +4751,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         does to its state (:mod:`playloop`)."""
         entries = [f.name for f in self.funcs if not f.private]
 
-        def view(low, reach):
+        def view(low, table):
             if len(entries) == 1:
-                found = playloop.analyse(low, entries[0], reach, self.prefix)
+                at = {n: self.pointer(where) for n, where in enumerate(table.locs, 1)}
+                found = playloop.analyse(low, entries[0], table.reach, self.prefix, at)
                 self.calls_do, self.elements_do = found
 
         for f in self.funcs:
@@ -4765,6 +4766,18 @@ class Module:  # pylint: disable=too-many-instance-attributes
         ops[:] = [o for o in ops if o.prop("sym_name") not in arithmetic.CALLS]
         for f in self.funcs:
             arithmetic.show(f)
+
+    def pointer(self, where):
+        """``(pc, (low, high))``: the instruction at location ``where`` and the addresses of the
+        pointer it accesses memory through: one in zero page, or the operand the program stores;
+        none where it is of neither kind."""
+        if (at := re.search(r"0x([0-9a-f]+)", where)) is None:
+            return None, ()
+        pc, image = int(at[1], 16), self.mem.image
+        mode = OPS.get(image[pc], ("", ""))[1]
+        if mode in ("indx", "indy"):
+            return pc, (image[pc + 1 & 0xFFFF], image[pc + 1 & 0xFFFF] + 1 & 0xFF)
+        return pc, (pc + 1 & 0xFFFF, pc + 2 & 0xFFFF) if mode in ("abs", "absx", "absy") else ()
 
     def drop_unused(self):
         """Keep of the functions what something observable needs (:func:`unused.drop`): an
