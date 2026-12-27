@@ -2876,6 +2876,27 @@ def test_a_folded_loads_certified_accesses_are_met_copy_by_copy():
     assert printer.Module.certified(mod, folded((0x4B, 0x4D)), load) == [0x4B, 0x4C, 0x4C]
 
 
+def test_an_io_write_the_paths_keep_to_the_device_touches_no_memory():
+    """A store no run takes, by an index the lift does not bound, whose paths address the SID
+    alone: no byte of memory is left it. With no address known it may touch any."""
+    mod = types.SimpleNamespace(
+        extents=None, addr_sets={(0x1000, True): [(0xD404, 0xD405)]}, copy_pcs=printer.CopyRows({})
+    )
+    mod.mem = types.SimpleNamespace(io=np.zeros(0x10000, dtype=bool), loaded=(0x1000, 0x2000))
+    mod.mem.io[0xD400:0xD800] = True
+    mod.mem.is_volatile = lambda lo, hi: bool(mod.mem.io[lo : hi + 1].all())
+    mod.certified = mod.block = mod.run_of = lambda f, o: None
+    for name in ("copies_of", "io_set", "io_memory", "extent"):
+        setattr(mod, name, functools.partial(getattr(printer.Module, name), mod))
+    func = folded((0, 0xFFFF))
+    func.proven_iv = lambda o: None
+    store = printer.Op("func.call", [], ["%a", "%v"], "callee = @io_write", [], pc=0x1000)
+    assert not printer.Module.touched(mod, func, store, 0, 0xFFFF, None)[0]
+    mod.addr_sets = {}
+    mod.addr_set = lambda f, o, calls=True: []
+    assert printer.Module.touched(mod, func, store, 0, 0xFFFF, None)[0] == [(0, 0xFFFF)]
+
+
 def test_a_folded_loads_address_set_is_every_copys():
     """The address set of a folded load joins its copies'; it has none where a copy that
     takes several has none, a copy whose index the code fixes adds its one address, and a

@@ -5008,7 +5008,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         ``(lo, hi)``, per copy ``per``) may touch, and the :data:`state.WHY` code of its kind:
         the proven ones where the facts give them (:meth:`certified`) and ``proven``; a
         clamped access with no extent its certified reach (:meth:`run_reach`); else its
-        :meth:`extent`."""
+        :meth:`extent`, none of memory for an I/O call that only takes volatile ones."""
         got = self.certified(f, o) if proven else None
         if got is not None:
             return held_runs(got), INDEXED if got[-1] - got[0] < regions.BOUNDED else POINTER
@@ -5018,7 +5018,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         kind, _, runs = self.extent(f, o, (lo, hi), per)
         if kind != "block" and (run := self.run_of(f, o)) is not None:
             return [(max(lo, run[0]), min(hi, run[1]))], INDEXED
-        if kind == "any" or not runs:
+        if kind == "any" or not runs and kind != "io":
             return [(0, 0xFFFF)], UNKNOWN
         return runs, INDEXED if kind in ("span", "array", "copies") else POINTER
 
