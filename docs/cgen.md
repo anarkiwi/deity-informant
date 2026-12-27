@@ -901,10 +901,15 @@ as the halves of a word at one index have one row, with the `high` one's address
 (`deity_informant/cgen/conditions.py`):
 
 ```json
-{"step": -1, "when": [[[{"cell": 4185}, "in", 1, 128]]]}
+[{"seq": 1, "step": -1, "when": [[]]},
+ {"seq": 7, "load": {"source": [4186], "streams": []},
+  "when": [[[{"cell": 4185, "seq": 1}, "in", 128, 255]]]}]
 ```
 
-The move is one of `set`, `step`, `flip` and `rate`, with its constant or sign, or `load`, with
+This byte is stepped by every call, and loaded again where the step took it below zero.
+
+`seq` orders the moves of one call, of every row alike; moves no call makes both of may share
+one. A move is of the value the moves before it left. It is one of `set`, `step`, `flip` and `rate`, with its constant or sign, or `load`, with
 the `source` the value is computed from and the `streams` of the reads through a pointer among it.
 `when` is a list of alternatives, one of which holds; an alternative is a list of terms, all of
 which do; `[[]]` is every call.
@@ -918,22 +923,27 @@ which do; `[[]]` is every call.
 
 | place | the byte |
 | --- | --- |
-| `{"cell": a}` | at address `a` |
+| `{"cell": a}` | at address `a`, as the call found it |
+| `{"cell": a, "seq": n}` | at address `a`, once every move of it with a `seq` of at most `n` is made |
 | `{"element": b}` | of the array at `b`, at the index of the element that moves |
 | `{"element": b, "at": a, "plus": k}` | of the array at `b`, at the byte at `a`, an address or a place, plus `k`, modulo 256 |
 | `{"byte": place, "add": k}` | at the place, plus `k`, modulo 256 |
-| `{"stream": [lo, hi], "from": [...], "at": a, "plus": k, "pc": p}` | the instruction at `p` reads through the pointer at `lo` and `hi`, whose bytes come from the state and arrays `from`, at the position in the byte at `a` (null: none) plus `k`; `plus` null: at a position with no name |
+| `{"stream": [lo, hi], "from": [...], "at": a, "plus": k, "pc": p}` | the instruction at `p` reads through the pointer at `lo` and `hi`, whose bytes come from the state and arrays `from`, an address or a `cell` with its `seq`, at the position in the byte at `a` (null: none) plus `k`; `plus` null: at a position with no name |
 
-Every value is the one the call found, whatever the call has done to the byte before it tests it: a
-counter stepped, then tested, is told by what it was. Under an alternative that ends with
-something unnamed the move may be made, under any other it is. A move under no alternative that
-may hold is not made.
+Every other byte is as the call found it. Under an alternative that ends with something unnamed
+the move may be made, under any other it is. A move under no alternative that may hold is not
+made. So making the moves in order, from the state a call found, gives the state it leaves,
+but for what is loaded and what is unnamed.
 
-A condition is a BDD over the bits of the bytes found, relative to the last block every way to it
+The values a byte takes are those the flattened loop makes of it by choices, steps and flips. One
+a way passes over for a value before it, as where a sum is made before it is known to be wanted,
+is none of them: its move is the one that chooses it. Inside a loop left in the call none is.
+
+A condition is a BDD over the bits of these bytes, relative to the last block every way to it
 takes; what has no name is quantified out of it where it is written. One too large to follow is
 known by fewer of its places; one of more than sixteen alternatives keeps eight of those that are
 sure, the rest written by fewer of theirs. On another turn of a loop left in the call only what is fixed for
-the whole call is taken to hold. No order is given between two moves one call makes.
+the whole call is taken to hold.
 
 It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no
 loop fixes may reach. Two bytes the lift computes no word of, as a carry of an inverted amount

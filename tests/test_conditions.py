@@ -2,6 +2,8 @@
 
 import itertools
 from functools import reduce
+from itertools import product
+from operator import add, eq, ge, lt, ne, xor
 from types import SimpleNamespace
 
 import numpy as np
@@ -115,106 +117,142 @@ tempo:  .byte 3
 end:
 """
 
+PROGRAMS = {"gated": GATED, "sweep": SWEEP, "cursor": CURSOR, "search": SEARCH, "versus": VERSUS}
 
-def byte(place, ram):
-    """The byte at ``place`` in ``ram``, None where that is not said."""
-    if "byte" in place:
-        x = byte(place["byte"], ram)
-        return None if x is None else x + place["add"] & 255
-    if "cell" in place:
-        return ram[place["cell"]]
-    if "at" in place and place["at"] is not None:
-        at = place["at"] if isinstance(place["at"], dict) else {"cell": place["at"]}
-        if (k := byte(at, ram)) is None:
+
+class Call:
+    """The values each byte may have at each moment of a call that found ``ram``, None any."""
+
+    def __init__(self, ram):
+        self.ram, self.made = ram, {}
+
+    def at(self, a, n):
+        """The values the byte at ``a`` may have once every move of it until ``n`` is made."""
+        said = [v for m, v in self.made.get(a, ()) if m <= n]
+        return said[-1] if said else {self.ram[a & 0xFFFF]}
+
+    def byte(self, place):
+        """The values the byte at ``place`` may have."""
+        if "byte" in place:
+            x = self.byte(place["byte"])
+            return x and {v + place["add"] & 255 for v in x}
+        if "cell" in place:
+            return self.at(place["cell"], place.get("seq", 0))
+        if place.get("at") is None:
             return None
-        k += place["plus"]
+        at = place["at"] if isinstance(place["at"], dict) else {"cell": place["at"]}
+        index = self.byte(at)
+        if index is None:
+            return None
         if "element" in place:
-            return ram[place["element"] + k % 256 & 0xFFFF]
-        low, high = place["from"][0], place["from"][-1]
-        if len(place["from"]) == 2 and high - low == 1:
-            return ram[ram[low] + 256 * ram[high] + k & 0xFFFF]
-    return None
+            return {self.ram[place["element"] + (v + place["plus"]) % 256 & 0xFFFF] for v in index}
+        low, *high = place["from"]
+        if isinstance(low, dict) or high != [low + 1]:
+            return None
+        base = sum(self.ram[a] << 8 * n for n, a in enumerate(place["from"]))
+        return {self.ram[base + v + place["plus"] & 0xFFFF] for v in index}
 
+    def term(self, t):
+        """Whether term ``t`` holds, None where that is not said."""
+        if not isinstance(t, list):
+            return None
+        place, how, *k = t
+        if (xs := self.byte(place)) is None:
+            return None
+        if how == "in":
+            ways = {
+                any((x - a) % 256 <= (b - a) % 256 for a, b in zip(k[::2], k[1::2])) for x in xs
+            }
+        elif how in ("&", "!&"):
+            ways = {(x & k[0] == k[1]) == (how == "&") for x in xs}
+        elif (ys := self.byte(k[0])) is None:
+            return None
+        else:
+            fn = {"==": eq, "!=": ne, "<": lt, ">=": ge}[how]
+            ways = {fn(x, y) for x in xs for y in ys}
+        return ways.pop() if len(ways) == 1 else None
 
-def term(t, ram):
-    """Whether term ``t`` holds in ``ram``, None where that is not said."""
-    if not isinstance(t, list):
-        return None
-    place, how, *k = t
-    x = byte(place, ram)
-    if x is None:
-        return None
-    if how == "in":
-        return any((x - a) % 256 <= (b - a) % 256 for a, b in zip(k[::2], k[1::2]))
-    if how in ("&", "!&"):
-        return (x & k[0] == k[1]) == (how == "&")
-    y = byte(k[0], ram)
-    return None if y is None else {"==": x == y, "!=": x != y, "<": x < y, ">=": x >= y}[how]
+    def holds(self, when):
+        """Whether one of the alternatives ``when`` holds, None where one may."""
+        ways = []
+        for way in when:
+            said = [self.term(t) for t in way]
+            ways.append(False if False in said else None if None in said else True)
+        return True if True in ways else None if None in ways else False
+
+    def make(self, at, n, made):
+        """Make those of ``made`` that happen at ``n`` to the byte or word ``at``."""
+        had = [self.at(a, n) for a in at]
+        size = 256 ** len(at)
+        was = (
+            None
+            if None in had
+            else {sum(x << 8 * i for i, x in enumerate(h)) for h in product(*had)}
+        )
+        said = [(m, self.holds(m["when"])) for m in made]
+        sure = [m for m, h in said if h]
+        assert len(sure) < 2, sure
+        out = set() if sure else was
+        for m in sure or [m for m, h in said if h is None]:
+            (how,) = m.keys() - {"seq", "when"}
+            new = {"set": lambda x, k: k, "step": add, "flip": xor}.get(how)
+            known = new and (how == "set" or was is not None) and out is not None
+            out = out | {new(x, m[how]) % size for x in was or {0}} if known else None
+        for i, a in enumerate(at):
+            now = None if out is None else {x >> 8 * i & 255 for x in out}
+            self.made.setdefault(a, []).append((n, now))
 
 
 def holds(when, ram):
     """Whether one of the alternatives ``when`` holds in ``ram``, None where one may."""
-    ways = []
-    for way in when:
-        said = [term(t, ram) for t in way]
-        ways.append(False if False in said else None if None in said else True)
-    return True if True in ways else None if None in ways else False
+    return Call(ram).holds(when)
 
 
-def broken(row, address, was, now):
-    """What is wrong with ``row`` for a call that finds memory ``was`` and leaves ``now``."""
-    size, b, c = 256, was[address], now[address]
-    if high := row.get("high"):
-        size, b, c = 65536, b + 256 * was[high], c + 256 * now[high]
-    fits, out = b == c, []
-    for move in row["moves"]:
-        ((how, k),) = ((k, v) for k, v in move.items() if k != "when")
-        if (sure := holds(move["when"], was)) is False:
-            continue
-        want = {"set": k, "step": (b + k) % size, "flip": b ^ k}[how] if how in KNOWN else c
-        fits |= want == c
-        if sure and want != c:
-            out.append(("did not", move))
-    return out if fits else [*out, ("no move", b, c)]
-
-
-KNOWN = ("set", "step", "flip")
-
-
-@pytest.mark.parametrize(
-    "src", [GATED, SWEEP, CURSOR, SEARCH, VERSUS], ids="gated sweep cursor search versus".split()
-)
-def test_every_call_moves_what_is_said_and_no_more(prefix, tmp_path, src):
-    """Over the calls of the program, each move said to be made is, and no byte changes but by
-    one that may be."""
+@pytest.mark.parametrize("src", PROGRAMS.values(), ids=PROGRAMS)
+def test_the_moves_in_order_are_what_a_call_does(prefix, tmp_path, src):
+    """Making the moves of each call in order, from the state it found, leaves what the program
+    does, call after call."""
     img, labels, _ = T.assemble(src)
     got = moves(prefix, tmp_path, src, gotos=None)[1]
     mpu = NativeMPU(memory=NativeMemory(bytes(img)))
-    rows = [(int(a), r) for kind in ("cells", "words") for a, r in got[kind].items()]
-    assert rows
-    now, changed = [int(x) for x in mpu.memory[0:0x10000]], 0
-    for _ in range(400):
-        was = now
+    rows = [((int(a),), r) for a, r in got["cells"].items()]
+    rows += [((int(a), r["high"]), r) for a, r in got["words"].items()]
+    todo = {}
+    for at, row in rows:
+        for m in row["moves"]:
+            todo.setdefault((m["seq"], at), []).append(m)
+    now, exact, changed = [int(x) for x in mpu.memory[0:0x10000]], 0, 0
+    for _ in range(300):
+        call = Call(now)
+        for (n, at), made in sorted(todo.items()):
+            call.make(at, n, made)
         mpu.run_to_rts(labels["entry"], 0, 10_000)
-        now = [int(x) for x in mpu.memory[0:0x10000]]
-        changed += was != now
-        assert not [(a, x) for a, row in rows for x in broken(row, a, was, now)]
-    assert changed > 100
+        was, now = now, [int(x) for x in mpu.memory[0:0x10000]]
+        for a in (a for at, _ in rows for a in at):
+            may = call.at(a, len(img))
+            assert may is None or now[a] in may, (a, was[a], now[a], may)
+            exact += may == {now[a]}
+            changed += was[a] != now[a]
+    # Through a pointer or a loop the replay does not know what is read.
+    assert changed > 100 and (exact > 0) == (src in (GATED, SWEEP, VERSUS))
 
 
-def test_a_tempo_is_told_by_the_value_a_call_finds(prefix, tmp_path):
-    """The test is of the byte stepped, the condition of the one there was: what starts it again
-    is what no step is made under."""
+def test_a_tempo_is_tested_as_it_was_stepped(prefix, tmp_path):
+    """The step is made on every call, what starts the tempo again by the byte it left; a flag
+    is tested as the call found it, a level as either way moved it."""
     labels, got = moves(prefix, tmp_path, GATED, gotos=None)
-    tick = {"cell": labels["tick"]}
-    ended = [tick, "in", 129, 0]
-    assert got["cells"][labels["tick"]]["moves"] == [
-        {"load": {"source": [labels["speed"]], "streams": []}, "when": [[ended]]},
-        {"step": -1, "when": [[[tick, "in", 1, 128]]]},
-    ]
-    assert labels["speed"] not in got["cells"]
-    down = next(m for m in got["cells"][labels["level"]]["moves"] if m.get("step") == -1)
-    assert down["when"] == [[ended, [{"cell": labels["way"]}, "in", 128, 255]]]
+    step, load = got["cells"][labels["tick"]]["moves"]
+    stepped = {"cell": labels["tick"], "seq": step["seq"]}
+    ended = [stepped, "in", 128, 255]
+    assert (step["step"], step["when"]) == (-1, [[]]) and load["seq"] > step["seq"]
+    assert load["load"] == {"source": [labels["speed"]], "streams": []}
+    assert load["when"] == [[ended]] and labels["speed"] not in got["cells"]
+    (flip,) = got["cells"][labels["way"]]["moves"]
+    level = got["cells"][labels["level"]]["moves"]
+    after = {"cell": labels["level"], "seq": max(m["seq"] for m in level) + 1}
+    assert flip["flip"] == 128 and flip["when"] == [[ended, [after, "&", 3, 0]]]
+    up = next(m for m in level if m.get("step") == 1)
+    assert up["when"] == [[ended, [{"cell": labels["way"]}, "in", 0, 127]]]
 
 
 def test_a_byte_counted_down_to_zero_is_a_counter(prefix, tmp_path):
@@ -222,22 +260,52 @@ def test_a_byte_counted_down_to_zero_is_a_counter(prefix, tmp_path):
     labels, got = moves(prefix, tmp_path, GATED, gotos=None)
     for a in range(labels["left"], labels["left"] + 3):
         row = got["cells"][a]
-        assert row["role"] == "counter" and row["moves"] == [
-            {"set": 0, "when": [[[{"cell": a}, "in", 0, 0]]]},
-            {"step": -1, "when": [[[{"cell": a}, "in", 1, 255]]]},
-        ]
+        step, stay = row["moves"]
+        assert row["role"] == "counter" and (step["step"], stay["set"]) == (-1, 0)
+        assert step["when"] == [[]] and stay["when"] == [[[{"cell": a}, "in", 0, 0]]]
 
 
-def test_a_position_starts_again_by_the_byte_after_the_one_played(prefix, tmp_path):
-    """The mark is read past the position the call found, through the pointer in zero page, from
+def test_a_position_starts_again_by_the_byte_it_came_to(prefix, tmp_path):
+    """The mark is read at the position as it was stepped, through the pointer in zero page, from
     the arrays its two bytes were loaded from."""
     labels, got = moves(prefix, tmp_path, CURSOR)
     for at in range(labels["pos"], labels["pos"] + 3):
-        set_, step = got["cells"][at]["moves"]
-        (((place, *ends),),), (((same, *goes),),) = set_["when"], step["when"]
-        assert (ends, goes) == (["in", 255, 255], ["in", 0, 254]) and place == same
-        assert place["stream"] == [0xFB, 0xFC] and (place["at"], place["plus"]) == (at, 1)
+        step, start = got["cells"][at]["moves"]
+        (((place, *ends),),) = start["when"]
+        assert (step["step"], step["when"], start["set"]) == (1, [[]], 0)
+        assert ends == ["in", 255, 255] and place["stream"] == [0xFB, 0xFC]
+        assert (place["at"], place["plus"]) == ({"cell": at, "seq": step["seq"]}, 0)
         assert place["from"] == [labels["plo"], labels["phi"]]
+
+
+def test_a_value_a_way_passes_over_is_none_the_state_takes(prefix):
+    """A byte stepped before it is chosen, on one way alone, is moved where it is chosen."""
+    text = f"""
+declare i8 @cell.7() memory(none)
+declare i8 @cell.8() memory(none)
+define void @{llvmopt.MAIN}() {{
+  %init.7 = call i8 @cell.7()
+  %init.8 = call i8 @cell.8()
+  br label %call
+call:
+  %x = phi i8 [ %init.7, %0 ], [ %z, %out ]
+  %w = phi i8 [ %init.8, %0 ], [ %v, %out ]
+  %v = add i8 %w, 1
+  %y = add i8 %x, 3
+  %c = icmp ult i8 %v, 9
+  br i1 %c, label %yes, label %out
+yes:
+  br label %out
+out:
+  %z = phi i8 [ %x, %call ], [ %y, %yes ]
+  br label %call
+}}
+"""
+    loop = playloop._Loop(llvmopt.loops(text, prefix)[llvmopt.MAIN], states=True)
+    made = {a: playloop._moves(loop.paths, m) for a, m in playloop.moves(loop).items()}
+    (each,), (some,) = made[8], made[7]
+    assert (each["step"], each["when"], some["step"]) == (1, [[]], 3)
+    assert some["when"] == [[[{"cell": 8, "seq": each["seq"]}, "in", 0, 8]]]
 
 
 @pytest.mark.parametrize(
@@ -266,16 +334,13 @@ call:
   br label %call
 }}
 """
-    loop = playloop._Loop(llvmopt.loops(text, prefix)[llvmopt.MAIN])
-    cell = playloop.steps(loop)[7]
-    assert not cell.loads
-    said = playloop._moves(loop.paths, cell.moves)
+    loop = playloop._Loop(llvmopt.loops(text, prefix)[llvmopt.MAIN], states=True)
+    said = playloop._moves(loop.paths, playloop.moves(loop)[7])
     for x in range(256):
-        ram = {7: x}
-        makes = {
-            m["set"] if "set" in m else x + m["step"] & 255 for m in said if holds(m["when"], ram)
-        }
-        assert (makes or {x}) == {fn(x, k)}, x
+        call = Call({7: x})
+        for n in sorted({m["seq"] for m in said}):
+            call.make((7,), n, [m for m in said if m["seq"] == n])
+        assert call.at(7, len(said) + 9) == {fn(x, k)}, x
 
 
 class Bare(conditions.Paths):
@@ -319,7 +384,7 @@ def test_a_condition_is_written_as_what_it_is(a, b):
     x, y = paths.among(("cell", 5), SETS[a]), paths.among(("cell", 6), SETS[b])
     odd = paths.unknown("odd")
     both, some = paths.spelled(x & ~y), paths.spelled(x | y & odd)
-    for i, j in itertools.product(range(0, 256, 5), range(0, 256, 3)):
+    for i, j in product(range(0, 256, 5), range(0, 256, 3)):
         ram = {5: i, 6: j}
         assert holds(both, ram) == (i in SETS[a] and j not in SETS[b])
         assert holds(some, ram) == (True if i in SETS[a] else None if j in SETS[b] else False)
@@ -337,14 +402,12 @@ def test_what_takes_too_many_alternatives_is_said_of_fewer_places():
 
 
 def test_two_bytes_are_compared_by_name(prefix, tmp_path):
-    """A count that has come to a tempo kept in another byte is told by the two, the count with
-    the step it took before it was compared."""
+    """A count that has come to a tempo kept in another byte is told by the two."""
     labels, got = moves(prefix, tmp_path, VERSUS, gotos=None)
-    count, tempo = ({"cell": labels[x]} for x in ("count", "tempo"))
-    stepped = {"byte": count, "add": 1}
-    rows = {how: m["when"] for m in got["cells"][labels["count"]]["moves"] for how in m}
-    assert rows["set"] == [[[stepped, ">=", tempo]]]
-    assert rows["step"] == [[[stepped, "<", tempo]]]
+    step, start = got["cells"][labels["count"]]["moves"]
+    stepped, tempo = {"cell": labels["count"], "seq": step["seq"]}, {"cell": labels["tempo"]}
+    assert (step["step"], step["when"], start["set"]) == (1, [[]], 0)
+    assert start["when"] == [[[stepped, ">=", tempo]]]
 
 
 def test_every_block_has_its_way():

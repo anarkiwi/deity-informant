@@ -154,8 +154,8 @@ def test_a_word_moved_both_ways_is_a_sweep(prefix, tmp_path, monkeypatch):
             "high": labels["hi"],
             "regs": [0xD402, 0xD403],
             "moves": [
-                {"rate": -1, "when": [[[{"cell": labels["way"]}, "in", 1, 255]]]},
-                {"rate": 1, "when": [[[{"cell": labels["way"]}, "in", 0, 0]]]},
+                {"seq": 1, "rate": -1, "when": [[[{"cell": labels["way"]}, "in", 1, 255]]]},
+                {"seq": 2, "rate": 1, "when": [[[{"cell": labels["way"]}, "in", 0, 0]]]},
             ],
         }
     }
@@ -686,8 +686,7 @@ def test_an_element_an_index_picks_is_swept(prefix, tmp_path, monkeypatch):
     assert wide["regs"] == [0xD402, 0xD403] and wide["by"] == [labels["rate"]]
     last = found[labels["last"]]
     assert (last["role"], last["sets"]) == ("latch", [7])
-    (move,) = last["moves"]
-    assert move["set"] == 7 and move["when"]
+    assert last["moves"] and all(m["set"] == 7 and m["when"] for m in last["moves"])
 
 
 def test_a_store_at_another_index_is_no_update(prefix, tmp_path):
