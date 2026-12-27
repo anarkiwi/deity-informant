@@ -873,6 +873,12 @@ them, the byte that constant whenever a call starts (`llvmopt.entered`), and the
 the way back are what may follow, whatever the other bytes hold: a transition no run takes may be
 among them, one a run takes from a value listed is.
 
+A byte an index picks has no constant address, so no value of the loop stands for it. What is
+stored to an array at an index is therefore read against what the same element, at the same sum
+of index and base, held when it was read (`playloop.elements`): `elements` has a row of the same
+kind for each array stored to so, by the address the index adds to. Two arrays the program reads
+as the halves of a word at one index have one row, with the `high` one's address.
+
 It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no
 loop fixes may reach. Two bytes the lift computes no word of, as a carry of an inverted amount
 into a byte incremented, are two cells. The C is not printed from this view but for the names of
