@@ -2787,6 +2787,47 @@ def folded(iv, per=None):
     )
 
 
+#: Play sets the first voice's high byte, then steps each voice's word: the runs carry in the
+#: second voice alone.
+CARRIES = """
+init:   LDA #0
+        STA cnt
+        STA lo
+        STA lo+1
+        STA hi+1
+        RTS
+play:   INC cnt
+        LDA cnt
+        AND #7
+        STA hi
+        LDX #1
+voice:  LDA lo,X
+        CLC
+        ADC by,X
+        BCC same
+        INC hi,X
+same:   STA lo,X
+        LDA hi,X
+        STA $C000,X
+        DEX
+        BPL voice
+        RTS
+cnt:    .byte 0
+lo:     .byte 0,0
+hi:     .byte 0,0
+by:     .byte 0,$90
+end:
+"""
+
+
+def test_a_carry_steps_read_made_for_every_voice_reads_every_voices_byte(prefix, tmp_path):
+    """The step's load runs for the voices no run carried in too once it is unconditional: the
+    byte stored for them stays, and the word is one sum."""
+    labels, img, _, (c, _, info) = both(prefix, CARRIES)
+    assert info["idioms"]["add"] == 1
+    plays(tmp_path, img, labels, c, info, 20)
+
+
 def test_folded_pointer_blocks_cover_every_voice():
     """A folded load reaches disjoint runs through the different voices' pointers."""
     rows = printer.CopyRows({"voice": {0x1000: [0x1000, 0x1100, 0x1200]}})

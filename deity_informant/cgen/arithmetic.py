@@ -446,6 +446,25 @@ def _stepped(f, term, step):
     return (up, base) if held else None
 
 
+def _standing(f, term, step, join):
+    """``[(load, other)]`` per load of ``step`` (:func:`_steps`), ``other`` one of its address
+    that runs wherever branch ``term`` does, None where no load after ``term`` reads it: made
+    unconditional it may stand for each of those, which the runs of its own instruction, a carry
+    alone taking them there, do not bound. None where such loads run on some paths only."""
+    out = []
+    for o in (o for o in step.ops if o.name == "memref.load"):
+        loads = (x for x in f.walk() if x.name == o.name and x is not o)
+        same = [x for x in loads if _place(f, x) == _place(f, o)]
+        ends = [f.where[id(x)][0].name for x in same]
+        after = [b for b in ends if b != term.parent.name and f.dominates(term.parent.name, b)]
+        always = (x for x, b in zip(same, ends) if b == join or f.dominates(b, term.parent.name))
+        other = next(always, None) if after else None
+        if after and other is None:
+            return None
+        out.append((o, other))
+    return out
+
+
 def _stepped_word(f, forms, base, by, truth, taken):
     """Whether byte ``base``, stepped by ``by`` where ``truth`` is ``taken``, is the high byte
     of a word sum, the carries it already holds counted with the step's."""
@@ -484,6 +503,12 @@ def _unbranched(f, done):
         by = {1: 1, 255: -1}.get((k if up.name == "arith.addi" else -k) & 255)
         if by is None or not _stepped_word(f, forms, base, by, term.args[0], taken):
             continue
+        standing = _standing(f, term, step, join)
+        if standing is None:
+            continue
+        for o, x in standing:
+            if x is not None:
+                o.pc, o.loc, o.where = x.pc, x.loc, x.where
         kind = "add" if by > 0 else "sub"
         ops, picks, block = {}, {}, term.parent
         new = partial(f.kop, pc=term.pc, prefix=f"%s{done}.")
