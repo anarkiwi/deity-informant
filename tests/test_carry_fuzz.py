@@ -1,4 +1,4 @@
-"""Random multi-byte arithmetic stays exact whether or not its carry chains are fused.
+"""Random multi-byte arithmetic stays exact through the lift.
 
 Operations two or three bytes wide on adjacent, indexed, split or self-overlapping words, with
 carries live between bytes (pushed flags, carry branches) or after them, in or out of decimal
@@ -143,8 +143,7 @@ def _mem(img, words):
 
 
 @pytest.mark.parametrize("cycles", [False, True])
-# Seeds past 80 fail when the fusion's alias, store-order or liveness checks are dropped, or a
-# merged join loses the temporaries its successors read.
+# Seeds past 80 fail when a merged join loses the temporaries its successors read.
 @pytest.mark.parametrize("seed", [*range(80), 745, 1491, 2551, 4236, 2054, 292, 334])
 def test_random_carry_programs_are_exact(seed, cycles):
     src, calls = program(seed)
@@ -152,46 +151,6 @@ def test_random_carry_programs_are_exact(seed, cycles):
     img, pcs, prog, _ = lift_entry(
         src, first, prepare=lambda m: _mem(m, calls[0][2]), cycles=cycles
     )
-    if src.startswith("entry:\n        SED") and "CLD" not in src[: src.rindex("CLD")]:
-        assert prog.stats["fused_chains"] == 0
     for a, d, words in calls:
         reg = [a, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 0, d, 0, 0, 0, 0]
         differential(img, prog, pcs, [(0, a)], mem=_mem(img, words), reg=reg)
-
-
-def test_fuses_adjacent_words():
-    src = """
-entry:  CLC
-        LDA $20
-        ADC $30
-        STA $20
-        LDA $21
-        ADC $31
-        STA $21
-        INC $40
-        BNE s
-        INC $41
-s:      ASL $50
-        ROL $51
-        LDA $1820,X
-        CLC
-        ADC #$10
-        STA $1820,X
-        LDA $1828,X
-        ADC #$00
-        STA $1828,X
-        RTS
-"""
-    img, pcs, prog, _ = lift_entry(src, [(0, 0)])
-    chains = prog.chains
-    assert prog.stats["chains"] == len(chains) == 4
-    assert prog.stats["fused_chains"] == 3
-    fused = {(c["kind"], tuple(tuple(p) for p in c["x"])) for c in chains if c["fused"]}
-    assert ("add", (("abs", 0x20), ("abs", 0x21))) in fused
-    assert ("add", (("abs", 0x40), ("abs", 0x41))) in fused
-    split = [c for c in chains if not c["fused"]][0]
-    assert [tuple(p) for p in split["x"]] == [("x", 0x1820), ("x", 0x1828)]
-    for a in (0, 0xFF):
-        mem = bytearray(img)
-        mem[0x20:0x60] = bytes([a] * 0x40)
-        differential(img, prog, pcs, [(0, 0)], mem=mem)

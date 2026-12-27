@@ -102,15 +102,15 @@ def test_an_object_check_names_its_range():
 
 
 def test_every_variable_and_goto_has_a_record(prefix):
-    """With no facts the irreducible loop's gotos come from the instructions alone, each on a
-    line of its function, and every variable has a record."""
-    img, labels, loaded = T.assemble(T.IRRED)
+    """With no facts the nested loops' goto comes from the instructions alone, on a line of its
+    function, and every variable has a record."""
+    img, labels, loaded = T.assemble(T.EXITS)
     c, _, info = cgen.translate(
         img, [(labels["entry"], "entry")], [T.W.IO], (), loaded=loaded, prefix=prefix
     )
     recs = info["provenance"]["constructs"]
     gotos = [r for r in recs if r["construct"] == "goto"]
-    assert len(gotos) == len(info["provenance"]["gotos"]) == 2
+    assert len(gotos) == len(info["provenance"]["gotos"]) == 1
     text = c.splitlines()
     for g in gotos:
         assert g["from"] == "instruction" and g["function"] == "entry"

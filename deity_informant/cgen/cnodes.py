@@ -34,7 +34,9 @@ class Prov(Coord):
     ``pure`` an assignment of a value with no effect, droppable when nothing reads it,
     ``edges`` a ``goto``'s machine-code edges, ``neg`` an ``if``'s condition negated,
     ``inner`` the record of the node ``rec`` was put around, ``sited`` an array's name at an
-    access whose reach is recorded (:meth:`printer.CFunc.sited`)."""
+    access whose reach is recorded (:meth:`printer.CFunc.sited`), ``halves`` the names of the
+    arrays a word's accessor reads or writes (:mod:`lookaside`), ``called`` the named value a
+    constant is (:class:`layout.Enum`, its value)."""
 
     rec: int | None = None
     pure: bool = False
@@ -43,6 +45,8 @@ class Prov(Coord):
     inner: int | None = None
     access: tuple = ((), False)
     sited: bool = False
+    halves: tuple = ()
+    called: tuple | None = None
 
 
 def prov(node):
@@ -275,16 +279,55 @@ def displaced(nodes, slack):
 
 
 def rename(nodes, names):
-    """Rename each identifier and declarator of ``nodes`` named in ``names``, in place."""
+    """Rename each identifier, enumerator and declarator of ``nodes`` named in ``names``."""
     seen = set()
     for n in (x for top in nodes for x in walk(top)):
         if id(n) in seen:
             continue
         seen.add(id(n))
-        if isinstance(n, (c_ast.ID, c_ast.Decl)) and n.name in names:
+        if isinstance(n, (c_ast.ID, c_ast.Decl, c_ast.Enumerator)) and n.name in names:
             n.name = names[n.name]
         elif isinstance(n, c_ast.TypeDecl) and n.declname in names:
             n.declname = names[n.declname]
+
+
+def called(node):
+    """The named value (:attr:`Prov.called`) constant ``node`` is, or None."""
+    constant = isinstance(node, c_ast.Constant) and isinstance(node.coord, Prov)
+    return node.coord.called if constant else None
+
+
+def agree(kept, *others):
+    """Take from the constants of ``kept`` the named values that ``others``, statements of one
+    :func:`key` each printed as ``kept``, do not have there."""
+    for other in others:
+        for a, b in zip(kept, other):
+            for x, y in zip(walk(a), walk(b)):
+                if called(x) != called(y):
+                    prov(x).called = None
+
+
+def settle(items):
+    """Take their named values from the constants of ``items`` where equal tests or
+    assignments have several, so that whichever of them a rewrite keeps is right."""
+    alike = {}
+    for n in (x for top in items for x in walk(top)):
+        if isinstance(n, c_ast.Switch):
+            cases = (x for x in n.stmt.block_items if isinstance(x, c_ast.Case))
+            held = [(("case", key(n.cond), key(x.expr)), x.expr) for x in cases]
+        elif isinstance(n, c_ast.BinaryOp):
+            held = [(key(n), n.right)]
+        elif isinstance(n, c_ast.Assignment):
+            held = [(key(n), n.rvalue)]
+        else:
+            continue
+        for k, x in held:
+            if isinstance(x, c_ast.Constant):
+                alike.setdefault(k, []).append(x)
+    for xs in alike.values():
+        if len({called(x) for x in xs}) > 1:
+            for x in xs:
+                prov(x).called = None
 
 
 def substitute(node, names):
@@ -412,6 +455,9 @@ class Printer(Generator):
             self.calls.append((self.fn, len(self.order), n.name.name))
             if n.name.name == "io_write":
                 self._access(n.name)
+            for name in n.coord.halves if isinstance(n.coord, Prov) else ():
+                self._access(name)
+                self.visit_ID(name)
         return super().visit_FuncCall(n)
 
     def flow(self, pieces):

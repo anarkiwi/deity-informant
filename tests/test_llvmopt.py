@@ -5,9 +5,9 @@ import re
 
 import numpy as np
 import pytest
+from wayward_eagle.c import text as c_text
 
 from deity_informant.cgen import llvmopt, mlir, printer
-from wayward_eagle.c import text
 
 ORIG = """"builtin.module"() ({
   "memref.global"() <{sym_name = "M", sym_visibility = "private", type = memref<65536xi8>}> : () -> () loc("<stdin>":2:3)
@@ -356,9 +356,9 @@ def test_printer_reads_signed_and_min_max_forms():
 )
 def test_signed_compares_print_signed(pred, k, want):
     e = printer.CFunc.cmpi(pred, printer.var("v", 8), printer.lit(k, 8), 8)
-    assert text(e.node) == want
+    assert c_text(e.node) == want
     two = printer.CFunc.cmpi(3, printer.var("v", 8), printer.var("w", 8), 8)
-    assert text(two.node) == "(int8_t)v <= (int8_t)w"
+    assert c_text(two.node) == "(int8_t)v <= (int8_t)w"
 
 
 def test_signed_intervals_bound_branches():
@@ -401,8 +401,32 @@ SHIFTS = """"builtin.module"() ({
 """
 
 
+#: Each access of ``f`` may reach a device.
+DEVICE = {"f": [(".d", 0, 0xFFFF)] * 3}
+
+
+def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
+    """A load of a byte just stored is the value stored, and a store another overwrites goes,
+    but every access that may reach a device stays, in order."""
+    again = SHIFTS.replace(
+        '"func.return"(%4, %5)',
+        '"memref.store"(%a, %g, %i) : (i8, memref<65536xi8>, index) -> () loc("0x1009"("1:9"))\n'
+        '    "func.return"(%4, %5)',
+    )
+    kept = {}
+    for device in (None, {"f": [(".d", 0, 0xFFFF)] * 4}):
+        body = ops(mlir.parse(llvmopt.combined(again, prefix, device=device)).regions[0][0].ops[1])
+        kept[bool(device)] = [
+            (o.name[7:], o.pc) for o in body if o.name.startswith("memref.") and o.pc
+        ]
+        value = [o for o in body if o.name == "arith.shrui"][-1].res[0]
+        assert (body[-1].args[1] == value) is not bool(device)
+    assert kept[False] == [("load", 0x1004), ("store", 0x1009)]
+    assert kept[True] == [("load", 0x1004), ("store", 0x1006), ("load", 0x1008), ("store", 0x1009)]
+
+
 def test_shift_chain_folds_end_to_end(prefix):
-    out = llvmopt.combined(SHIFTS, prefix)
+    out = llvmopt.combined(SHIFTS, prefix, device=DEVICE, pure={})
     top = mlir.parse(out)
     f, main = top.regions[0][0].ops[1:3]
     body = ops(f)
@@ -432,7 +456,11 @@ def test_load_ranges_fold_end_to_end(prefix):
     low, _ = llvmopt.lower(RANGED, {"f": [(0, 9), None]})
     assert "@__ld.M.r0_9" in low and "#llvm.constant_range<i8, 0, 10>" in low
     assert llvmopt.lower(RANGED, {"f": [(0, 0xFF), None]})[0].count("constant_range") == 0
-    f = mlir.parse(llvmopt.combined(RANGED, prefix, {"f": [(0, 9), None]})).regions[0][0].ops[1]
+    f = (
+        mlir.parse(llvmopt.combined(RANGED, prefix, {"f": [(0, 9), None]}, DEVICE))
+        .regions[0][0]
+        .ops[1]
+    )
     body = ops(f)
     assert not [o for o in body if o.name == "arith.cmpi"]
     ret = body[-1]
@@ -440,9 +468,51 @@ def test_load_ranges_fold_end_to_end(prefix):
     assert one.name == "arith.constant" and one.int_prop("value") == 1
     loads = [o for o in body if o.name == "memref.load"]
     assert [o.pc for o in loads] == [0x1008]
-    unfolded = ops(mlir.parse(llvmopt.combined(RANGED, prefix)).regions[0][0].ops[1])
+    unfolded = ops(mlir.parse(llvmopt.combined(RANGED, prefix, None, DEVICE)).regions[0][0].ops[1])
     assert [o for o in unfolded if o.name == "arith.cmpi"]
     assert [o.pc for o in unfolded if o.name == "memref.load"] == [0x1004, 0x1008]
+
+
+ENDLESS = """
+@M = external global [0 x i8]
+define void @play(i8 %a) {
+  %x = load i8, ptr getelementptr (i8, ptr @M, i64 4096), align 1
+  %y = call i8 @step(i8 %x) #0
+  store i8 %y, ptr getelementptr (i8, ptr @M, i64 4096), align 1
+  store i8 7, ptr getelementptr (i8, ptr @M, i64 8192), align 1
+  %n = zext i8 %y to i64
+  %p = getelementptr i8, ptr @M, i64 %n
+  store i8 1, ptr %p, align 1
+  ret void
+}
+define i8 @step(i8 %v) {
+  %r = CALL
+  ret i8 %r
+}
+attributes #0 = { noinline }
+"""
+
+
+def test_a_loop_takes_the_bytes_no_other_store_reaches(prefix):
+    """The byte stepped is a value the loop's head takes and passes back; one the indexed
+    store may reach stays in memory, and with no bound known both do."""
+    play = ENDLESS.replace("CALL", "add i8 %v, 3")
+    loop = mlir.Values(llvmopt.endless(play, "play", {0: (0x2000, 0x20FF)}, prefix))
+    (start,) = (o.prop("callee") for o in loop.walk() if o.name == "llvm.call")
+    assert start.strip('@"') == "cell.4096"
+    ((head, ways),) = ((a, w) for a, w in loop.arg_src.items() if loop.types[a] == "i8")
+    passed = [o.args[i] for o, i, _ in ways]
+    step = next(d for v in passed if (d := loop.defining(v, "arith.addi")))
+    assert step.args[0] == head and loop.const_of(step.args[1]) == 3
+    kept = mlir.Values(llvmopt.endless(play, "play", {}, prefix))
+    assert not any(o.name == "llvm.call" for o in kept.walk())
+
+
+def test_no_loop_where_a_call_is_left(prefix):
+    """A function that calls itself cannot be inlined."""
+    assert (
+        llvmopt.endless(ENDLESS.replace("CALL", "call i8 @step(i8 %v)"), "play", {}, prefix) is None
+    )
 
 
 def test_generic_text_round_trips():

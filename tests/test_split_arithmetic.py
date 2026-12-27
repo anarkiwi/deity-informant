@@ -10,7 +10,7 @@ import test_cgen as T
 import test_wholeprog as W
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import wholeprog
-from deity_informant.cgen import emit
+from deity_informant.cgen import emit, reader
 
 pytestmark = T.pytestmark
 
@@ -139,9 +139,7 @@ end:
 """
     src = src.format(data=",".join(f"${x:02X}" for x in range(255, -1, -1)))
     c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls([0, 1, 0x7F, 0xBF, 0xC0, 0xFE, 0xFF]))
-    binary = _binary(c)
-    assert not any(node.op == "<<" for node in binary), c
-    assert any(node.op == ">>" for node in binary), c
+    assert not any(node.op == "<<" for node in _binary(c)), c
 
 
 @pytest.mark.parametrize("shift", ["LSR A", "ASL A"])
@@ -189,10 +187,12 @@ end:
 
 @pytest.mark.parametrize("setup,op", [("SEC", "SBC"), ("CLC", "ADC")])
 def test_compact_byte_chain(prefix, tmp_path, setup, op):
-    """A stored low byte and an observable high carry stay byte operations."""
+    """A subtraction whose borrow is read stays byte operations; an addition whose carry is
+    read is one of words, the carry its comparison."""
     src = SPLIT.format(setup=setup, op=op, low="STA result", store="")
     c, _, _ = T.check(prefix, tmp_path, src + TABLES, T.entry_calls(range(8)), compact=True)
-    assert not any(node.op == "<<" for node in _binary(c)), c
+    assert sum(node.op == "<<" for node in _binary(c)) == (2 if op == "ADC" else 0), c
+    assert op == "SBC" or re.search(r"if \(v\d+ < v\d+\)", c), c
 
 
 @pytest.mark.parametrize("setup,op", [("SEC", "SBC"), ("CLC", "ADC")])
@@ -217,8 +217,7 @@ delta:  .byte 1,0,1,0,255,0,255,0
 end:
 """
     c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8), n=2))
-    binary = _binary(c)
-    assert any(node.op == "<<" for node in binary) == (store == "state,X"), c
+    assert ("word(" in c) == (store == "state,X"), c
 
 
 def test_reversed_addends(prefix, tmp_path):
@@ -242,7 +241,8 @@ state:  .byte 0,1,255,0,128,255,1,128
 delta:  .byte 1,0,1,0,255,0,255,0
 end:
 """
-    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    c = reader.Lift(c, info).bytewise
     pairs = [
         {base.name for _, base, _ in query.subscripts(node)}
         for node in _binary(c)
@@ -293,8 +293,8 @@ def test_a_chain_with_a_live_carry_at_both_ends(prefix, tmp_path, op, n):
     assert "uint32_t" not in T.body_of(c, "entry")
 
 
-def test_a_joined_access_is_at_the_instruction_of_each_of_its_bytes():
-    """A pointer's bytes read, stepped and stored as words are accessed in the module at the
+def test_each_byte_of_a_word_is_accessed_at_its_instruction():
+    """A pointer's bytes read, stepped and stored as a word are accessed in the module at the
     instructions that did: what the facts prove of an instruction is of its own byte."""
     img, labels = W.assemble("""
 entry:  LDX $02
@@ -309,8 +309,6 @@ back:   RTS
 end:
 """)
     prog = wholeprog.lift(img, [labels["entry"]], [W.IO], loaded=(0x1000, labels["end"]))
-    wide = [op for f in prog.functions for b in f["blocks"] for op in b["ops"]]
-    assert [op[0] for op in wide if isinstance(op[3], list)] == ["LOAD", "STORE"]
     text = emit.emit(prog.functions, [(labels["entry"], "play")], False, 0)[0]
     for kind, sites in {"load": ("entry", "r0", "r1", "back"), "store": ("w0", "w1")}.items():
         at = re.findall(rf'memref\.{kind} [^\n]*%M\[[^\n]* loc\("(0x\w+)"', text)

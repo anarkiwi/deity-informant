@@ -44,7 +44,9 @@ python tools/cgenplay.py prog.bin --org 0x1000 --entry 0x1000:init --entry 0x100
 | `lines` | mark the `.c` with `#line` directives naming what each line's code comes from (*Translation cost*; CLI `--lines`) |
 | `proof` | the certified run facts of every start state (`awhbitahl.facts.Facts`; default none) ([certified](certified.md)) |
 | `synthetic` | play's synthetic facts (`awhbitahl.synth.Synthesized`; default none): joined to `proof` for the code's paths only, its unreachable sides folded ([certified](certified.md)) |
+| `under` | the bank port that maps the devices, and where runs show it to (`underlay.Under`; default none: `volatile` addresses are always the devices'; needs `proof`) ([underlay](underlay.md)) |
 | `live` | `[(lo, hi)]` bytes the caller reads between calls: their stores are kept though no entry reads them back (*Live bytes*; default none; not with `proof`; CLI `--live LO-HI`) |
+| `layout` | what the caller knows the program's data to be: `cgen.layout.Table` each, or tuples of its fields (*Layout names*, *Named values*; default none) |
 
 `info` holds the stage times (`lift`, and of it `lift.tables` the table layout, `lift.synthetic`
 a callable giving the synthetic facts and `lift.native` the native lifts, `lifts` of them: one
@@ -137,18 +139,35 @@ naming its address in `stored`.
    `mlir-opt | mlir-translate | opt | mlir-translate` pipeline the printer's module runs
    (`printer.Module.combine`) on its functions printed back to generic form (`mlir.generic`),
    once it has read each result a lifted function returns unchanged from a parameter as the
-   argument its call passes and each truth value constant over all its inputs as the constant
-   (step 4). Lowering makes each `memref`
-   access a call of an external `@__ld.G`/`@__st.G` (memory stays opaque, so every cell access
-   comes back where it was), numbers every location `loc("o":N:1)` (carried through LLVM IR
+   argument its call passes. Lowering makes each `memref`
+   access a call of an external `@__ld.G`/`@__st.G`, numbers every location `loc("o":N:1)` (carried through LLVM IR
    as debug lines) and keeps each location's text, operation and discardable attributes in a
    table. A load of an opcode cell calls `@__ld.G.rLO_HI`, whose result's `range` is the hull
    of the opcodes the code stores in the cell; the lift's other value sets (registers, cells,
    tables) are of the program's data, which the `.c` does not depend on, so no pass is given
-   them. `opt` runs InstCombine (fixpoint unverified, as in the standard pipelines), EarlyCSE,
-   CVP (`correlated-propagation`), `sink`, constraint elimination and InstCombine again: the
+   them. Before the first trip each flag of the processor is put in one form (`flags.py`): the
+   lift's bytes that are 0 or 1 are tested, inverted and subtracted as the `i1` they were made
+   from, a tested bit of a byte is that byte shifted, and a branch decides on the flag itself,
+   its sides swapped where it tested the inverse (`cgen.swapped` keeps the machine code's order
+   for the structuring), so LLVM knows the flag on either side. LLVM's memory passes run first and alone (`MEMORY`: SCCP and
+   CVP for the no-wrap flags that tell two offsets of one index apart, EarlyCSE over MemorySSA,
+   GVN for what an equality decides, dead store elimination), on the calls as real loads and
+   stores (`expose`, `hide`): a byte already loaded or stored on every way is not loaded again,
+   and a store overwritten before anything reads it goes. GVN forwards no load: across a join
+   or around a loop that makes a value the join must carry, a register where the byte is one.
+   They only drop accesses, so each one left keeps its instruction. An access that may reach a
+   volatile byte and a store made only inside the array it is bounded to stay calls there
+   (`Module.apart`), with what they do to memory declared (`EFFECTS`); every other pass sees
+   calls, since InstCombine would merge accesses of different instructions. A load of bytes no
+   store of the lift reaches is marked `!invariant.load`. Carries are then still spelled as the
+   lift made them, and the words are read from the bytes
+   ([words through LLVM](arithmetic.md#words-through-llvm)). On a second trip `opt` runs
+   InstCombine (fixpoint unverified, as in the standard pipelines), EarlyCSE,
+   CVP (`correlated-propagation`), `sink`, constraint elimination, InstCombine again and
+   `fix-irreducible`, which gives a cycle entered at several blocks one head choosing where it
+   was entered (Ghouls' sweeps, entered by a self-modified direction): the
    facts of dominating conditions fold the carries and compares they decide (a value sunk to
-   its one use there). None of the passes duplicates, merges or reorders blocks, so the CFG
+   its one use there). None of the passes duplicates, merges or reorders the lift's blocks, so the CFG
    keeps the machine code's layout the structuring reads. `ipsccp` is not run: the ranges it
    gives parameters turn compares into ones against odd constants (`(int8_t)x > -2`).
    `mlir-translate --import-llvm` brings the module back. Recovery rebuilds
@@ -169,22 +188,25 @@ naming its address in `stored`.
    casts, `min`/`max` as a compare and select of operands it names when not cheap, a
    select of a literal and zero as the product of its condition and the literal, a
    truncation below a byte as a mask.
-4. **Liveness** (`printer.Module.prune`). An optimistic liveness over the whole module: a
-   store some load may read back (outside the code span, a byte no load of any entry may read
-   by its address interval, nor init's copies, nor is `live`, is never observed: such a store is dropped, as
-   a return address pulled into a pointer whose reads the lift forwarded), an I/O write, a trap, a read that may meet a read-sensitive address and a branch
-   need their operands; a used result of a function needs the values its returns give; a used
-   parameter needs its call sites' arguments. A result a function returns unchanged from a
+4. **Liveness** (`printer.Module.prune`). MLIR's `--remove-dead-values` keeps what something
+   observable needs, over the whole module (`unused.py`); what it has to be told is what is
+   observable. A store no load may read back (outside the code span, a byte no load of any
+   entry may read by its address interval, nor init's copies, nor is `live`) is dropped before
+   it, as a return address pulled into a pointer whose reads the lift forwarded
+   (`unread_stores`). A read that may meet no read-sensitive address and a table over the copies
+   stand as `arith` operations while it runs, so an unused one goes. An entry returns nothing.
+   Each parameter and result carries its place in the register file as an attribute
+   (`cgen.at`), which names those left. In LLVM 22 the pass rewrites a `cf.cond_br` passing one
+   value to both successors into an invalid branch, and drops the operands of calls in blocks
+   it finds unreachable: a branch passes copies made for it alone and decides on an operation
+   the pass cannot evaluate, both undone after. A result a function returns unchanged from a
    parameter (on every return, through block arguments and calls forwarding theirs) is read as
    the argument its call passes, as a register the callee leaves alone (before the round trip,
    which folds the offsets that leaves), and a function left
-   with no effect and no loop is not called. Calls pass only used parameters and functions
+   with no effect and no loop is not called where its results are unused. Functions
    return only used results (none: `void`, one: its type; more: `void`, each result left in
    the static variable `rvJ` of its register-file position `J`, read into locals right after
-   the call, as the 6502 leaves its registers across `RTS`). Upstream `--remove-dead-values` would do this, but in LLVM 22 it rewrites a
-   `cf.cond_br` passing one value to both successors into an invalid branch, so it is not
-   used; LLVM's `deadargelim` and `function-attrs` see neither the address sets that make a
-   store unread nor the register-file positions the parameters are named by.
+   the call, as the 6502 leaves its registers across `RTS`).
    The arithmetic pass ([arithmetic](arithmetic.md)) reads byte operations joined by a carry
    as one word operation: an `ADC` or `SBC` chain, a carry branch that steps the high byte, a
    two-byte shift, and a store the next store to its byte overwrites.
@@ -356,7 +378,7 @@ instruction), an if/else whose arms rejoin at the branch's immediate post-domina
 short-circuit condition, a loop's `continue` (to its head, or to its latch when the latch is
 the loop's `do`/`while` condition) and `break` (to its one follow), a switch arm's `break` (to
 what follows the switch) and fall-through (into the next arm), a tail call (`return f(...)`)
-and `return`. Every other edge is a `goto` to a label; no structuring variables are made. A
+and `return`. Every other edge is a `goto` to a label; no structuring variables are made but LLVM's. A
 block calling `trap`, which does not return, ends its path. Each function goes through these
 steps in order, each deciding on the graph the earlier ones leave:
 
@@ -374,7 +396,8 @@ steps in order, each deciding on the graph the earlier ones leave:
    are its test literal's effects, a comma expression before the literal
    (`a || (R0[x] = v - 1, v != 1)`), kept only where the composed conditions, printed as sums
    of products with no don't-cares and evaluated left to right, read the literal once and
-   exactly where the machine code ran the block. The condition prints as `a && b` / `a || b`
+   exactly where the machine code ran the block, and only where the block's other way on meets
+   the shared target's (one that ends leaves the target after a nested `if`). The condition prints as `a && b` / `a || b`
    (Minato-Morreale ISOP of the composed BDD).
 3. *Tail calls.* A node that only copies and calls lifted functions and returns, or continues
    into such a node, gets a copy per incoming edge, so each jump into a procedure prints in
@@ -382,13 +405,7 @@ steps in order, each deciding on the graph the earlier ones leave:
    unless every path from its immediate dominator reaches it or calls `trap`, some calling
    it: those are noreturn exits, so the node is the join of the others and prints once after
    them.
-4. *Entry selectors.* A cycle entered at two nodes, both from one two-way branch (Ghouls'
-   sweeps, entered by a self-modified direction), gets a head choosing the entry by a
-   selector variable: the branch's own condition, assigned once on entry, and the constant
-   choosing the entry each retreating edge into an entry takes, assigned on that edge. The
-   cycle is then one natural loop whose first iteration the condition selects.
-5. *Loops* (natural loops of the depth-first back edges; the search takes successors in
-   machine-code order, so of a two-entry loop the entry the code falls into is the head). A
+4. *Loops* (natural loops of the depth-first back edges, every cycle being one). A
    back edge is `continue`; a loop's follow, placed after it, is of the exits it dominates that
    do not end the procedure the one all the others reach, else the one most loop edges leave
    to, else the first; an edge to it is `break`. A loop whose one back edge leaves (through
@@ -397,7 +414,7 @@ steps in order, each deciding on the graph the earlier ones leave:
    computations, its test and the back edge's copies as one expression): an edge to the latch
    is `continue`, the latch's label (a `goto`'s, from a loop nested in the body) ends the body
    before the condition, and the latch's exit follows the loop.
-6. *Placement* after Ramsey, "Beyond Relooper: recursive translation of unstructured control
+5. *Placement* after Ramsey, "Beyond Relooper: recursive translation of unstructured control
    flow to structured control flow" (ICFP 2022): each node is followed by the joins it
    immediately dominates (nodes with two or more forward edges in) and, heading a loop, the
    loop's follow, in a topological order of the forward edges that takes the ready node first
@@ -574,6 +591,16 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
 
 ## Memory
 
+- **What an access may touch** is decided in one place (`Module.extent`): the first bound that
+  holds of an I/O call's bytes, its data block, its copies' own bytes, an interval narrower
+  than 256 addresses, its address set, its pointer's hull and the array a store is bounded to.
+  Promotion, the regions and the bytes a store may write all read it. The array of a store and
+  the hull of a pointer are where the lift expects the access, which may leave them: they shape
+  the regions, but no access is unchecked by them (`proven`).
+- **How an access reaches memory** is decided once per function, before it is structured
+  (`CFunc.decide`): it lies in the region or held span holding every byte of its proven bounds
+  (`Module.holder`), asked of the code's own bound first, then the certified runs', the lift's
+  and its instruction's address set. An access none of them places is checked.
 - **Constant code** is the bytes of the planned instructions (`Program.starts`) that the lift
   treats as constant
   (no store's address set holds them) and that no constant-address store writes, and the
@@ -780,7 +807,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   the program is held: that store is residue to bound in the lift, not a cache's to absorb.
   `oob_rd` and `oob_wr` are weak: a host linking its own replaces them. The `.c` holds no
   preprocessor conditional: what a song or a target decides is the `.h`'s (`CGEN_IO_INIT`,
-  `CGEN_OOB_EXACT`, `CGEN_IX` and `CGEN_WORD` by the target's pointer width). `trap` is declared `noreturn`
+  `CGEN_OOB_EXACT`, `CGEN_IX` and `word_at` by the target's pointer width). `trap` is declared `noreturn`
   and `leaf`: a host compiles it apart from the `.c`, and it calls back into nothing there.
   A store the lift found may hit constant code or a table it read is followed by `codechk`,
   which traps when a constant byte of a span would change.
@@ -808,6 +835,67 @@ address its reads take apart; the address argument of `rd`, `wr`, `oob_*`, `rdCj
 `codechk`, which find the byte by it; and `cgen_var`'s switch over the promoted bytes'
 addresses.
 
+### What a call does to its state
+
+Every lift with one entry besides init is also read as an endless loop, each call an iteration.
+`llvmopt.endless` shows LLVM a copy of the functions so: the calls inlined, the loops
+over the voices unrolled, and each byte that only accesses at constant addresses store made a
+value of the loop, in turn until no more bytes are found, since a byte made a value may be the
+index another loop unrolls by. What the way back passes for a byte is what one call makes of
+it (`deity_informant/cgen/playloop.py`). LLVM has no closed form for most of these values: a
+position that starts again and a high byte that takes a carry are no recurrence to its scalar
+evolution. So the sums and carries are read by the algebra the words are found by
+([arithmetic](arithmetic.md)). `info["state_moves"]` holds per address the constants added (`steps`), the signs of the
+variable amounts (`rates`) or of a carry (`carries`) added, the constants stored (`sets`) and
+exclusive-ored (`flips`), whether it is `loads`ed anew, whether a read's address takes it
+(`reads`), the SID registers it reaches (`regs`, a voice's by the register a table offsets),
+the byte whose step's carry or borrow moves it (`lows`: it is the high byte of their word),
+whether a comparison that is no such carry does (`tests`) and
+its `role`:
+
+| role | moves |
+| --- | --- |
+| `cursor` | by constants, and a read goes through it |
+| `counter` | by constants, no read through it |
+| `accumulator` | by a variable amount or a carry, one way |
+| `sweep` | the same, both ways |
+| `flag` | flipped |
+| `latch` | stored only |
+
+It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no
+loop fixes may reach. The C is not printed from this view.
+
+### Words in the C
+
+A 6502 program keeps an array of words as two byte arrays. Where the finished C joins two
+arrays, of data or of a field over the state's copies, only with each other, at one index, they are the halves `<w>_lo` and `<w>_hi` of word
+array `w` (`deity_informant/cgen/lookaside.py`), and the C reads an entry as `word(w, i)` and
+writes one as `word_set(w, i, x)`, macros of the header; an access of one half stays
+`<w>_hi[i]`. No byte moves: each half is a data object of its own at its own address, so
+song data, extents and overruns are as they are without it. The compact form has none.
+
+A word joined of two neighbours in one array, low byte first, reads as `word_at(a, i)`, in the
+compact form too: a pointer in zero page is `word_at(R0, 2)`. The second index has to be the
+first plus one with no wrap between, and the array memory no device answers in.
+
+A byte read or stored at a 16-bit address, as one through a pointer, is `data_at(O1_0, a)`: the
+byte of the array at the program's own address `a`, the macro taking the origin off.
+
+### Reading a lift
+
+A program that reads the C calls `deity_informant.cgen.reader` and depends on no name or
+accessor's spelling. `Lift(c, info)` takes the `.c` and the `info`, or its JSON:
+
+| | |
+| --- | --- |
+| `kind(name)` | `state`, `table`, `word`, `variable`, `function`, `constant`, `region`, `held`, `reader`, `block` or `object`, "" for any other name |
+| `arrays` | `{name: Array(address, state, role, word, half)}` |
+| `words` | `{name: Word(lo, hi)}`, the arrays of each |
+| `constants` | `{name: Constant(enum, value)}`, the named values and the states of patched opcodes |
+| `bytewise` | the same C, line for line, with each word read and written as its two bytes |
+
+`info["objects"]`, `info["words"]` and `info["block_objects"]` hold what these answer from.
+
 ### Data objects
 
 Where a state's data lies, and how long it is, is in the header and never changes the `.c`:
@@ -815,8 +903,11 @@ two programs that differ only in song data give the same `.c`
 ([certified](certified.md#song-data)). An indexed access at a constant base plus a byte index
 (an `abs,X`/`abs,Y` operand, a constant address plus a byte the code computes) is a view of
 the region or held span its code reach lies in, at its base where that holds it, else at the
-span's origin: `array<n>` where some store takes that base, else `table<n>`, numbered by first
-use in the code: `table3[v]`, not `R7[0x7E + v]`. A store takes a base wherever the view
+span's origin, numbered by first use in the code: `table3[v]`, not `R7[0x7E + v]`. It is a
+`table<n>` where no store takes that base, else named for what a call does to its first byte
+(*What a call does to its state*, `playloop.kind`): the SID register a moved value reaches
+(`pw_lo0`), else `pos`, `counter`, `acc`, `sweep` or `flag`, else `array`; `info["arrays"]` gives
+the address of each by name. A store takes a base wherever the view
 starts in the region its runs reach, whichever span the site that names it first reads
 through. The header defines `<name>_ORG`,
 `<name>_LEN` and `<name>` as a pointer into the storage holding it (a pointer to constant
@@ -845,11 +936,15 @@ indexes, by a variable offset, from more than 32 bytes below its start or from a
 its origin: llvm-mos reduces such a place to a byte for an array it puts in zero page. The 32
 bytes are its imaginary registers, which lie there below any array.
 
-With run facts, each reader site of a block reads its own object, numbered by site in code
-order (`Ob_j[(uint16_t)(p - Ob_j_ORG)]`), whatever packing saves: each state's header gives
-it `Ob_j_ORG` and `Ob_j_LEN` (its proven hull in that state, its first byte where it has
-none) and `Ob_j` as a view into the packed `Bb`. A site's offset is always 16-bit: how far
-a state's read reaches is song data. The index byte of a `(zp),Y` read is reduced to a byte
+With run facts, the reader sites of a block that go through one *stream* read one object,
+numbered in code order (`Ob_j[(uint16_t)(p - Ob_j_ORG)]`), whatever packing saves: each
+state's header gives it `Ob_j_ORG` and `Ob_j_LEN` (the hull of its sites' proven addresses in
+that state, its first byte where it has none) and `Ob_j` as a view into the packed `Bb`. A
+stream is what the pointer comes from: the tables and cells its two bytes are loaded from,
+whatever byte is added as the position (`Func.stream`), so a pattern read at several sites or
+in several functions is one object. A site's offset is always 16-bit: how far a state's read
+reaches is song data. Where pointers are 16-bit the header folds the origin into `Ob_j` and
+defines `Ob_j_ORG` as 0, so a read adds one constant to its pointer. The index byte of a `(zp),Y` read is reduced to a byte
 (`(uint8_t)(v1 + 1)`) unless the index values of the certified runs (of the synthetic ones, for a
 read no certified run takes) show that it never wraps.
 
@@ -863,6 +958,108 @@ Built without it, every `_AT` is the read without `placed`, so one lift builds e
 `info["placed"]` gives per state and block `addr`, `object` and `unfolded`, each other object's
 origin less where it then lies (the constant its reads still add). A block that would run past
 `$FFFF` raises `ValueError`. Without `placed` nothing changes.
+
+### Layout names
+
+A caller that knows a program's data, a player's format for one, names it with `layout`:
+
+```python
+from deity_informant.cgen.layout import Table
+
+layout = [
+    Table(0x1A00, 128, "pattern_ptr_lo", points="pattern"),
+    Table(0x1A80, 128, "pattern_ptr_hi", points="pattern"),
+    Table(0x1019, 3, "slide", stride=49),
+    Table(0x1C00, 96, "pitch", before=1),
+]
+c, h, info = cgen.translate(image, entries, volatile, layout=layout, ...)
+```
+
+A `Table` is `length` bytes `stride` apart from `address`, so a record's field, a voice's
+variable and half of a word kept as two arrays or as pairs are each one. `before` is how many
+bytes below `address` the code may index it from (`pitch-1,X`). `points` is what the pointers
+it holds lead to. A length may be only a bound: tables may overlap, and an address belongs to
+the table that starts nearest, a field to that of its first byte.
+
+The names are put on the finished C (`deity_informant/cgen/layout.py`): with them mapped back,
+the `.c` and every header are those translated without a layout, up to line breaks. They go by
+what the code names, which every start state and song shares:
+
+| in the C | takes |
+| --- | --- |
+| a scalar, a field over the state's copies, an array of data | the name of the table it starts in; `slide_at1` from element 1, `pitch_less1` one byte below |
+| the halves of a word | `pattern_ptr_lo` and `pattern_ptr_hi`, read as `word(pattern_ptr, i)`; an offset goes before the ending |
+| a block object, `O1_0` | the `points` of the tables its pointer is loaded from, never the table at its own address, which is song data; a second object is `pattern_2` |
+
+What is made from a name follows it: `slide_INIT`, `pitch_ORG`, the states of a patched opcode.
+Regions, blocks and held spans, and the constants of the `.h`, keep theirs. So does, with the
+reason in `info["layout"]`:
+
+- a field whose elements are not the table's in order, one after another;
+- half of a word whose other half the layout does not call the same with the other ending;
+- an array the runs index and never reach the table by: it starts below another, in this one's
+  bytes. This alone goes by the runs, so two song sets lifted apart may differ in it where only
+  one reads the table so. Without run facts it is not known, and the name says only where the
+  array starts;
+- an object whose pointers do not all come from tables with one `points`;
+- anything whose name the C has already (a local, a function, a register, another array).
+
+`info["layout"]` has a row per table: `name`, `address`, the C names that start in it (`used`),
+those its pointers lead to (`points`), those that keep theirs (`kept`, `{name: reason}`) and,
+where it names nothing, `why`: no run accesses it, the C reads its bytes as a region's or held
+span's, or the C has no byte of it. The rest of `info` uses the names of the C, and `Lift`
+answers for them.
+
+`ValueError` refuses an extent outside the address space, two tables with one name or one
+address, a `points` that is a table's name, and a name that is no C identifier starting with
+a letter, is a word of C, the header or the runtime, or is of a kind the translation makes:
+a part in capitals (`x_ORG`, `S_1F`, `MEM_K12`), one or two letters and a number (`v1`), a role
+or register and a number (`table3`, `pw_lo0`), or an ending `_t`, `_x`, `_at<n>` or `_less<n>`.
+
+### Named values
+
+A `Table` may also say what its bytes are (`values`) and what the program indexes it by
+(`index`), each an `Enum` of the numbers' names:
+
+```python
+from deity_informant.cgen.layout import Enum, Table
+
+command = Enum("command", {0: "CMD_NONE", 1: "CMD_UP", 2: "CMD_DOWN", 3: "CMD_GLIDE"})
+layout = [
+    Table(0x13A1, 3, "voice_command", stride=7, values=command),
+    Table(0x1A00, 3, "command_code_lo", stride=2, before=2, index=command),
+]
+```
+
+With `index`, number `n` reads the byte at `address - before + n * stride`: a table of words that
+starts with effect 1 and is read as `LDA words-2,Y` has `stride=2, before=2`, one indexed by a
+high nibble from 2 `before=2`. The `.h` defines the names the `.c` has (`enum command { CMD_NONE =
+0, ... };`), which prints them as `case CMD_UP:`, `== CMD_UP` and `voice_command[v1] = CMD_NONE`.
+
+Names replace constants alone, in `deity_informant/cgen/enums.py`; with the numbers put back the
+C is that without them. A constant has a name where it is proven to be that value:
+
+- it is a `case` of a `switch`, or compared by `==` or `!=`, with a byte that every path to it
+  (through locals, parameters and results) loads from the table's bytes;
+- or with a byte that has indexed the table before, at every test the instruction makes, as a
+  dispatch does: also what the byte is after arithmetic, `v >> 4`, where that is the number the
+  table was read by;
+- or it is stored in the table.
+
+Every other constant stays a number: one tested by `<`, or as `!x`; one the byte is tested for
+after arithmetic that changes it; a `default`; one of a byte several tables give under different
+names, or that another source gives too; one in code printed once for routines that differ in it;
+a byte passed on without a load of the table, as where LLVM forwards what was just stored in it.
+
+What a load or store reaches is what the proven runs access by it, else what the code bounds it to.
+So, as with an array's name, two song sets lifted apart may differ in a constant's where only one
+reads past the table.
+
+`info["enums"]` is `{enum: {name: value}}` of those the C has (`Lift.constants`). A table's row in
+`info["layout"]` has for `values` and `index` the `enum`, the names `used`, and the `unused` with
+why. `ValueError` refuses an enumerator that is no C identifier, is the header's or the runtime's
+(`x_ORG`, `R0_LEN`, `INT8_MAX`) or names two things, a number that is no byte, and two
+enumerations of one name.
 
 ### Certified facts
 
@@ -1044,6 +1241,7 @@ cell, the pointer or the address), and as the kind has them:
 | `stack`, `zone` | an access (`addr`) reaching page 1 outside the bytes it may, or a pointer store reaching a zone |
 | `return`, `txs`, `decimal`, `sp`, `bank` | a callee returning elsewhere than its call pushed; a `TXS` off the saved height; a pulled status setting `D`; SP or the bank configuration at no planned node |
 | `transfer`, `ind` | a computed transfer to an address its table lacks; an unresolved transfer's switch default (`targets` the table's, `resolved` whether the code resolves it) |
+| `unmapped` | an access of a volatile address with a bank port nothing proves ([underlay](underlay.md)); it has no guard |
 | `path`, `jam` | a successor the plan has no node for; a `JAM` |
 
 `seen` is the runs of values the analysis finds the register holds at the guard (what the
@@ -1098,7 +1296,7 @@ out with no column limit, so each line keeps its directive:
 | `check` | the check's index in `checks` plus 1 | a check and its failure arm |
 | `trap` | `k` plus 1 | `trap(k)` |
 | `access` | 1 | the access helpers (`rd`, `wr`, `oob_*`, `rdCj`, `rdBj`, `codechk`, `cgen_var`) |
-| `copy` | 1 | block arguments' copies, results left in `rv*`, structuring selectors |
+| `copy` | 1 | block arguments' copies, results left in `rv*` |
 | `frame` | 1 | function heads and closing braces |
 | `runtime` | 1 | the prologue, init's replay and whatever follows the `.c` (the host's) |
 
@@ -1111,12 +1309,12 @@ its DWARF line table.
 `deity_informant/cgen/harness.c` (`cgen.harness.build`; each build a library of its own path, as the loader hands back one already
 loaded from a path) and compares the volatile writes (and sensitive reads) of many consecutive
 calls, memory persisting, with `wholeprog.reference_call`; it checks relocation and data
-invariance, the gotos (a non-series-parallel join's edges, a two-entry loop's second entry, a
+invariance, the gotos (a non-series-parallel join's edges, a
 computed branch entering one run at three points), pointer reads from split tables an
 unbounded byte indexes with a growing `Y` read through one bounds-checked span, a pointer pair
 reused as scratch between its uses keeping `rd` only where its scratch values reach, and their
 provenance (instruction starts of
-the lift), short-circuit conditions, no structuring variables, the structuring (a shared tail kept in each procedure,
+the lift), short-circuit conditions, the structuring (a shared tail kept in each procedure,
 multi-exit and two-entry loops, switches from compare chains and jump tables, kept callees' parameters, wrapping
 addresses), computed jumps and calls through operands written from tables (in the same call
 or an earlier one), computed transfers switching on their index (carried past its register's
@@ -1185,64 +1383,50 @@ blocks interleave with the other copies' in the layout), and without its cost mo
 
 ### Indices shared by callers and table views
 
-A private byte parameter may carry the offset of an element in a hardware
-register group. The printer groups parameters connected by unchanged argument
-forwarding across the generated functions. A group can use element numbers
-when a register access and a division agree on one stride, every external
-input to the group is a byte constant divisible by that stride, and the
-parameters are immutable. Other uses get a byte offset reconstructed from
-the index. The exported function interfaces stay unchanged.
+A byte that indexes records apart in memory is an offset: 0, 7, 14 for three voices. An argument
+of a block or of a private function that takes evenly spaced values counts records, whether its
+sources are constants, itself stepped round a loop, or another such argument: its value is
+`first + step * number`. `deity_informant/cgen/records.py` passes the number beside the offset,
+through loops and calls alike. Fields and a chip's registers (`SID_V_CTRL(v2)`) go by the number,
+and MLIR's dead-value pass drops an offset nothing else needs, so nothing divides. Where a
+routine is passed an offset that serves more accesses of bytes than it has fields, those fields
+stay bytes too (`Module.offset_fields`), so no routine takes both for a few fields' sake. A loop
+whose end does not bound its counter still counts records: `offset = first + step * number` holds
+modulo 256, and an odd step gives each offset one number. A byte whose low bits are never set
+(`a & 6`) is shifted. Any other offset selects records only where the proven facts say so, and is
+divided once, where it is made. The exported function interfaces stay
+unchanged.
 
 Two read-only indexed views with adjacent bases can share the lower base
 when the code uses the same index value for both in one function and their
 span and relocation agree. Each instruction keeps its original extent.
 The higher view reads the following element.
 
-The offsets a routine's parameter takes are those its calls pass: constants, the values of a loop's
-counter, or a caller's own such parameter. They bound a store some of the records' runs alone take,
-so a branch only one record enters does not keep the records in memory.
+The values an argument takes are those its sources pass, so they bound a store some of the
+records' runs alone take: a branch only one record enters does not keep the records in memory.
+The bytes between the addresses a certified store takes are in its region, constant or not, so
+that it indexes one array. A field whose number also picks a voice's registers is named after them
+(`sid_v_state0_f04`).
 
-A record a routine reaches by its byte offset can be fields, indexed by `offset / stride`, and
-bytes left in memory (a loop clears them one by one), indexed by the offset. Where the offset
-serves more accesses of bytes than it indexes fields, those fields stay bytes too, so the
-function does not convert between the two. The bytes between the addresses a certified store
-takes are in its region, constant or not, so that it indexes one array.
-
-The lift's provenance records normalized parameters and their input offsets
+The lift's provenance records the parameters that are numbers and the offsets they stand for
 in `indices`, paired byte arrays in `signed_words`, and the bases and names
 of combined views in `shared_views`. For field candidates that stay in memory
 or go unread, `field_reasons` maps the byte address to the exclusion reason.
 
 Use `compact=True` with `translate` or `render` for byte-oriented targets.
-It preserves the byte-offset calling convention, byte arithmetic and
-independent view bases, and promotes no field whose element would be the offset divided by the
-stride: those bytes stay arrays the offset indexes. A pointer read from two adjacent bytes is one
-word (`CGEN_WORD`), which the compiler adds to whole. This choice is independent of splitting
+It preserves byte arithmetic and
+independent view bases, and divides no offset: the bytes one it would divide indexes stay arrays. A pointer read from two adjacent bytes is one
+word (`word_at`), which the compiler adds to whole. This choice is independent of splitting
 the generated source into translation units.
 
 ### Pointer reuse
 
-Readable C reuses proven pointer words by default. Pass
-`pointer_flow=False` to `translate` or `render` to disable this pass.
-Compact output ignores this option. The printer tracks equalities between
-immutable local words and adjacent bytes in nonvolatile regions. For larger
-regions it tracks only fixed pairs actually assembled by a little-endian
-read. A word can come from such a read, an immutable 16-bit local stored
-as consecutive low and high bytes, or a sum stored in two parts. The
-printer introduces a local for the sum only when a later use needs it.
-At a branch join or loop header, an equality must hold
-on every incoming path and the declaration must remain in scope.
-
-A fixed store invalidates every tracked word containing its byte, including
-overlapping pairs. A variable index invalidates the whole region. Unknown aliases
-and opaque calls invalidate all words. Direct calls used as conditions
-carry separate may-write sets on their true and false edges. Literal
-returns of zero or one contribute only to the corresponding edge. All
-other results contribute to both. The analysis closes write sets over
-the call graph, including recursive helpers. Only paths that reach an
-exit can affect the caller after a call returns. Before C emission the same
-closure over address intervals lets a fixed byte load be recomputed
-across a helper call if no reachable store can touch it.
+A pointer or word read again with no store between that may reach its bytes is read once:
+LLVM's memory passes find it before the bytes are joined, and its scalar passes share the word
+([words through LLVM](arithmetic.md#words-through-llvm)). A call may write whatever the
+functions it reaches store to; before the C is emitted those sets, closed over the call graph
+as address intervals, let a fixed byte load be recomputed across a helper call when no
+reachable store can touch it.
 
 The `deity_informant.effects.Effects` API compares sets of disjoint storage
 cells. `conflicts` identifies shared cells with a possible write and
@@ -1250,15 +1434,3 @@ cells. `conflicts` identifies shared cells with a possible write and
 control independence and classify observable operations as barriers.
 As in the device model, host I/O callbacks
 must leave ordinary lifted RAM untouched. A trap cannot return.
-
-The same analysis tracks an incoming word until a possible write.
-A private helper called directly can take the word as a `uint16_t`
-argument. Existing immutable parameters are reused where every caller
-already passes the word. Public and address-taken functions keep their
-signatures. Calls that cannot forward a known word can assemble it at
-the call site from the two nonvolatile bytes.
-
-A minimum cut on the call graph minimizes the number of word assemblies
-in the source, breaking ties in favor of fewer helpers taking the word.
-This cost does not predict executed instructions or the cost of additional
-arguments on an 8-bit target.

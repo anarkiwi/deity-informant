@@ -240,7 +240,8 @@ def records(c_text, info, image, paths):
 
 
 _ACCESS = re.compile(
-    _IGNORED + r"""|\b(?P<name>io_write(?=\s*\()|\w+(?=\s*\[))""",
+    _IGNORED
+    + r"""|\b(?P<name>io_write(?=\s*\()|\w+(?=\s*\[))|\bword(?:_set)?\s*\(\s*(?P<word>\w+)""",
     re.DOTALL,
 )
 
@@ -251,10 +252,11 @@ def _aligned(c_text, accesses):
     starts = [0, *(m.end() for m in re.finditer("\n", c_text))]
     for fn, _, start, end in _definitions(c_text):
         for token in _ACCESS.finditer(c_text, start, end):
-            key = fn, token["name"]
-            if key in positions:
-                line = bisect_right(starts, token.start())
-                positions[key].append((line, token.start() - starts[line - 1] + 1))
+            word = token["word"]
+            for name in (word + "_lo", word + "_hi") if word else (token["name"],):
+                if (key := (fn, name)) in positions:
+                    line = bisect_right(starts, token.start())
+                    positions[key].append((line, token.start() - starts[line - 1] + 1))
     for key, places in positions.items():
         if key[0] is not None and len(places) == len(accesses[key]):
             for position, (pcs, store) in zip(places, accesses[key]):

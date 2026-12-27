@@ -637,8 +637,6 @@ impl Program {
                             op.opc.name(),
                             if op.aux & mem::VOLATILE != 0 {
                                 "volatile".into_pyobject(py)?.into_any()
-                            } else if op.bytes != [0; 2] {
-                                PyList::new(py, op.bytes)?.into_any()
                             } else {
                                 py.None().into_bound(py)
                             },
@@ -727,52 +725,7 @@ impl Program {
         d.set_item("bank_dispatch", s.bank_dispatch)?;
         d.set_item("kept_bytes", s.kept_bytes)?;
         d.set_item("budget_checks", s.budget_checks)?;
-        d.set_item("chains", s.chains)?;
-        d.set_item("fused_chains", s.fused_chains)?;
         Ok(d)
-    }
-
-    /// Multi-byte carry chains: ``{"function", "pc", "kind", "fused", "x", "y", "r"}`` with
-    /// ``kind`` ``add``/``sub``/``shl``/``shr``, ``pc`` the start of the instruction block, and
-    /// per byte (least significant first) of each operand and the stored result its place:
-    /// ``["abs", addr]``, ``["x"|"y", base]`` (indexed), ``["v", base, op]`` (indexed by the
-    /// value of the block's op ``op``) or ``None``.
-    #[getter]
-    fn chains<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        use di_lift::wide::{Kind, Place};
-        let place = |p: &Place| -> PyResult<Bound<'py, PyAny>> {
-            Ok(match *p {
-                Place::Abs(a) => ("abs", a).into_pyobject(py)?.into_any(),
-                Place::Indexed(r, a) => (["a", "x", "y"][r as usize], a)
-                    .into_pyobject(py)?
-                    .into_any(),
-                Place::Value(i, a) => ("v", a, i).into_pyobject(py)?.into_any(),
-                Place::Other => py.None().into_bound(py),
-            })
-        };
-        let out = PyList::empty(py);
-        for (fi, c) in &self.prog.chains {
-            let d = PyDict::new(py);
-            d.set_item("function", fi)?;
-            d.set_item("pc", c.pc)?;
-            let kind = match c.kind {
-                Kind::Add => "add",
-                Kind::Sub => "sub",
-                Kind::Shl => "shl",
-                Kind::Shr => "shr",
-            };
-            d.set_item("kind", kind)?;
-            d.set_item("fused", c.fused)?;
-            for (name, ps) in [("x", &c.x), ("y", &c.y), ("r", &c.r)] {
-                let l = PyList::empty(py);
-                for p in ps {
-                    l.append(place(p)?)?;
-                }
-                d.set_item(name, l)?;
-            }
-            out.append(d)?;
-        }
-        Ok(out)
     }
 
     /// Induction variables of the loops: ``{"head", "reg", "addr", "lo", "hi", "step",
@@ -1405,9 +1358,10 @@ fn devices(banked: bool, mem: &Bound<'_, PyByteArray>) -> PyResult<Option<Box<[u
 /// ``clocked=False`` gives volatile accesses no cycle, as a program lifted without cycles.
 /// ``bank`` (a bank map dict, see ``lift_program``) sees memory through it; ``reads`` as
 /// ``Program.call``, ``ret`` and ``irq`` as ``Program.call``; ``written=True`` also gives
-/// ``written``, the addresses the run stored to, ascending.
+/// ``written``, the addresses the run stored to, ascending. With ``bank``, ``dev`` holds the
+/// devices' bytes from call to call; without it they start as ``mem``.
 #[pyfunction]
-#[pyo3(signature = (mem, pc, a=0, reg=None, cycles=0, max_cycles=10_000_000, volatile=vec![], log=false, synth=false, clocked=true, bank=None, reads=None, ret=None, irq=false, nested=None, written=false))]
+#[pyo3(signature = (mem, pc, a=0, reg=None, cycles=0, max_cycles=10_000_000, volatile=vec![], log=false, synth=false, clocked=true, bank=None, reads=None, ret=None, irq=false, nested=None, written=false, dev=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn reference_call<'py>(
     py: Python<'py>,
@@ -1427,15 +1381,16 @@ pub fn reference_call<'py>(
     irq: bool,
     nested: Option<Vec<NestedArg>>,
     written: bool,
+    dev: Option<&Bound<'py, PyByteArray>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let reads: Option<Replay> = reads.map(Into::into);
     let mut cpu = cpu_of(reg, cycles);
     let bank = bank_of(bank)?;
-    let banked = bank.is_some();
-    let (h, lg, bad, w) = with_mem(mem, |m| {
+    let held = devices(bank.is_some(), dev.unwrap_or(mem))?;
+    let (h, lg, bad, w, held) = with_mem(mem, |m| {
         let mut bus = PyBus::new(m, &volatile, log, synth);
         bus.now = cycles;
-        bus.dev = banked.then(|| Box::new(*bus.mem));
+        bus.dev = held;
         bus.replay(&reads);
         bus.written = written.then(|| vec![false; 0x10000]);
         bus.pending = interrupts_of(nested);
@@ -1475,8 +1430,11 @@ pub fn reference_call<'py>(
                 .map(|a| a as u16)
                 .collect()
         });
-        (h, bus.log, bus.boundary_bad, w)
+        (h, bus.log, bus.boundary_bad, w, bus.dev)
     })?;
+    if let (Some(dev), Some(held)) = (dev, held) {
+        with_mem(dev, |d| *d = *held)?;
+    }
     let d = result(py, &cpu, h, None, lg)?;
     d.set_item("boundary", bad)?;
     d.set_item("written", w)?;

@@ -65,27 +65,14 @@ pub fn optimize(f: &mut Function, cx: &Ctx, fi: usize) {
         cleanup(f);
         combine_adds(f);
         dce(f, cx, fi);
-        if !cx.cycles && crate::wide::words(f) > 0 {
-            dce(f, cx, fi);
-        }
     };
     let mut last = usize::MAX;
     loop {
         round(f);
         let n: usize = f.blocks.iter().map(|b| b.ops.len()).sum();
         debug_assert!(n <= last);
-        if n == last {
-            // Carry chains are fused once the rest has converged, then optimized again.
-            let fused = if cx.cycles {
-                Vec::new()
-            } else {
-                crate::wide::fuse(f, &|g, c| block_costs(g, cx, fi, c), &mut |g| round(g))
-            };
-            if !fused.is_empty() {
-                f.chains.extend(fused);
-            } else if !sink(f, cx, fi) {
-                break;
-            }
+        if n == last && !sink(f, cx, fi) {
+            break;
         }
         last = f.blocks.iter().map(|b| b.ops.len()).sum();
     }
@@ -1626,21 +1613,6 @@ fn sink(f: &mut Function, cx: &Ctx, fi: usize) -> bool {
             }
         }
     }
-}
-
-/// Per `(b, ops)`, the ops `dce` would keep of block `b` of `f` holding `ops` instead, by the
-/// liveness of `f` (which `ops` can only shrink, so each count is an upper bound).
-fn block_costs(f: &Function, cx: &Ctx, fi: usize, cands: &[(usize, Vec<LOp>)]) -> Vec<usize> {
-    let lv = live(f, cx, fi);
-    let live_in = lv.solve(&mut |_, _| {});
-    cands
-        .iter()
-        .map(|(b, ops)| {
-            let mut l = lv.live_out(*b, &live_in);
-            let keep = lv.transfer_ops(*b, ops, &mut l, &live_in, &mut |_, _| {});
-            keep.iter().filter(|&&k| k).count()
-        })
-        .collect()
 }
 
 /// Remove ops whose results are never used, by liveness.

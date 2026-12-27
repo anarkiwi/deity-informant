@@ -70,10 +70,6 @@ pub mod other {
     pub const NAMES: [&str; 2] = ["deopt", "codechk"];
 }
 
-/// `aux` of a value op emitted for an instruction at which the decimal flag may be set: its
-/// arithmetic is not fused into wider operations.
-pub const DECIMAL: u32 = 1;
-
 /// `LOAD`/`STORE` flags in `aux`. A `LOAD` whose output (or a `STORE` whose value) has `n > 1`
 /// bytes accesses the `n` consecutive bytes at the address, least significant first; such an
 /// access is plain (`aux` 0) and never wraps past $FFFF.
@@ -115,8 +111,6 @@ pub struct LOp {
     pub why: u32,
     /// The plan node emitting the op, numbered in its function's emission order (0: none).
     pub node: u32,
-    /// Of a two-byte access, the instruction accessing each byte, `pc` 0 (0: not known).
-    pub bytes: [u16; 2],
 }
 
 impl PartialEq for LOp {
@@ -137,15 +131,6 @@ impl LOp {
             pc: 0,
             why: 0,
             node: 0,
-            bytes: [0; 2],
-        }
-    }
-    /// This two-byte access as the accesses `lo` and `hi` of its bytes make it.
-    pub fn joining(self, lo: &LOp, hi: &LOp) -> Self {
-        LOp {
-            node: lo.node,
-            bytes: [lo.pc, hi.pc],
-            ..self
         }
     }
     /// Number of used inputs: the opcode's, plus a throw-away read's predicate.
@@ -278,8 +263,6 @@ pub struct Function {
     /// it holds with the high byte in the next slot (the two bytes above its entry SP), handed
     /// in and back in [`OPLO`]/[`OPHI`] ([`crate::func::Ctl::Call`]).
     pub cont: Option<u32>,
-    /// Carry chains fused into wide operations.
-    pub chains: Vec<crate::wide::Chain>,
     /// An instance function ([`crate::inst`]): the entries of the copies it merges, by index.
     pub copies: Vec<u16>,
     /// The `JSR`s through cell operands a dispatch function is called by
@@ -380,10 +363,6 @@ pub struct Stats {
     pub kept_bytes: usize,
     /// Blocks spending the iteration budget (without cycles): loop heads, recursive entries.
     pub budget_checks: usize,
-    /// Multi-byte carry chains recognized in the optimized code (fused or not).
-    pub chains: usize,
-    /// Of which fused into wide operations.
-    pub fused_chains: usize,
 }
 
 /// A pointer load's address hull and its base's (the index registers zero): `(pc, lo, hi,
@@ -465,8 +444,6 @@ pub struct Program {
     pub cycles: bool,
     /// The bank map memory is seen through (none: flat).
     pub bank: Option<crate::bank::BankMap>,
-    /// Carry chains per function: fused, then those left byte-wise.
-    pub chains: Vec<(u32, crate::wide::Chain)>,
     /// Induction variables of the discovered program's loops.
     pub induction: Vec<crate::scev::Induction>,
     /// Computed transfers whose targets come from the code, ascending.

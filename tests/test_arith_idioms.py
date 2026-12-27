@@ -165,8 +165,8 @@ cnt:    .byte 0,0,0,0
 end:
 """
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(4), 70))
-    assert idioms(info, store=1), info["idioms"]
-    assert len(re.findall(r"\] = ", T.body_of(c, "entry"))) == 1, c
+    body = T.body_of(c, "entry")
+    assert idioms(info) and len(re.findall(r"\] = ", body)) == 1 and "+ 2" in body, c
 
 
 def test_read_between_stores_keeps_both(prefix, tmp_path):
@@ -297,12 +297,13 @@ entry:  AND #$07
 
 
 def test_word_stepped_twice(prefix, tmp_path):
-    """A word stepped again, its low byte read between, is stepped as a word each time."""
+    """A word stepped again, its low byte read between, is one sum of it, stored once."""
     body = COUNTER["inc"].replace("skip", "next") + "next:   LDA lo\n        STA $C002\n"
     src = body + COUNTER["inc"].replace("entry:", "") + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0], 300))
-    assert idioms(info, add=2), info["idioms"]
-    assert "if (" not in T.body_of(c, "entry"), c
+    assert idioms(info, add=2, store=1), info["idioms"]
+    body = T.body_of(c, "entry")
+    assert "if (" not in body and body.count("R0[0] =") == 1, c
 
 
 @pytest.mark.parametrize("low,high", [(0x33, 0x1A), (0xCD, 0xE5), (0xFF, 0xFF), (1, 0)])
@@ -349,3 +350,30 @@ lo: .byte 0
     c, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
     assert (info["idioms"]["add"], info["idioms"]["shr"]) == (1, 1), info["idioms"]
     assert 3 in shifts(c, ">>") and not {1, 7} & set(shifts(c, "<<") + shifts(c, ">>")), c
+
+
+@pytest.mark.parametrize(
+    "back, left",
+    [("SEC;SBC rate;STA lo;LDA hi;SBC #$00", 0), ("CLC;ADC rate;STA lo;LDA hi;ADC #$00", 1)],
+)
+def test_words_simplify_as_words(prefix, tmp_path, back, left):
+    """A word stepped and stepped back is the word it was, twice stepped is one sum; no call
+    that stood for its bytes is left."""
+    steps = "LDA lo;CLC;ADC rate;STA $20;LDA hi;ADC #$00;STA $21;LDA $20;" + back.replace(
+        "LDA hi", "LDA $21"
+    )
+    src = "entry:  " + "\n        ".join(steps.split(";")) + """
+        STA hi
+        STA $C001
+        LDA lo
+        STA $C000
+        RTS
+lo:     .byte $F0
+hi:     .byte $12
+rate:   .byte $35
+end:
+"""
+    c, _, _ = T.check(prefix, tmp_path, src, T.entry_calls([0], 20))
+    body = T.body_of(c, "entry")
+    assert "__" not in body
+    assert ("rate" in body or "+" in body) == bool(left), body

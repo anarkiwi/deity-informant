@@ -29,7 +29,6 @@ pub mod scev;
 mod steps;
 pub mod vsa;
 pub mod why;
-pub mod wide;
 
 pub use analysis::{Entry, Facts};
 pub use bank::{Back, BankMap, Banked};
@@ -1592,13 +1591,6 @@ fn lift_holding(cx: &Cx, facts: &Facts, hold: Option<&mut analysis::Hold>) -> Op
         };
         optimize(&mut functions, &cx);
     }
-    let chains: Vec<(u32, wide::Chain)> = (functions.iter().enumerate())
-        .flat_map(|(i, f)| {
-            (f.chains.iter().cloned())
-                .chain(wide::recognize(f))
-                .map(move |c| (i as u32, c))
-        })
-        .collect();
     let ops = || {
         functions
             .iter()
@@ -1612,8 +1604,6 @@ fn lift_holding(cx: &Cx, facts: &Facts, hold: Option<&mut analysis::Hold>) -> Op
             .sum();
     }
     stats.ops = ops().count();
-    stats.chains = chains.len();
-    stats.fused_chains = chains.iter().filter(|c| c.1.fused).count();
     stats.stack_ops = ops()
         .filter(|o| matches!(o.opc, di_pcode::Opc::Load | di_pcode::Opc::Store))
         .filter(|o| o.aux & ir::mem::STACK != 0)
@@ -1627,7 +1617,6 @@ fn lift_holding(cx: &Cx, facts: &Facts, hold: Option<&mut analysis::Hold>) -> Op
     Some(Program {
         functions,
         stats,
-        chains,
         class_arms,
         classes: inst::merge(
             &l.classes,

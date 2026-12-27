@@ -31,7 +31,7 @@ import test_pointer_walks as TO
 from _common import locked, striped_ram
 from awhbitahl import provenance, trace
 from deity_informant import NATIVE, cgen, wholeprog
-from deity_informant.cgen import harness, mlir, printer, regions, structure
+from deity_informant.cgen import harness, llvmopt, mlir, printer, regions, structure
 from deity_informant.cgen.__main__ import main, write_states
 
 pytestmark = pytest.mark.skipif(
@@ -1515,7 +1515,8 @@ entry:  AND #$03
         DEC count,X
         BNE skip
 do:     STX $C000
-skip:   RTS
+skip:   STX $C001
+        RTS
 count:  .byte 0,1,2,3
 end:
 """
@@ -2791,7 +2792,7 @@ def test_table_inside_code_a_store_writes_is_data(prefix, tmp_path):
     src = INCODE.replace("        JMP next", "        INC tab,X\n        JMP next")
     c, _, info = check(prefix, tmp_path, src, entry_calls(range(8), 2))
     assert re.search(r"R0\[v1\] = v\d+ \+ 1;", c) and "R0[v1 ^ 7]" in c
-    assert "codechk" not in c and not re.search(r"\bC\d+\[", c) and not info["traps"]
+    assert "codechk" not in c and not re.search(r"\bC\d+[\[,]", c) and not info["traps"]
 
 
 def test_smc_operand_cells(prefix, tmp_path):
@@ -2808,8 +2809,9 @@ def test_smc_operand_cells(prefix, tmp_path):
 
 
 def test_smc_opcode_cell(prefix, tmp_path):
+    """An opcode the same call stores is one of two, and what it does with constants each's."""
     c, _, _ = check(prefix, tmp_path, SMCOP, entry_calls([0, 1, 1, 0, 1], 4))
-    assert "0xE9" in c and "0x69" in c
+    assert "0xE9" in c and "0x69" in c and "? 0x14 : 0xD)" in c
 
 
 OPFLAGS = """
@@ -3086,6 +3088,8 @@ def test_intervals_found_before_the_rewrites_are_found_again(prefix, tmp_path, m
     folded, carries joined) is found again after: the checks printed are the rewritten
     module's whatever was asked of it before."""
 
+    asked = []
+
     def warm(mod, unwritten):
         free = unwritten(mod)
         for f in mod.funcs:
@@ -3094,10 +3098,12 @@ def test_intervals_found_before_the_rewrites_are_found_again(prefix, tmp_path, m
                     f.addr_iv(o)
                 for r in (r for r in o.res if f.types.get(r) in ("i1", "i8", "i16")):
                     f.iv(r)
-        assert mod.results_ivs
+        assert mod.results_ivs or not any(f.private and f.results() for f in mod.funcs)
+        asked.append(len(mod.results_ivs))
         return free
 
     assert "oob_rd" not in warmed(prefix, tmp_path, monkeypatch, CMDFX, "unwritten", warm)[0]
+    assert asked[0]
 
 
 #: Three copies, each storing at its own base plus a byte its own constant table entry holds.
@@ -4440,9 +4446,47 @@ def test_unlabeled_gotos_are_found_per_function(tmp_path):
     assert cmetrics.main([str(tmp_path / "t.c")]) == 0
 
 
-def test_two_entry_loop_jumps_to_its_second_entry(prefix, tmp_path):
-    c, _, _ = check(prefix, tmp_path, IRRED, entry_calls(range(4), 2), gotos=2)
-    assert "for (" not in c
+def test_two_entry_loop_starts_where_it_is_entered(prefix, tmp_path):
+    """A loop entered at two places is one loop that skips to where it was entered, found at
+    the lower of them."""
+    c, _, info = check(prefix, tmp_path, IRRED, entry_calls(range(4), 2))
+    _, labels, _ = assemble(IRRED)
+    assert "for (;;)" in c and info["provenance"]["loops"] == [labels["a"]]
+
+
+#: Voices whose next note is read again from the start of the song at its end mark.
+NOTES = """
+entry:  LDX #2
+voice:  DEC left,X
+        BPL next
+again:  LDY place,X
+        INC place,X
+        LDA song,Y
+        CMP #$FF
+        BNE got
+        LDA #0
+        STA place,X
+        BEQ again
+got:    STA left,X
+next:   STA $C000
+        DEX
+        BPL voice
+        RTS
+song:   .byte 1,2,1,$FF
+left:   .byte 1,2,3
+place:  .byte 0,1,2
+end:
+"""
+
+
+def test_accesses_are_told_apart_wherever_the_program_is(prefix, tmp_path, monkeypatch):
+    """The memory passes know that no sum of an index and an address wraps, in a loop inside
+    the index's too, so what they tell apart is not up to the bits of the addresses."""
+    seen, hide = [], llvmopt.hide
+    monkeypatch.setattr(llvmopt, "hide", lambda text: seen.append(text) or hide(text))
+    placed(prefix, tmp_path, entry_calls([0], 12), [NOTES], (0x1000, 0x27D8))
+    sums = re.findall(r"= add (.*)i16 %\w+, \d+", seen[0])
+    assert len(sums) >= 3 and all("nuw" in flags for flags in sums)
 
 
 def test_switch_from_a_compare_chain(prefix, tmp_path):
@@ -4479,7 +4523,7 @@ def test_operand_stores_of_a_switched_jump_are_dead(prefix, tmp_path):
     c, h, info = translate(prefix, img, labels, loaded, entries=("entry", "reset"))
     [k] = [k for k, (org, _) in enumerate(info["regions"]) if org == labels["site"] + 1]
     storage = re.search(r"^#define CGEN_STORAGE (.*)$", h, re.M)[1]
-    assert re.search(r"switch \(v\d+\)", c) and f"R{k}" not in storage + c
+    assert re.search(r"switch \((v\d+|a & 3)\)", c) and f"R{k}" not in storage + c
     assert info["state"]["cells"]["bytes"].get("indexed", 0) == 0
     assert re.search(r"void reset\(uint8_t a\) \{ \(void\)a; \}", c)
     play(tmp_path, c, h, img, labels, [(n, a) for a in range(8) for n in ("entry", "reset")])
@@ -5243,7 +5287,8 @@ def test_loop_over_some_copies_offsets_its_element(prefix, tmp_path):
         "entry:  LDX", "entry:  DEC c0+1\n        LDX"
     )
     c, _, info = check(prefix, tmp_path, src, entry_calls([0], 4))
-    assert re.search(r"V0_f00\[(v\d+) \+ 1\] = V0_f00\[\1 \+ 1\] \+ 1;", c)
+    at = r"\(uint8_t\)\(%s \+ 1\)"
+    assert re.search(rf"V0_f00\[{at % r'(v\d+)'}\] = V0_f00\[{at % r'\1'}\] \+ 1;", c)
     assert "V0_f00[0] = V0_f00[0] - 1;" in c and info["state"]["cells"]["fields"] == 3
 
 
@@ -5289,7 +5334,7 @@ OPERAND_PTR = r"rdC\d+\(S_\w+ \| \(\(uint16_t\)S_\w+ << 8\), "
 #: A direct access of the span at an operand init leaves constant, named by the ``.h``.
 #: A byte variable: a cell init sets, promoted or in its region.
 BYTE = r"S_\w+|R\d+\[\w+\]"
-OPERAND_K = r"\b[CR]\d+\[\(uint16_t\)\(W_\w+ \+ "
+OPERAND_K = r"\bdata_at\([CR]\d+, W_\w+ \+ "
 
 
 @pytest.mark.parametrize("src", ["RUNREL", "RELOCATE"])
@@ -6255,10 +6300,19 @@ def structure_edges(img, p, q):
     return regions.edge(img, p, q)
 
 
+def test_nested_test_with_effects(prefix, tmp_path):
+    """A test whose block has effects (`DEC`) and whose other arm ends is nested in the one it
+    shares a target with, the target after both."""
+    src = EFFECT.replace("skip:   RTS", "        JMP out\nskip:   STX $C001\nout:    RTS")
+    src = src.replace("        BNE skip", "        BEQ do\n        RTS")
+    c, _, info = check(prefix, tmp_path, src, entry_calls(range(4), 3))
+    assert not re.search(r"(\|\||&&) \(", c) and not info["provenance"]["conditions"], c
+
+
 def test_short_circuit_with_effects(prefix, tmp_path):
     """A test entered only from the last, sharing its target, whose block has effects (`DEC`)
-    is one condition: the effects run as the literal's comma expression, exactly when the
-    machine code runs them."""
+    and whose other arm goes on where the target does is one condition: the effects run as the
+    literal's comma expression, exactly when the machine code runs them."""
     c, _, info = check(prefix, tmp_path, EFFECT, entry_calls(range(4), 3))
     _, labels, _ = assemble(EFFECT)
     assert re.search(r"(\|\||&&) \(R\d+\[[^]]*\] = [^,]*, ", c), c
@@ -6267,7 +6321,7 @@ def test_short_circuit_with_effects(prefix, tmp_path):
 
 def test_cycle_entered_at_two_points_selects_its_entry(prefix, tmp_path):
     """A cycle entered at two nodes by one branch (a self-modified direction) is one loop whose
-    first iteration that branch's condition, saved on entry, selects."""
+    first iteration that branch's condition selects."""
     c, _, info = check(prefix, tmp_path, SWEEP, entry_calls([0, 1, 1, 0, 1], 2))
     _, labels, _ = assemble(SWEEP)
     assert info["provenance"]["loops"] == [labels["down"]] and "for (;;)" in c
@@ -6327,22 +6381,6 @@ def _c(items):
     return " ".join(CGenerator().visit(c_ast.Compound(items)).split())[2:-2]
 
 
-def test_results_pass_through_unchanged():
-    """A call's results copied out of the register variables and back unchanged (only other
-    copies between) are left where they are: both copies go when nothing else reads the
-    copy, the copy out stays when something does, and a register written between, a call
-    between or a copy back of another value keeps the copy back."""
-    got = printer._forward_results(_body("g(); a = rv1; b = rv2; rv1 = a; rv2 = b; return;"))
-    assert _c(got) == "g(); return;"
-    got = printer._forward_results(_body("g(); a = rv1; rv1 = a; rv2 = a;"))
-    assert _c(got) == "g(); a = rv1; rv2 = a;"
-    kept = ["g(); a = rv1; rv1 = 3; rv1 = a;", "a = rv1; g(); rv1 = a;", "a = rv2; rv1 = a;"]
-    for src in kept:
-        assert _c(printer._forward_results(_body(src))) == _c(_body(src))
-    nested = printer._forward_results(_body("if (x) { g(); a = rv1; rv1 = a; }"))
-    assert _c(nested).startswith("if (x) { g(); }") and "rv1" not in _c(nested)
-
-
 def test_operand_patched_from_constants_is_a_known_store(prefix, tmp_path):
     """An operand written with a byte the code stored at a constant address holds its value:
     the store through it has a known address, so needs no code check."""
@@ -6378,7 +6416,8 @@ def test_block_copy_indexes_the_blocks_directly(blocks):
     assert any(store for _, store in p.addr_sets)
     assert " wr(" not in c and "CGEN_IX(" in c
     tests = re.findall(
-        r"if \(\(uint16_t\)\(([^;]*?)\) <\s*0x[0-9A-F]+\)\s*\{?\s*CGEN_IX\(R\d+, [^,]*, (v\d+)\)", c
+        r"if \(\(uint16_t\)\(([^;]*?)\) <\s*0x[0-9A-F]+\)\s*\{?\s*CGEN_IX\(R\d+, [^;]*?, (v\d+)\)",
+        c,
     )
     assert tests and all(not re.search(rf"\b{v}\b", t) for t, v in tests)
 
@@ -6722,11 +6761,12 @@ def test_return_past_an_unknown_amount_traps(prefix, tmp_path):
 
 
 def test_written_inline_argument_is_a_variable(prefix, tmp_path):
-    """An inline argument a store writes is a variable of the code span, which the callee's
-    read of it at each call reads: not a constant, and no code address a value."""
+    """An inline argument a store writes is a variable: the callee's read of it at the call
+    after the store is the value stored, not a constant, and no code address a value."""
     c, _, _ = check(prefix, tmp_path, W.ARG_WRITTEN, entry_calls(range(3), 2))
     at = W.assemble(W.ARG_WRITTEN)[1]["a1"] - 0x1000
-    assert f"S_{at:X} = io_read(0xC011);" in c and f"CODE_K{at:X}" not in c and "CODE_ORG" not in c
+    assert "io_write(0xC000, io_read(0xC011));" in c
+    assert f"CODE_K{at:X}" not in c and "CODE_ORG" not in c
 
 
 def test_pushed_constant_return_is_a_branch(prefix, tmp_path):
@@ -6993,7 +7033,7 @@ def test_operands_set_from_one_word_are_constants(  # pylint: disable=too-many-a
         assert ops <= set(info["fixed"]) and not ops & set(info["provenance"]["cells"])
         body = body_of(c, "play")
         assert not re.search(r"rdC|\brd\(|\bS_", body)
-        direct = re.findall(r"\bW_\w+ \+ v1 - C0_ORG", body)
+        direct = re.findall(r"\bdata_at\(C0, W_\w+ \+ v1\)", body)
         assert pairs is None or len(direct) == pairs
 
 
@@ -7344,9 +7384,10 @@ def test_strided_records_are_struct_fields(prefix, tmp_path):
 
 
 def test_strided_records_indexed_by_a_parameter(prefix, tmp_path):
-    # A routine called with X = 0, 7, 14 indexes the records by X / 7.
+    # A routine called with X = 0, 7, 14 takes the record's number.
     c, _, info = check(prefix, tmp_path, STRIDED_CALLED, entry_calls([0], 6))
-    assert "rd(" not in c and "/ 7]" in c
+    assert "rd(" not in c and re.search(r"V0_f01\[v\d+\]", c) and "/" not in c
+    assert re.search(r"f1\(7, 1\);", c)
     img, labels, loaded = assemble(STRIDED_CALLED)
     p, _ = cgen.lift(img, [(labels["entry"], "entry")], [W.IO], loaded=loaded)
     rec = labels["rec"]
@@ -7354,16 +7395,15 @@ def test_strided_records_indexed_by_a_parameter(prefix, tmp_path):
     assert info["state"]["vars"]["V0_f01[1]"] == 0x3008
 
 
-def test_strided_records_reached_from_two_elements_divide_alike(prefix, tmp_path):
+def test_strided_records_reached_from_two_elements_share_a_number(prefix, tmp_path):
     """A routine reads a field of every record and stores one of all but the first: each
-    access of the function divides by the stride and counts from its own first element."""
+    access of the function goes by the record's one number."""
     src = STRIDED_CALLED.replace(
         "rec:    ", "rec:    CPX #7\n        BCC all\n        INC $3001,X\nall:    ", 1
     )
     assert src != STRIDED_CALLED
     c, _, _ = check(prefix, tmp_path, src, entry_calls([0], 6))
-    assert not re.search(r"/ [01]\b", c) and len(re.findall(r"/ 7\b", c)) >= 2
-    assert not re.search(r"- 7\) / 7", c)
+    assert "/" not in c and len(set(re.findall(r"V0_f01\[([^]]+)\]", body_of(c, "f1")))) == 1
 
 
 #: Bytes among the code a loop steps through by 7 and another one by one.
@@ -8439,74 +8479,8 @@ def test_constant_byte_pairs_read_as_one_word_are_one_name(prefix):
     assert got == held
 
 
-def _word_body(src):
-    """The statements of ``src`` in a function with memory ``R0``, ``T`` and ``uint16_t``."""
-    from pycparser import c_parser  # pylint: disable=import-outside-toplevel
-
-    head = "typedef unsigned short uint16_t; unsigned char R0[2], T[9]; void g(void);"
-    ast = c_parser.CParser().parse(f"{head} void f(void) {{ {src} }}")
-    return ast.ext[-1].body.block_items
-
-
 LOCAL = {"a", "b", "c", "d", "h", "l", "v", "x", "y"}
 WORD = "R0[0] | ((uint16_t)R0[1] << 8)"
-
-
-def test_a_word_read_twice_is_held_once():
-    """A word of two memory cells printed in two arms is read once, before the statement
-    holding both, in the innermost list holding them; the cells' stores come first."""
-    src = f"if (a) {{ R0[0] = b; if (c) {{ T[1] = T[{WORD}]; }} if (d) {{ T[2] = T[{WORD}]; }} }}"
-    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
-    assert held == ["w0"]
-    want = (
-        f"w0 = 0; if (a) {{ R0[0] = b; w0 = {WORD};"
-        " if (c) { T[1] = T[w0]; } if (d) { T[2] = T[w0]; } }"
-    )
-    assert _c(got).replace(" else { }", "") == _c(_word_body(want)[1:])
-
-
-def test_a_word_whose_cells_change_or_a_call_follows_is_read_where_printed():
-    """A store into a cell, a store at an index not constant, a call or a goto after the
-    first print keeps each print a read of memory."""
-    for between in ("R0[1] = 3;", "R0[x] = 3;", "g();"):
-        src = f"T[1] = T[{WORD}]; {between} T[2] = T[{WORD}];"
-        got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
-        assert not held and _c(got) == _c(_word_body(src))
-    src = f"l: T[1] = T[{WORD}]; T[2] = T[{WORD}]; goto l;"
-    assert not printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)[1]
-    src = f"T[1] = T[{WORD}]; T[3] = T[R0[0] | 1]; T[2] = T[{WORD}];"
-    assert printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)[1] == ["w0"]
-
-
-def test_a_word_a_variable_holds_reads_it():
-    """A variable assigned the word's value, through the variables stored in its cells, is
-    read for it, and a copy of it is that variable."""
-    src = (
-        "R0[1] = h; T[0] = 1; R0[0] = l; v = ((uint16_t)R0[1] << 8) | l;"
-        f" T[1] = T[v]; if (c) {{ T[2] = T[{WORD}]; }} x = {WORD}; T[3] = T[x];"
-    )
-    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
-    assert not held
-    text = _c(got)
-    assert "R0[0] |" not in text and "x" not in text.replace("0x", "")
-    assert "T[2] = T[v];" in text and "T[3] = T[v];" in text
-    src = f"R0[0] = l; v = {WORD}; l = 2; T[1] = T[{WORD}]; T[2] = T[{WORD}];"
-    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
-    assert held == ["w0"]
-    src = f"while (c) {{ x = y; y = 1; T[x] = 0; }} T[1] = T[{WORD}];"
-    assert _c(printer._fold_copies(_word_body(src), LOCAL)) == _c(_word_body(src))
-
-
-def test_a_copy_into_memory_stays():
-    """A copy into a variable that is not a local (state) is never folded away, nor a word
-    held in it."""
-    src = "S = y; T[S] = 0;"
-    assert _c(printer._fold_copies(_word_body(src), LOCAL)) == _c(_word_body(src))
-    src = f"S = {WORD}; T[1] = T[{WORD}]; T[2] = T[{WORD}];"
-    got, held = printer._hold_words(_word_body(src), lambda k: f"w{k}", LOCAL)
-    assert held == ["w0"] and _c(got).startswith(
-        f"w0 = {WORD.replace('(uint16_t)R0[1]', '((uint16_t) R0[1])')}"
-    )
 
 
 #: Three countdowns alike but for their counters, the first of which starts a loop that ends when

@@ -117,8 +117,9 @@ class _Census:
         fis = {fi for fi, _ in whys if self.funcs[fi].get("copies")}
         implied = [g["implied_by"] for g in guards]
         unrun = key[0] == "unrun"
+        alone = key[0] if key[0] in ("unrun", "unmapped") else "mixed"
         out = {
-            "kind": kinds[0] if len(kinds) == 1 else "unrun" if unrun and not kinds else "mixed",
+            "kind": kinds[0] if len(kinds) == 1 else "mixed" if kinds else alone,
             "kinds": kinds,
             "pc": key[1],
             "fn": key[2] if len(key) > 2 and not unrun else None,

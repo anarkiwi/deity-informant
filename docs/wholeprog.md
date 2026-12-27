@@ -44,7 +44,6 @@ prog.functions        # [{"pc", "entry", "recursive", "blocks": [{"pc", "ops"}],
                       #   "copies", "copy_pcs"}]: copy_pcs per merged instruction each copy's pc
                       # an op: [name, out, ins, aux, pc], pc the instruction it was emitted for
 prog.stats            # insns, raw_ops, emitted_ops, ops, cells, code_guards, calls, ...
-prog.chains           # [{"function", "pc", "kind", "fused", "x", "y", "r"}] carry chains
 prog.induction        # [{"head", "reg", "addr", "lo", "hi", "step", "trips"}] loop counters
 prog.jumps            # {pc: [target, ...]} computed transfers resolved from the code
 prog.sets             # {address: [value, ...]} closed cells (opcodes and operands) and their values
@@ -321,7 +320,7 @@ the program, and checks it against the reference.
    and algebraic rules, copy propagation, common subexpressions, store-to-load
    forwarding with alias analysis over constant, stack-relative and interval addresses);
    combining adds to a register; liveness-based dead-code elimination over registers, stack
-   slots and temporaries; without cycle counting, carry-chain fusion (*Carry chains*). Once
+   slots and temporaries. Once
    these converge, a register copy dead on some path from its block (the register written
    before it is read, as past a side exit whose deopt alone reads it) is sunk to the extended
    basic block descendants that read the register, and the rounds run again: the register
@@ -827,56 +826,6 @@ in memory (an entry's `RTS` reads its caller's return address); `split_nodes` co
 beyond the first per instruction start, and `kept_bytes` the stack bytes outermost functions
 push that stay in memory (bytes their page-1 accesses may hit).
 
-## Carry chains
-
-Multi-byte arithmetic is a chain of one-byte *links*, each taking the carry of the link below:
-`ADC`/`INC` additions (`r = x + y + c`), `SBC`/`CMP`/`DEC` subtractions and comparisons
-(`r = x - y - borrow`), `ASL`/`ROL` and `LSR`/`ROR` shifts. `wide.rs` recognizes chains in
-each optimized block from the forms value numbering leaves, the carry-in of a link being the
-carry-out of the link below (as Ghidra's decompiler matches double-precision `INT_CARRY` /
-`INT_LESS` forms, `double.cc`), through negations of the carry (branches over the carried
-byte) and the borrow of `DEC`'s `LDA lo; BNE` test. Bytes may be in memory, registers or stack
-slots; `stats["chains"]` counts the chains and `Program.chains` lists them with the place of
-each operand and result byte (`["abs", a]`, `["x"|"y", base]` indexed, `["v", base, op]`
-indexed by the value of the block's op `op`, `None`).
-
-Two plain one-byte loads of adjacent bytes combined into a word (`ZEXT(lo) | ZEXT(hi) << 8`,
-as every `(zp),Y` and `(zp,X)` pointer is built) become one 2-byte load where nothing between
-the loads and the combination may store into either byte and that leaves an op dead.
-
-A chain whose operand bytes are adjacent plain loads (or a constant) is fused
-(`stats["fused_chains"]`): at its first redefined op the operands are loaded wide and the
-result computed wide; each result byte, each operand byte loaded later and the top carry-out
-(`C`) are redefined from the wide values, so every flag and byte something still reads keeps
-its value (`V`, `N`, `Z` of the top byte, an intermediate carry pushed or branched on); the
-result's byte stores, when adjacent and nothing between them can read or write their bytes or
-leave the block, become one wide store. Loads move up only past stores that cannot reach their
-bytes (by base and offset, else by address interval), never past a `CALL`. The fused chain is
-kept when dead-code elimination (by the function's liveness) would then leave fewer ops in its
-block, which it does when the intermediate carries flow only into the next link. Fusion runs
-once the other passes have converged, and they run again after it. A wide access keeps the
-instruction of each of its bytes (`LOp::bytes`), so what the facts prove of an instruction
-stays with its byte.
-
-A word is the widest value fusion makes, as it is the widest the C computes in: a longer chain
-is fused a word at a time from its low byte, an odd top byte left as it is, and the carry between
-two words is the lower one's carry-out, a bit like any other. A word's carry-out is computed in
-the word: an addition's by comparing the sum with its operands, a subtraction's borrow by
-`y + borrow <= x`, where a `y + borrow` that wrapped is below `y`.
-
-A carry branch over a block that only increments or decrements one byte (`BCC`/`BNE` over
-`INC hi`, `BNE`/`BCS` over `DEC hi`) is if-converted into its predecessor as `hi ± carry` when
-that block writes no register (the flags it sets are dead at the join) and its load and store
-are plain, so the byte is re-stored unchanged when the carry is clear; a join only the two
-blocks reach continues the converted block (`LDA lo; BNE; DEC hi; DEC lo`). A conversion whose
-block holds a chain through the update is re-optimized and kept only when that completes a
-fused chain storing the byte with fewer ops. Chains are matched with reloads of a byte no store
-may have reached read as the first load.
-
-Links emitted at an instruction where the interval analysis finds the decimal flag may be set
-carry `ir::DECIMAL` and are never fused: entries are guarded to run with `D` clear, so only
-code after a `SED`, `PLP` or `RTI` keeps byte-wise arithmetic.
-
 ## Decimal mode
 
 `ADC`, `SBC` and the opcodes that run them (`RRA`, `ISC`, `SBC #imm` at `$EB`) and `ARR` follow
@@ -887,9 +836,9 @@ the high-digit correction. Invalid BCD digits are corrected as the chip does. Th
 penalty. A template computes both results branch-free and picks by `D` (`lifter._pick`), so one
 template serves the interpreter, the generated native templates and the lift. At an instruction
 where the interval analysis proves `D` clear the template reads `D` as the constant 0 and the
-decimal operations fold away, leaving the binary form the carry-chain matcher and the induction
+decimal operations fold away, leaving the binary form the induction
 analysis (`vsa::symbolic_in` evaluates constants, `AND 0` and `OR`/`XOR 0`) recognize. Where `D`
-may be set the operations stay, tagged `ir::DECIMAL`. After a `PLP` or `RTI` each flag is the
+may be set the operations stay. After a `PLP` or `RTI` each flag is the
 pulled byte's bit where the push is known to have stored it (a `PHP`'s status, a `PHA`'s known
 bits, the status a `BRK` frame holds), else either value. When the program has no `SED` variant and no
 entry declares `d` set, nothing but a pull from the stack can set the flag: `PLP` and `RTI` are
@@ -907,7 +856,7 @@ aux]` with varnodes `[space, offset, size]` (`c` constant, `r` register, `u` tem
 
 | Op | Inputs | `aux` |
 |---|---|---|
-| `COPY` ... `INT_CARRY`, `LOAD`, `STORE` | as `lift()`; a `LOAD` with no output is a throw-away read, made when its second input (if any) is nonzero; a `LOAD` with an output of `n > 1` bytes (a `STORE` of such a value) accesses the `n` bytes from the address up, least significant first, never past `$FFFF` (fused chains); a `COPY` to fewer bytes truncates | `LOAD`/`STORE`: `"volatile"` when the address may be volatile; of a wide access, the instruction of each byte; with a bank map the access's backing in its node's configuration (`ram`: RAM under any device; `rom`: the bank map's ROM image; `bank<c>`: resolved per address in configuration `c` at run time; device otherwise). A ROM byte at a constant address is a constant, a read of the port's data cell is computed from its registers. |
+| `COPY` ... `INT_CARRY`, `LOAD`, `STORE` | as `lift()`; a `LOAD` with no output is a throw-away read, made when its second input (if any) is nonzero; a `LOAD` with an output of `n > 1` bytes (a `STORE` of such a value) accesses the `n` bytes from the address up, least significant first, never past `$FFFF`; a `COPY` to fewer bytes truncates | `LOAD`/`STORE`: `"volatile"` when the address may be volatile; with a bank map the access's backing in its node's configuration (`ram`: RAM under any device; `rom`: the bank map's ROM image; `bank<c>`: resolved per address in configuration `c` at run time; device otherwise). A ROM byte at a constant address is a constant, a read of the port's data cell is computed from its registers. |
 | `BRANCH` | | target block |
 | `CBRANCH` | condition | target block (falls through to the next op) |
 | `BRANCHIND` | address | table `[(address, block)]`; an address outside it deopts there |

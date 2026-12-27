@@ -1628,7 +1628,6 @@ impl<'a> Em<'a, '_> {
                     continue;
                 }
             }
-            let aux = if self.dec { crate::ir::DECIMAL } else { aux };
             self.emit(op.opc, out, a, b, aux);
         }
         chk

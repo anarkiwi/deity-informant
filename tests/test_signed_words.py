@@ -1,140 +1,69 @@
-"""Recover split-word updates from the sign adjustment and low-byte carry."""
-
-import subprocess
+"""A signed byte added to a split word, whose high byte a branch on its sign steps, as one sum."""
 
 import pytest
-from pycparser import c_ast, c_parser
-from pycparser.c_generator import CGenerator
 
-from deity_informant.cgen import printer
+import test_cgen as T
+from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 
-STEP = """
-if ((int8_t)d <= -1) { hi[i] = hi[i] - 1; }
-v = d + lo[i];
-lo[i] = v;
-if (v < d) { hi[i] = hi[i] + 1; }
+pytestmark = T.pytestmark
+
+SLIDE = """
+entry:  AND #$07
+        TAX
+        LDY slot
+        LDA delta,X
+        {sign} plus
+        {step}
+plus:   {between}CLC
+        ADC lo,Y
+        STA lo,Y
+        BCC done
+        LDA hi,Y
+        ADC #$00
+        STA hi,Y
+done:   LDA lo,Y
+        STA $C000
+        LDA hi,Y
+        STA $C001
+        RTS
+delta:  .byte $00,$01,$7F,$80,$81,$FF,$FE,$40
+slot:   .byte 0
+pad:    .byte 0
+lo:     .byte $10
+hi:     .byte $20
+end:
 """
+DOWN = "PHA\n LDA hi,Y\n SEC\n SBC #$01\n STA hi,Y\n PLA\n"
 
 
-def _rewrite(src, arrays=("lo", "hi"), result="uint8_t"):
-    code = "typedef signed char int8_t; void update(void) {" + src + "}"
-    body = c_parser.CParser().parse(code).ext[-1].body.block_items
-    types = {"d": "uint8_t", "v": result}
-    got = printer._signed_words(body, lambda: "total", types, set(arrays))
-    return CGenerator().visit(c_ast.Compound(got)), types
+def slide(prefix, tmp_path, sign="BPL", step=DOWN, between=""):
+    """The C of ``entry`` of :data:`SLIDE`, replayed over every delta, and its info."""
+    src = SLIDE.format(sign=sign, step=step, between=between)
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), 60))
+    return T.body_of(c, "entry"), info
 
 
-@pytest.mark.parametrize("index", ["i", "i / 7"])
-def test_signed_byte_update(index, tmp_path):
-    body, types = _rewrite("if (i) {" + STEP.replace("[i]", f"[{index}]") + "}")
-    assert types["total"] == "uint16_t" and "total >> 8" in body
-    source = f"""
-#include <stdint.h>
-int main(void) {{
-  uint8_t lo[8], hi[8], v, i = 7;
-  for (unsigned w = 0; w < 65536; w++) {{
-    for (unsigned d = 0; d < 256; d++) {{
-      hi[{index}] = w >> 8;
-      lo[{index}] = w;
-      uint16_t total;
-      {body}
-      uint16_t expected = w + (d < 128 ? d : d - 256);
-      if (lo[{index}] != (uint8_t) expected || hi[{index}] != expected >> 8 ||
-          v != lo[{index}]) return 1;
-    }}
-  }}
-  return 0;
-}}
-"""
-    exe = tmp_path / "word"
-    subprocess.run(["gcc", "-x", "c", "-", "-o", exe], input=source, text=True, check=True)
-    subprocess.run([exe], check=True)
+def test_a_signed_byte_is_added_to_its_word(prefix, tmp_path):
+    """The high byte stepped down where the byte is negative, then the carry of the low sum,
+    is the word plus the byte sign-extended: no branch is left."""
+    body, info = slide(prefix, tmp_path)
+    assert "(int8_t)" in body and "if (" not in body, body
+    assert info["idioms"]["add"] == 1
+    assert len(info["provenance"]["signed_words"]) == 1
 
 
 @pytest.mark.parametrize(
-    "src",
+    "change",
     [
-        STEP.replace("v < d", "v <= d"),
-        STEP.replace("hi[i] +", "lo[i] +"),
-        STEP.replace("hi[i]", "hi[j]"),
-        STEP.replace("lo[i]", "hi[i]"),
-        STEP.replace("[i]", "[v]"),
-        STEP.replace(" <= -1", " <= 0"),
-        STEP.replace("lo[i] = v", "lo[i] = d"),
-        STEP.replace("v = d", "v = g()"),
-        STEP.replace("v = d", "use(d); v = d"),
+        {"sign": "BMI"},
+        {"step": DOWN.replace("SBC #$01", "SBC #$02")},
+        {"step": DOWN.replace("STA hi,Y", "STA pad")},
+        {"between": "LDX hi\n        STX $C002\n        "},
     ],
+    ids=["other sign", "other step", "other byte", "read between"],
 )
-def test_other_updates_remain(src):
-    assert "total" not in _rewrite(src)[1]
-
-
-def test_require_known_storage_and_byte_sum():
-    assert "total" not in _rewrite(STEP, arrays=("hi",))[1]
-    assert "total" not in _rewrite(STEP, result="uint16_t")[1]
-
-
-TOTAL = """
-if ((int8_t)d <= -1) { hi[i] = hi[i] - 1; }
-w = (((uint16_t)hi[i] << 8) | lo[i]) + d;
-lo[i] = w;
-hi[i] = w >> 8;
-"""
-
-
-def _total(src):
-    code = "typedef signed char int8_t; typedef unsigned short uint16_t;"
-    body = c_parser.CParser().parse(code + "void update(void) {" + src + "}").ext[-1].body
-    types = {"d": "uint8_t", "w": "uint16_t"}
-    got = printer._signed_words(body.block_items, lambda: "total", types, {"lo", "hi"})
-    return CGenerator().visit(c_ast.Compound(got))
-
-
-@pytest.mark.parametrize(
-    "src",
-    [
-        TOTAL,
-        TOTAL.replace(
-            "(((uint16_t)hi[i] << 8) | lo[i]) + d", "d + (lo[i] | ((uint16_t)hi[i] << 8))"
-        ),
-    ],
-)
-def test_signed_word_total(src, tmp_path):
-    """A sign step before a word sum of the bytes is the sum of the sign-extended delta."""
-    body = _total(src)
-    assert "if" not in body and "(int8_t) d" in body, body
-    source = f"""
-#include <stdint.h>
-int main(void) {{
-  uint8_t lo[1], hi[1], i = 0;
-  for (unsigned v = 0; v < 65536; v++) {{
-    for (unsigned d = 0; d < 256; d++) {{
-      uint16_t w;
-      hi[0] = v >> 8;
-      lo[0] = v;
-      {body}
-      if ((uint16_t)(lo[0] | hi[0] << 8) != (uint16_t)(v + (d < 128 ? d : d - 256))) return 1;
-    }}
-  }}
-  return 0;
-}}
-"""
-    exe = tmp_path / "word"
-    subprocess.run(["gcc", "-x", "c", "-", "-o", exe], input=source, text=True, check=True)
-    subprocess.run([exe], check=True)
-
-
-@pytest.mark.parametrize(
-    "src",
-    [
-        TOTAL.replace("w >> 8", "w >> 7"),
-        TOTAL.replace("lo[i] = w", "lo[i] = d"),
-        TOTAL.replace(" <= -1", " <= 0"),
-        TOTAL.replace("hi[i] << 8", "hi[j] << 8"),
-        TOTAL.replace("+ d", "+ e"),
-        TOTAL.replace("+ d", "- d"),
-    ],
-)
-def test_other_totals_remain(src):
-    """A sign step whose word, delta or stores differ stays."""
-    assert "if" in _total(src)
+def test_other_steps_stay_branches(prefix, tmp_path, change):
+    """A step on the other sign, by another amount, of another byte, or whose byte is read
+    before the sum is no sign extension."""
+    body, info = slide(prefix, tmp_path, **change)
+    assert "+ (int8_t)" not in body and not info["provenance"]["signed_words"], body

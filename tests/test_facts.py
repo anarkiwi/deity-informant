@@ -32,23 +32,22 @@ end:
 """
 
 
-def test_one_init_argument_per_replay(tmp_path):
-    """A replay calls init with one value of ``A``: two are refused before translating."""
+@pytest.mark.parametrize(
+    "text, calls, why",
+    [
+        ("init:0,tick,init:1", [0, 0, 1], r"one init argument per replay: .*\[0, 1\]"),
+        ("init:0,tick", [0, 0], "init init needs the start states it leaves"),
+    ],
+)
+def test_a_replay_that_cannot_run_init_is_refused(tmp_path, text, calls, why):
+    """A replay calls init with one value of ``A`` and from the start states the caller gives:
+    two values, or no states, are refused before translating."""
     img, labels = W.assemble(SRC, 0x1000)
     entries = [(labels["init"], "init"), (labels["tick"], "tick")]
-    calls = harness.parse_calls("init:0,tick,init:1", {"init", "tick"})
-    assert calls == [("init", 0), ("tick", 0), ("init", 1)]
-    with pytest.raises(ValueError, match=r"one init argument per replay: .*\[0, 1\]"):
-        harness.translate_and_replay(img, entries, [W.IO], calls, tmp_path / "t", init="init")
-
-
-def test_an_init_needs_its_start_states(tmp_path):
-    """The harness replays an init from the start states the caller gives: none is refused."""
-    img, labels = W.assemble(SRC, 0x1000)
-    entries = [(labels["init"], "init"), (labels["tick"], "tick")]
-    calls = harness.parse_calls("init:0,tick", {"init", "tick"})
-    with pytest.raises(ValueError, match="init init needs the start states it leaves"):
-        harness.translate_and_replay(img, entries, [W.IO], calls, tmp_path / "t", init="init")
+    parsed = harness.parse_calls(text, {"init", "tick"})
+    assert parsed == [*zip(("init", "tick", "init"), calls)]
+    with pytest.raises(ValueError, match=why):
+        harness.translate_and_replay(img, entries, [W.IO], parsed, tmp_path / "t", init="init")
 
 
 def test_facts_must_be_one_per_start_state():

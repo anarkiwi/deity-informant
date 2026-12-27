@@ -186,7 +186,10 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         self.pairs_to = {}
         for lo, hi in self.pairs.items():
             self.pairs_to.setdefault(hi, []).append(lo)
-        self.vol = masks.mask(volatile)
+        #: The addresses a device answers, and those no memory access takes: the RAM below a
+        #: device is no such one where the program uses it (:mod:`deity_informant.underlay`).
+        self.io = masks.mask(volatile)
+        self.vol = self.io.copy()
         self.volatile = [tuple(r) for r in volatile]
         self.loaded, self.sensitive = loaded, sorted(sensitive)
         self.regions, self.owner, self.unknown = [], np.full(0x10000, -1, dtype=np.int32), False
@@ -320,20 +323,20 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         """The index of the block array holding ``[lo, hi]``, else None."""
         return _within(self.blocks, lo, hi)
 
-    def padding(self, j, held=True):
-        """The bytes of block array ``j`` neither a region's nor (``held``) a held span's: its
-        padding, zero."""
+    def padding(self, j):
+        """The bytes of block array ``j`` neither a region's nor a held span's, which an index
+        past a region finds: its padding, zero."""
         lo, hi = self.blocks[j]
         pad = self.owner[lo:hi] < 0
-        for a, b in self.held if held else ():
+        for a, b in self.held:
             pad[max(a, lo) - lo : max(min(b, hi) - lo, 0)] = False
         return pad
 
-    def block_init(self, j, held=True):
+    def block_init(self, j):
         """The initial bytes of block array ``j``: its padding zero."""
         lo, hi = self.blocks[j]
         b = np.frombuffer(self.init, np.uint8)[lo:hi].copy()
-        b[self.padding(j, held)] = 0
+        b[self.padding(j)] = 0
         return bytes(b)
 
     def moves(self, addr, origin=False):
@@ -418,8 +421,8 @@ class Memory:  # pylint: disable=too-many-instance-attributes
         return tuple(int(k) for k in ks), tuple(int(j) for j in js)
 
     def is_volatile(self, lo, hi):
-        """Whether all of ``[lo, hi]`` is volatile."""
-        return _covers(self.vol, lo, hi)
+        """Whether an I/O call in ``[lo, hi]`` reaches devices alone."""
+        return _covers(self.io, lo, hi)
 
     def is_code(self, lo, hi):
         """Whether all of ``[lo, hi]`` is constant code."""

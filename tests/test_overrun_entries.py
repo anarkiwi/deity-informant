@@ -389,7 +389,7 @@ def test_operand_state_in_blocks_needs_no_mirror_its_reads_never_see(prefix, tmp
     replay is exact."""
     labels, img, c, info = lifted(prefix, VOICES)
     assert not info["unmirrored"]
-    assert re.search(r"V\d+_f02\[v1 / 8\] = ", c)
-    assert re.search(r"table\d+\[v1\] & V\d+_f00\[v1 / 8\]", c)
+    assert re.search(r"V\d+_f02\[v\d+\] = ", c)
+    assert re.search(r"table\d+\[v1\] & (\(uint8_t\))?v\d+\)", c)
     assert not re.search(r"table\d+\[[^]]+\] =", c)
     assert exact(tmp_path, img, labels, c, info)

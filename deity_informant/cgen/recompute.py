@@ -100,7 +100,7 @@ class Recompute:
         if rest is not None or self.c.target(o)[0] not in ("region", "held"):
             return None
         k &= 0xFFFF
-        return None if mod.mem.is_volatile(k, k) else k
+        return None if mod.mem.vol[k] else k
 
     def writes(self, x, cell):
         """Whether operation ``x`` may write ``cell``."""
@@ -113,7 +113,7 @@ class Recompute:
                 return False
             if callee != "@io_write":
                 mod = self.c.mod
-                if mod.compact or not mod.pointer_flow or callee[1:] not in mod.by_name:
+                if mod.compact or callee[1:] not in mod.by_name:
                     return True
                 if mod.write_spans is None:
                     mod.write_spans = _summaries(mod.by_name)

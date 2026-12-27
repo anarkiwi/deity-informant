@@ -248,14 +248,14 @@ def strided_c(prefix, src, certified_):
     return c
 
 
-def test_the_facts_divide_records(prefix):
-    """Records the lift promotes as fields reached by a division stay fields with the facts;
+def test_the_facts_make_records_fields(prefix):
+    """Records the lift promotes as fields reached by their number stay fields with the facts;
     records the lift without facts keeps as memory (a load it bounds by a whole byte reaches
     them) are fields with the facts, which show that load below them: the certified runs
     decide the records, the code's bound only checks them."""
-    assert "/ 7]" in strided_c(prefix, T.STRIDED_CALLED, True)
-    assert "/ 7]" not in strided_c(prefix, STRIDED_NEAR, False)
-    assert "/ 7]" in strided_c(prefix, STRIDED_NEAR, True)
+    assert "V0_f01[" in strided_c(prefix, T.STRIDED_CALLED, True)
+    assert "V0_f01[" not in strided_c(prefix, STRIDED_NEAR, False)
+    assert "V0_f01[" in strided_c(prefix, STRIDED_NEAR, True)
 
 
 #: Bytes no state reads, between the states' patterns.
@@ -317,7 +317,7 @@ def test_states_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     hs = info["headers"]
     lens = {a: int(re.search(r"#define B0_LEN (\d+)", h)[1]) for a, h in hs.items()}
     assert all(n < 300 < whole for n in lens.values())
-    assert "O0_0[" in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
+    assert "data_at(O0_0, " in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
     plays(tmp_path, img, labels, c, info, 60)
 
 
@@ -398,9 +398,9 @@ end:
 
 @pytest.mark.parametrize("mixed", [True, False])
 def test_records_reached_mostly_by_offset_are_one_array(prefix, tmp_path, mixed):
-    """A field whose index is the byte offset of more accesses than it indexes fields stays
-    bytes, with nothing dividing: one array, though a byte between its elements is constant.
-    Without those accesses it is a field."""
+    """A field whose records' offset a routine takes for more accesses of bytes than it has
+    fields stays bytes, the routine taking the offset alone. With no more of them than fields
+    it is a field, and the routine takes its number too. Nothing divides."""
     src = MIXED if mixed else MIXED.replace("LDA $3100,X", "LDA #1").replace("$3101,X", "$3141,X")
     img, labels, loaded = T.assemble(src)
     c, h, info = cgen.translate(
@@ -414,10 +414,9 @@ def test_records_reached_mostly_by_offset_are_one_array(prefix, tmp_path, mixed)
     )
     T.play(tmp_path, c, h, img, labels, T.entry_calls([0], 6))
     first = labels["only"] + 1
-    assert (first in info["state"]["vars"].values()) != mixed
-    assert ("/ 7" in c) != mixed
+    assert (first in info["state"]["vars"].values()) != mixed and "/ 7" not in c
+    assert ("f1(7);" if mixed else "f1(7, 1);") in c, c
     if mixed:
-        assert not re.search(r"\bCGEN_IX\b|\bC0\b", c)
         assert any(a <= first and first + 14 < a + n for a, n in info["regions"])
 
 
@@ -792,7 +791,7 @@ def test_a_read_kept_to_one_run_of_the_block_packs_per_state(prefix, tmp_path):
         header="t.h",
     )
     assert not re.search(r"\bB\d+r\(|cgen_ix", c)
-    assert "O0_0[(uint16_t)(" in T.body_of(c, "play")
+    assert "data_at(O0_0, " in T.body_of(c, "play")
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
 
@@ -822,7 +821,7 @@ def test_a_block_of_one_run_packs_whatever_it_saves(prefix, tmp_path):
         proof=facts,
         header="t.h",
     )
-    assert info["blocks"] and "O0_0[(uint16_t)(" in c and not re.search(r"\bB\d+r\(", c)
+    assert info["blocks"] and "data_at(O0_0, " in c and not re.search(r"\bB\d+r\(", c)
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
 
@@ -887,7 +886,7 @@ def test_a_block_of_one_segment_per_state_is_indexed_directly(prefix, tmp_path):
     for a, org in ((0, labels["p0"]), (1, labels["q0"])):
         assert f"#define O0_0_ORG 0x{org:04X}" in hs[a]
         assert int(re.search(r"#define B0_LEN (\d+)", hs[a])[1]) == labels["plo1"] - labels["plo0"]
-    assert "O0_0[" in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
+    assert "data_at(O0_0, " in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
     plays(tmp_path, img, labels, c, info, 12)
 
 
@@ -906,13 +905,11 @@ TWICE = WHOLE.replace(
 )
 
 
-@pytest.mark.parametrize("src, block", [(WHOLE, False), (TWICE, True)])
-def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
-    prefix, tmp_path, src, block
-):
-    """With the facts, a block of one run each state reads whole is still a block: each read
-    site reads its own object, by its offset, whatever packing saves, and no reader is
-    called."""
+@pytest.mark.parametrize("src, reads", [(WHOLE, 1), (TWICE, 2)])
+def test_the_reads_through_one_pointer_share_an_object(prefix, tmp_path, src, reads):
+    """With the facts, a block of one run each state reads whole is still a block: the
+    reads through one pointer read one object, by their offsets, whatever packing saves, and
+    no reader is called."""
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0])
     facts = proof(img, labels, ("init", "play"), accs=[0])
@@ -930,7 +927,7 @@ def test_a_block_packing_nothing_is_its_reader_only_over_several_sites(
     )
     assert info["blocks"] and "B0r(" not in c
     [h] = info["headers"].values()
-    assert ("O0_1_ORG" in h) == block
+    assert "O0_1_ORG" not in h and len(re.findall(r"\bdata_at\(O0_0,", c)) == reads
     assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) <= labels["end"] - labels["plo"]
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 
@@ -1054,7 +1051,7 @@ def test_reads_of_separate_tables_are_objects_read_directly(prefix, tmp_path):
     indexed by the address less its origin in each state's header: no block reader and no part
     search. Both states replay."""
     labels, img, c, info = objects_of(SPLIT, prefix)
-    assert not re.search(r"\bB\d+r\(|cgen_ix", c) and len(re.findall(r"\bO\d+_\d+\[", c)) == 2
+    assert not re.search(r"\bB\d+r\(|cgen_ix", c) and c.count("data_at(O") == 2
     objs = [o for b in info["block_objects"].values() for o in b["objects"]]
     t1, t2 = labels["t1"], labels["t2"]
     assert sorted(objs) == [(t1, t1 + 6), (t2, t2 + 6)]
@@ -1069,8 +1066,8 @@ def test_a_pointer_read_through_a_block_reads_its_object_by_a_typed_pointer(pref
     constant bytes in every state's header, no slice of the block array: the ``.c`` reads
     ``O0_0[...]`` and ``O0_1[...]``, never the block itself. Both states replay."""
     labels, img, c, info = objects_of(SPLIT, prefix)
-    names = sorted(set(re.findall(r"\b(O\d+_\d+)\[", c)))
-    assert len(names) == 2 and not re.search(r"\bB\d+\[", c)
+    names = sorted(set(re.findall(r"\bdata_at\((O\d+_\d+),", c)))
+    assert len(names) == 2 and not re.search(r"\bB\d+[\[,]", c)
     for h in info["headers"].values():
         for n in names:
             assert re.search(rf"#define {n} \(\(const uint8_t \*\)\(B\d+ \+ \d+\)\)", h)
@@ -1084,7 +1081,7 @@ def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_
     builds placed."""
     _, _, _, (c0, _, _) = both(prefix, SPLIT)
     labels, img, _, (c, _, info) = both(prefix, SPLIT, placed=True)
-    reads = re.compile(r"\bO\d+_\d+\[")
+    reads = re.compile(r"\bdata_at\(O\d+_\d+,")
     assert len(re.findall(r"\bO\d+_\d+_AT\(", c)) == len(reads.findall(c0)) == 2
     assert not reads.search(c)
     for a, h in info["headers"].items():
@@ -1096,11 +1093,9 @@ def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_
             assert at["addr"] == org[o] - int(pos) and at["unfolded"] == {}
             assert f"#define B{b}_ADDR 0x{at['addr']:04X}" in h and h.count(f"B{b}[B{b}_LEN]") == 2
             assert f"#define B{b} ((uint8_t *)B{b}_ADDR)" in h
-            [t] = set(re.findall(rf"\b{o}\[\((\w+)\)", c0))
-            view = f"#define {o}_AT(X, K) ({o}[({t})((X) + (K) - {o}_ORG)])"
+            view = f"#define {o}_AT(X, K) ({o}[(uint16_t)((X) + (K) - {o}_ORG)])"
             folded = f"#define {o}_AT(X, K) (((uint8_t *)(uintptr_t)(uint16_t)(X))[K])"
-            assert h.count(view) == (2 if t == "uint8_t" else 1)
-            assert (folded in h) == (t == "uint16_t")
+            assert h.count(view) == 1 and folded in h
         (tmp_path / f"p{a}").mkdir()
         T.compiled(tmp_path / f"p{a}", c, "#define CGEN_PLACED\n" + h)
     plays(tmp_path, img, labels, c, info, 12)
@@ -1111,7 +1106,7 @@ def placing(spans, sites, runs, block):
     ``spans`` read by ``sites`` (``{site: object}``)."""
     mem = types.SimpleNamespace(blocks_used={0}, blocks={0: block})
     mod = types.SimpleNamespace(
-        objects_read={(0, j) for j in range(len(spans))},
+        uses=types.SimpleNamespace(objects={(0, j) for j in range(len(spans))}),
         block_objects=lambda b: (spans, sites),
     )
     return cgen.placement(mem, mod, {0: runs}, {})
@@ -1180,7 +1175,7 @@ def test_a_read_takes_a_16_bit_offset_whatever_its_reach(prefix, tmp_path):
     for src, frames in ((SPLIT, 12), (WIDE, 300)):
         labels, img, c, info = objects_of(src, prefix)
         body = T.body_of(c, "play")
-        assert "(uint8_t)((" not in body and ("(uint16_t)" in body or "CGEN_IX(" in body)
+        assert "(uint8_t)((" not in body and ("data_at(" in body or "CGEN_IX(" in body)
         plays(tmp_path, img, labels, c, info, frames)
 
 
@@ -1232,7 +1227,7 @@ def test_a_narrow_read_inside_a_wide_object_takes_no_byte_index(prefix, tmp_path
     t1 = labels["t1"]
     got = sorted(o for b in info["block_objects"].values() for o in b["objects"])
     assert got[0] == (t1, t1 + 270) and len(got) == 2 and t1 < got[1][0] < got[1][1] < t1 + 270
-    assert re.search(r"\bO0_0\[\(uint16_t\)", c) and re.search(r"\bO0_1\[\(uint16_t\)", c)
+    assert "data_at(O0_0, " in c and "data_at(O0_1, " in c
     assert "(uint8_t)((" not in c
     plays(tmp_path, img, labels, c, info, 300)
 
@@ -1637,6 +1632,8 @@ tmp:    .byte 0
 cnt:    .byte 0
 end:
 """
+#: :data:`SCRATCH` with the subroutine called again, so that it stays a function.
+CALLED = SCRATCH.replace("        JSR sub\n", "        JSR sub\n" * 2)
 #: :data:`SCRATCH` with each function storing the byte before its own loads of it: play
 #: sends the counter through it, the subroutine the counter stepped.
 LOCAL = """
@@ -1669,15 +1666,19 @@ def _held(text, header, a):
     return f"R0[{a - org}]" in text or f"R0[0x{a - org:X}]" in text
 
 
-@pytest.mark.parametrize("src, memory", [(SCRATCH, True), (LOCAL, False)], ids=["crosses", "local"])
+@pytest.mark.parametrize(
+    "src, memory",
+    [(CALLED, True), (SCRATCH, False), (LOCAL, False)],
+    ids=["crosses", "inlined", "local"],
+)
 def test_a_scratch_byte_is_memory_only_where_its_value_crosses_a_call(
     prefix, tmp_path, src, memory
 ):
     """The byte every call stores before loading it: where play hands its value to a
     subroutine and the subroutine hands it back, it lives across those calls and stays
-    memory, never an argument or a result; where each function stores it before its own
-    loads, it is each function's local and no access reads or writes it. The counter stays
-    memory either way, and both states replay."""
+    memory, never an argument or a result; where the subroutine is inlined, or each function
+    stores it before its own loads, it is a local and no access reads or writes it. The
+    counter stays memory either way, and both states replay."""
     labels, img, _, (c, h, info) = both(prefix, src)
     assert _held(c, h, labels["tmp"]) == memory and _held(c, h, labels["cnt"])
     plays(tmp_path, img, labels, c, info, 9)
@@ -1871,7 +1872,9 @@ def test_a_per_copy_pointer_pair_is_a_field_of_the_copies(prefix, tmp_path):
     plain, proven = T.body_of(c0, "f1"), T.body_of(c, "f1")
     assert re.search(r"R0\[1 \+ v\d+\]", plain) and "K0[v1]" in plain
     assert "R0[" not in proven and "K0[" not in proven
-    assert re.search(r"\(\(uint16_t\)V0_f01\[v1\] << 8\) \| V0_f00\[v1\]", proven)
+    (word,) = info["words"]
+    assert f"word({word}, v1)" in proven
+    assert [info["state"]["vars"][f"{half}[0]"] for half in info["words"][word]] == [0x20, 0x21]
     assert re.search(r"V1_f00\[v1\] \^ 1", proven)
     plays(tmp_path, img, labels, c, info, 9)
 
@@ -2121,7 +2124,7 @@ def test_a_header_keeps_the_operands_merged_copies_store_through(prefix, tmp_pat
         prefix=prefix,
         proof=proof(img, labels, ("init", "play"), accs=[0, 1]),
     )
-    assert re.search(r"io_write\(\(\(uint16_t\)table\d+\[", c)
+    assert re.search(r"io_write\(word_at\(table\d+, ", c)
     for h in info["headers"].values():
         at = re.findall(r"#define (table\d+)_ORG (0x\w+)", h)
         assert len(at) > 1 and len({a for _, a in at}) == len(at)
@@ -2308,8 +2311,8 @@ def test_an_objects_index_wraps_where_the_runs_wrap_it(prefix, tmp_path, first):
     """A byte one past another indexes an object as a byte, printed reduced to one only where
     an index the runs take has wrapped."""
     labels, img, c, info = objects_of(STEPPED.replace("first", first), prefix)
-    assert re.search(r"\bO\d+_\d+\[", c)
-    assert bool(re.search(r"\(uint8_t\)\(R0\[0\] \+ 1\) - O", c)) == (first == "$FF")
+    assert "data_at(O" in c
+    assert bool(re.search(r"\(uint8_t\)\(R0\[0\] \+ 1\)\)", c)) == (first == "$FF")
     plays(tmp_path, img, labels, c, info, 12)
 
 
@@ -2402,7 +2405,7 @@ def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"\brdC\d+\(", plain)
     assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\);", proven)
-    assert not re.search(r"\bC\d+\[", proven)
+    assert not re.search(r"\bC\d+[\[,]", proven)
     for h in info["headers"].values():
         assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
         assert re.search(r"#define table0 \(\(const uint8_t \*\)\([CR]\d+ \+ \(table0_ORG", h)
@@ -2538,7 +2541,7 @@ def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp
     name is no object of the code's. Both states replay."""
     labels, img, _, (c, _, info) = both(prefix, PATCHED_STORE)
     proven = T.body_of(c, "play")
-    assert re.search(r"(R\d+)\[\(uint16_t\)\(W_\w+ \+ v\d+ - \1_ORG\)\] = ", proven)
+    assert re.search(r"\bdata_at\(R\d+, W_\w+ \+ v\d+\) = ", proven)
     assert "array" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 
@@ -2666,8 +2669,8 @@ end:
 
 def test_an_index_passed_down_calls_keeps_its_records_fields(prefix, tmp_path):
     """A store one record alone runs, two calls below the loop whose counter indexes it, takes
-    the counter's values, not the one address its runs take: the records stay fields. Compact
-    output indexes them by the offset, with no division, and drops the store no load reads."""
+    the counter's values, not the one address its runs take: the records stay fields, in
+    compact output too, which drops the store no load reads."""
     labels, img, (c, _, info), (small, _, meta) = translated(prefix, PASSED, {}, {"compact": True})
     plays(tmp_path, img, labels, c, info, 4)
     assert "indexed" not in info["provenance"]["field_reasons"].values()
@@ -2676,9 +2679,8 @@ def test_an_index_passed_down_calls_keeps_its_records_fields(prefix, tmp_path):
     (tmp_path / "small").mkdir()
     plays(tmp_path / "small", img, labels, small, meta, 4)
     assert "/ 7" not in small
-    stores = [n for n in re.findall(r"(\w+)\[[^]]*\] = ", small) if n[0] != "V"]
-    orgs = [int(re.search(rf"{n}_ORG 0x(\w+)$", meta["headers"][0], re.M)[1], 16) for n in stores]
-    assert rec in orgs and rec + 2 not in orgs
+    kept = set(meta["state"]["vars"].values())
+    assert rec in kept and rec + 2 not in kept
 
 
 #: A zero-page pointer the entry reads through, then points at the other of two tables.
@@ -2711,14 +2713,15 @@ end:
 """
 
 
-def test_compact_reads_a_pointer_as_one_word(prefix, tmp_path):
-    """Compact output reads a pointer's adjacent bytes as one word; the readable one as bytes."""
+def test_a_pointer_is_read_as_one_word(prefix, tmp_path):
+    """Either output reads a pointer's adjacent bytes as one word."""
     labels, img, (c, _, info), (small, _, meta) = translated(prefix, WORDPTR, {}, {"compact": True})
     plays(tmp_path, img, labels, c, info, 6)
     (tmp_path / "small").mkdir()
     plays(tmp_path / "small", img, labels, small, meta, 6)
-    assert "CGEN_WORD(" in small and "CGEN_WORD" not in c
-    assert all(h.count("#define CGEN_WORD(") == 2 for h in meta["headers"].values())
+    assert "word_at(" in small and "word_at(" in c
+    for found in (info, meta):
+        assert all(h.count("#define word_at(") == 2 for h in found["headers"].values())
 
 
 def test_strided_load_without_pc_uses_all_call_offsets(prefix, tmp_path, monkeypatch):
@@ -2806,6 +2809,81 @@ def test_a_folded_loads_address_set_is_every_copys():
     alone = folded((0x2200, 0x22FF), [(0x2200, 0x220F), (0x2210, 0x22FF)])
     mod.copy_pcs = printer.CopyRows({})
     assert printer.Module.addr_set(mod, alone, load) == [(0x2200, 0x2300)]
+
+
+PAGES = (0x2000, 0x2FFF)
+
+
+@pytest.mark.parametrize(
+    "op, iv, given, want",
+    [
+        (
+            "func.call",
+            PAGES,
+            {"io": [0x40, 0x41, 0x50]},
+            ("io", PAGES, [(0x40, 0x41), (0x50, 0x50)]),
+        ),
+        ("memref.load", PAGES, {"block": [(0x2100, 0x2110)]}, ("block", PAGES, [(0x2100, 0x210F)])),
+        ("memref.store", (0x2000, 0x20FE), {}, ("span", (0x2000, 0x20FE), [(0x2000, 0x20FE)])),
+        (
+            "memref.store",
+            PAGES,
+            {"run": (0x1F00, 0x2010), "set": [(0x2000, 0x2800)]},
+            ("span", (0x2000, 0x2010), [(0x2000, 0x2010)]),
+        ),
+        (
+            "memref.store",
+            PAGES,
+            {"run": (0x2100, 0x2400)},
+            ("array", (0x2100, 0x2400), [(0x2100, 0x2400)]),
+        ),
+        (
+            "memref.store",
+            PAGES,
+            {"set": [(0x2000, 0x2800)], "per": [(0x2000, 0x2001), (0x2F00, 0x2FFF)]},
+            ("copies", PAGES, [(0x2000, 0x2001), (0x2F00, 0x2FFF)]),
+        ),
+        (
+            "memref.load",
+            PAGES,
+            {"set": [(0x2000, 0x2800)], "hull": (0x2000, 0x2900, 0, 0)},
+            ("pointer", PAGES, [(0x2000, 0x27FF)]),
+        ),
+        (
+            "memref.load",
+            PAGES,
+            {"set": [(0x2000, 0x2800)], "hull": (0x2000, 0x2900, 0, 0), "idle": True},
+            ("set", PAGES, [(0x2000, 0x27FF)]),
+        ),
+        (
+            "memref.load",
+            PAGES,
+            {"hull": (0x2000, 0x2900, 0, 0)},
+            ("pointer", PAGES, [(0x2000, 0x2900)]),
+        ),
+        ("memref.load", PAGES, {"seen": [0x2004]}, ("pointer", PAGES, [])),
+        ("memref.store", PAGES, {"seen": [0x2004]}, ("any", PAGES, [(0, 0xFFFF)])),
+    ],
+    ids="io block span clipped array copies pointer-set idle-set hull certified any".split(),
+)
+def test_the_extent_of_an_access_is_its_first_bound(op, iv, given, want):
+    """What an access may touch is by the first bound that holds, its interval met with the
+    lift's: a store bounded to a few bytes of its array is a span whatever its address set, the
+    copies' own bytes come before one, a load's set outside the program is its pointer's
+    unless no run takes it, and only a load is bounded by the runs alone."""
+    mod = types.SimpleNamespace(
+        io_memory=lambda f, o: given.get("io"),
+        block=lambda f, o: given.get("block"),
+        run_of=lambda f, o: given.get("run"),
+        addr_set=lambda f, o, calls: given.get("set", []),
+        reach_of=lambda f, o, hulls: given.get("hull") if hulls == "reach" else None,
+        proven_set=lambda f, o: given.get("seen"),
+        idle=lambda f, o: given.get("idle", False),
+        mem=types.SimpleNamespace(loaded=(0x1000, 0x1800), code=np.zeros(0x10000, dtype=bool)),
+    )
+    func = types.SimpleNamespace(proven_iv=lambda o: None)
+    access = printer.Op(op, [], [], "", [], pc=0x1000)
+    assert printer.Module.extent(mod, func, access, iv, given.get("per")) == want
 
 
 #: Three seven-byte output records of one routine.

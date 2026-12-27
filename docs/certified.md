@@ -133,7 +133,7 @@ A different song of the set may change only extents, sizes, packing and placemen
   facts prove adds no region bytes of its own.
 - **No song byte is folded.** A byte the certified runs store is never held constant,
   whatever one value every start state leaves it; a patched operand stays the word the
-  program stores there; the records promotion divides are those the facts prove.
+  program stores there; the records made fields are those the facts prove.
 
 ## What did not run
 

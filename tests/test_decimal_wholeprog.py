@@ -114,11 +114,10 @@ entry:  %s
 
 
 @pytest.mark.parametrize("decimal", (False, True))
-def test_a_carry_chain_is_fused_only_where_the_decimal_flag_is_clear(decimal):
+def test_a_carry_chain_is_exact_in_either_mode(decimal):
     img, labels = assemble(ADD16 % ("SED" if decimal else "NOP"))
     pcs = [labels["entry"]]
     prog = wholeprog.lift(img, pcs, [IO], facts_for(img, pcs, [(0, 0)]))
-    assert prog.stats["fused_chains"] == (0 if decimal else 1)
     for lo, hi, lo2, hi2 in [
         (0x99, 0x09, 0x01, 0x00),
         (0x45, 0x67, 0x55, 0x43),
@@ -218,10 +217,10 @@ def test_a_flags_pull_is_guarded_to_leave_the_decimal_flag_clear(source):
         mem[0xF0] = pulled
         mem[0x80], mem[0x81] = rng.randrange(256), rng.randrange(256)
         differential(img, prog, pcs, [(0, 0)], mem=mem)
-        run = bytearray(mem)
-        prog.call(run, 0)
+        ram = bytearray(mem)
+        prog.call(ram, 0)
         d = pulled >> 3 & 1
         total = alu.adc(mem[0x80], mem[0x81], 0, d, flags=True)
-        assert run[0x82] == total[0]
-        assert run[0x83] == alu.sbc(mem[0x80], mem[0x81], total[4], d, flags=True)[0]
+        assert ram[0x82] == total[0]
+        assert ram[0x83] == alu.sbc(mem[0x80], mem[0x81], total[4], d, flags=True)[0]
     assert sum(prog.deopts.values()) > 0
