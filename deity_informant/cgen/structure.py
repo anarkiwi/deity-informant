@@ -491,7 +491,7 @@ def _compose(g, a, b, cab):
             if hit[0] != t:
                 g.remove([t])
     g.succ[a] = [[t, None if c == bdd.true else c] for t, c in out]
-    g.items[a] += g.items[b]
+    g.items[a] = g.items[a] + g.items[b]
     g.composed.add(a)
     g.remove([b])
 

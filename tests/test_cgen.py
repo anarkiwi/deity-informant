@@ -1521,6 +1521,24 @@ skip:   STX $C001
 count:  .byte 0,1,2,3
 end:
 """
+BORROW = """
+entry:  AND #$03
+        TAX
+again:  SEC
+        LDA low,X
+        SBC step,X
+        BCS done
+        DEC high,X
+        BEQ again
+done:   STA low,X
+        LDA high,X
+        STA $C000
+        RTS
+low:    .byte 0,1,2,3
+step:   .byte 2,2,2,2
+high:   .byte 1,2,3,0
+end:
+"""
 SWEEP = """
 entry:  AND #$01
         STA dir+1
@@ -6395,6 +6413,12 @@ def test_short_circuit_with_effects(prefix, tmp_path):
     _, labels, _ = assemble(EFFECT)
     assert re.search(r"(\|\||&&) \(R\d+\[[^]]*\] = [^,]*, ", c), c
     assert info["provenance"]["conditions"] == [[labels["do"] - 7, labels["do"] - 2]]
+
+
+def test_an_effect_before_a_loop_test_runs_once(prefix, tmp_path):
+    """A block with an effect (`DEC`) between a loop's exit and its latch's test: the effect
+    runs once a pass, whether or not the two tests make one condition."""
+    check(prefix, tmp_path, BORROW, entry_calls(range(4), 3))
 
 
 def test_cycle_entered_at_two_points_selects_its_entry(prefix, tmp_path):

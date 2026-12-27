@@ -79,6 +79,19 @@ def test_the_copies_of_tail_calls_end(calls, succ):
         conds.close()
 
 
+def test_a_test_with_effects_left_nested_runs_them_once():
+    """A test with effects whose own edge closes the loop of the test before it (2, then 1)
+    stays nested where a condition of both would evaluate it out of turn: each block's
+    statements are in the result once."""
+    conds = structure.Conds()
+    try:
+        conds.var(("c", 1))
+        out = repr(structured(conds, [[2], [2, 3], [3, 1], []], exprable=lambda items: True))
+        assert [out.count(f"('s', {n})") for n in range(4)] == [1, 1, 1, 1]
+    finally:
+        conds.close()
+
+
 def test_a_nested_tail_all_its_entries_copied_is_gone():
     """The tail around it is copied without it."""
     conds = structure.Conds()
