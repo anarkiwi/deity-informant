@@ -178,7 +178,56 @@ mode:   .byte 0
 song:   .byte $81,$01,$C0,$90,$02,$03,$C1,$05,$04,$82,$07
 end:
 """
+#: A byte read at a position two flags each add one to, a pointer loaded from halves and moved on,
+#: and a byte of an array read after the array is stored to.
+VALUES = """
+entry:  LDY #$00
+        LDA ($FB),Y
+        STA $C002
+        LDA kept
+        STA $C003
+        LDA last
+        STA $C004
+        INC count
+        LDA count
+        AND #$03
+        TAY
+        LDX base
+        LSR
+        BCC one
+        STA $C000
+        INX
+one:    LDA count
+        AND #$04
+        BEQ two
+        STA $C001
+        INX
+two:    LDA data,X
+        STA kept
+        LDA lows,Y
+        CLC
+        ADC #$05
+        STA $FB
+        LDA highs,Y
+        ADC #$00
+        STA $FC
+        LDA kept
+        STA made,Y
+        LDA made+2
+        STA last
+        RTS
+count:  .byte 0
+base:   .byte 1
+kept:   .byte 0
+last:   .byte 0
+data:   .byte 9,8,7,6
+lows:   .byte $F0,$FE,$10,$20
+highs:  .byte $20,$20,$21,$21
+made:   .byte 1,2,3,4
+end:
+"""
 PROGRAMS = {
+    "values": VALUES,
     "turns": TURNS,
     "limit": LIMIT,
     "gated": GATED,
@@ -192,8 +241,8 @@ PROGRAMS = {
 class Call:
     """The values each byte may have at each moment of a call that found ``ram``, None any."""
 
-    def __init__(self, ram):
-        self.ram, self.made = ram, {}
+    def __init__(self, ram, known=()):
+        self.ram, self.made, self.known = ram, {}, known
 
     def at(self, a, n):
         """The values the byte at ``a`` may have once every move of it until ``n`` is made."""
@@ -218,15 +267,20 @@ class Call:
             return self.each(lambda x, y: x + 256 * y, *v["word"])
         for how in OPS.keys() & v.keys():
             return self.each(lambda *xs, fn=OPS[how]: reduce(fn, xs) % size, *v[how])
-        return self.byte(v)
+        if "either" in v:
+            got = [self.value(x) for x in v["either"]]
+            return None if None in got else set().union(*got)
+        return None if "turn" in v else self.byte(v)
 
     def byte(self, place):
         """The values the byte at ``place`` may have."""
         if "byte" in place:
             return self.each(lambda x: x + place["add"] & 255, place["byte"])
         if "cell" in place:
+            if "seq" in place and self.known and place["cell"] not in self.known:
+                return None
             return self.at(place["cell"], place.get("seq", 0))
-        if place.get("at") is None:
+        if place.get("at") is None or "seq" in place:
             return None
         at = place["at"] if isinstance(place["at"], dict) else {"cell": place["at"]}
         if "element" in place:
@@ -316,7 +370,7 @@ def test_the_moves_in_order_are_what_a_call_does(prefix, tmp_path, src):
             todo.setdefault((m["seq"], at), []).append(m)
     now, exact, changed = [int(x) for x in mpu.memory[0:0x10000]], 0, 0
     for _ in range(300):
-        call = Call(now)
+        call = Call(now, {a for at, _ in rows for a in at})
         for (n, at), made in sorted(todo.items()):
             call.make(at, n, made)
         mpu.run_to_rts(labels["entry"], 0, 10_000)
@@ -327,7 +381,7 @@ def test_the_moves_in_order_are_what_a_call_does(prefix, tmp_path, src):
             exact += may == {now[a]}
             changed += was[a] != now[a]
     # Through a pointer or a loop the replay does not know what is read.
-    assert changed > 100 and (exact > 0) == (src in (TURNS, LIMIT, GATED, SWEEP, VERSUS))
+    assert changed > 100 and (exact > 0) == (src in (VALUES, TURNS, LIMIT, GATED, SWEEP, VERSUS))
 
 
 def test_a_tempo_is_tested_as_it_was_stepped(prefix, tmp_path):
@@ -575,3 +629,35 @@ def test_what_two_turns_find_is_no_contradiction():
         del turn, x, named, before, kept
     finally:
         paths.close()
+
+
+def test_a_load_says_what_it_stores(prefix, tmp_path):
+    labels = T.assemble(VALUES)[1]
+    got = moves(prefix, tmp_path, VALUES, gotos=None)[1]
+
+    def said(row):
+        return [(m["load"]["value"], len(m["when"])) for m in row["moves"]]
+
+    data, count, base = (labels[x] for x in ("data", "count", "base"))
+    at = [{"element": data, "at": base, "plus": k} for k in range(3)]
+    kept = got["cells"][labels["kept"]]
+    assert said(kept) == [(at[0], 1), (at[1], 2), (at[2], 1)]
+    (stored,) = {m["seq"] for m in got["elements"][labels["made"]]["moves"]}
+    last = {"cell": labels["made"] + 2, "seq": stored}
+    assert said(got["cells"][labels["last"]]) == [(last, 1)]
+    ((pointer, _),) = said(got["words"][0xFB])
+    ram = T.assemble(VALUES)[0]
+    for n in range(4):
+        call = Call(ram)
+        call.made[count] = [(1, {n})]
+        low, high = (ram[labels[x] + n] for x in ("lows", "highs"))
+        assert call.value(pointer) == {low + 256 * high + 5}
+
+
+def test_a_position_a_loop_moves_is_said_by_where_it_starts(prefix, tmp_path):
+    got = moves(prefix, tmp_path, TURNS, gotos=None)[1]
+    labels = T.assemble(TURNS)[1]
+    loads = [m["load"] for m in got["cells"][labels["mode"]]["moves"] if "load" in m]
+    turns = [x["value"]["at"] for x in loads if x["value"].get("element") == labels["song"]]
+    pos = {"add": [{"cell": labels["pos"]}, 1]}
+    assert labels["pos"] in turns and {"turn": 1, "from": [pos]} in turns

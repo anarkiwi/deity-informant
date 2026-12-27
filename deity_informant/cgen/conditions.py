@@ -31,6 +31,8 @@ MOST = 16
 END = ""
 #: The index of the element a move is of, in the places its condition reads.
 OWN = "own"
+#: A place a call may store to before it is read: ``(AFTER, place, when it is read)``.
+AFTER = "after"
 #: The place that is whether two others, each with what is added to it, compare as one says.
 TEST = "test"
 #: What a comparison is called, and where it is false.
@@ -105,7 +107,7 @@ class Paths:
             s
             for b in loop.blocks
             for s, *_ in b.ops[-1].edges()
-            if s != first and self._turns(b.ops[-1], s)
+            if s != first and self.returns(b.ops[-1], s)
         }
         self._begun(self.blocks[first])
         for block in order:
@@ -175,9 +177,9 @@ class Paths:
             return self.always
         ways = [self.blocks[p].ops[-1] for p in self.graph.pred[block]]
         when = self.either(
-            self.edge(o, {block}, top=self.over[block]) for o in ways if not self._turns(o, block)
+            self.edge(o, {block}, top=self.over[block]) for o in ways if not self.returns(o, block)
         )
-        if any(self._turns(o, block) and not self._over(block, o) for o in ways):
+        if any(self.returns(o, block) and not self._over(block, o) for o in ways):
             when |= self.unknown((TURN, block))
         return self.short(when, block)
 
@@ -255,6 +257,8 @@ class Paths:
 
     def _sources(self, place):
         what, *at = place
+        if what == AFTER:
+            return self.sources(at[0])
         if what in ("cell", "word"):
             return {a[0] if isinstance(a, tuple) else a for a in at}
         if what == TEST:
@@ -353,7 +357,7 @@ class Paths:
         key = id(o), home, case
         if key not in self.taken:
             when = self.edge(o, {home}, case, self.over.get(home))
-            if self._turns(o, home):
+            if self.returns(o, home):
                 turn = self.unknown((TURN, home, id(o), case))
                 self.turns |= turn.support
                 when = self.lasting(when) & turn
@@ -362,7 +366,7 @@ class Paths:
             self.taken[key] = when
         return self.taken[key]
 
-    def _turns(self, o, home):
+    def returns(self, o, home):
         """Whether terminator ``o`` goes back to block ``home``."""
         return self.rank.get(self.loop.where[id(o)][0].name, len(self.rank)) >= self.rank.get(
             home, 0
@@ -452,7 +456,7 @@ class Paths:
             elif a in self.known or a in self.truth:
                 continue
             elif a in loop.arg_src and t in ("i1", "i8", "i16"):
-                if not any(self._turns(o, block.name) for o, *_ in loop.arg_src[a]):
+                if not any(self.returns(o, block.name) for o, *_ in loop.arg_src[a]):
                     self._chosen(a, self.ways(a))
         for o in block.ops:
             if o.res and o.res[0] in loop.states:
@@ -840,6 +844,8 @@ def simpler(mask):
 
 def mine(place, index):
     """``place`` with each element it reads at ``index`` the move's own."""
+    if place[0] == AFTER:
+        return (AFTER, mine(place[1], index), place[2])
     if place[0] == TEST:
         return (*place[:2], *((mine(x, index), k) for x, k in place[2:]))
     if place[0] == "element" and place[2] == index:

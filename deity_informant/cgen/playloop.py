@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -51,7 +52,7 @@ COMPUTES = {
         ("shrui", "shift"),
     )
 }
-ROOM = 16
+ROOM = 64
 #: When what a call leaves is, in :attr:`_Loop.order`.
 END = "end"
 SITE = re.compile(r'"o":(\d+):')
@@ -157,9 +158,9 @@ class _Loop(mlir.Values):
     """The loop of the blocks :func:`llvmopt.endless` gives; with ``states``, by what a call
     makes of its state in turn (:meth:`_states`), not by what it found."""
 
-    def __init__(self, blocks, pointers=None, states=False):
+    def __init__(self, blocks, pointers=None, states=False, reach=None):
         super().__init__(blocks)
-        self.pointers = pointers or {}
+        self.pointers, self.spans = pointers or {}, reach or {}
         self.passed = {a: [o.args[i] for o, i, _ in ways] for a, ways in self.arg_src.items()}
         head = conditions.flow(blocks)[1]
         taken = {a: vs for a, vs in self.passed.items() if self.arg_block[a].name == head}
@@ -172,10 +173,14 @@ class _Loop(mlir.Values):
         self.forms = {bits: _Forms(self, bits) for bits in (8, 16)}
         #: The index of the element whose moves are read.
         self.stores, self.through, self.index = {}, {}, None
+        #: ``[(store, the addresses it may write)]``.
+        self.writes = []
         for o in self.walk():
             if o.name == "llvm.store" or self.callee(o).startswith("__st.M"):
                 self.stores.setdefault(self.address(o.args[1])[1], []).append(o)
-        self.order, self.now = {}, None
+                self.writes.append((o, self.span(o, *o.args[::-1])))
+        #: ``{name of the first block of a loop inside: when a turn of it starts}``.
+        self.order, self.now, self.turn, self.moments = {}, None, {}, []
         if states:
             self._states(blocks)
 
@@ -227,7 +232,11 @@ class _Loop(mlir.Values):
             places |= {
                 id(o): (rank.get(self.where[id(o)][0].name, -1), self.where[id(o)][1]) for o in ops
             }
-        turns = {p: n for n, p in enumerate(sorted({*places.values(), end}), 1)}
+        heads = {s: (rank[s], -1) for b, s in graph.edges if rank.get(b, -1) >= rank[s]}
+        turns = {*places.values(), *heads.values(), end}
+        turns = {p: n for n, p in enumerate(sorted(turns), 1)}
+        self.turn = {name: turns[p] for name, p in heads.items()}
+        self.moments = sorted(turns)
         self.order = {v: turns[p] for v, p in places.items()} | {END: turns[end]}
         self.states = {v: (cell, turns[p]) for v, (cell, p) in self.states.items()}
         self.forms = {bits: _Forms(self, bits) for bits in (8, 16)}
@@ -275,6 +284,8 @@ class _Loop(mlir.Values):
 
     def width(self, v):
         """The bits of integer ``v``, 0 where it is none."""
+        if isinstance(v, (High, Join)):
+            return 16 if isinstance(v, Join) else 8
         bits = self.types[v][1:]
         return int(bits) if bits.isdigit() else 0
 
@@ -421,7 +432,7 @@ class _Loop(mlir.Values):
             found, own, base = unknown, None, k + base & 0xFFFF
             if not index and plus == 0:
                 found = Stream(pair, filled, None, base, False, pc)
-            elif index and 0 in (base, plus):
+            elif index and index[0] != conditions.AFTER and 0 in (base, plus):
                 found = Stream(pair, filled, index[1], base + plus, True, pc)
                 own = index[2] if index[0] == "element" else None
             out.append((found, own, when))
@@ -436,7 +447,9 @@ class _Loop(mlir.Values):
         out = []
         for (place, values), when in self.paths.of(n[0]).items():
             values = np.frombuffer(values, np.uint16)
-            first, place_is = int(values[0]), place and place[0] in ("cell", "element")
+            what = place and place[1 if place[0] == conditions.AFTER else 0]
+            first = int(values[0])
+            place_is = (what[0] if isinstance(what, tuple) else what) in ("cell", "element")
             if place is None:
                 out.append(((), first, 0, when))
             elif place_is and np.array_equal(values, np.arange(256) + first & 255):
@@ -447,6 +460,18 @@ class _Loop(mlir.Values):
                 out.append(((), 0, None, when))
         return out
 
+    def span(self, o, at, v):
+        """The addresses access ``o`` of value ``v`` at ``at`` may come to: ``(first, last)``."""
+        terms, k = self.address(at)
+        if not terms:
+            return k, k + self.width(v) // 8 - 1
+        return self.spans.get(llvmopt.number(o, SITE), (0, 0xFFFF))
+
+    def written(self, o):
+        """Whether a store may come before load or call ``o`` of the same call to what it reads."""
+        low, high = self.span(o, o.args[0], o.res[0])
+        return any(a <= high and low <= b and self.paths.before(s, o) for s, (a, b) in self.writes)
+
     def places(self, o):
         """``[(place, condition)]`` of the byte load or call ``o`` reads, by what names it as the
         call found it; none where nothing does."""
@@ -454,6 +479,19 @@ class _Loop(mlir.Values):
             return []
         if self.width(o.res[0]) != 8:
             return []
+        if not self.written(o):
+            return self.placing(o)
+        block = self.where[id(o)][0].name
+        if not self.moments or self.paths.after.get(block, 0) >> self.paths.rank.get(block, 0) & 1:
+            return []
+        seq = self.moment(o)
+        return [
+            (("cell", (p[1], seq)) if p[0] == "cell" else (conditions.AFTER, p, seq), when)
+            for p, when in self.placing(o)
+        ]
+
+    def placing(self, o):
+        """:meth:`places`, whatever is stored before."""
         terms, k = at = self.address(o.args[0])
         if through := self.pointed(o):
             made = through[1]
@@ -468,8 +506,6 @@ class _Loop(mlir.Values):
                 )
                 for s, index, when in self.reads(o)
             ]
-        if any(self.paths.before(s, o) for s in self.stores.get(k, ())):
-            return []
         if not terms:
             return [(("cell", k), self.paths.always)]
         out = []
@@ -715,11 +751,24 @@ class _Loop(mlir.Values):
         cell.loads = True
         source = self.origins(v, own)
         cell.source |= source
-        value = self.value(v) if self.now and then is not None else None
-        if value is not None and then:
-            value = {then[0]: [value, then[1]]} | ({"bits": 16} if self.width(v) == 16 else {})
-        value = None if value is None else json.dumps(value)
-        self.move(cell, "load", (self.streams(v, own), frozenset(source), value), when)
+        ways = self.valued(v) if self.now and then is not None else [(None, self.paths.always)]
+        streams = self.streams(v, own)
+        for value, way in ways:
+            if value is not None and then:
+                value = {then[0]: [value, then[1]]} | ({"bits": 16} if self.width(v) == 16 else {})
+            value = None if value is None else json.dumps(value)
+            way = self.paths.beside(when, way)
+            self.move(cell, "load", (streams, frozenset(source), value), way)
+
+    def valued(self, v):
+        """``[(value, condition)]`` of what :meth:`value` says ``v`` is: a read of one of several
+        places each has a name for is of each under its own."""
+        places = self.places(d) if (d := self.defs.get(v)) else []
+        if len(places) > 1:
+            ways = [(self.placed(place, [ROOM]), when) for place, when in places]
+            if all(said for said, _ in ways):
+                return ways
+        return [(self.value(v), self.paths.always)]
 
     def value(self, v, room=None):
         """What ``v`` is, as :func:`info` writes it: a constant, a place, or what is computed of
@@ -738,7 +787,11 @@ class _Loop(mlir.Values):
             said = [_place(("cell", a)) for a in self.held(v)] if self.lasts(v) else None
             return said and (said[0] if len(said) == 1 else {"word": said})
         d = self.defs.get(v)
-        if d is None or self.types[v] not in ("i8", "i16"):
+        if self.types[v] not in ("i8", "i16"):
+            return None
+        if v in self.arg_src or d and d.name == "arith.select":
+            return self.chosen(v, room)
+        if d is None:
             return None
         if d.name == "llvm.load" or self.callee(d).startswith("__ld.M"):
             return self.read(d, room)
@@ -761,24 +814,93 @@ class _Loop(mlir.Values):
         """Whether state value ``v`` is one of the call, not what the first call found alone."""
         return v in self.states or v in self.cells or self.paths.kept.issuperset(self.start(v))
 
+    def chosen(self, v, room):
+        """:meth:`value` of what edges or a condition choose: any of those it may be, or what a
+        loop inside carries from one turn to the next."""
+        home = self.arg_block[v].name if v in self.arg_src else None
+        ways = [(v, 0)]
+        if home in self.turn:
+            ways = [o.args[i] for o, i, _ in self.arg_src[v] if not self.paths.returns(o, home)]
+            ways = [(x, 0) for x in ways]
+        said, wide = [], {"bits": 16} if self.width(v) == 16 else {}
+        for x, k in self.sums(ways, self.width(v)):
+            if (one := k if x is None else self.value(x, room)) is None:
+                return None
+            one = {"add": [one, k]} | wide if x is not None and k else one
+            said += [one] if one not in said else []
+        if home in self.turn:
+            return {"turn": self.turn[home], "from": said}
+        return said[0] if len(said) == 1 else {"either": said}
+
+    def sums(self, ways, bits):
+        """``{(value, constant): None}`` of the sums that those of ``ways`` are by choices and
+        constants added, the value None for the constant alone."""
+        out, seen, todo = {}, set(), ways[::-1]
+        while todo:
+            if (way := todo.pop()) in seen:
+                continue
+            seen.add(way)
+            x, k = way
+            terms, more = self.forms[bits].of(x)
+            k = k + more & (1 << bits) - 1
+            if not terms:
+                out[None, k] = None
+                continue
+            if len(terms) == 1 and (y := next(iter(terms)))[1] == 1 and self.width(y[0]) == bits:
+                x = y[0]
+            else:
+                x, k = way
+            d = self.defs.get(x)
+            if self.stops(x) or x in self.cells or self.start(x):
+                out[x, k] = None
+            elif x in self.arg_src and self.arg_block[x].name not in self.turn:
+                todo += [(y, k) for y in reversed(self.passed[x])]
+            elif d and d.name == "arith.select":
+                todo += [(y, k) for y in d.args[:0:-1]]
+            else:
+                out[x, k] = None
+        return out
+
+    def total(self, terms, room):
+        """:meth:`value` of the sum of ``terms``, None where one is not added once."""
+        parts = [self.value(x, room) if n == 1 else None for x, n in terms]
+        if not parts or None in parts:
+            return None
+        return parts[0] if len(parts) == 1 else {"add": parts, "bits": 16}
+
+    def placed(self, place, room):
+        """:meth:`value` of the byte at ``place`` of :meth:`places`, None where it has no name."""
+        place = conditions.mine(place, self.index)
+        said = self.paths.named(place)
+        read = place[1] if place[0] == conditions.AFTER else place
+        return said and said | self.based(read[4] if read[0] == "stream" else (), room)
+
+    def based(self, made, room):
+        """The ``base`` of a stream whose pointer is ``made`` of a high and a low byte, if said."""
+        base = [self.value(x, room) for x in made[::-1]] if len(made) == 2 else [None]
+        return {} if None in base else {"base": base}
+
     def read(self, o, room):
         """:meth:`value` of what load or call ``o`` reads, where no store may come before."""
         places = self.places(o)
-        if len(places) == 1:
-            place = conditions.mine(places[0][0], self.index)
-            if said := self.paths.named(place):
-                made = place[4] if place[0] == "stream" else ()
-                base = [self.value(x, room) for x in made[::-1]] if len(made) == 2 else [None]
-                return said if None in base else said | {"base": base}
-        if not places or self.pointed(o) or self.width(o.res[0]) != 8:
+        if len(places) == 1 and (said := self.placed(places[0][0], room)):
+            return said
+        if self.width(o.res[0]) != 8:
             return None
-        (terms, k), parts = self.address(o.args[0]), []
-        for x, n in terms:
-            if n != 1 or (part := self.value(x, room)) is None:
-                return None
-            parts.append(part)
-        index = parts[0] if len(parts) == 1 else {"add": parts, "bits": 16}
-        return {"element": k, "at": index, "plus": 0} if parts else None
+        after = {"seq": self.moment(o)} if self.written(o) else {}
+        through = self.pointed(o)
+        made, terms, k = through[1:] if through else ((), *self.address(o.args[0]))
+        if (at := self.total(terms, room)) is None and terms:
+            return None
+        if through:
+            stream = _said(self.reads(o)[0][0])
+            return stream | {"at": at, "plus": k} | self.based(made, room) | after
+        return ({"element": k, "at": at, "plus": 0} if terms else {"cell": k}) | after
+
+    def moment(self, o):
+        """The last of the times :attr:`order` counts that is before operation ``o``."""
+        block, i = self.where[id(o)]
+        return bisect_left(self.moments, (self.paths.rank.get(block.name, -1), i))
 
     def moved(self, cell, v, forms, own, scale, when):  # pylint: disable=too-many-locals
         """Add to ``cell`` what taking the value ``v`` under condition ``when`` does to any of
@@ -1004,10 +1126,10 @@ def analyse(text, entry, reach, prefix, pointers=None):
     if text is None:
         return {}, {}
     blocks = llvmopt.loops(text, prefix)[llvmopt.MAIN]
-    loop = _Loop(blocks, pointers)
+    loop = _Loop(blocks, pointers, reach=reach)
     cells, arrays = steps(loop), elements(loop)
     loop.paths.close()
-    loop = _Loop(blocks, pointers, states=True)
+    loop = _Loop(blocks, pointers, states=True, reach=reach)
     made, stored = moves(loop), elements(loop)
     for a, cell in cells.items():
         cell.moves = _moves(loop.paths, made.get(a, {}))
@@ -1081,6 +1203,9 @@ def _said(stream):
 def _place(place):
     """How :func:`info` writes a place of :mod:`conditions`; None where nothing names it."""
     what, *at = place
+    if what == conditions.AFTER:
+        said = _place(at[0])
+        return said and said | {"seq": at[1]}
     if what == "cell":
         return dict(zip((what, "seq"), at[0])) if isinstance(at[0], tuple) else {what: at[0]}
     if what == "stream":

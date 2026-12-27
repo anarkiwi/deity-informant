@@ -940,8 +940,13 @@ which do; `[[]]` is every call.
 | `{"shift": [v, k]}` | `v` shifted left by `k`, right by `-k` where that is below 0 |
 | `{"word": [v, w]}` | the word of the low byte `v` and the high byte `w` |
 | `{"low": v}`, `{"high": v}` | a byte of the word `v` |
-| `{"element": b, "at": v, "plus": 0}` | the byte of the array at `b`, at any value `v` |
-| `{"stream": ..., "base": [v, w]}` | a `stream` place whose pointer has the low byte `v` and the high byte `w` |
+| `{"element": b, "at": v, "plus": k}` | the byte of the array at `b`, at any value `v` |
+| `{"either": [v, ...]}` | one of the values, by the way the call takes |
+| `{"turn": n, "from": [v, ...]}` | what a loop inside the call, a turn of which starts at `seq` `n`, carries from one turn to the next, on the turn it is used or the last: one of the values `from` on the first |
+| `{"stream": ..., "at": v, "base": [v, w]}` | a `stream` place at any value, whose pointer has the low byte `v` and the high byte `w` where that is said |
+
+An `element` or a `stream` with a `seq` is read once the moves until then are made, where the call
+may store to it before; in a loop inside, on the turn it is read.
 
 Every other byte is as the call found it. Under an alternative that ends with something unnamed
 the move may be made, under any other it is. A move under no alternative that may hold is not
