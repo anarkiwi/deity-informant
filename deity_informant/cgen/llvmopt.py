@@ -82,6 +82,8 @@ PROMOTE = (
     "function(sroa,instcombine<no-verify-fixpoint>,gvn,simplifycfg,"
     "instcombine<no-verify-fixpoint>,loop-simplify)"
 )
+#: Fold what one value of a state byte decides.
+ENTERED = "function(sccp,instcombine<no-verify-fixpoint>,simplifycfg,gvn,sccp,simplifycfg)"
 #: The function whose result :func:`endless` starts the byte at an address with, or the word
 #: of the bytes at two, the low one's first.
 CELL = "cell."
@@ -729,9 +731,9 @@ def _imported(text):
 
 
 def endless(text, entry, reach, prefix):
-    """The blocks of a loop calling ``entry`` of LLVM IR ``text``, None where a call is left.
+    """LLVM IR of a loop calling ``entry`` of LLVM IR ``text``, None where a call is left.
 
-    Its operations have their :data:`ALIAS`. A state byte starts as the result of
+    A state byte starts as the result of
     ``@cell.<address>``, two a word is made of or split into as that of
     ``@cell.<low>.<high>``; one a store at no constant address may ``reach`` stays in memory."""
 
@@ -768,11 +770,41 @@ def endless(text, entry, reach, prefix):
     text = _HALF.sub(lambda m: str(int(m[1], 16)) if m[1] else "i16", text)
     text = re.sub(r"(?m)^declare .*@__(?:word|high|low)\(.*\n", "", text) + WORDS
     last = f"-passes=forceattrs,always-inline,globaldce,{PROMOTE}"
-    fns = _imported(_run(prefix, [(*ENDLESS, last), RAISE], text))
-    blocks = next(f for f in fns if f.prop("sym_name") == MAIN).regions[0]
-    for o in (o for b in blocks for o in b.ops):
-        o.name = "arith.addi" if "isDisjoint" in o.props else ALIAS.get(o.name, o.name)
-    return blocks
+    return mlir.run(prefix, [*ENDLESS, last], text)
+
+
+def loops(text, prefix):
+    """``{name: blocks}`` of the functions of LLVM IR ``text`` that are :data:`MAIN` or copies
+    of it, the operations with their :data:`ALIAS`."""
+    out = {}
+    for f in _imported(mlir.run(prefix, RAISE, text)):
+        if (name := f.prop("sym_name") or "").startswith(MAIN) and f.regions[0]:
+            out[name] = f.regions[0]
+            for o in (o for b in out[name] for o in b.ops):
+                o.name = "arith.addi" if "isDisjoint" in o.props else ALIAS.get(o.name, o.name)
+    return out
+
+
+def entered(text, values, prefix):
+    """The blocks of the loop ``text`` (:func:`endless`) once for each ``(address, value)`` of
+    ``values``: the byte at the address has the value whenever a call starts, and what the
+    call leaves in it is the argument of ``@next``."""
+    body = re.search(rf"(?ms)^define void @{re.escape(MAIN)}\(.*?^\}}\n", text)[0]
+    copies = []
+    for n, (a, k) in enumerate(values):
+        head = re.search(rf"(?m)^  %\S+ = phi i8 (?=.*%init\.{a},)(.*)$", body)
+        ways = re.findall(r"\[ (\S+), %(\S+) \]", head[1])
+        after, latch = next(w for w in ways if w[0] != f"%init.{a}")
+        fixed = ", ".join(f"[ {k}, %{block} ]" for _, block in ways)
+        copy = f"{body[:head.start(1)]}{fixed}{body[head.end(1):]}"
+        end = re.search(rf"(?ms)^{re.escape(latch)}:.*?(?=^  br )", copy).end()
+        copy = f"{copy[:end]}  call void @next(i8 {after})\n{copy[end:]}"
+        copies.append(copy.replace(f"@{MAIN}(", f"@{MAIN}.{n}(", 1))
+    text = text.replace(body, "".join(copies)) + "declare void @next(i8)\n"
+    found = loops(
+        mlir.run(prefix, ["opt", "-S", "-strip-debug", f"-passes={ENTERED}"], text), prefix
+    )
+    return [found[f"{MAIN}.{n}"] for n in range(len(values))]
 
 
 def _words(text, cells):
