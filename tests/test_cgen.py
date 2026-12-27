@@ -1,6 +1,7 @@
 """deity_informant.cgen: programs translated to C, compiled with gcc and played against the
 reference interpreter; relocation and data invariance of the ``.c``; llvm-mos builds it."""
 
+import _ctypes
 import ctypes
 import itertools
 import json
@@ -2176,7 +2177,8 @@ def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
 ):
     """Compile ``c``/``h`` (or ``{acc: h}``, the init call's value's) in ``tmp_path`` (made if
     missing) and replay ``calls`` ``[(name, a)]`` against the reference; with ``trap``
-    ``(n, k)`` exactly up to call ``n``, which traps with ``k``."""
+    ``(n, k)`` exactly up to call ``n``, which traps with ``k``. The library is unloaded: its
+    log counts against a worker's memory (``conftest.heap_limit``)."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     noarg = set(NOARG.findall(c))
     if isinstance(h, dict):
@@ -2185,17 +2187,20 @@ def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     lib = compiled(tmp_path, c, h)
     pcs = {n: labels[n] for n, _ in calls}
     status = set(STATUS.findall(c))
-    return harness.replay(
-        lib,
-        img,
-        pcs,
-        calls,
-        [W.IO],
-        sensitive,
-        trap=trap,
-        noarg=noarg,
-        status=status,
-    )
+    try:
+        return harness.replay(
+            lib,
+            img,
+            pcs,
+            calls,
+            [W.IO],
+            sensitive,
+            trap=trap,
+            noarg=noarg,
+            status=status,
+        )
+    finally:
+        _ctypes.dlclose(lib._handle)  # pylint: disable=protected-access
 
 
 #: An entry the ``.c`` defines with no argument (a replayed init).
