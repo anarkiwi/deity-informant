@@ -3321,20 +3321,22 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             name, e = self.var_of(a, self.f.width(a)), self.ex(v, edge)
             if not (isinstance(e.node, c_ast.ID) and e.node.name == name):
                 pend.append((name, self.f.width(a), stored(e, self.f.width(a))))
+        reads = Counter(r for n, _, e in pend for r in e.refs if r != n)
         while pend:
-            read = [frozenset().union(*(e.refs for m, _, e in pend if m != n)) for n, _, _ in pend]
-            free = [i for i, (n, _, _) in enumerate(pend) if n not in read[i]]
-            if free:
-                n, _, e = pend.pop(free[0])
+            free = next((i for i, (n, _, _) in enumerate(pend) if not reads[n]), None)
+            if free is not None:
+                n, _, e = pend.pop(free)
+                reads.subtract(e.refs - {n})
                 out.append(cn.assign(n, e.node, True))
                 continue
             n, w, _ = pend[0]
             t = self.fresh(w)
             out.append(cn.assign(t, cn.ident(n), True))
             pend = [pend[0]] + [
-                (m, x, replace(e, node=cn.substitute(e.node, {n: t}), refs=(e.refs - {n}) | {t}))
+                (m, x, replace(e, node=cn.substitute(e.node, {n: t}), refs=e.refs - {n}))
                 for m, x, e in pend[1:]
             ]
+            del reads[n]
 
     def jump(self, vals):
         """The statements returning ``[(value, edge)]``."""
