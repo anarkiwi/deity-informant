@@ -7,12 +7,15 @@ the reference interpreter.
 
 import operator
 import re
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from test_certified import proof, started
 from deity_informant import cgen
+from deity_informant.cgen import printer
 from deity_informant.cgen.reader import Lift
 from deity_informant.devices import Model, Named
 
@@ -247,6 +250,91 @@ def test_arrays_a_layout_names_are_no_rows(prefix, tmp_path):
     layout = [(labels["rows"] + 2, 4, "wave", 5)]
     c, _, info = tune(prefix, tmp_path, ROWS, layout=layout)
     assert "->" not in c and "wave[" in c and not info["rows"]
+
+
+def interleaved(strides, reads, songs):
+    """A player of tables of interleaved rows, one after another, of ``strides`` bytes. Each
+    call reads the bytes ``reads`` (``[(table, field)]``) of a row whose bit ``songs`` sets for
+    the song, ``[(bits, first row, rows)]``, so a song leaves bytes, fields and rows unread, and
+    through a pointer the byte before the tables or the one after."""
+    bits, firsts, counts = zip(*songs)
+    out = [
+        "init:   TAX\n LDA bits,X\n STA mask\n LDA firsts,X\n STA first\n STA num",
+        " CLC\n ADC counts,X\n STA last\n RTS",
+        "play:   INC num\n LDA num\n CMP last\n BCC go\n LDA first",
+        "go:     STA num\n AND #$01\n TAX\n LDA lo,X\n STA $FB\n LDA hi,X\n STA $FC",
+        " LDY #$00\n LDA ($FB),Y\n STA $C0FF",
+    ]
+    for i, (table, field) in enumerate(reads):
+        if not i or strides[table] != strides[reads[i - 1][0]]:
+            out += [" LDA num", *[" ASL A"] * (strides[table].bit_length() - 1), " TAY"]
+        if not all(b >> i & 1 for b in bits):
+            out += [f" LDA mask\n AND #${1 << i:02X}\n BEQ n{i}"]
+        out += [f" LDA t{table}+{field},Y\n EOR #${i:02X}\n STA $C0{i * i:02X}\nn{i}:"]
+    out += [" RTS", *(f"{x}: .byte 0" for x in ("num", "mask", "first", "last"))]
+    out += ["lo: .byte lo(before),lo(after)", "hi: .byte hi(before),hi(after)"]
+    data = {"bits": bits, "firsts": firsts, "counts": counts, "before": [0x5A]}
+    rows = max(a + n for _, a, n in songs)
+    for t, stride in enumerate(strides):
+        data[f"t{t}"] = [(37 * (i + 1) + 101 * t) % 256 for i in range(rows * stride + 2)]
+    out += [f"{x}:\n" + "\n".join(f" .byte {b}" for b in bs) for x, bs in data.items()]
+    return "\n".join([*out, "after: .byte $A5", "end:", ""])
+
+
+@pytest.mark.parametrize(
+    "strides,reads,songs",
+    [
+        ([8], [(0, 0), (0, 6)], [(0b11, 0, 4), (0b10, 0, 4), (0b10, 2, 3)]),
+        ([2, 2], [(0, 0), (0, 1), (1, 1), (1, 0)], [(15, 0, 5), (0b1100, 1, 2)]),
+        ([8, 8], [(0, 5), (0, 7), (1, 0), (1, 7)], [(15, 0, 3), (0b1001, 1, 2), (0b0110, 2, 1)]),
+        ([2], [(0, 0), (0, 1), (0, 3), (0, 2)], [(15, 0, 4), (15, 2, 1)]),
+        ([4, 8], [(0, 1), (0, 2), (1, 0), (1, 5), (1, 6)], [(31, 3, 4), (0b01001, 0, 2)]),
+        ([16], [(0, 0), (0, 9), (0, 15)], [(7, 0, 3), (0b100, 1, 1), (0b010, 0, 3)]),
+    ],
+    ids=["first field", "adjacent", "two", "overlapping", "strides", "wide"],
+)
+def test_rows_keep_their_bytes_apart_where_a_song_reads_some(
+    prefix, tmp_path, strides, reads, songs
+):
+    """The header of a song keeps only the bytes it reads, but a row's fields stay as far apart
+    as the program has them, whichever fields and rows the song leaves unread. Bytes a row's
+    length and more past its first are fields of another row, in the same array."""
+    src = interleaved(strides, reads, songs)
+    c, h, info = tune(prefix, tmp_path, src, calls=20, accs=range(len(songs)))
+    want = [strides[t] for t, _ in sorted({(t, field // strides[t]) for t, field in reads})]
+    assert [row["stride"] for row in info["rows"].values()] == want and "#define B0_ORG" in h
+    assert len(re.findall(r"\brow\d\(\w+\)->f\w\w\b", c)) == len(reads)
+    for row in info["rows"].values():
+        assert f"#define {row['array']} " in h
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_generated_rows_play_as_the_program_does(prefix, tmp_path, seed):
+    """Tables of any lengths of row, songs that leave any of their fields and rows unread."""
+    rng = np.random.default_rng(seed)
+    strides = [int(k) for k in rng.choice([2, 4, 8, 16], size=rng.integers(1, 4))]
+    fields = [(t, int(f)) for t, k in enumerate(strides) for f in rng.permutation(k)[:3]][:8]
+    full = (1 << len(fields)) - 1
+    songs = [(full, 0, 4)]
+    songs += [(int(rng.integers(1, full)), int(rng.integers(4)), 1 + s) for s in range(3)]
+    src = interleaved(strides, fields, songs)
+    _, _, info = tune(prefix, tmp_path, src, calls=12, accs=range(len(songs)))
+    assert {row["stride"] for row in info["rows"].values()} <= set(strides)
+
+
+@pytest.mark.parametrize("base,one", [(0x1000, True), (0x1008, True), (0x0FFF, False)])
+@pytest.mark.parametrize("arrays", [{"table0": 0x1000}, {"table0": 0x1000, "table1": 0x1022}])
+def test_a_row_has_one_array_that_holds_it(base, one, arrays):
+    """Rows are those of one array of the C, their first byte in it: of a region, or of a block
+    where the C reads both regions from it."""
+    blocks = {"apart": set(), "joined": {0}}
+    for name, used in blocks.items():
+        mem = SimpleNamespace(regions=[(0x1000, 0x20), (0x1022, 0x10)])
+        mem.block_of, mem.moves = lambda lo, hi: 0, lambda a: a >= 0x1000
+        mod = SimpleNamespace(mem=mem, uses=SimpleNamespace(blocks=used))
+        mod.dobjs = {a: (x, k, set()) for k, (x, a) in enumerate(arrays.items())}
+        got = printer.Module.holding(mod, base, arrays)
+        assert got == (0 if one and (name == "joined" or len(arrays) == 1) else None)
 
 
 #: A record found through a table of pointers, its bytes read at constants from the pointer.
