@@ -5412,6 +5412,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 site = None if write else self.site_extent(f, o)
                 if site is not None and site[2] > site[1]:
                     joined.append((site[0], site[2] - 1))
+                    if self.below is not None and o.name == "memref.load":
+                        # It has the RAM below a device, at the bytes no run takes too.
+                        self.mem.vol[site[0] : site[2]] = False
                 # An address the proven facts give it past its interval is touched and held too.
                 if seen and (seen[0] < lo or seen[-1] > hi):
                     ranges.extend(held_runs(seen))
