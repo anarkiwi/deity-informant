@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from deity_informant.cgen import arithmetic, carries, mlir, printer
+from deity_informant.cgen import arithmetic, carries, func, mlir
 
 HEAD = """module {
   func.func @f(%a: i8, %b: i8, %c: i1) {
@@ -37,8 +37,8 @@ def read(prefix, body, count=1):
     """``(function, truth values, sums)`` of the last ``count`` results ``body`` computes."""
     text = f"{HEAD}{body}\n    return\n  }}\n}}\n"
     top = mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], text))
-    mod = SimpleNamespace(found=printer.Found(), forget=lambda *_: None)
-    f = printer.Func(next(o for o in top.regions[0][0].ops if o.name == "func.func"), mod)
+    mod = SimpleNamespace(found=func.Found(), forget=lambda *_: None)
+    f = func.Func(next(o for o in top.regions[0][0].ops if o.name == "func.func"), mod)
     made = [o.res[0] for o in f.walk() if o.res and f.types[o.res[0]] == "i1"][-count:]
     forms = arithmetic.Forms(f)
     return f, made, carries.carries(f, forms, tuple((v, False) for v in made))

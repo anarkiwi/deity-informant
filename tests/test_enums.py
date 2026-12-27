@@ -12,7 +12,7 @@ import test_cgen as T
 from test_certified import plays, translated
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen
-from deity_informant.cgen import cnodes as cn, printer, reader
+from deity_informant.cgen import cnodes as cn, printer, reader, statements
 from deity_informant.cgen.layout import Enum, Layout, Table
 
 pytestmark = T.pytestmark
@@ -476,11 +476,11 @@ def test_equal_statements_joined_keep_what_they_agree_on():
     """A jump or tail printed once for several, and one of the equal tests a rewrite may keep."""
     fx, note = (FX, 3), (NOTE, 3)
     for other, left in ((fx, fx), (note, None), (None, None)):
-        _, [jump] = printer._shared_jump([[cn.ret(constant(fx))], [cn.ret(constant(other))]])
+        _, [jump] = statements.shared_jump([[cn.ret(constant(fx))], [cn.ret(constant(other))]])
         assert cn.called(jump.expr.right) == left
         tail = [cn.assign("v6", constant(fx)), cn.ret()]
         then = [cn.assign("v6", constant(other)), cn.ret()]
-        kept = printer._merge_tails(
+        kept = statements.merge_tails(
             [cn.when(cn.ident("v7"), [cn.assign("v8", cn.const(1)), *then]), *tail]
         )
         assert len(kept[0].iftrue.block_items) == 1 and cn.called(tail[0].rvalue.right) == left

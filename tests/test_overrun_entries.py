@@ -13,7 +13,7 @@ import test_cgen as T
 import test_extents as TE
 from test_certified import both
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant.cgen import harness, printer
+from deity_informant.cgen import cfunc, exprs, harness, printer
 
 pytestmark = T.pytestmark
 
@@ -315,11 +315,11 @@ def test_a_mirror_guard_is_one_test_of_the_bound_that_can_fail(
     """A mirror into a table's overrun entries is guarded only where some address the
     certified runs give its store lies outside the span, by one comparison holding exactly
     where the address lies in it, the distance from the anchor wrapping as a 16-bit ``int`` does."""
-    sub = printer.binary("*", printer.var("v", 8), printer.lit(step, 8), 16)
+    sub = exprs.binary("*", exprs.var("v", 8), exprs.lit(step, 8), 16)
     if base != anchor:
-        sub = printer.plus(printer.lit((base - anchor) & 0xFFFF, 16), sub)
+        sub = exprs.plus(exprs.lit((base - anchor) & 0xFFFF, 16), sub)
     addrs = [(base + k * step) & 0xFFFF for k in range(n)]
-    test = printer.CFunc.span_test(sub, anchor, span, addrs)
+    test = cfunc.CFunc.span_test(sub, anchor, span, addrs)
     assert (test is not None) == bool(tests)
     if test is not None:
         assert "&&" not in CGenerator().visit(test.node)

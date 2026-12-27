@@ -2,7 +2,7 @@
 
 import pytest
 
-from deity_informant.cgen import mlir, printer, unused
+from deity_informant.cgen import func, mlir, unused
 
 HEAD = """module {
   func.func private @io_read(i16) -> i8
@@ -22,7 +22,7 @@ def fixture_prefix():
 def funcs_of(top):
     """``{name: function}`` of the functions ``top`` defines."""
     ops = [o for o in top.regions[0][0].ops if o.name == "func.func" and o.regions[0]]
-    funcs = [printer.Func(o, None) for o in ops if o.regions[0][0].ops]
+    funcs = [func.Func(o, None) for o in ops if o.regions[0][0].ops]
     return {f.name: f for f in funcs}
 
 

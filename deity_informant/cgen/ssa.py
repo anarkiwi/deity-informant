@@ -7,7 +7,7 @@ from __future__ import annotations
 
 
 class Coalescer:  # pylint: disable=too-many-instance-attributes
-    """The congruence classes of a printed function's SSA values (:class:`printer.CFunc`
+    """The congruence classes of a printed function's SSA values (:class:`cfunc.CFunc`
     ``c``): values connected by block-argument copies, merged where they do not interfere."""
 
     def __init__(self, c):

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from wayward_eagle.c import text as c_text
 
-from deity_informant.cgen import llvmopt, mlir, printer
+from deity_informant.cgen import cfunc, exprs, func, llvmopt, mlir
 
 ORIG = """"builtin.module"() ({
   "memref.global"() <{sym_name = "M", sym_visibility = "private", type = memref<65536xi8>}> : () -> () loc("<stdin>":2:3)
@@ -182,7 +182,7 @@ def test_multi_result_function_and_struct_values(lowered):
     ret = blocks[1].ops[-1]
     assert ret.name == "func.return" and ret.args == [a for a, _ in blocks[1].args]
     assert blocks[2].ops[-1].name == "func.return" and len(blocks[2].ops[-1].args) == 2
-    f = printer.Func(fn, None)
+    f = func.Func(fn, None)
     a, b = np.meshgrid(np.arange(256), np.arange(256))
     want = np.where(a < b, a, 0)
     edge = sw.edges()[0][1]
@@ -245,7 +245,7 @@ def _fsh(a, b, left):
 def evaluated(table, body, a, b, ftype="i8 (i8, i8)"):
     """The value function ``f`` of ``body`` returns for each ``a``, ``b``."""
     fn, _ = recovered(table, body, ftype=ftype)
-    f = printer.Func(fn, None)
+    f = func.Func(fn, None)
     ret = fn.regions[0][-1].ops[-1]
     return f.evaluate(ret.args[0], {"%a": a, "%b": b}, {})
 
@@ -322,7 +322,7 @@ def test_branch_successors_restored(lowered):
     br = fn.regions[0][0].ops[-1]
     assert br.name == "cf.cond_br" and br.succs == ["bb1", "bb2"]
     assert br.ints("operandSegmentSizes") == [1, 1, 0]
-    f = printer.Func(fn, None)
+    f = func.Func(fn, None)
     a, b = np.meshgrid(np.arange(256), np.arange(256))
     assert (f.evaluate(br.args[0], {"%a": a, "%b": b}, {}) == (a >= b)).all()
 
@@ -343,7 +343,7 @@ def test_printer_reads_signed_and_min_max_forms():
   }) : () -> ()
 }) : () -> ()
 """
-    f = printer.Func(mlir.parse(text).regions[0][0].ops[0], None)
+    f = func.Func(mlir.parse(text).regions[0][0].ops[0], None)
     assert f.iv("%0") == (0, 3) and f.iv("%1") == (3, 3) and f.iv("%2") == (0, 2)
     assert f.iv("%3") == (12, 12) and f.iv("%4") == (3, 3) and f.iv("%5") == (0, 255)
     for name in ("%2", "%3"):
@@ -355,16 +355,16 @@ def test_printer_reads_signed_and_min_max_forms():
     [(4, 0xFF, "(int8_t)v >= 0"), (2, 0, "(int8_t)v < 0"), (5, 3, "(int8_t)v >= 3")],
 )
 def test_signed_compares_print_signed(pred, k, want):
-    e = printer.CFunc.cmpi(pred, printer.var("v", 8), printer.lit(k, 8), 8)
+    e = cfunc.CFunc.cmpi(pred, exprs.var("v", 8), exprs.lit(k, 8), 8)
     assert c_text(e.node) == want
-    two = printer.CFunc.cmpi(3, printer.var("v", 8), printer.var("w", 8), 8)
+    two = cfunc.CFunc.cmpi(3, exprs.var("v", 8), exprs.var("w", 8), 8)
     assert c_text(two.node) == "(int8_t)v <= (int8_t)w"
 
 
 def test_signed_intervals_bound_branches():
-    assert printer.solution(4, 0xFF, 8) == (0, 0x7F)
-    assert printer.solution(2, 0, 8) == (0x80, 0xFF)
-    assert printer.solution(2, 5, 8) is None and printer.solution(6, 5, 8) == (0, 4)
+    assert func.solution(4, 0xFF, 8) == (0, 0x7F)
+    assert func.solution(2, 0, 8) == (0x80, 0xFF)
+    assert func.solution(2, 5, 8) is None and func.solution(6, 5, 8) == (0, 4)
 
 
 @pytest.fixture(name="prefix", scope="module")

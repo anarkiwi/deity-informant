@@ -257,7 +257,7 @@ class Table:  # pylint: disable=too-many-instance-attributes
 def _mem_call(kind, args, types, res, gets, r=None, tag=""):  # pylint: disable=too-many-arguments
     """The ``func.call`` text replacing a ``memref.load`` (of interval ``r``, called as
     ``@__ld.G.rLO_HI``) or ``memref.store``, ``tag`` after its name."""
-    args, types = [a.strip() for a in args.split(",")], mlir._types(types)
+    args, types = [a.strip() for a in args.split(",")], mlir.type_list(types)
     if kind == "load":
         g = gets[args[0]] + (f".r{r[0]}_{r[1]}" if _range(res, r) else "") + tag
         return f'"func.call"({args[1]}) <{{callee = @__ld.{g}}}> : (index) -> {res}'
@@ -295,9 +295,9 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
     ranges, ranged, mine, nload = ranges or {}, set(), (), 0
     device, apart, tags, plain = device or {}, {}, iter(()), ("", 0, 0xFFFF)
     for raw in text.splitlines():
-        s, _, _, where = mlir._strip_locs(raw.strip())
+        s, _, _, where = mlir.strip_locs(raw.strip())
         if s.startswith("^"):
-            label = mlir._BLOCK.match(s).group(1)
+            label = mlir.BLOCK_HEAD.match(s).group(1)
         if not s or s.startswith("//") or s.startswith("^"):
             out.append(s)
             continue
@@ -319,11 +319,11 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
             gets[m.group(1)] = m.group(2)
             table.gets.setdefault(stack[-1], {}).setdefault(m.group(2), where or "unknown")
             continue
-        m = mlir._HEAD.match(s)
+        m = mlir.OP_HEAD.match(s)
         assert m, s
         name, props, rest = m.group(3), (m.group(6) or "<{}>")[2:-2], m.group(7)
         attrs, reach = "", None
-        if a := mlir._ATTRS.match(rest):
+        if a := mlir.ATTRS.match(rest):
             attrs, s = a.group(0).strip(), s[: m.start(7)] + rest[a.end() :].lstrip()
         if mm := _IOCALL.search(s):
             tag, *reach = next(tags, plain)
@@ -350,7 +350,7 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
         n = table.number(where, name, props, attrs)
         if reach:
             table.reach[n] = tuple(reach)
-        made.update(dict.fromkeys(mlir._results(m.group(1), m.group(2)), n))
+        made.update(dict.fromkeys(mlir.result_names(m.group(1), m.group(2)), n))
         table.operands[n] = tuple(made.get(a.strip(), 0) for a in m.group(4).split(","))
         if name in TERMINATORS:
             terms[label] = n
@@ -387,13 +387,13 @@ def _struct(t):
     """The field types of ``!llvm.struct<(...)>`` ``t``, or None."""
     if not t.startswith("!llvm.struct<"):
         return None
-    return [_ty(x) for x in mlir._types(t[len("!llvm.struct<") : -1])]
+    return [_ty(x) for x in mlir.type_list(t[len("!llvm.struct<") : -1])]
 
 
-def _results(head):
+def result_names(head):
     """The result types of the ``func.func`` whose first line is ``head``."""
     m = _FTYPE.search(head)
-    return mlir._types(m.group(2)) if m else []
+    return mlir.type_list(m.group(2)) if m else []
 
 
 def number(o, pattern=_LOC):
@@ -615,7 +615,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
             if kind == "unreachable":
                 outs = [
                     self.prelude_op("ub.poison", "value = #ub.poison", x)
-                    for x in _results(self.table.funcs[self.name][0])
+                    for x in result_names(self.table.funcs[self.name][0])
                 ]
             return self.emit(None, "func.return", outs, [], src=o)
         if kind.startswith("intr."):
@@ -641,7 +641,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
                     o.res[0], "memref.load", [m, args[0]], [self.types[o.res[0]]], src=o
                 )
             return self.emit(None, "memref.store", [args[0], m, args[1]], [], src=o)
-        outs = _results(self.table.funcs[callee][0])
+        outs = result_names(self.table.funcs[callee][0])
         res = (o.res[0] if o.res else self.new()) if outs else None
         res = f"{res}:{len(outs)}" if len(outs) > 1 else res
         return self.emit(res, "func.call", args, outs, f"callee = @{callee}", src=o)

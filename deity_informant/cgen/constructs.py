@@ -12,7 +12,7 @@ from pycparser.c_lexer import CLexer
 
 from cloudchaymber.isa import MODE_LEN, OPCODES
 
-from .printer import held_runs
+from .func import held_runs
 
 SCHEMA = 1
 
