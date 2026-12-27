@@ -3363,7 +3363,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 for o in it[1].ops[:-1]:
                     self.marked(out, lambda o=o: self.stmt(o, out), [o])
             elif kind == "copy":
-                self.marked(out, lambda it=it: self.assign(it[1], out), [], "copy")
+                copies = [x for x in it[1] if self.f.defining(x[1], "ub.poison") is None]
+                self.marked(out, lambda copies=copies: self.assign(copies, out), [], "copy")
             elif kind == "return":
                 self.marked(out, lambda it=it: out.extend(self.jump(it[1])), [], "copy")
             elif kind == "halt":

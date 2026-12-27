@@ -270,9 +270,10 @@ naming its address in `stored`.
      2009): a block argument shares the variable of a value its edges pass where their live
      ranges do not intersect or they hold one value, back edges first; only values a copy
      connects merge. Liveness is over the blocks, uses through the values printed inline; a
-     condition uses the value it is printed as a comparison of (`Func.tested`).
+     condition uses the value it is printed as a comparison of (`Func.tested`). Every edge
+     between two blocks passes its own values: a `switch`'s cases may share a successor.
      The copies left are a parallel assignment, sequenced through a temporary where a
-     destination is read by another's source.
+     destination is read by another's source; an argument an edge passes `ub.poison` is not set.
    - *Positions*: a block argument moved on by a constant, passed on and used in an address, is
      stepped by an assignment (`v = v + 1; ... t[v]`), not an expression at each use, where the
      stepped value can share its variable.

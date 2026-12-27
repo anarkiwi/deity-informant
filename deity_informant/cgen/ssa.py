@@ -67,7 +67,7 @@ class Coalescer:  # pylint: disable=too-many-instance-attributes
             if succ in self.c.owned:
                 args = [a for a, _ in f.block_of[succ].args]
                 pairs = [(a, term.args[i]) for a, i in zip(args, idx)]
-                self.edge[(b.name, succ)] = pairs
+                self.edge.setdefault((b.name, succ), []).extend(pairs)
                 for v in (x for _, x in pairs):
                     self.uses.setdefault(b.name, set()).update(self.reads(v))
 
