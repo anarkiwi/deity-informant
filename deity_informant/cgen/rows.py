@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 from pycparser import c_ast
@@ -27,11 +28,27 @@ PLAIN = re.compile(r"(?:table|array)\d+(?:_lo|_hi)?")
 ANY = np.ones(0x100, dtype=bool)
 
 
+class Term(NamedTuple):
+    """A byte ``value`` of function ``func`` made of the one byte ``leaf``, no arithmetic's:
+    ``table`` its value for each of the leaf's, None where it has none for some. Without a leaf,
+    ``table`` masks its values."""
+
+    func: object
+    value: str
+    leaf: str | None
+    table: np.ndarray | None
+
+    @property
+    def key(self):
+        """The leaf, in the module."""
+        return self.func.name, self.leaf
+
+
 class Bytes:
     """The values bytes take in module ``mod``, whatever its data holds: masks of 256."""
 
     def __init__(self, mod):
-        self.mod, self.known, self.asked = mod, {}, set()
+        self.mod, self.known, self.terms = mod, {}, {}
         self.stores = [
             (f, o.args[o.name == "func.call"], *f.addr_iv(o))
             for f in mod.funcs
@@ -42,45 +59,68 @@ class Bytes:
     def of(self, f, v):
         """The values of byte ``v`` of function ``f``: the least fixpoint of what it is computed
         from."""
-        while True:
-            self.asked, before = set(), {k: x.sum() for k, x in self.known.items()}
-            got = self._value(f, v)
-            if before == {k: x.sum() for k, x in self.known.items()}:
-                return got
+        term = self._term(f, v)
+        self._settle(term)
+        return self._image(term)
 
-    def _value(self, f, v):
-        leaves = f.free_values(v, set())
-        if len(leaves) > 1 or any(f.types.get(u) != "i8" for u in leaves):
-            return ANY
-        got = f.values(v, {u: np.flatnonzero(self._leaf(f, u)) for u in leaves})
-        if got is None:
-            return ANY
-        out = np.zeros(0x100, dtype=bool)
-        out[np.asarray(got) & 0xFF] = True
-        return out
+    def _settle(self, term):
+        """Find the values of the leaf of ``term`` and of all it is computed from, each again
+        where one it is made of has more."""
+        made, readers, todo = {}, defaultdict(list), [term]
+        while todo:
+            t = todo.pop()
+            if t.leaf is None or t.key in self.known:
+                continue
+            self.known[t.key] = np.zeros(0x100, dtype=bool)
+            made[t.key] = sources = self._sources(t.func, t.leaf)
+            for s in sources:
+                if s.leaf is not None:
+                    readers[s.key].append(t.key)
+                    todo.append(s)
+        todo = dict.fromkeys(made)
+        while todo:
+            key, _ = todo.popitem()
+            have = self.known[key]
+            got = np.logical_or.reduce([have, *map(self._image, made[key])])
+            if (got != have).any():
+                self.known[key] = got
+                todo |= dict.fromkeys(readers[key])
 
-    def _leaf(self, f, u):
-        key = f.name, u
-        have = self.known.setdefault(key, np.zeros(0x100, dtype=bool))
-        if key not in self.asked:
-            self.asked.add(key)
-            for got in self._sources(f, u):
-                have = have | got
-            self.known[key] = have
-        return have
+    def _image(self, term):
+        """The values of ``term`` over those known of its leaf."""
+        f, v, u, table = term
+        if u is None:
+            return table
+        at = np.flatnonzero(self.known[term.key])
+        got = f.values(v, {u: at}) if table is None else table[at]
+        return ANY if got is None else _mask(got)
+
+    def _term(self, f, v):
+        """The :class:`Term` of byte ``v`` of function ``f``."""
+        if (f.name, v) not in self.terms:
+            leaves, u, table = f.free_values(v, set()), None, ANY
+            if not leaves:
+                table = ANY if (got := f.values(v, {})) is None else _mask(got)
+            elif len(leaves) == 1 and all(f.types.get(x) == "i8" for x in leaves):
+                (u,) = leaves
+                got = f.values(v, {u: np.arange(0x100)})
+                table = None if got is None else np.broadcast_to(got, 0x100)
+            self.terms[f.name, v] = Term(f, v, u, table)
+        return self.terms[f.name, v]
 
     def _sources(self, f, u):
-        """The values of each thing that gives byte ``u``, what no arithmetic makes, its value."""
-        d = f.defs.get(u)
+        """The :class:`Term` of each thing that gives byte ``u``, what no arithmetic makes, its
+        value."""
+        d, whole = f.defs.get(u), Term(f, u, None, ANY)
         if d is None:
             got = self.mod.records.sources(f, u)
-            return [self._value(g, o.args[i]) for g, o, i, _ in got] or [ANY]
+            return [self._term(g, o.args[i]) for g, o, i, _ in got] or [whole]
         first = self._first(*f.addr_iv(d)) if d.name == "memref.load" else None
         if first is None:
-            return [ANY]
+            return [whole]
         lo, hi = f.addr_iv(d)
-        by = [self._value(g, x) for g, x, a, b in self.stores if a <= hi and lo <= b]
-        return [first, *by] if by else [ANY]
+        by = [self._term(g, x) for g, x, a, b in self.stores if a <= hi and lo <= b]
+        return [Term(f, u, None, first), *by] if by else [whole]
 
     def _first(self, lo, hi):
         """The values the bytes from ``lo`` to ``hi`` start with, or None where one is unknown."""
@@ -93,6 +133,13 @@ class Bytes:
         out = np.zeros(0x100, dtype=bool)
         out[mod.starts[:, at]] = True
         return out
+
+
+def _mask(values):
+    """The mask of the bytes ``values``."""
+    out = np.zeros(0x100, dtype=bool)
+    out[np.asarray(values) & 0xFF] = True
+    return out
 
 
 def find(mod):

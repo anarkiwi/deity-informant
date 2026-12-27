@@ -17,6 +17,7 @@ from test_certified import proof, started
 from deity_informant import cgen
 from deity_informant.cgen import printer
 from deity_informant.cgen.reader import Lift
+from deity_informant.cgen.rows import Bytes
 from deity_informant.devices import Model, Named
 
 pytestmark = T.pytestmark
@@ -491,3 +492,52 @@ def test_a_loops_test_reads_the_byte_it_tests(  # pylint: disable=too-many-argum
     for was in range(256):
         now = was + by & 0xFF
         assert shown(was if held else now, int(k, 0)) == end(was if old else now, number), c
+
+
+class _Func:
+    """A function of the bytes ``made``: ``{byte: (byte it is made of or None, how)}``."""
+
+    def __init__(self, name, made, defs=None):
+        self.name, self.made, self.defs = name, made, defs or {}
+        self.types = dict.fromkeys([*made, *(u for u, _ in made.values() if u)], "i8")
+
+    def walk(self):
+        """Its operations."""
+        return self.defs.values()
+
+    def free_values(self, v, _):
+        """The bytes ``v`` is made of."""
+        u = self.made.get(v, (v, None))[0]
+        return {u} if u else set()
+
+    def values(self, v, given):
+        """What ``v`` is for each value given."""
+        u, how = self.made.get(v, (v, lambda x: x))
+        return how(given[u]) if u else how(None)
+
+
+def _bytes(sources, *funcs):
+    """The :class:`Bytes` of ``funcs``, the arguments ``sources`` names passed values."""
+    records = SimpleNamespace(sources=lambda f, u: sources.get((f.name, u), []))
+    return Bytes(SimpleNamespace(funcs=funcs, records=records))
+
+
+def test_a_byte_takes_what_every_way_round_a_loop_gives_it():
+    """Two arguments each passed on as the other: every value either is given reaches both."""
+    f = _Func(
+        "f",
+        {
+            "three": (None, lambda _: np.array([3])),
+            "up": ("b", lambda x: x + 2 & 15),
+            "same": ("a", lambda x: x),
+            "low": ("a", lambda x: x & 1),
+        },
+    )
+    calls = {"a": ("three", "up"), "b": ("same",)}
+    passed = {
+        ("f", k): [(f, SimpleNamespace(args=[x]), 0, None) for x in v] for k, v in calls.items()
+    }
+    held = _bytes(passed, f)
+    assert np.flatnonzero(held.of(f, "low")).tolist() == [1]
+    assert np.flatnonzero(held.of(f, "up")).tolist() == list(range(1, 16, 2))
+    assert held.of(f, "c").all()
