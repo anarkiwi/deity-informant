@@ -5248,7 +5248,8 @@ def test_loop_over_some_copies_offsets_its_element(prefix, tmp_path):
         "entry:  LDX", "entry:  DEC c0+1\n        LDX"
     )
     c, _, info = check(prefix, tmp_path, src, entry_calls([0], 4))
-    assert re.search(r"V0_f00\[(v\d+) \+ 1\] = V0_f00\[\1 \+ 1\] \+ 1;", c)
+    at = r"\(uint8_t\)\(%s \+ 1\)"
+    assert re.search(rf"V0_f00\[{at % r'(v\d+)'}\] = V0_f00\[{at % r'\1'}\] \+ 1;", c)
     assert "V0_f00[0] = V0_f00[0] - 1;" in c and info["state"]["cells"]["fields"] == 3
 
 
