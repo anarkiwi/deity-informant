@@ -178,6 +178,8 @@ _LD = re.compile(
 _ST = re.compile(r"^  call void @__st\.(\w+)\(i8 (\S+), i64 (\S+)\)(.*)$", re.M)
 _PTR = r"(%\S+|@\w+|getelementptr [\w ]*\(i8, ptr @\w+, i64 -?\d+\))"
 _LOAD = re.compile(rf"^  (%\S+) = load i8, ptr {_PTR}, align 1(.*)$", re.M)
+#: A load on paths LLVM shows compute no address: its value is poison.
+_NOWHERE = re.compile(r"^  (%\S+) = load i8, ptr (?:poison|undef), align 1(.*)$", re.M)
 _STORE = re.compile(rf"^  store i8 (\S+), ptr {_PTR}, align 1(.*)$", re.M)
 _GEP = re.compile(r"^  (%\S+) = getelementptr [\w ]*?i8, ptr @(\w+), i64 (\S+?)(?:, .*)?\n", re.M)
 _AT = re.compile(r"@(\w+)(?:, i64 (-?\d+))?")
@@ -1018,6 +1020,10 @@ def hide(text):
     """LLVM IR ``text`` with the loads and stores :func:`expose` made calls again."""
     bounds = {n: (int(lo) & 255, (int(hi) - 1) & 255) for n, lo, hi in _BOUNDS.findall(text)}
     out, ranged = [], {}
+
+    def nowhere(m):
+        return f"  {m[1]} = add i8 poison, 0{_RANGE.sub('', _FIXED.sub('', m[2]))}"
+
     for fn in re.split(r"(?m)^(?=define )", text):
         at = {p: (g, i) for p, g, i in _GEP.findall(fn)}
 
@@ -1039,7 +1045,8 @@ def hide(text):
             g, i = place(p)
             return f"  call void @__st.{g}(i8 {v}, i64 {i}){rest}"
 
-        out.append(_STORE.sub(store, _LOAD.sub(load, _GEP.sub("", fn))))
+        fn = _NOWHERE.sub(nowhere, _GEP.sub("", fn))
+        out.append(_STORE.sub(store, _LOAD.sub(load, fn)))
     text = re.sub(r"(?m)^@\w+ = external global \[0 x i8\].*\n", "", "".join(out))
     text = re.sub(r"(call .*@io_(?:read|write))\.d\(", r"\1(", text)
     text = re.sub(r"(?m)^declare .*@__ld\.\w+\.r\d+_\d+\(.*\n", "", text)

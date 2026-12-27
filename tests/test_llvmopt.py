@@ -731,3 +731,20 @@ def test_a_word_read_for_its_byte_has_no_range_of_the_bytes():
     out = llvmopt._by_words(text, {5: 4}, "word0")
     assert "%word0.0 = load i16, ptr %of.4.5, align 1, !dbg !3\n" in out
     assert "%a = trunc i16" in out and "!range" not in out
+
+
+def test_a_load_of_no_address_is_poison(prefix, lowered):
+    """A load LLVM leaves of a poison address, with its range and that nothing writes it, comes
+    back as a poison value the recovered dialects have."""
+    text = """define i8 @f(i8 %a, i8 %b) {
+  %1 = load i8, ptr poison, align 1, !range !0, !invariant.load !1
+  ret i8 %1
+}
+!0 = !{i8 0, i8 4}
+!1 = !{}
+"""
+    hidden = llvmopt.hide(text)
+    assert "load i8" not in hidden and "!range" not in hidden
+    raised = mlir.run(prefix, list(llvmopt.RAISE), hidden)
+    out = llvmopt.recover(raised, lowered[1])
+    assert '"ub.poison"()' in out and '"llvm.' not in out
