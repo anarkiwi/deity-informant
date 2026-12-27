@@ -1221,7 +1221,7 @@ fn indexed_writes(g: &Graph) -> FixedBitSet {
         }
         for v in vs {
             let t = Template::of(v.op);
-            if t.len != 3 || crate::dispatch::index_reg(t).is_none() {
+            if t.len != 3 || crate::dispatch::index_reg(v.op).is_none() {
                 continue;
             }
             for x in v.acc.iter().filter(|x| x.store && !x.dummy) {

@@ -544,9 +544,13 @@ fn reads(t: &Template, r: usize) -> bool {
     false
 }
 
-/// The index register (`X` before `Y`) template `t` reads, if any.
-pub(crate) fn index_reg(t: &Template) -> Option<usize> {
-    [reg::X, reg::Y].into_iter().find(|&r| reads(t, r))
+/// The index register the addressing mode of opcode `op` adds, if any: not one it only stores.
+pub(crate) fn index_reg(op: u8) -> Option<usize> {
+    match di_sem::Sem::of(op).role.mode {
+        "zpx" | "absx" | "indx" => Some(reg::X),
+        "zpy" | "absy" | "indy" => Some(reg::Y),
+        _ => None,
+    }
 }
 
 /// The address the one data load of opcode `op` at `pc` reads with index register `r`
@@ -1728,7 +1732,7 @@ fn operand_set(
     if t.len != 3 || b.iter().all(Option::is_some) {
         return None;
     }
-    let ys = match index_reg(t) {
+    let ys = match index_reg(op) {
         Some(r) => g.sets.of(pc, r)?,
         None => vec![0],
     };

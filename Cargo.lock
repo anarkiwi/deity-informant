@@ -55,6 +55,15 @@ version = "0.22.0"
 source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.22.0#3ffbbc8a871f4cb73f08f26814392cd0934121ae"
 
 [[package]]
+name = "cloudchaymber-sem"
+version = "0.22.0"
+source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.22.0#3ffbbc8a871f4cb73f08f26814392cd0934121ae"
+dependencies = [
+ "cloudchaymber-pcode",
+ "rustc-hash",
+]
+
+[[package]]
 name = "console"
 version = "0.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -268,6 +277,7 @@ version = "0.99.1"
 dependencies = [
  "cloudchaymber-flow",
  "cloudchaymber-pcode",
+ "cloudchaymber-sem",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",

@@ -1495,6 +1495,59 @@ fn device_writes_through_mirrors_and_callees() {
     assert_eq!(diff(&img, &p, &calls(2, |_| 0), IO), 0);
 }
 
+/// A store of unknown address that reaches a register by its mirror alone leaves the read of the
+/// register what it may have written.
+#[test]
+fn device_writes_through_a_mirror_alone() {
+    let code: &[u8] = &[
+        0xa9, 0x05, 0x8d, 0x20, 0xc0, // LDA #$05; STA $C020
+        0xac, 0x30, 0xc0, 0xa9, 0x07, // LDY $C030; LDA #$07
+        0x99, 0x40, 0xc0, // STA $C040,Y
+        0xad, 0x20, 0xc0, 0xaa, 0x60, // LDA $C020; TAX; RTS
+    ];
+    let img = image(&[(0x1000, code)]);
+    let opts = Opts {
+        entry_sp: Some(0xfd),
+        loaded: Some((0x1000, 0x1000 + code.len() as u32)),
+        devices: devices(),
+        ..Opts::default()
+    };
+    let p = bare(&img, &[0x1000], opts);
+    let x = held(&p, 0x1011, 1);
+    assert!(x.contains(&0xf5) && x.contains(&0xf7), "{x:x?}");
+}
+
+/// A store indexed by `Y` whose value comes of `X` writes at its base plus `Y`: a load there
+/// holds what it stored.
+#[test]
+fn stores_of_x_are_indexed_by_y() {
+    // STX, SAX zp,Y; SHX, SHA, TAS abs,Y; the last also sets SP.
+    for store in [
+        &[0x96, 0x40][..],
+        &[0x97, 0x40],
+        &[0x9e, 0x40, 0x00],
+        &[0x9f, 0x40, 0x00],
+        &[0x9b, 0x40, 0x00],
+    ] {
+        // LDA $C000; AND #$01; TAY; LDX #$01; LDA #$01
+        let mut code = vec![0xad, 0x00, 0xc0, 0x29, 0x01, 0xa8, 0xa2, 0x01, 0xa9, 0x01];
+        code.extend(store);
+        code.extend([0xa4, 0x41, 0x8c, 0x01, 0xc0, 0x60]); // LDY $41; STY $C001; RTS
+        let img = image(&[(0x1000, &code)]);
+        let opts = Opts {
+            entry_sp: Some(0xfd),
+            loaded: Some((0x1000, 0x1000 + code.len() as u32)),
+            ..Opts::default()
+        };
+        let p = bare(&img, &[0x1000], opts);
+        let y = held(&p, 0x100c + store.len() as u16, 2);
+        assert!(y.contains(&0) && y.contains(&1), "{store:x?}: {y:x?}");
+        if store[0] != 0x9b {
+            diff(&img, &p, &calls(4, |_| 0), IO);
+        }
+    }
+}
+
 /// Callees reading one- and two-byte inline arguments through the return address they pull,
 /// each called from two sites, are continuation functions: the calls hand them their return
 /// addresses in registers and every call continues past its arguments, no deopt.
