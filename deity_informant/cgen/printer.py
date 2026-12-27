@@ -2512,7 +2512,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 return how
         if mem.is_code(*iv):
             return ("code",)
-        found = None if store else mem.bounded(*iv)
+        # Runs reading a device past the array are valid: only the helper reads both.
+        apart = store or mod.reads_device(self.f, o)
+        found = None if apart else mem.bounded(*iv)
         return ("any",) if found is None else ("bounded", *found)
 
     def view_run(self, o, got):
@@ -4317,6 +4319,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         where the proven facts (:attr:`proof`) give them (:meth:`certified`); None for an I/O
         call, which prints by its address set (:meth:`io_set`)."""
         return self.certified(f, o) if o.name in ("memref.load", "memref.store") else None
+
+    def reads_device(self, f, o):
+        """Whether a run of the proven facts takes I/O call ``o`` of function ``f`` to a
+        device's address."""
+        got = self.certified(f, o) if o.name == "func.call" else None
+        return bool(got) and bool(self.mem.io[got].any())
 
     def idle(self, f, o):
         """Whether the proven facts have no run take access ``o`` of function ``f``."""

@@ -801,7 +801,8 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   (power-on RAM), named by its address (`MEM_K31F0`), as a different machine model changes
   the `.h` alone.
 - `oob_rd`, a read outside every array its site may address, calls `trap(0xFFFF)`
-  (`OOB_TRAP`). Where the `.h`'s `CGEN_OOB_EXACT` (0 unless the build defines it) holds it is `cgen_rd`, the byte the 6502 reads there:
+  (`OOB_TRAP`). A read the certified runs take past its array to a volatile address is
+  `rd`'s, which reads both. Where the `.h`'s `CGEN_OOB_EXACT` (0 unless the build defines it) holds it is `cgen_rd`, the byte the 6502 reads there:
   a region's or span's live byte, an I/O register, and where no array holds the byte either a
   trap (`OOB_TRAP`: a byte of `loaded` or one init stores, data of the program the lift holds
   none of for the read, the `.h`'s `CGEN_PROG_ORG`/`_LEN` runs) or the machine's entry byte
