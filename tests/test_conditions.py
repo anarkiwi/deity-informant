@@ -3,7 +3,7 @@
 import itertools
 from functools import reduce
 from itertools import product
-from operator import add, eq, ge, lt, ne, xor
+from operator import add, and_, eq, ge, lt, ne, or_, sub, xor
 from types import SimpleNamespace
 
 import numpy as np
@@ -117,7 +117,76 @@ tempo:  .byte 3
 end:
 """
 
-PROGRAMS = {"gated": GATED, "sweep": SWEEP, "cursor": CURSOR, "search": SEARCH, "versus": VERSUS}
+#: A count kept within a limit another byte holds, both of which a way in may have started again.
+LIMIT = """
+entry:  DEC tick
+        BPL in
+        LDA #$03
+        STA tick
+        LDX from
+        LDA counts,X
+        STA count
+        LDA limits,X
+        STA limit
+        INX
+        TXA
+        AND #$03
+        STA from
+in:     LDA count
+        CLC
+        ADC #$03
+        CMP limit
+        BCC keep
+        LDA limit
+keep:   STA count
+        STA $C000
+        RTS
+tick:   .byte 0
+from:   .byte 0
+count:  .byte 0
+limit:  .byte 9
+counts: .byte 1,7,4,20
+limits: .byte 9,30,5,22
+end:
+"""
+OPS = {"add": add, "sub": sub, "and": and_, "or": or_, "xor": xor}
+OPS["shift"] = lambda x, k: x << k if k > 0 else x >> -k
+#: Commands read until a note is: what one turn of the loop sets is there whatever the last one
+#: found.
+TURNS = """
+entry:  LDX pos
+next:   LDA song,X
+        INX
+        CMP #$04
+        BCC rest
+        CMP #$40
+        BCC note
+        CMP #$C0
+        BCS over
+        STA mode
+        STA $C002
+over:   STA $C001
+        JMP next
+note:   STA $C000
+        INC mode
+rest:   TXA
+        AND #$07
+        STA pos
+        RTS
+pos:    .byte 0
+mode:   .byte 0
+song:   .byte $81,$01,$C0,$90,$02,$03,$C1,$05,$04,$82,$07
+end:
+"""
+PROGRAMS = {
+    "turns": TURNS,
+    "limit": LIMIT,
+    "gated": GATED,
+    "sweep": SWEEP,
+    "cursor": CURSOR,
+    "search": SEARCH,
+    "versus": VERSUS,
+}
 
 
 class Call:
@@ -131,26 +200,43 @@ class Call:
         said = [v for m, v in self.made.get(a, ()) if m <= n]
         return said[-1] if said else {self.ram[a & 0xFFFF]}
 
+    def each(self, fn, *parts):
+        """The values ``fn`` has over those of ``parts``."""
+        got = [self.value(p) for p in parts]
+        return None if None in got else {fn(*xs) for xs in product(*got)}
+
+    def value(self, v):
+        """The values of ``v``, as a load says what it stores."""
+        if isinstance(v, int):
+            return {v}
+        size = 1 << v.get("bits", 8)
+        if "low" in v:
+            return self.each(lambda x: x & 255, v["low"])
+        if "high" in v:
+            return self.each(lambda x: x >> 8 & 255, v["high"])
+        if "word" in v:
+            return self.each(lambda x, y: x + 256 * y, *v["word"])
+        for how in OPS.keys() & v.keys():
+            return self.each(lambda *xs, fn=OPS[how]: reduce(fn, xs) % size, *v[how])
+        return self.byte(v)
+
     def byte(self, place):
         """The values the byte at ``place`` may have."""
         if "byte" in place:
-            x = self.byte(place["byte"])
-            return x and {v + place["add"] & 255 for v in x}
+            return self.each(lambda x: x + place["add"] & 255, place["byte"])
         if "cell" in place:
             return self.at(place["cell"], place.get("seq", 0))
         if place.get("at") is None:
             return None
         at = place["at"] if isinstance(place["at"], dict) else {"cell": place["at"]}
-        index = self.byte(at)
-        if index is None:
-            return None
         if "element" in place:
-            return {self.ram[place["element"] + (v + place["plus"]) % 256 & 0xFFFF] for v in index}
+            low, plus = place["element"], place["plus"]
+            return self.each(lambda x: self.ram[low + (x + plus) % 256 & 0xFFFF], at)
         low, *high = place["from"]
         if isinstance(low, dict) or high != [low + 1]:
             return None
-        base = sum(self.ram[a] << 8 * n for n, a in enumerate(place["from"]))
-        return {self.ram[base + v + place["plus"] & 0xFFFF] for v in index}
+        base = self.ram[low] + 256 * self.ram[low + 1] + place["plus"]
+        return self.each(lambda x: self.ram[base + x & 0xFFFF], at)
 
     def term(self, t):
         """Whether term ``t`` holds, None where that is not said."""
@@ -194,10 +280,17 @@ class Call:
         assert len(sure) < 2, sure
         out = set() if sure else was
         for m in sure or [m for m, h in said if h is None]:
-            (how,) = m.keys() - {"seq", "when"}
-            new = {"set": lambda x, k: k, "step": add, "flip": xor}.get(how)
-            known = new and (how == "set" or was is not None) and out is not None
-            out = out | {new(x, m[how]) % size for x in was or {0}} if known else None
+            (how,) = m.keys() - {"seq", "when", "half"}
+            if out is None or "half" in m:
+                out = None
+            elif how == "load":
+                new = self.value(m[how]["value"]) if "value" in m[how] else None
+                out = None if new is None else out | new
+            elif how == "set":
+                out = out | {m[how] % size}
+            else:
+                fn = {"step": add, "flip": xor}.get(how)
+                out = out | {fn(x, m[how]) % size for x in was} if fn and was is not None else None
         for i, a in enumerate(at):
             now = None if out is None else {x >> 8 * i & 255 for x in out}
             self.made.setdefault(a, []).append((n, now))
@@ -234,7 +327,7 @@ def test_the_moves_in_order_are_what_a_call_does(prefix, tmp_path, src):
             exact += may == {now[a]}
             changed += was[a] != now[a]
     # Through a pointer or a loop the replay does not know what is read.
-    assert changed > 100 and (exact > 0) == (src in (GATED, SWEEP, VERSUS))
+    assert changed > 100 and (exact > 0) == (src in (TURNS, LIMIT, GATED, SWEEP, VERSUS))
 
 
 def test_a_tempo_is_tested_as_it_was_stepped(prefix, tmp_path):
@@ -245,7 +338,8 @@ def test_a_tempo_is_tested_as_it_was_stepped(prefix, tmp_path):
     stepped = {"cell": labels["tick"], "seq": step["seq"]}
     ended = [stepped, "in", 128, 255]
     assert (step["step"], step["when"]) == (-1, [[]]) and load["seq"] > step["seq"]
-    assert load["load"] == {"source": [labels["speed"]], "streams": []}
+    speed = labels["speed"]
+    assert load["load"] == {"source": [speed], "streams": [], "value": {"cell": speed}}
     assert load["when"] == [[ended]] and labels["speed"] not in got["cells"]
     (flip,) = got["cells"][labels["way"]]["moves"]
     level = got["cells"][labels["level"]]["moves"]
@@ -349,6 +443,7 @@ class Bare(conditions.Paths):
     def __init__(self):  # pylint: disable=super-init-not-called
         self.begin(lambda place: {place[0]: place[1]} if place[0] != "?" else None)
         self.loop = SimpleNamespace(types={})
+        self.memo, self.known, self.truth = {}, {}, {}
 
     def among(self, place, values):
         """The condition that ``place`` is one of ``values``."""
@@ -417,3 +512,66 @@ def test_every_block_has_its_way():
         block.ops.append(type("End", (), {"edges": lambda _, to=to: [(to, (), None)]})())
     graph, first = conditions.flow(blocks)
     assert first == "b" and set(graph.edges) == {("a", "b"), ("b", "c"), ("c", "b")}
+
+
+def every_way(found, v, most):
+    """``{value: condition}`` of the values without ways that ``v`` leads to by ``found`` in no
+    more than ``most`` steps, each way followed by itself."""
+    out, ways = {}, [(v, None)]
+    for _ in range(most):
+        ways = [(y, c if w is None else w & c) for x, w in ways for y, c in found[x]]
+        for x, w in ways:
+            if not found[x]:
+                out[x] = out[x] | w if x in out else w
+    return out
+
+
+#: ``{value: ways}``: two loops, one in the other, each come to from outside.
+AROUND = {"v": "ab", "a": "xc", "b": "ax", "c": "yb", "x": "", "y": ""}
+
+
+def test_a_value_is_followed_round_every_turn():
+    paths = Bare()
+    try:
+        found = {v: [(w, paths.unknown(v + w)) for w in ways] for v, ways in AROUND.items()}
+        loop = object.__new__(playloop._Loop)  # pylint: disable=protected-access
+        loop.paths = paths
+        assert dict(loop.spread("v", found.get)) == every_way(found, "v", 9)
+        del found
+    finally:
+        paths.close()
+
+
+@pytest.mark.parametrize("most", (4, 12))
+def test_what_is_kept_shorter_says_no_more_than_is_so(monkeypatch, most):
+    monkeypatch.setattr(conditions, "NODES", most)
+    paths = Bare()
+    try:
+        near = [paths.among(("cell", a), SETS[k]) for a, k in enumerate(("bits", "apart", "one"))]
+        parts = [a & ~b for a, b in itertools.permutations(near, 2)]
+        whole, gone, when = paths.either(parts), set(), paths.never
+        while parts:
+            when = paths.less(when | parts.pop(), gone, "sum")
+        bit = paths.unknown((conditions.SHORT, "sum"))
+        assert gone and whole <= paths.bdd.exist(bit.support, when)
+        assert paths.bdd.forall(bit.support, when) <= whole
+        del near, whole, when, bit
+    finally:
+        paths.close()
+
+
+def test_what_two_turns_find_is_no_contradiction():
+    """What has no name is of the turn it is found on; what has holds on every one."""
+    paths = Bare()
+    try:
+        turn, x = paths.unknown((conditions.TURN, "b", 0, None)), paths.unknown("x")
+        paths.turns |= turn.support
+        named = paths.among(("cell", 1), {3})
+        before = turn & ~x
+        assert paths.beside(named & x, before) == paths.beside(before, named & x) == named & before
+        assert paths.beside(x, ~x) == paths.never == paths.beside(before, ~named) & named
+        kept = paths.less(before & named, set((before & named).support), "it")
+        assert paths.beside(x, kept & ~x) == kept & ~x
+        del turn, x, named, before, kept
+    finally:
+        paths.close()

@@ -902,15 +902,17 @@ as the halves of a word at one index have one row, with the `high` one's address
 
 ```json
 [{"seq": 1, "step": -1, "when": [[]]},
- {"seq": 7, "load": {"source": [4186], "streams": []},
+ {"seq": 7, "load": {"source": [4186], "streams": [], "value": {"cell": 4186}},
   "when": [[[{"cell": 4185, "seq": 1}, "in", 128, 255]]]}]
 ```
 
 This byte is stepped by every call, and loaded again where the step took it below zero.
 
 `seq` orders the moves of one call, of every row alike; moves no call makes both of may share
-one. A move is of the value the moves before it left. It is one of `set`, `step`, `flip` and `rate`, with its constant or sign, or `load`, with
-the `source` the value is computed from and the `streams` of the reads through a pointer among it.
+one. A move is of the value the moves before it left. It is one of `set`, `step`, `flip` and
+`rate`, with its constant or sign, or `load`, with the `source` the value is computed from, the
+`streams` of the reads through a pointer among it and, where it can be said, the `value`. A move of
+a word that is of one of its bytes has `half`, `"low"` or `"high"`.
 `when` is a list of alternatives, one of which holds; an alternative is a list of terms, all of
 which do; `[[]]` is every call.
 
@@ -929,6 +931,17 @@ which do; `[[]]` is every call.
 | `{"element": b, "at": a, "plus": k}` | of the array at `b`, at the byte at `a`, an address or a place, plus `k`, modulo 256 |
 | `{"byte": place, "add": k}` | at the place, plus `k`, modulo 256 |
 | `{"stream": [lo, hi], "from": [...], "at": a, "plus": k, "pc": p}` | the instruction at `p` reads through the pointer at `lo` and `hi`, whose bytes come from the state and arrays `from`, an address or a `cell` with its `seq`, at the position in the byte at `a` (null: none) plus `k`; `plus` null: at a position with no name |
+
+| value | what is loaded |
+| --- | --- |
+| `k` | a constant |
+| a place | the byte there |
+| `{"add": [v, w]}`, `sub`, `and`, `or`, `xor` | of two values, modulo 256, or 65536 with `"bits": 16` |
+| `{"shift": [v, k]}` | `v` shifted left by `k`, right by `-k` where that is below 0 |
+| `{"word": [v, w]}` | the word of the low byte `v` and the high byte `w` |
+| `{"low": v}`, `{"high": v}` | a byte of the word `v` |
+| `{"element": b, "at": v, "plus": 0}` | the byte of the array at `b`, at any value `v` |
+| `{"stream": ..., "base": [v, w]}` | a `stream` place whose pointer has the low byte `v` and the high byte `w` |
 
 Every other byte is as the call found it. Under an alternative that ends with something unnamed
 the move may be made, under any other it is. A move under no alternative that may hold is not

@@ -107,6 +107,7 @@ class Paths:
             for s, *_ in b.ops[-1].edges()
             if s != first and self._turns(b.ops[-1], s)
         }
+        self._begun(self.blocks[first])
         for block in order:
             if block != first:
                 self.memo[block] = self._reached(block, under)
@@ -200,6 +201,13 @@ class Paths:
         ``way``, of a turn before where that goes back to one."""
         return (when if self.turns.isdisjoint(way.support) else self.lasting(when)) & way
 
+    def beside(self, when, way):
+        """The condition of what there is under both ``when`` and ``way``, either of which may
+        be of a turn before."""
+        if self.turns.isdisjoint(way.support) and not self.turns.isdisjoint(when.support):
+            when, way = way, when
+        return self.then(when, way)
+
     def short(self, when, what):
         """Condition ``when`` of ``what``, or in :data:`NODES` less that is known of it."""
         if when.dag_size <= NODES:
@@ -209,9 +217,25 @@ class Paths:
             return (may, must) if may.dag_size + must.dag_size <= NODES else None
 
         may, must = self._fewer(when, fits)
-        out = {self.place[x] for x in when.support - may.support - must.support}
-        self.lost.setdefault((SHORT, what), set()).update(out)
+        self._lose(when, when.support - may.support - must.support, what)
         return must | may & self.unknown((SHORT, what))
+
+    def less(self, when, gone, what):
+        """:meth:`short` of a condition that is added to until nothing changes: without the
+        variables ``gone``, which what is too large adds to, each time."""
+        bit = self.unknown((SHORT, what))
+        if when.dag_size > NODES:
+            gone |= when.support - self.short(when, what).support - bit.support
+        if gone.isdisjoint(when.support):
+            return when
+        self._lose(when, gone & when.support, what)
+        return self.bdd.forall(gone, when) | self.bdd.exist(gone, when) & bit
+
+    def _lose(self, when, gone, what):
+        """Note that :meth:`short` leaves the variables ``gone`` of ``when`` out for ``what``."""
+        self.lost.setdefault((SHORT, what), set()).update(self.place[x] for x in gone)
+        if not self.turns.isdisjoint(when.support):
+            self.turns |= self.unknown((SHORT, what)).support
 
     def named(self, place):
         """How ``place`` is written, None where it has no name."""
@@ -244,12 +268,20 @@ class Paths:
         if what == "element":
             index = [v for v, _ in at[1]] if isinstance(at[1], frozenset) else []
             return {at[0]}.union(*(self.loop.origins(v, ()) for v in index))
+        if isinstance(at[0], tuple) and at[0][0] == TURN:
+            return self._computed(self._asked(at[0][1]))
         if at[0] in self.lost:
             return set().union(*(self.sources(x) for x in self.lost[at[0]]))
         if isinstance(at[0], tuple) and isinstance(at[0][0], int):
             return set().union(*(self.sources(x) for x in at[0][-1] if x))
         one = isinstance(at[0], str) or hasattr(at[0], "_fields")
         return self._computed([at[0]] if one else at[0])
+
+    def _asked(self, head):
+        """What the ways through the loop inside that block ``head`` is in are chosen by."""
+        there = [b for b in self.rank if self.after.get(b, 0) >> self.rank[head] & 1]
+        ends = (self.blocks[b].ops[-1] for b in there if self.after[head] >> self.rank[b] & 1)
+        return [o.args[0] for o in ends if len({s for s, *_ in o.edges()}) > 1]
 
     def _computed(self, values):
         """The addresses ``values`` are computed from, through the comparisons."""
@@ -322,7 +354,7 @@ class Paths:
         if key not in self.taken:
             when = self.edge(o, {home}, case, self.over.get(home))
             if self._turns(o, home):
-                turn = self.unknown((TURN, id(o), case))
+                turn = self.unknown((TURN, home, id(o), case))
                 self.turns |= turn.support
                 when = self.lasting(when) & turn
             elif home in self.heads:
@@ -386,6 +418,28 @@ class Paths:
             return {_state(at): self.always}
         return {(("?", v), _every(min(self.loop.width(v), 16))): self.always}
 
+    def _begun(self, first):
+        """Learn what the arguments of block ``first`` are that start as something computed of
+        the state found: that of the state each call finds, whose bytes start as any."""
+        before = [b for b in self.loop.blocks if b.name not in self.rank]
+        for o in (o for b in before for o in b.ops if o.res):
+            if at := self.loop.start(o.res[0]):
+                self.known[o.res[0]] = {_state(at): self.always}
+            elif self.loop.types[o.res[0]] in ("i1", "i8", "i16"):
+                self._result(o, o.res[0])
+        known, truth = self.known, self.truth
+        self.known, self.truth = {}, {}
+        names = {b.name for b in before}
+        for a, _ in first.args:
+            for o, i, _ in self.loop.arg_src.get(a, ()):
+                if (
+                    self.loop.where[id(o)][0].name in names
+                    and self.loop.const_of(o.args[i]) is None
+                ):
+                    for now, was in (self.known, known), (self.truth, truth):
+                        if o.args[i] in was:
+                            now[a] = was[o.args[i]]
+
     def _read(self, block):
         """Learn what the arguments and results of ``block`` are."""
         loop = self.loop
@@ -395,6 +449,8 @@ class Paths:
                 self.known[a] = {_state(at): self.always}
             elif a in loop.states:
                 self.known[a] = {_state(*loop.states[a]): self.always}
+            elif a in self.known or a in self.truth:
+                continue
             elif a in loop.arg_src and t in ("i1", "i8", "i16"):
                 if not any(self._turns(o, block.name) for o, *_ in loop.arg_src[a]):
                     self._chosen(a, self.ways(a))
@@ -541,10 +597,10 @@ class Paths:
         names = {}
         for name in when.support:
             place = self.place[name]
-            if (mine := _mine(place, index)) != place:
+            if (named := mine(place, index)) != place:
                 bits = self.bits(place)
                 at = [x.var for x in bits].index(name)
-                names[name] = self.bits(mine, len(bits))[at].var
+                names[name] = self.bits(named, len(bits))[at].var
         return self.bdd.let(names, when) if names else when
 
     def values(self, f, bits):
@@ -782,15 +838,15 @@ def simpler(mask):
     return sorted(masks, key=lambda m: (len(terms(m)), m.bit_count(), m))
 
 
-def _mine(place, index):
+def mine(place, index):
     """``place`` with each element it reads at ``index`` the move's own."""
     if place[0] == TEST:
-        return (*place[:2], *((_mine(x, index), k) for x, k in place[2:]))
+        return (*place[:2], *((mine(x, index), k) for x, k in place[2:]))
     if place[0] == "element" and place[2] == index:
         return (*place[:2], OWN, None)
     if place[0] == "element" and place[3]:
         base, at, plus = place[3]
-        return (*place[:3], (base, _mine(at, index), plus))
+        return (*place[:3], (base, mine(at, index), plus))
     if place[0] == "stream" and place[3] == index:
         return (*place[:2], OWN, OWN, *place[4:])
     return place
