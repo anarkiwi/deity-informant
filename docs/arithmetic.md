@@ -84,10 +84,10 @@ differently from the two sides becomes a select. It then links as any chain. The
 byte is a value the block only passes on (a register), or the byte its one store writes
 back where the stored-to byte provably still holds it: read from it or stored to it
 earlier, on the way every path takes to the branch, with nothing between that could write
-it (`_stepped`). The block's load may then stand for the later loads of its byte, where the
-certified runs of its own instruction give only the addresses a carry took it to: it takes the
-location of a load of that byte that runs wherever the branch does, and the step stays where
-the later loads run on some paths only (`_standing`).
+it (`_stepped`). The block's load may then stand for the later loads of its byte. Where
+the certified runs of those read an address its own instruction, run on a carry alone, does
+not, it takes the location of a load of that byte that runs wherever the branch does, and the
+step stays where there is none (`_standing`).
 
 A carry with no word to join (a sum indexing a table, a carry added to an unrelated byte)
 is read as bit 8 of its nine-bit sum, `(a + b) >> 8`, where the sum is computed anyway.

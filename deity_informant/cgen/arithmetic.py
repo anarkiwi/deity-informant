@@ -447,19 +447,20 @@ def _stepped(f, term, step):
 
 
 def _standing(f, term, step, join):
-    """``[(load, other)]`` per load of ``step`` (:func:`_steps`), ``other`` one of its address
-    that runs wherever branch ``term`` does, None where no load after ``term`` reads it: made
-    unconditional it may stand for each of those, which the runs of its own instruction, a carry
-    alone taking them there, do not bound. None where such loads run on some paths only."""
+    """``[(load, other)]``: the loads of ``step`` (:func:`_steps`) that, made unconditional, may
+    stand for a load of their address after branch ``term`` whose certified runs read what those
+    of their own instruction, a carry alone taking them there, do not; ``other`` a load of the
+    address that runs wherever ``term`` does. None where one of them has no such load."""
     out = []
-    for o in (o for o in step.ops if o.name == "memref.load"):
+    for o in (o for o in step.ops if o.name == "memref.load") if f.mod.proof else ():
         loads = (x for x in f.walk() if x.name == o.name and x is not o)
-        same = [x for x in loads if _place(f, x) == _place(f, o)]
-        ends = [f.where[id(x)][0].name for x in same]
-        after = [b for b in ends if b != term.parent.name and f.dominates(term.parent.name, b)]
-        always = (x for x, b in zip(same, ends) if b == join or f.dominates(b, term.parent.name))
-        other = next(always, None) if after else None
-        if after and other is None:
+        same = [(x, f.where[id(x)][0].name) for x in loads if _place(f, x) == _place(f, o)]
+        top, own = term.parent.name, set(f.mod.run_reads(f, o))
+        after = [x for x, b in same if b != top and f.dominates(top, b)]
+        if all(own.issuperset(f.mod.run_reads(f, x)) for x in after):
+            continue
+        other = next((x for x, b in same if b == join or f.dominates(b, top)), None)
+        if other is None:
             return None
         out.append((o, other))
     return out
@@ -507,8 +508,7 @@ def _unbranched(f, done):
         if standing is None:
             continue
         for o, x in standing:
-            if x is not None:
-                o.pc, o.loc, o.where = x.pc, x.loc, x.where
+            o.pc, o.loc, o.where = x.pc, x.loc, x.where
         kind = "add" if by > 0 else "sub"
         ops, picks, block = {}, {}, term.parent
         new = partial(f.kop, pc=term.pc, prefix=f"%s{done}.")
