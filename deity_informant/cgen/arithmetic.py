@@ -12,6 +12,7 @@ from itertools import chain, permutations, product
 import numpy as np
 
 from .carries import SUMS, Sum, carries, is_truth
+from .mlir import Op
 
 #: Every value of two bytes, broadcast against each other.
 U, V = np.ogrid[:256, :256]
@@ -551,6 +552,44 @@ def hide(f):
         o.types = (tuple(f.types[a] for a in args), o.types[1])
     f.substitute(whole)
     f.reindex()
+
+
+def carried(f):
+    """Pass each word joined of two arguments of a loop's head round as one argument, the bytes
+    read off it, so the loop carries the word (after :func:`hide`)."""
+
+    def call(name, args, kind, like):
+        res = f"%w{len(f.types)}"
+        f.types[res] = kind
+        types = tuple(f.types[a] for a in args), (kind,)
+        return Op("func.call", [res], args, f"callee = @{name}", [], types, pc=like.pc)
+
+    for o in [o for o in f.walk() if o.name == "func.call" and o.prop("callee") == "@" + JOIN_CALL]:
+        high, low = o.args
+        home = f.arg_block.get(high)
+        if home is None or home is not f.arg_block.get(low) or home is f.blocks[0] or high == low:
+            continue
+        ways = {(id(t), c): (t, c, t.args[i]) for t, i, c in f.arg_src[high]}
+        if not any(f.dominates(home.name, f.where[t][0].name) for t, _ in ways):
+            continue
+        lows = {(id(t), c): t.args[i] for t, i, c in f.arg_src[low]}
+        word = f"%w{len(f.types)}"
+        f.types[word], f.arg_block[word] = "i16", home
+        for key, (t, c, v) in ways.items():
+            halves = [f.defining(x, "func.call") for x in (v, lows[key])]
+            names = [d and d.prop("callee") for d in halves]
+            if names == ["@" + HIGH_CALL, "@" + LOW_CALL] and halves[0].args == halves[1].args:
+                f.pass_arg(t, c, halves[0].args[0])
+                continue
+            whole = call(JOIN_CALL, [v, lows[key]], "i16", o)
+            f.insert(f.where[id(t)][0], [whole], f.where[id(t)][1])
+            f.pass_arg(t, c, whole.res[0])
+        home.args.append((word, "i16"))
+        parts = [call(HIGH_CALL, [word], "i8", o)]
+        parts.append(call(LOW_CALL, [word], "i8", o))
+        f.insert(home, parts)
+        f.substitute({high: parts[0].res[0], low: parts[1].res[0], o.res[0]: word})
+        f.reindex()
 
 
 def show(f):

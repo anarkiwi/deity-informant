@@ -150,6 +150,32 @@ def test_memory_shift(prefix, tmp_path, kind, source, count):
     assert not (set(range(1, 8)) - {count}) & set(shifts(c, "<<") + shifts(c, ">>")), c
 
 
+@pytest.mark.parametrize(
+    "step",
+    [
+        "PHA\n TYA\n LSR A\n TAY\n PLA\n ROR A",
+        "CLC\n ADC #$33\n PHA\n TYA\n ADC #$12\n TAY\n PLA",
+    ],
+)
+def test_a_loop_carries_a_word_whole(prefix, tmp_path, step):
+    """A word in two registers a loop shifts or adds to is one value from pass to pass."""
+    src = f"""
+entry:  AND #$07
+        TAX
+        LDY ahi,X
+        LDA alo,X
+loop:   {step}
+        DEX
+        BPL loop
+        STA $C000
+        STY $C001
+        RTS
+"""
+    c, _, _ = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    loop = re.search(r"(?:for|while) \(.*?\n  \}", T.body_of(c, "entry"), re.S).group()
+    assert "<<" not in loop, c
+
+
 @pytest.mark.parametrize("index", ["", ",X"])
 def test_double_increment_is_one_store(prefix, tmp_path, index):
     """A store the next store to its byte overwrites is dropped."""

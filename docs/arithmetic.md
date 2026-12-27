@@ -29,6 +29,12 @@ byte of a word that is stored or written to a device is a call's of the word
 bytes nor moves its halves. Afterwards they are the operations on the bytes again
 (`arithmetic.show`).
 
+A word a loop shifts or adds to is carried round it as one 16-bit value where a word is joined
+of two arguments of the loop's head (`arithmetic.carried`), its bytes read off it where they
+are used. LLVM, and the compiler of the C, then see the word's own recurrence: a C64 compiler
+may compute the last value by a multiplication in place of the loop, which
+`-mllvm -replexitval=never` turns off.
+
 ## How a carry is recognised
 
 Every carry or borrow is bit 8 of an integer sum `S` of bytes, from 0 to 511 (`carries.Sum`),

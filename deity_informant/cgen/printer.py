@@ -1257,7 +1257,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 ends[k] += 1
                 o.props = _segments(o.props, "case_operand_segments", ends[1:])
         o.args.insert(at, val)
-        o.types = (tuple(o.types[0][:at]) + ("i8",) + tuple(o.types[0][at:]), o.types[1])
+        o.types = (tuple(o.types[0][:at]) + (self.types[val],) + tuple(o.types[0][at:]), o.types[1])
         for srcs in self.arg_src.values():
             srcs[:] = [(x, i + (x is o and i >= at), c) for x, i, c in srcs]
         self.uses[val] = self.uses.get(val, 0) + 1
@@ -4747,6 +4747,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
         for f in self.funcs:
             arithmetic.hide(f)
+            arithmetic.carried(f)
         self.idioms["store"] += self.stores()
         self.optimize(view=view, pure=arithmetic.CALLS)
         self.idioms["store"] -= self.stores()
