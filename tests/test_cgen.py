@@ -3261,7 +3261,7 @@ def test_reload_forwarded_past_a_guarded_store(prefix, tmp_path):
     img, labels, loaded = assemble(GUARDFWD)
     c, h, info = translate(prefix, img, labels, loaded)
     [k] = [k for k, a in regions_of(h).items() if a == labels["cell"]]
-    assert body_of(c, "entry").count(f"{k}[0]") == 2
+    assert body_of(c, "entry").count(f"{k}[0]") == 1 and f"++{k}[0];" in c
     [(t, key)] = info["traps"].items()
     assert key == ("deopt", labels["entry"] + 11) and f"trap({t})" in c
     play(tmp_path, c, h, img, labels, entry_calls(range(4), 2))
@@ -5175,7 +5175,7 @@ def test_copies_operand_cells_indexed_directly(prefix, tmp_path):
     copy argument (no table of offsets, no multiplication, no ``rd``/``wr``)."""
     c, _, info = check(prefix, tmp_path, VOICES, entry_calls(range(4), 6))
     assert not re.search(r"\b(?:rd|wr)\(|0x18", c)
-    assert len(re.findall(r"\bV0_f00\[v1\]", c)) == 3
+    assert len(re.findall(r"\bV0_f00\[v1\]", c)) == 2
     assert info["state"]["cells"] == {
         "scalars": 0,
         "fields": 3,
@@ -5246,7 +5246,7 @@ def test_patched_operand_is_a_scalar(prefix, tmp_path):
     offset from the code's origin, its initial value in the header: the same ``.c`` at
     another origin."""
     c, h, info = check(prefix, tmp_path, PATCHED, entry_calls([0, 0x80, 0x81, 1], 3))
-    assert "uint8_t S_8 = S_8_INIT;" in c and "S_8 = S_8 + 1;" in c and "R0" not in c
+    assert "uint8_t S_8 = S_8_INIT;" in c and "++S_8;" in c and "R0" not in c
     assert "#define S_8_INIT 0x10" in h
     assert info["state"]["cells"] == {
         "scalars": 1,
@@ -5272,9 +5272,7 @@ def test_copies_indexed_by_a_counted_loop_step_an_element(prefix, tmp_path):
     """Operand cells at a stride a counted loop indexes are one field over the copies: the
     loop steps the element number beside its index, and each copy reads its own element."""
     c, h, info = check(prefix, tmp_path, STEP, entry_calls([0], 4))
-    loop = re.search(
-        r"uint8_t (v\d+) = 2;\n *for \(;;\) \{\n *V0_f00\[\1\] = V0_f00\[\1\] \+ 1;", c
-    )
+    loop = re.search(r"uint8_t (v\d+) = 2;\n *for \(;;\) \{\n *\+\+V0_f00\[\1\];", c)
     assert loop and f"{loop.group(1)} = {loop.group(1)} - 1;" in c
     assert "#define V0_f00_INIT 0x01, 0x02, 0x03" in h and "V0_f00[v1]" in c
     assert info["state"]["cells"]["fields"] == 3
@@ -5287,9 +5285,8 @@ def test_loop_over_some_copies_offsets_its_element(prefix, tmp_path):
         "entry:  LDX", "entry:  DEC c0+1\n        LDX"
     )
     c, _, info = check(prefix, tmp_path, src, entry_calls([0], 4))
-    at = r"\(uint8_t\)\(%s \+ 1\)"
-    assert re.search(rf"V0_f00\[{at % r'(v\d+)'}\] = V0_f00\[{at % r'\1'}\] \+ 1;", c)
-    assert "V0_f00[0] = V0_f00[0] - 1;" in c and info["state"]["cells"]["fields"] == 3
+    assert re.search(r"\+\+V0_f00\[\(uint8_t\)\(v\d+ \+ 1\)\];", c)
+    assert "--V0_f00[0];" in c and info["state"]["cells"]["fields"] == 3
 
 
 def test_scalar_names_follow_the_code_origin():
@@ -5305,7 +5302,7 @@ def test_copies_at_uneven_distances_index_a_table(prefix, tmp_path):
     same, the same at another origin."""
     src = VOICES.replace("JMP v1\n", "JMP v1\n        .byte 0, 0, 0\n")
     c, _ = instanced(prefix, tmp_path, src, entry_calls(range(4), 6))
-    assert len(re.findall(r"\bV0_f00\[v1\]", c)) == 3 and "0x1B" not in c
+    assert len(re.findall(r"\bV0_f00\[v1\]", c)) == 2 and "0x1B" not in c
     assert not re.search(r"\b(?:rd|wr)\(|==", c)
     img, labels = W.assemble(src, 0x2345)
     assert translate(prefix, img, labels, (0x2345, labels["end"]))[0] == c

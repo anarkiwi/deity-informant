@@ -115,5 +115,8 @@ def test_accessors_are_found_by_token():
     assert far.bytewise == (
         "y = O0_1[(uint16_t)(((((uint16_t)R0[(0) + 1] << 8) | R0[0]) + v2) - O0_1_ORG)];"
     )
+    rows = {"words": {}, "rows": {"row0": {"array": "t", "stride": 16}}}
+    row = reader.Lift("row0(i)->f00 = row_at(O0_1, row0(v)\n->f0A)->f02;", rows).bytewise
+    assert row == "t[i] = O0_1[(uint16_t)((2 + (t[10 + (v)]\n)) - O0_1_ORG)];"
     nested = reader.Lift("y = word(w, word(w, 0));", lift.info).bytewise
     assert "word" not in nested and nested.count("a[0]") == 2

@@ -36,8 +36,10 @@ from . import (
     records,
     recompute,
     regions,
+    rows as table_rows,
     ssa,
     unused,
+    updates,
     uses,
 )
 from .structure import Conds, Graph, Structurer, new_ids
@@ -292,6 +294,7 @@ OFFSETS = {
     "arith.subi": lambda k, c: k + c,
     "arith.xori": lambda k, c: k ^ c,
 }
+STEPS = ("arith.addi", "arith.subi")
 #: The pure operations whose intervals :meth:`Func.iv` derives from their operands'.
 DERIVED = CASTS | set(BINOP) | set(SIGNED) | set(MINMAX) | {"arith.select", "arith.extsi"}
 #: Most combinations of inputs a flag is evaluated over (:meth:`Func.flag_value`).
@@ -1413,6 +1416,21 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 return np.array(sorted(vals), dtype=np.int64) if vals else None
         return None
 
+    def addresses(self, a):
+        """The ascending values address ``a`` takes for those of the one byte it is computed
+        from, through loads of bytes holding one value (:meth:`evaluate`); else None."""
+        free = self.free_args(a)
+        v = next(iter(free), None)
+        if len(free) != 1 or self.types.get(v) != "i8":
+            return None
+        if (vals := self.index_values(v, a)) is None:
+            lo, hi = self.iv(v)
+            vals = np.arange(lo, hi + 1)
+        try:
+            return np.unique(self.evaluate(a, {v: vals}, {}, True)).tolist()
+        except Unknown:
+            return None
+
     def loads_in(self, v, seen=None):
         """The loads value ``v`` is computed from."""
         seen = set() if seen is None else seen
@@ -1592,8 +1610,8 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
 
     def lit_key(self, c):
         """``(key, polarity)`` of branch condition ``c``: an atom ``x == k`` of a comparison
-        with a constant (``x`` with its zero extensions stripped; one of an ``i1`` is that
-        value), else the value."""
+        with a constant (``x`` with its zero extensions and what it is offset by stripped, but
+        a counter's step, :meth:`updated`; one of an ``i1`` is that value), else the value."""
         d = self.defs.get(c)
         if d is not None and d.name == "arith.xori" and self.const_of(d.args[1]) in (1, -1):
             key, pol = self.lit_key(d.args[0])
@@ -1607,7 +1625,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                     if dx.name in ("arith.extui", "arith.index_castui"):
                         if k >> self.width(dx.args[0]):
                             break
-                    elif c is None:
+                    elif c is None or self.updated(dx):
                         break
                     else:
                         k = OFFSETS[dx.name](k, c) & (1 << self.width(x)) - 1
@@ -1814,6 +1832,26 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 return d.args[0], (c if d.name == "arith.addi" else -c) & 0xFF
         return x, 0
 
+    def updated(self, o):
+        """Whether ``o`` steps by a constant a byte that nothing else reads and that is kept
+        where it was loaded from, one other operation at most reading what it steps to: the
+        update gives it that (:mod:`updates`). One that more read is a value of its own."""
+        d = self.defining(o.args[0], "memref.load") if o.name in STEPS else None
+        if d is None or self.const_of(o.args[1]) is None or self.types[o.res[0]] != "i8":
+            return False
+        users = self.users.get(o.res[0], ())
+        kept = [u for u in users if u.name == "memref.store" and u.args[0] == o.res[0]]
+        alone = self.users[d.res[0]] == [o] and len(users) <= 2 and len(kept) == 1
+        return alone and self.one_place(d, kept[0])
+
+    def one_place(self, d, o):
+        """Whether load ``d`` and store ``o`` are of one byte of memory."""
+        at = self.promoted.get(id(d)), self.promoted.get(id(o))
+        if at != (None, None):
+            return at[0] == at[1]
+        a, b = self.address(d), self.address(o)
+        return a == b or self.split(a) == self.split(b)
+
     def split(self, a):
         """``(constant, rest)`` of an address value: ``rest`` is None or a value."""
         d, top = self.defs.get(a), (1 << self.width(a)) - 1
@@ -1824,6 +1862,12 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 if self.const_of(x) is not None:
                     return self.const_of(x) & top, y
         return 0, a
+
+    def pointed(self, v):
+        """Whether value ``v`` is 16 bits that extend no byte: a pointer, as an address's."""
+        d = self.defs.get(v)
+        byte = d is not None and d.name == "arith.extui" and self.width(d.args[0]) == 8
+        return self.width(v) == 16 and not byte
 
     def stream(self, o):
         """Where the 16-bit pointer access ``o`` goes through comes from: the constants the
@@ -2169,7 +2213,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         ops = [o for b in self.owned_blocks() for o in b.ops[:-1]]
         for o in ops:
             if len(o.res) == 1 and (self.uses.get(o.res[0]) or 0) > 1:
-                d = o
+                d = None if f.updated(o) else o
                 while d is not None and self.offset_of(d) is not None:
                     root = self.offset_of(d)
                     forced.add(root)
@@ -2190,7 +2234,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 self.inline.add(v)
                 continue
             if self.uses.get(v) != 1:
-                if not mem and self.cheap(o):
+                if not mem and not f.updated(o) and self.cheap(o):
                     (self.steps if self.stepped(o) else self.inline).add(v)
                 continue
             if mem and not self.adjacent(o, self.user[v]):
@@ -2281,7 +2325,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if edge is not None and w == 16 and (id(edge[0]), edge[1]) in f.addr_edges:
             c = f.const_of(v)
             if c is not None:
-                return self.reloc(c & 0xFFFF)
+                o, i = edge
+                return self.based(c & 0xFFFF, o.args[1 - i] if o.name == "arith.addi" else None)
         if v in self.inline or (f.remat(v) and v not in self.names):
             return self.build(f.defs[v])
         lo, hi = f.iv(v)
@@ -2295,6 +2340,13 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return lit(c, 16)
         node = cn.binop("+", cn.ident(sym), lit(off, 16).node) if off else cn.ident(sym)
         return E(node, c, c, True)
+
+    def based(self, c, rest):
+        """The constant ``c`` of an address that is ``c`` more than the value ``rest`` (None: of
+        none): relocated (:meth:`reloc`), but as a number where ``rest`` is itself a pointer and
+        no relocation moves ``c``, which then only displaces it."""
+        apart = rest is not None and self.f.pointed(rest) and not self.mod.mem.moves(c)
+        return lit(c, 16) if apart else self.reloc(c)
 
     def indexed(self, o):
         """``(base, index)`` expressions of the address of access ``o`` when it is a 16-bit
@@ -2360,7 +2412,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return self.reloc(c)
         if not c:
             return self.ex(rest)
-        return binary("+", self.reloc(c), self.ex(rest), 16)
+        return binary("+", self.based(c, rest), self.ex(rest), 16)
 
     def hw_addr(self, o):
         """The address of I/O call ``o`` named by the register at its constant
@@ -2371,13 +2423,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return None
         c, rest = self.f.split(a)
         reg = names(c)
-        addrs = self.mod.io_set(self.f, o) if rest is not None else [c]
+        addrs = [c] if rest is None else self.mod.io_set(self.f, o) or self.f.addresses(a)
         if reg is None or not addrs:
             return None
-        for x in addrs:
-            r = names(x)
-            if r is None or r.name != reg.name:
-                return None
+        if any((r := names(x)) is None or r.name != reg.name for x in addrs):
+            return None
         self.mod.hw_names[reg.name] = reg
         node = cn.ident(reg.name)
         if reg.index is not None:
@@ -2471,9 +2521,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """Whether access ``o``'s address is a constant plus a value no byte extends: a
         pointer, not an indexed constant base."""
         rest = self.f.split(self.f.address(o))[1]
-        d = self.f.defs.get(rest)
-        byte = d is not None and d.name == "arith.extui" and self.f.width(d.args[0]) == 8
-        return rest is not None and self.f.width(rest) == 16 and not byte
+        return rest is not None and self.f.pointed(rest)
 
     def terms(self, a, top=True):
         """``(constant, [values])`` summing to the 16-bit address value ``a``: its additions
@@ -2516,6 +2564,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if view is not None:
             sub, self.guard = self.mod.view_access(self.f, o, sub, view)
         node = cn.index(self.sited(o, name), sub.node)
+        cn.prov(node.name).row = self.mod.rows.get(id(o)) if view is not None else None
         if view is not None or iv[0] != iv[1] or is_write(o):
             cn.prov(node.name).access = (tuple(pcs), is_write(o))
         return E(node, 0, 255, False, True, sub.refs)
@@ -2636,7 +2685,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 if self.mod.placing:
                     return E(self.placed_read(o, bi, idx, name), 0, 255, False, True, refs)
                 off = cn.cast("uint16_t", cn.binop("-", at, cn.ident(f"{name}_ORG")))
-                return E(cn.index(name, off), 0, 255, False, True, refs)
+                node = cn.index(cn.ident(name), off)
+                k = self.mod.pointed.get(id(o))
+                if k is not None and k < self.mod.mem.blocks[how[1]][0]:
+                    cn.prov(node.name).row = None, k
+                return E(node, 0, 255, False, True, refs)
             return E(cn.call(f"B{how[1]}r", p.node, idx.node), 0, 255, False, True, refs)
         a = self.addr(self.f.address(o))
         if how[0] == "checked":
@@ -2850,6 +2903,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 b = cast(b, st, width, True)
             else:
                 k = twos(k, width)
+                sym, k = {("<=", -1): ("<", 0), (">", -1): (">=", 0)}.get((sym, k), (sym, k))
                 node = cn.const(k) if k >= 0 else c_ast.UnaryOp("-", cn.const(-k))
                 b = E(node, lo=k, hi=k)
         else:
@@ -3871,9 +3925,7 @@ def indexed_base(f, o):
     c, rest = f.split(a)
     if rest is None or f.width(a) != 16:
         return None
-    d = f.defs.get(rest)
-    byte = d is not None and d.name == "arith.extui" and f.width(d.args[0]) == 8
-    return c & 0xFFFF if f.width(rest) == 8 or byte else None
+    return None if f.pointed(rest) else c & 0xFFFF
 
 
 def met(runs, iv):
@@ -4068,6 +4120,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.ends = {}
         self.field_reasons, self.signed_words = {}, []
         self.field_names = {}
+        #: The bytes of memory at each start state; the address a layout names a table at.
+        self.starts, self.locate = np.frombuffer(bytes(mem.image), np.uint8)[None], lambda a: None
+        #: The accesses to rows' fields (:mod:`rows`), at a byte offset and at a pointer; per
+        #: base its stride; per name printed its base and stride; per object its row's length.
+        self.rows, self.pointed, self.strides = {}, {}, {}
+        self.row_names, self.row_widths = {}, {}
         #: The parameters that are numbers of records, by place (:meth:`records.Records.info`).
         self.counts = {}
         self.regs, self.regfile = {}, []
@@ -5734,6 +5792,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         held = Counter(pc for f in self.funcs for pc in {o.pc for b in f.blocks for o in b.ops})
         self.shared = {pc for pc, n in held.items() if pc and n > 1}
         for f in self.funcs:
+            flags.bits(f)
             f.kpointers()
             f.mark_addresses()
             self.mains[f.name] = CFunc(f, f.graph(self.ids))
@@ -5754,6 +5813,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
             c.name = c.f.name
         self.order = list(self.entries)
         self.outer = self.file_scope()
+        if not self.compact:
+            self.rows, self.strides = table_rows.find(self)
+            self.pointed = table_rows.pointed(self)
         defs, k = {}, 0
         while k < len(self.order):
             c = self.order[k]
@@ -5825,7 +5887,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         volatile = {
             f"R{k}" for k, (a, n) in enumerate(self.mem.regions) if self.mem.vol[a : a + n].any()
         }
-        nodes = lookaside.addressed(lookaside.adjacent(nodes, volatile))
+        origins = {name: a for a, (name, _, _) in self.dobjs.items()}
+        nodes = lookaside.adjacent(nodes, volatile)
+        nodes, self.row_names, self.row_widths = table_rows.access(nodes, self.strides, origins)
+        updates.settle(nodes, volatile, self.state_c())
+        nodes = lookaside.addressed(nodes)
         self.uses.symbols |= uses.of(nodes, views).symbols
         self.mem.blocks_used = self.uses.blocks
         return nodes

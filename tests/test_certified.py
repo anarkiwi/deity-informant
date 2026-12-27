@@ -927,7 +927,7 @@ def test_the_reads_through_one_pointer_share_an_object(prefix, tmp_path, src, re
     )
     assert info["blocks"] and "B0r(" not in c
     [h] = info["headers"].values()
-    assert "O0_1_ORG" not in h and len(re.findall(r"\bdata_at\(O0_0,", c)) == reads
+    assert "O0_1_ORG" not in h and len(re.findall(r"\b(?:data|row)_at\(O0_0,", c)) == reads
     assert int(re.search(r"#define B0_LEN (\d+)", h)[1]) <= labels["end"] - labels["plo"]
     T.play(tmp_path, c, info["headers"], img, labels, [("init", 0)] + [("play", 0)] * 12)
 

@@ -4,7 +4,8 @@ An array read at one index as the low byte of a word and another as its high byt
 halves ``<w>_lo`` and ``<w>_hi`` of word array ``w``: ``word(w, i)`` reads an entry and
 ``word_set(w, i, x)`` writes one; ``word_at(a, i)`` reads elements ``i`` and ``i + 1`` of one
 array, low byte first. ``data_at(o, a)`` is the byte of array ``o`` at the program's address
-``a``. The bytes stay where the header puts each array.
+``a``, and ``row_at(o, a)`` the row there (:mod:`rows`). The bytes stay where the header puts
+each array.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from wayward_eagle.c.ints import literal
 
 from . import cnodes as cn
 
-READ, WRITE, NEXT, DATA = "word", "word_set", "word_at", "data_at"
+READ, WRITE, NEXT, DATA, ROW = "word", "word_set", "word_at", "data_at", "row_at"
 HALVES = ("_lo", "_hi")
 MACROS = {
     READ: "#define word(w, i) ((uint16_t)((uint16_t)w##_hi[i] << 8 | w##_lo[i]))",
@@ -33,6 +34,7 @@ typedef uint16_t __attribute__((may_alias, aligned(1))) cgen_word;
 #define word_at(a, i) ((uint16_t)((a)[i] | (a)[(i) + 1] << 8))
 #endif""",
     DATA: "#define data_at(o, a) (o[(uint16_t)((a) - o##_ORG)])",
+    ROW: "#define row_at(o, a) ((const struct o##_row *)((uintptr_t)(o) - o##_ORG + (a)))",
 }
 
 

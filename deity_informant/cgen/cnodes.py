@@ -35,8 +35,10 @@ class Prov(Coord):
     ``edges`` a ``goto``'s machine-code edges, ``neg`` an ``if``'s condition negated,
     ``inner`` the record of the node ``rec`` was put around, ``sited`` an array's name at an
     access whose reach is recorded (:meth:`printer.CFunc.sited`), ``halves`` the names of the
-    arrays a word's accessor reads or writes (:mod:`lookaside`), ``called`` the named value a
-    constant is (:class:`layout.Enum`, its value)."""
+    arrays an accessor reads or writes (:mod:`lookaside`), ``row`` the ``(base, field)`` of an
+    array's name at an access to a row's field, at a pointer (None, field) (:mod:`rows`),
+    ``also`` the accesses the one at an array's name makes besides its own (:mod:`updates`),
+    ``called`` the named value a constant is (:class:`layout.Enum`, its value)."""
 
     rec: int | None = None
     pure: bool = False
@@ -46,6 +48,8 @@ class Prov(Coord):
     access: tuple = ((), False)
     sited: bool = False
     halves: tuple = ()
+    row: tuple | None = None
+    also: tuple = ()
     called: tuple | None = None
 
 
@@ -143,6 +147,12 @@ def cast_type(node):
         return None
     names = node.to_type.type.type.names
     return names[0] if len(names) == 1 and names[0] in BITS else None
+
+
+def is_byte(t):
+    """Whether type tree ``t`` is ``uint8_t``."""
+    base = t.type if isinstance(t, c_ast.TypeDecl) else None
+    return isinstance(base, c_ast.IdentifierType) and base.names == ["uint8_t"]
 
 
 def call(name, *args):
@@ -431,10 +441,11 @@ class Printer(Generator):
         self.spans[n.decl.name], self.fn = (start, len(self.order)), None
         return text
 
-    def _access(self, name):
+    def _access(self, name, spelt=None):
+        """The access at identifier ``name``, which the text spells ``spelt``."""
         at = name.coord
-        self.accesses.setdefault((self.fn, name.name), []).append(
-            at.access if isinstance(at, Prov) else ((), False)
+        self.accesses.setdefault((self.fn, spelt or name.name), []).append(
+            (*at.access, *at.also) if isinstance(at, Prov) else ((), False)
         )
 
     def visit_ID(self, n):  # pylint: disable=invalid-name
@@ -456,7 +467,8 @@ class Printer(Generator):
             if n.name.name == "io_write":
                 self._access(n.name)
             for name in n.coord.halves if isinstance(n.coord, Prov) else ():
-                self._access(name)
+                # an accessor of an index alone names what it reads
+                self._access(name, n.name.name if len(n.args.exprs) == 1 else None)
                 self.visit_ID(name)
         return super().visit_FuncCall(n)
 

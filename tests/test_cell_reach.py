@@ -157,7 +157,7 @@ def test_an_access_the_runs_keep_at_one_cell_is_that_cell(prefix, tmp_path):
     certified run: it is that cell's variable. Both states replay."""
     labels, img, c, info = lifted(prefix, patched_operand(["arg+1"]))
     cell = f"S_{labels['arg'] + 1 - labels['play']:X}"
-    assert f"{cell} = {cell} + 1;" in T.body_of(c, "play")
+    assert f"++{cell};" in T.body_of(c, "play")
     assert f"io_write(0xC010, {cell});" in T.body_of(c, "play")
     C.plays(tmp_path, img, labels, c, info, 9)
 

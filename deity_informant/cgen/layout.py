@@ -17,7 +17,7 @@ from pycparser.c_lexer import CLexer
 from . import cnodes as cn, enums, lookaside, playloop, printer, uses
 
 _ROLES = {*playloop.REGISTERS.values(), *playloop.KINDS.values(), "array", "table"}
-_ROLES |= {"sweep", "counter", "flag", "cutoff", "freq", "pw"}
+_ROLES |= {"row", "sweep", "counter", "flag", "cutoff", "freq", "pw"}
 #: The names a translation, its header or its runtime may make themselves.
 RESERVED = re.compile(
     r"(?:.*_)?[A-Z][A-Z0-9]*(?:_.*)?|[a-z]{1,2}\d+|(?:rd|wr)[BC]\d+|B\d+r|cgen_.*|.*_[tx]"

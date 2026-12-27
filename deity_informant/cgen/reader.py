@@ -6,6 +6,7 @@ its JSON). Names and accessors may change between versions; what this answers do
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import NamedTuple
@@ -18,6 +19,10 @@ __all__ = ["Array", "Constant", "Lift", "Move", "Word"]
 
 #: The kinds of :data:`uses.NUMBERED` by the letters before the number.
 NUMBERED = {"R": "region", "C": "held", "rdC": "reader", "B": "block", "O": "object"}
+#: The field a row's accessor is followed by.
+FIELD = re.compile(r"\s*->\s*f([0-9A-F]{2,})")
+#: The accessor a row's field is read by as a byte.
+FIELDWISE = {lookaside.ROW: lookaside.DATA}
 
 
 class Array(NamedTuple):
@@ -172,10 +177,18 @@ class Lift:
         return self._bytes(self.c)
 
     def _bytes(self, text):
-        out, last = [], 0
-        for start, end, name, args in _calls(text, lookaside.MACROS):
-            rest = map(self._bytes, args[1:])
-            made = lookaside.spelled(name, *self.words.get(args[0], args[:1] * 2), *rest)
+        out, last, rows = [], 0, self.info.get("rows", {})
+        for start, end, name, args in _calls(text, lookaside.MACROS.keys() | rows.keys()):
+            rest = [self._bytes(x) for x in args[name not in rows :]]
+            if name in rows or name == lookaside.ROW:
+                part = FIELD.match(text, end)
+                k, end = int(part[1], 16), part.end()
+                rest = [f"{k} + ({x})" if k else x for x in rest]
+            if name in rows:
+                made = f"{rows[name]['array']}[{rest[0]}]"
+            else:
+                own = self.words.get(args[0], args[:1] * 2)
+                made = lookaside.spelled(FIELDWISE.get(name, name), *own, *rest)
             lines = text.count("\n", start, end) - made.count("\n")
             out += text[last:start], made, "\n" * lines
             last = end

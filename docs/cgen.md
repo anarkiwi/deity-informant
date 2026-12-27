@@ -242,6 +242,11 @@ naming its address in `stored`.
 5. **Layout** (darc-cyty's `cells`, `regions.py`): the cells held as C variables (*State*), then the
    memory partition of the other bytes (*Memory*).
 6. **Structure** (`structure.py`): the dominator-tree translation below, each function whole.
+   First each compare that tests one bit of a byte is a test of that bit, `(v & 0x40) != 0`
+   (`flags.bits`), which LLVM leaves as the sign of the byte shifted: tabulating the compare over
+   the values of the one byte it is computed from decides it, where nothing else reads what lies
+   between. A compare of the byte itself keeps its form: its sign's (`(int8_t)v < 0`) or a
+   bound's.
 7. **Print** (`printer.py`, `cnodes.py`, `ssa.py`, `recompute.py`, `units.py`). The generic
    text is parsed for the operations the pipeline leaves (`func`, `cf`, `arith`, `memref`,
    `ub.poison`; anything else raises). The structured statements are built as pycparser
@@ -355,9 +360,11 @@ static lift takes the lowered model (`Model.lower`, [wholeprog](wholeprog.md),
 
 A model's `names(addr)` names the register at an address (`devices.Named`), a mirror unnamed.
 An I/O access whose constant is a named register prints by its name where every address it
-takes (the run facts', else the lift's address set) is that register or another item of its
+takes (the lift's address set, else the values of the one byte its offset is computed from,
+through constant tables and bytes holding one value) is that register or another item of its
 group: `io_write(TONE_MODE_VOL, v)`, `io_write(TONE_V_CTRL(1), v)`, and with the rest of its
-address `io_write(TONE_V_AD(0) + v2, v)`. The `.c` defines each name it prints
+address `io_write(TONE_V_AD(0) + v2, v)`. An offset the code does not bound, as one read from a
+song, keeps the address. The `.c` defines each name it prints
 (`#define TONE_V_AD(k) (0xC905 + 7 * (k))`).
 
 ## Structuring
@@ -818,7 +825,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   (`Program.addr_sets`, `Program.data`): it reads through a bounds-checked reader and writes
   through `wr`, each exact.
 
-Address constants print relative to the region holding them, or to the code span or loaded image when the program holds them (any other, a device's or a vector's, prints as it is)
+Address constants print relative to the region holding them, or to the code span or loaded image when the program holds them (any other, a device's or a vector's, prints as it is).
 (`R2_ORG + 0x10`, `CODE_ORG + 0x21`, `IMG_ORG + ...`): a constant reaching an access address
 through additions, casts, selects and block arguments, the cases of a computed-jump switch, and a
 pair of constant byte stores into a pointer pair (the zero-page pointer of a `(zp),Y`/`(zp,X)`,
@@ -827,7 +834,9 @@ value less one, as a `JSR`'s return address when the stack is kept in memory) wh
 prints `(uint8_t)(R3_ORG + 4)`. A constant or-ed into a computed jump's target (the high byte of a
 `JMP` whose low operand byte is a cell) prints so too: `S_2F9 | CODE_ORG`. Not covered: an
 address half stored without its partner in the same block, or used other than as an address
-(compared, added to data).
+(compared, added to data). What is added to a pointer the code computes is a displacement, a
+number whatever region starts at that address (`data_at(O0_0, 1 + v2)`), unless relocation moves
+it.
 
 An access to an array never holds a code or image address: its constant is an offset
 (*Memory*). `CODE_ORG` and `IMG_ORG` stay in the `.c` only where the value is a 6502 address:
@@ -902,6 +911,39 @@ first plus one with no wrap between, and the array memory no device answers in.
 A byte read or stored at a 16-bit address, as one through a pointer, is `data_at(O1_0, a)`: the
 byte of the array at the program's own address `a`, the macro taking the origin off.
 
+### Rows in the C
+
+Bytes read at one offset into a table of interleaved rows print as the fields of one,
+`row0(v3)->f05` (`deity_informant/cgen/rows.py`): `f05` is the byte 5 into the row, in hex as a
+state's fields are, and the header holds `struct row0` and the accessor. It takes the byte offset the
+code computes, so the address is the one the code takes and nothing is multiplied. A table is one
+of `k`-byte rows where every value the offset takes is a multiple of `k`, their greatest common
+difference, and it is read at two or more constants less than `k` apart. The code decides the
+values: those of the one byte the offset is computed from, followed through arguments, calls and
+the stores of the bytes it is kept in, with what the start states leave there. A byte of the
+program's data may be any, so rows that only the data spaces, as where one gives the next one's
+offset, stay arrays (`table1[1 + v2]`). So do rows the program writes every byte of, its state,
+and those with an array the layout names or whose name
+says what a call does to it. `info["rows"]` gives each row's `array`, which it is placed by, and
+`stride`.
+
+Bytes read at several constants from one pointer are the fields of the row it is at,
+`row_at(O1_0, v19)->f07`, of `struct O1_0_row`. A pointer also read at a byte the code computes is
+at a program, the byte a position in it, and keeps `data_at(O1_0, v8 + v10)`. The compact form has
+no rows.
+
+### Updates in the C
+
+A byte of memory given what it holds and more is updated in place, `++x`, `--t[v1]` or
+`acc0[v1] += table0[v1]` (`deity_informant/cgen/updates.py`). A byte loaded, stepped by a constant
+and stored back is a counter where nothing reads it before the step and one other operation reads
+what it steps to: a test is then of the stepped byte, for the number the program tests it for, and
+holds a step by one where it evaluates it first (`if ((int8_t)--t[v1] < 0)`). A variable given the
+sum a place is stepped to takes the update's value (`uint8_t v4 = acc0[v1] += table0[v1]`). A byte
+read before its step too, or read by several after, stays in a variable, a number with it. A step
+of a variable is an assignment, `v1 = v1 - 1`, and nothing volatile is updated.
+`info["provenance"]["constructs"]` lists the read and the write of an update at its one place.
+
 ### Reading a lift
 
 A program that reads the C calls `deity_informant.cgen.reader` and depends on no name or
@@ -915,7 +957,7 @@ accessor's spelling. `Lift(c, info)` takes the `.c` and the `info`, or its JSON:
 | `moves` | `{name: Move(role, steps, rates, by, sets, loads, source, after, registers)}` of the arrays stored to, words and variables (*What a call does to its state*), a place as `(name, offset)` |
 | `place(address)` | the `(name, offset)` of an address |
 | `constants` | `{name: Constant(enum, value)}`, the named values and the states of patched opcodes |
-| `bytewise` | the same C, line for line, with each word read and written as its two bytes |
+| `bytewise` | the same C, line for line, with each word read and written as its two bytes and each row's field as a byte of its array |
 
 `info["objects"]`, `info["words"]` and `info["block_objects"]` hold what these answer from.
 
@@ -1005,7 +1047,8 @@ it holds lead to. A length may be only a bound: tables may overlap, and an addre
 the table that starts nearest, a field to that of its first byte.
 
 The names are put on the finished C (`deity_informant/cgen/layout.py`): with them mapped back,
-the `.c` and every header are those translated without a layout, up to line breaks. They go by
+the `.c` and every header are those translated without a layout, up to line breaks and the arrays
+kept for a name where they are [rows](#rows-in-the-c) without it. They go by
 what the code names, which every start state and song shares:
 
 | in the C | takes |
