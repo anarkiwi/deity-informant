@@ -2936,6 +2936,36 @@ def test_opcode_cells_are_states(prefix, tmp_path):
     assert f"enum {{ {g}_RTS = 0x60, {g}_LDA = 0xA9 }};" in c
 
 
+TOGGLED = """
+init:   LDA #0
+        STA n
+        RTS
+play:   LDA n
+        CLC
+one:    ADC #1
+        CLC
+two:    ADC #2
+        STA n
+        STA $C000
+        CMP #9
+        BCC done
+        LDA one
+        EOR #$80
+        STA one
+        STA two
+done:   RTS
+n:      .byte 0
+end:
+"""
+
+
+def test_one_toggle_stored_in_two_opcode_cells(prefix, tmp_path):
+    """The second cell takes the value as it was before the store of the first, the cell it is
+    computed from."""
+    _, info, labels = played(prefix, tmp_path, TOGGLED, 40)
+    assert {labels["one"], labels["two"]} <= set(info["state"]["opcodes"])
+
+
 def test_opcode_state_names():
     """A state is named by its mnemonic, with its mode where the mnemonic repeats and its
     value where both do."""

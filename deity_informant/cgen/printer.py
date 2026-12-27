@@ -2063,6 +2063,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             if func.returns_only(func.block_of[s])
         }
         self.names, self.nvar, self.inline, self.memf, self.types = {}, 0, set(), {}, {}
+        self.recompute = None
         #: Per access how it reaches memory (:meth:`decide`).
         self.places = {}
         #: The steps of positions printed as assignments (:meth:`stepped`).
@@ -2248,7 +2249,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             if mem and not self.adjacent(o, self.user[v]):
                 continue
             self.inline.add(v)
-        self.inline |= recompute.Recompute(self).loads()
+        self.recompute = recompute.Recompute(self)
+        self.inline |= self.recompute.loads()
 
     def adjacent(self, d, who):
         """Whether the single use ``who`` of ``d``'s value sees memory as ``d`` does."""
@@ -2961,10 +2963,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return logic("||", [compare("==", x, enum_lit(names, t)) for t in vals[hits]])
         return logic("&&", [compare("!=", x, enum_lit(names, t)) for t in vals[~hits]])
 
-    def state_value(self, v, names):
-        """The value ``v`` stored into an opcode cell of enumerators ``names``, as one of
-        them: by the state the cell load it is computed from holds; None where ``v`` may
-        leave them or is that state."""
+    def state_value(self, v, names, o):
+        """The value ``v`` that ``o`` stores into an opcode cell of enumerators ``names``, as
+        one of them: by the state the cell load it is computed from holds; None where ``v``
+        may leave them or is that state, or that cell may be written before ``o``."""
         c = self.f.const_of(v)
         if c is not None:
             c &= 0xFF
@@ -2973,6 +2975,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if st is None or (st[2] == st[1]).all() or not set(st[2].tolist()) <= set(names):
             return None
         u, vals, r = st
+        cell = "s", self.state_of(u)
+        if u in self.inline and not self.recompute.clear(
+            self.f.defs[u], cell, [self.f.where[id(o)]]
+        ):
+            return None
         outs = sorted(set(r.tolist()), key=lambda y: (-(r == y).sum(), y))
         e = enum_lit(names, outs[0])
         for y in outs[1:]:
@@ -3230,7 +3237,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if how[0] == "var":
             ref, p = self.var(o), self.f.promoted[id(o)]
             names = self.mod.enum_of(p[1]) if p[0] == "s" else None
-            got = self.state_value(val, names) if names else None
+            got = self.state_value(val, names, o) if names else None
             out.append(cn.assign(ref.node, got.node if got else v))
             return
         if how[0] in ("region", "held", "barray"):
