@@ -91,18 +91,18 @@ def optimize(text, prefix, keep=frozenset()):
         out = run(prefix, ["mlir-opt", *PIPELINE], out)
 
 
-@dataclass
+@dataclass(eq=False)
 class Block:
-    """A block: its label, arguments ``[(name, type)]`` and operations."""
+    """A block: its label, arguments ``[(name, type)]`` and operations; equal to itself alone."""
 
     args: list = field(default_factory=list)
     ops: list = field(default_factory=list)
     name: str = ""
 
 
-@dataclass
+@dataclass(eq=False)
 class Op:  # pylint: disable=too-many-instance-attributes
-    """A generic-form operation."""
+    """A generic-form operation, equal to itself alone."""
 
     name: str
     res: list

@@ -166,11 +166,13 @@ naming its address in `stored`.
    lift made them, and the words are read from the bytes
    ([words through LLVM](arithmetic.md#words-through-llvm)). On a second trip `opt` runs
    InstCombine (fixpoint unverified, as in the standard pipelines), EarlyCSE,
-   CVP (`correlated-propagation`), `sink`, constraint elimination, InstCombine again and
-   `fix-irreducible`, which gives a cycle entered at several blocks one head choosing where it
-   was entered (Ghouls' sweeps, entered by a self-modified direction): the
+   CVP (`correlated-propagation`), `sink`, constraint elimination and InstCombine again: the
    facts of dominating conditions fold the carries and compares they decide (a value sunk to
-   its one use there). None of the passes duplicates, merges or reorders the lift's blocks, so the CFG
+   its one use there). A function with a cycle entered at several blocks (Ghouls' sweeps,
+   entered by a self-modified direction) then goes through `fix-irreducible`, which gives the
+   cycle one head choosing where it was entered. LLVM's pass fails on a `switch` into such a
+   cycle and on a block that enters it twice, so `break-crit-edges` runs before it, over these
+   functions alone (`headed`). None of the passes duplicates, merges or reorders the lift's blocks, so the CFG
    keeps the machine code's layout the structuring reads. `ipsccp` is not run: the ranges it
    gives parameters turn compares into ones against odd constants (`(int8_t)x > -2`).
    `mlir-translate --import-llvm` brings the module back. Recovery rebuilds
