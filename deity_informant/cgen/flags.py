@@ -1,4 +1,4 @@
-"""The processor's flags in one form, before LLVM sees the functions.
+"""The processor's flags in one form: before LLVM sees the functions, and as the C tests them.
 
 The lift keeps a flag as a byte that is 0 or 1 and tests, inverts and subtracts it as one. Here
 each is the ``i1`` it was made as wherever it is tested, inverted by ``xori``, and a branch
@@ -6,6 +6,8 @@ decides on the flag itself, so that LLVM knows on either side what it is.
 """
 
 from __future__ import annotations
+
+import numpy as np
 
 from .mlir import Op
 
@@ -94,6 +96,54 @@ class _Flags:
             if d and d.parent is not o.parent and self.f.types[d.args[0]] == "i1":
                 o.args[i] = self.make("arith.extui", d.args, self.f.types[a])
 
+    def read(self, v):
+        """The byte a test of ``v`` is one of: ``v``, or what it is made of by constants alone,
+        the same in every copy, where nothing but tests read ``v``."""
+        while (d := self.f.defs.get(v)) and d.name[:6] == "arith." and d.name != "arith.kfam":
+            made = [a for a in d.args if self.f.const_of(a) is None]
+            if len(made) != 1 or self.f.types[v] == "i8" and not self.only_tested(v):
+                break
+            v = made[0]
+        return v
+
+    def only_tested(self, v):
+        """Whether nothing but compares read ``v``, itself or masked."""
+        masks = ("arith.andi", "arith.extui")
+        return all(
+            u.name == "arith.cmpi" or u.name in masks and self.only_tested(u.res[0])
+            for u in self.f.users.get(v, ())
+        )
+
+    def single(self, o):
+        """``(byte, mask, set)`` where compare ``o`` is whether bit ``mask`` of a byte is ``set``,
+        decided over all the values the byte takes. A compare of the byte itself is its sign's
+        or a bound, and a sum's sign no bit of a byte but where a count passed zero."""
+        if o.name != "arith.cmpi" or self.f.const_of(o.args[1]) is None:
+            return None
+        x = self.read(o.args[0])
+        if x == o.args[0] or self.f.types.get(x) != "i8":
+            return None
+        if self.f.defining(x, "arith.addi", "arith.subi"):
+            return None
+        lo, hi = self.f.iv(x)
+        at = np.arange(lo, hi + 1)
+        holds = self.f.values(o.res[0], {x: at})
+        for n in range(8) if holds is not None else ():
+            bit = at >> n & 1
+            if bit.any() and not bit.all() and ((holds == bit).all() or (holds != bit).all()):
+                return x, 1 << n, bool(holds[bit.argmax()])
+        return None
+
+    def tested(self, o):
+        """Make ``o``, where it tests one bit of a byte (:meth:`single`), that byte masked."""
+        got = self.single(o)
+        done = self.f.defining(o.args[0], "arith.andi") if got else None
+        if got and not (done and done.args[0] == got[0] and self.f.const_of(o.args[1]) == 0):
+            x, mask, on = got
+            low = self.make("arith.andi", [x, self.const(mask)], "i8")
+            props = f"predicate = {NE if on else EQ} : i64"
+            self.turn(o, "arith.cmpi", [low, self.const(0)], props)
+
     def branch(self, o):
         """Make branch ``o`` on an inverted flag one on the flag, its sides swapped."""
         swapped = False
@@ -114,18 +164,30 @@ class _Flags:
                 return
 
 
-def settle(f):
-    """Put the flags of ``f`` in their one form."""
+def _rewrite(f, *reads):
+    """Rewrite each operation of ``f`` by each of the readers of :class:`_Flags` ``reads``."""
     flags = _Flags(f)
-    for read in (flags.plain, flags.shifted, flags.near):
+    for read in reads:
         for block in f.blocks:
             ops = []
             for o in block.ops:
                 flags.site, flags.new = o, []
-                read(o)
+                read(flags, o)
                 ops += [*flags.new, o]
             block.ops = ops
+    return flags
+
+
+def settle(f):
+    """Put the flags of ``f`` in their one form."""
+    flags = _rewrite(f, _Flags.plain, _Flags.shifted, _Flags.near)
     for block in f.blocks:
         if block.ops[-1].name == "cf.cond_br":
             flags.branch(block.ops[-1])
+    f.reindex()
+
+
+def bits(f):
+    """Make each compare of ``f`` that tests one bit of a byte a test of that byte's bit."""
+    _rewrite(f, _Flags.tested)
     f.reindex()

@@ -64,3 +64,50 @@ def test_a_displacement_of_a_pointer_is_a_number(prefix, tmp_path):
     """The byte after the one a pointer is at is at ``1 +`` it, whatever is kept at address 1."""
     c, h, _ = tune(prefix, tmp_path, NEXT_BYTE)
     assert re.search(r"R0_ORG 0x0001", h) and "data_at(O0_0, 1 + word_at(R1, 0))" in c
+
+
+#: A program's byte tested by shifts, $40 a rest and $20 a tie, where another's sign lets it.
+SHIFTED = """
+init:   LDA #$00
+        STA pos
+        RTS
+play:   LDX pos
+        INX
+        CPX #$05
+        BNE keep
+        LDX #$00
+keep:   STX pos
+        LDA stop,X
+        BMI out
+        LDA prog,X
+        STA ctl
+        ASL A
+        BMI rest
+        LDA ctl
+        ASL A
+        ASL A
+        BMI tie
+        LDA #$11
+        STA $C000
+        RTS
+rest:   LDA #$10
+        STA $C001
+        RTS
+tie:    LDA ctl
+        STA $C002
+out:    RTS
+pos:    .byte 0
+ctl:    .byte 0
+prog:   .byte $01,$40,$20,$A0,$21
+stop:   .byte 5,7,9,$80,0
+end:
+"""
+
+
+def test_a_test_of_one_bit_masks_it(prefix, tmp_path):
+    """Whichever shift and flag the code tests a bit by, the C masks that bit of the byte; the
+    sign of a byte itself is its sign, compared with 0."""
+    c, _, _ = tune(prefix, tmp_path, SHIFTED)
+    assert re.search(r"\(v\d+ & 0x40\) [!=]= 0", c) and re.search(r"\(v\d+ & 0x20\) [!=]= 0", c)
+    assert re.search(r"\(int8_t\)\w+\[v\d+\] (<|>=) 0\b", c)
+    assert "<<" not in c

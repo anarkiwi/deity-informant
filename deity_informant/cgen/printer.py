@@ -2862,6 +2862,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 b = cast(b, st, width, True)
             else:
                 k = twos(k, width)
+                sym, k = {("<=", -1): ("<", 0), (">", -1): (">=", 0)}.get((sym, k), (sym, k))
                 node = cn.const(k) if k >= 0 else c_ast.UnaryOp("-", cn.const(-k))
                 b = E(node, lo=k, hi=k)
         else:
@@ -5744,6 +5745,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         held = Counter(pc for f in self.funcs for pc in {o.pc for b in f.blocks for o in b.ops})
         self.shared = {pc for pc, n in held.items() if pc and n > 1}
         for f in self.funcs:
+            flags.bits(f)
             f.kpointers()
             f.mark_addresses()
             self.mains[f.name] = CFunc(f, f.graph(self.ids))

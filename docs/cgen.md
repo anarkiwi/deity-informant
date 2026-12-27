@@ -242,6 +242,10 @@ naming its address in `stored`.
 5. **Layout** (darc-cyty's `cells`, `regions.py`): the cells held as C variables (*State*), then the
    memory partition of the other bytes (*Memory*).
 6. **Structure** (`structure.py`): the dominator-tree translation below, each function whole.
+   First each compare that tests one bit of a byte is a test of that bit, `(v & 0x40) != 0`
+   (`flags.bits`), which LLVM leaves as the sign of the byte shifted: tabulating the compare over
+   the values of the one byte it is computed from decides it. A compare of the byte itself keeps
+   its form: its sign's (`(int8_t)v < 0`) or a bound's.
 7. **Print** (`printer.py`, `cnodes.py`, `ssa.py`, `recompute.py`, `units.py`). The generic
    text is parsed for the operations the pipeline leaves (`func`, `cf`, `arith`, `memref`,
    `ub.poison`; anything else raises). The structured statements are built as pycparser
