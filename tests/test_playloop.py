@@ -504,7 +504,7 @@ def test_each_half_of_a_word_reaches_its_own_register(prefix, monkeypatch):
     arrays are called for them."""
     monkeypatch.setattr(T.W, "IO", (0xD400, 0xD800))
     seen, real = [], playloop.info
-    monkeypatch.setattr(playloop, "info", lambda cells: seen.append(cells) or real(cells))
+    monkeypatch.setattr(playloop, "info", lambda cells, *a: seen.append(cells) or real(cells, *a))
     src = VOICES.replace("out:    LDA lo,X", "out:    LDY regs,X\n        LDA lo,X")
     src = src.replace("STA $C000,X", "STA $D402,Y").replace("STA $C003,X", "STA $D403,Y")
     src = src.replace("end:", "regs:   .byte 0,7,14\nend:")
@@ -598,3 +598,92 @@ end:
     labels, got = moves(prefix, tmp_path, src, 24)
     after = got["cells"][labels["state"]]["after"]
     assert after == {0: [0, 1], 1: [1, 5], 5: [0, 5]}
+
+
+#: The pulse width of the instrument a voice plays, swept in the instrument itself between two
+#: bounds of its high byte, whose top bits are kept clear.
+INSTRUMENT = """
+entry:  LDX #$01
+voice:  LDY plays,X
+        LDA way,X
+        BNE down
+        LDA wide,Y
+        CLC
+        ADC rate,Y
+        STA wide,Y
+        LDA high,Y
+        ADC #$00
+        AND #$0F
+        STA high,Y
+        CMP #$0E
+        BNE out
+        INC way,X
+        BNE out
+down:   LDA wide,Y
+        SEC
+        SBC rate,Y
+        STA wide,Y
+        LDA high,Y
+        SBC #$00
+        AND #$0F
+        STA high,Y
+        CMP #$08
+        BNE out
+        DEC way,X
+out:    LDA wide,Y
+        STA $D402
+        LDA high,Y
+        STA $D403
+        LDA #$07
+        STA last,Y
+        DEX
+        BPL voice
+        INC plays
+        LDA plays
+        AND #$03
+        STA plays
+        RTS
+plays:  .byte 0,2
+way:    .byte 0,1
+wide:   .byte 0,1,2,3
+high:   .byte 9,10,11,12
+rate:   .byte 40,50,60,70
+last:   .byte 0,0,0,0
+end:
+"""
+
+
+def test_an_element_an_index_picks_is_swept(prefix, tmp_path, monkeypatch):
+    """No byte of the instruments has a constant address, but what is stored is what the same
+    element held, moved both ways: a sweep of words, and beside it an array only stored to."""
+    monkeypatch.setattr(T.W, "IO", (0xD400, 0xD800))
+    labels, got = moves(prefix, tmp_path, INSTRUMENT, gotos=None)
+    found = got["elements"]
+    assert found.keys() == {labels["wide"], labels["last"]}
+    wide = found[labels["wide"]]
+    assert (wide["role"], wide["rates"], wide["high"]) == ("sweep", [-1, 1], labels["high"])
+    assert wide["regs"] == [0xD402, 0xD403]
+    assert found[labels["last"]] == {"role": "latch", "sets": [7]}
+
+
+def test_a_store_at_another_index_is_no_update(prefix, tmp_path):
+    """The sum of what one element holds is loaded, not added, where another takes it."""
+    src = """
+entry:  INC at
+        LDA at
+        AND #$03
+        TAX
+        LDA data,X
+        CLC
+        ADC #$02
+        INX
+        STA data,X
+        STA $C000
+        RTS
+at:     .byte 0
+data:   .byte 0,0,0,0,0
+end:
+"""
+    labels, got = moves(prefix, tmp_path, src)
+    found = got["elements"][labels["data"] + 1]
+    assert (found["role"], found["loads"]) == ("latch", True) and "steps" not in found

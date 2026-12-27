@@ -29,6 +29,8 @@ KINDS = {"cursor": "pos", "accumulator": "acc"}
 
 #: The operations whose result is one of their operands, or one of all but the first.
 CHOICES = ("arith.select", "llvm.freeze")
+#: The index of a ``getelementptr`` that an operand gives.
+DYNAMIC = -(1 << 31)
 #: Those that join two halves of a word.
 JOINS = ("arith.addi", "arith.ori")
 #: Those a bit of whose result is, carries aside, the same bit of an operand.
@@ -212,9 +214,11 @@ class _Loop(mlir.Values):
         """The words whose halves the sum ``d`` joins again, through the choices that pick both
         alike, constants, and the :class:`Join` of any other bytes."""
         halves = self.parts(d) if d.name in JOINS and self.width(d.res[0]) == 16 else None
-        if halves is None:
-            return ()
-        out, seen, todo = [], set(), [(High(halves[0]), halves[1])]
+        return () if halves is None else self.words(High(halves[0]), halves[1])
+
+    def words(self, *halves):
+        """:meth:`whole` of the word whose high and low bytes are ``halves``."""
+        out, seen, todo = [], set(), [halves]
         while todo:
             pair = Join(*map(self.plain, todo.pop()))
             if pair in seen:
@@ -250,7 +254,7 @@ class _Loop(mlir.Values):
         return list(zip(*ways)) if c and d and c.args[0] == d.args[0] else []
 
     def makes(self, v):
-        """``{state value: bits}``: the bits of it that bits of ``v`` are, carries aside, or are
+        """``{value: bits}``: the bits of it that bits of ``v`` are, carries aside, or are
         computed from, with no read or comparison between."""
         seen, todo = {}, [(v, -1)]
         while todo:
@@ -264,7 +268,26 @@ class _Loop(mlir.Values):
                 todo += [(x, bits) for x in self.passed[v]]
             elif d is not None and d.name not in ("llvm.load", "llvm.call", "arith.cmpi"):
                 todo += [(x, self.asked(d, x, bits)) for x in d.args[d.name == "arith.select" :]]
-        return {a: seen[a] for a in self.cells.keys() & seen.keys()}
+        return seen
+
+    def sounds(self):
+        """``(register, makes)`` of each write to a SID register."""
+        for o in self.walk():
+            if self.callee(o).startswith("io_write") and (reg := self.base(o.args[0])) in SID:
+                yield reg, self.makes(o.args[1])
+
+    def address(self, v):
+        """The sum pointer or address ``v`` is into the program's memory, modulo 65536."""
+        if (d := self.defining(v, "llvm.getelementptr")) is None:
+            if self.defining(v, "llvm.mlir.addressof"):
+                return frozenset(), 0
+            terms, k = self.forms[16].of(v)
+            wide = ((self.defining(x, CASTS[1]), x, n) for x, n in terms)
+            return frozenset((d.args[0] if d else x, n) for d, x, n in wide), k
+        parts = [self.address(a) for a in d.args]
+        fixed = [k for k in d.ints("rawConstantIndices") if k != DYNAMIC]
+        k = sum(fixed) + sum(k for _, k in parts)
+        return self.forms[16].total([t for terms, _ in parts for t in terms], k)
 
     def asked(self, d, x, bits):
         """The bits of operand ``x`` of ``d`` its result's ``bits`` are."""
@@ -299,29 +322,30 @@ class _Loop(mlir.Values):
                     signs = {1, -1}
         return ks, signs
 
-    def update(self, cell, head, v):
-        """Add to ``cell`` what passing ``v`` back for the state value ``head`` does to it."""
-        forms = self.forms[self.width(head)]
+    def update(self, cell, own, v):
+        """Add to ``cell`` what storing or passing back ``v`` does to the value it had, any of
+        ``own``."""
         if not isinstance(v, Join):
-            self.moved(cell, v, forms, head)
+            self.moved(cell, v, self.forms[cell.bits], own)
             return
         cell.apart = True
-        for scale, byte, own in ((256, v.high, High(head)), (1, v.low, head)):
-            for x in self.ends(byte):
-                self.moved(cell, x, self.forms[8], own, scale)
+        had = [x if isinstance(x, Join) else Join(High(x), x) for x in own]
+        for scale, k in ((256, 0), (1, 1)):
+            for x in self.ends(v[k]):
+                self.moved(cell, x, self.forms[8], {j[k] for j in had}, scale)
 
     def moved(self, cell, v, forms, own, scale=1):
-        """Add to ``cell`` what taking the value ``v`` does to ``own``, in units of
-        ``scale``."""
+        """Add to ``cell`` what taking the value ``v`` does to any of ``own``, in
+        units of ``scale``."""
         d, (terms, k) = self.defs.get(v), forms.of(v)
-        if v == own:
+        if v in own:
             return
         if not terms and scale == 1 and forms.bits == cell.bits:
             cell.sets.add(k)
             return
 
         def mine(x):
-            return own in self.ends(x, forms.bits)
+            return not own.isdisjoint(self.ends(x, forms.bits))
 
         if d and d.name == "arith.xori" and mine(d.args[0]):
             if (flip := self.const_of(d.args[1])) is not None:
@@ -333,15 +357,17 @@ class _Loop(mlir.Values):
             return
         ways, moved = {k}, set()
         for x, n in terms - set(kept):
+            if forms.bits == 8 and self.width(x) == 16 and self.within(x, SHIFTS[0], 0xFF00):
+                continue
             ks, signs = self.amounts(x, forms)
             ways = {w + n * j for w in ways for j in ks}
             moved |= {s if signed(n, forms) > 0 else -s for s in signs}
             cell.tests |= is_truth(self, x)
         for x in self.ends(kept[0][0], forms.bits):
             j = self.const_of(x)
-            if x != own and (j is None or moved or forms.bits < cell.bits):
+            if x not in own and (j is None or moved or forms.bits < cell.bits):
                 cell.loads = True
-            elif x != own:
+            elif x not in own:
                 cell.sets |= {j + w & forms.ones for w in ways}
         cell.rates |= moved
         cell.steps |= {signed(w, forms) * scale for w in ways} - {0}
@@ -361,19 +387,63 @@ def steps(loop):
     for head, cell in out.items():
         for v in loop.passed[head]:
             for end in () if loop.start(v) else loop.ends(v, loop.width(head)):
-                loop.update(cell, head, end)
+                loop.update(cell, {head}, end)
     for o in loop.walk():
         callee = loop.callee(o)
         if o.name == "llvm.load" or callee.startswith("__ld."):
-            for c, bits in loop.makes(o.args[0]).items():
+            made = loop.makes(o.args[0])
+            for c in made.keys() & loop.cells.keys():
                 out[c].reads = True
-                out[c].base |= loop.width(c) == 16 and bits & 0xFFFF == 0xFFFF
-        elif callee.startswith("io_write") and (reg := loop.base(o.args[0])) in SID:
-            for c, bits in loop.makes(o.args[1]).items():
-                for k, a in enumerate(loop.cells[c]):
-                    if bits >> 8 * k & 255:
-                        regs.setdefault(a, set()).add(reg)
+                out[c].base |= loop.width(c) == 16 and made[c] & 0xFFFF == 0xFFFF
+    for reg, made in loop.sounds():
+        for c in made.keys() & loop.cells.keys():
+            for k, a in enumerate(loop.cells[c]):
+                if made[c] >> 8 * k & 255:
+                    regs.setdefault(a, set()).add(reg)
     return {a: replace(out[c], regs=regs.get(a, set())) for c, at in loop.cells.items() for a in at}
+
+
+def elements(loop):
+    """``{(address, ...): Cell}`` of the arrays stored to at an index, by the address the index
+    adds to: what a value stored is to the one its element held when read. Two arrays whose
+    elements at one index are read as a word are one of words, the low bytes' first."""
+    place, reads, stores, pairs, out = {}, {}, {}, {}, {}
+    for o in loop.walk():
+        callee = loop.callee(o)
+        if callee.startswith("__ld.M") or o.name == "llvm.load":
+            place[o.res[0]] = at = loop.address(o.args[0])
+            reads.setdefault(at, []).append(o.res[0])
+        elif callee.startswith("__st.M") or o.name == "llvm.store":
+            stores[(id(loop.where[id(o)][0]), *loop.address(o.args[1]))] = o.args[0]
+    for o in loop.walk():
+        for w in loop.whole(o) if o.res and place else ():
+            high, low = (place.get(x) for x in w) if isinstance(w, Join) else (None, None)
+            if high and low and high[0] == low[0] != frozenset():
+                pairs[low[1]] = high[1]
+    lows = {h: l for l, h in pairs.items()}
+    for (block, terms, k), v in stores.items():
+        low = lows.get(k, k)
+        high = pairs.get(low)
+        both = high is not None and {(block, terms, x) for x in (low, high)} <= stores.keys()
+        if not terms or both and k == high:
+            continue
+        word = () if high is None else (low, high)
+        cell = out.setdefault(word or (k,), Cell(word=word))
+        had = reads.get((terms, k), [])
+        if both:
+            had = [Join(h, l) for h in reads.get((terms, high), ()) for l in had]
+            for w in loop.words(stores[block, terms, high], v):
+                for end in [w] if isinstance(w, Join) else loop.ends(w, 16):
+                    loop.update(cell, set(had), end)
+        else:
+            cell.apart = bool(word)
+            for end in loop.ends(v):
+                loop.moved(cell, end, loop.forms[8], set(had), 256 if k == high else 1)
+    for reg, made in loop.sounds():
+        for k in {place[x][1] for x in made.keys() & place.keys() if place[x][0]}:
+            for at in out.keys() & {(k,), (k, pairs.get(k)), (lows.get(k), k)}:
+                out[at].regs.add(reg)
+    return out
 
 
 def analyse(text, entry, reach, prefix):
@@ -381,10 +451,11 @@ def analyse(text, entry, reach, prefix):
     (:func:`llvmopt.endless`); empty where it does not flatten to one."""
     text = llvmopt.endless(text, entry, reach, prefix)
     if text is None:
-        return {}
-    cells = steps(_Loop(llvmopt.loops(text, prefix)[llvmopt.MAIN]))
+        return {}, {}
+    loop = _Loop(llvmopt.loops(text, prefix)[llvmopt.MAIN])
+    cells = steps(loop)
     follow(cells, text, prefix)
-    return cells
+    return cells, elements(loop)
 
 
 def follow(cells, text, prefix):
@@ -419,19 +490,26 @@ def kind(cell):
     return KINDS.get(cell.role, cell.role)
 
 
-def info(cells):
+def info(cells, arrays):
     """``info["state_moves"]``: how many state bytes and words have each role, and by address
-    the role of each byte, or by its low byte's of each word, and what :class:`Cell` holds."""
-    out = {"cells": {}, "words": {}}
-    for a, c in sorted(cells.items()):
-        if c.word and a != c.word[0]:
-            continue
-        held = {k: v for k, v in vars(c).items() if v and k != "word"}
+    the role of each byte, or by its low byte's of each word, and what :class:`Cell` holds;
+    the same of an element of each of ``arrays`` (:func:`elements`)."""
+
+    def row(c, regs):
+        held = {k: v for k, v in vars(c).items() if v and k != "word"} | {"regs": regs}
         if c.after:
             held["after"] = {k: sorted(v) for k, v in sorted(c.after.items())}
         if c.word:
-            held |= {"high": c.word[1], "regs": c.regs | cells[c.word[1]].regs}
-        row = {k: sorted(v) if isinstance(v, set) else v for k, v in held.items() if v}
-        out["words" if c.word else "cells"][a] = {"role": c.role} | row
+            held["high"] = c.word[1]
+        held = {k: sorted(v) if isinstance(v, set) else v for k, v in held.items() if v}
+        return {"role": c.role} | held
+
+    out = {"cells": {}, "words": {}}
+    for a, c in sorted(cells.items()):
+        if not c.word:
+            out["cells"][a] = row(c, c.regs)
+        elif a == c.word[0]:
+            out["words"][a] = row(c, c.regs | cells[c.word[1]].regs)
     roles = Counter(r["role"] for rows in out.values() for r in rows.values())
+    out["elements"] = {at[0]: row(c, c.regs) for at, c in sorted(arrays.items())}
     return {"roles": dict(sorted(roles.items())), **out}

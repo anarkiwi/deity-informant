@@ -1443,7 +1443,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     }
     info = {
         "times": times,
-        "state_moves": playloop.info(mod.calls_do),
+        "state_moves": playloop.info(mod.calls_do, mod.elements_do),
         "arrays": {name: a for a, (name, _, _) in mod.dobjs.items() if name in mod.arrays},
         "objects": {
             name: {"address": a, "state": name in mod.arrays}
