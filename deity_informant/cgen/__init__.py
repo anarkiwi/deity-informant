@@ -548,6 +548,17 @@ def _pointer_reads(p):
     }
 
 
+def _unplaced(mod, proof, read):
+    """The arrays the ``.c`` names at a site the proven runs took that neither they nor ``read``
+    (:func:`_pointer_reads`) place the accesses of: a header must keep them whole."""
+    at = {q for q, _ in proof.accesses.keys() | read.keys()}
+    return {
+        x
+        for x, pcs in mod.view_pcs.items()
+        if any(q not in at and proof.ran(q) for q in pcs - {None})
+    }
+
+
 def _fixed(mod, pcs, acc):
     """The addresses of the sites ``pcs`` that no run of one state (``acc``) takes and the runs
     of the others take at one address: the ``.c`` names it in every state."""
@@ -1361,7 +1372,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         c.append(units.Part((runtime, _hw_defines(mod.hw_names)), units.EVERY))
     states = ()
     if p.proof is not None and not helpers & packing.FINDERS:
-        states = [{**_pointer_reads(p), **at} for at in p.proof.states]
+        read = _pointer_reads(p)
+        mod.whole_views |= _unplaced(mod, p.proof, read)
+        states = [{**read, **at} for at in p.proof.states]
     mem.searched = mod.searched()
     for b in sorted(mem.blocks_used & mem.searched) if states else ():
         c.append(units.Part((runtime, packing.IX.format(b=b)), units.EVERY))
