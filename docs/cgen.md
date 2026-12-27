@@ -359,9 +359,11 @@ static lift takes the lowered model (`Model.lower`, [wholeprog](wholeprog.md),
 
 A model's `names(addr)` names the register at an address (`devices.Named`), a mirror unnamed.
 An I/O access whose constant is a named register prints by its name where every address it
-takes (the run facts', else the lift's address set) is that register or another item of its
+takes (the lift's address set, else the values of the one byte its offset is computed from,
+through constant tables and bytes holding one value) is that register or another item of its
 group: `io_write(TONE_MODE_VOL, v)`, `io_write(TONE_V_CTRL(1), v)`, and with the rest of its
-address `io_write(TONE_V_AD(0) + v2, v)`. The `.c` defines each name it prints
+address `io_write(TONE_V_AD(0) + v2, v)`. An offset the code does not bound, as one read from a
+song, keeps the address. The `.c` defines each name it prints
 (`#define TONE_V_AD(k) (0xC905 + 7 * (k))`).
 
 ## Structuring
@@ -822,7 +824,7 @@ bytes of the span, and `at` each promoted byte's lvalue and original address (`{
   (`Program.addr_sets`, `Program.data`): it reads through a bounds-checked reader and writes
   through `wr`, each exact.
 
-Address constants print relative to the region holding them, or to the code span or loaded image when the program holds them (any other, a device's or a vector's, prints as it is)
+Address constants print relative to the region holding them, or to the code span or loaded image when the program holds them (any other, a device's or a vector's, prints as it is).
 (`R2_ORG + 0x10`, `CODE_ORG + 0x21`, `IMG_ORG + ...`): a constant reaching an access address
 through additions, casts, selects and block arguments, the cases of a computed-jump switch, and a
 pair of constant byte stores into a pointer pair (the zero-page pointer of a `(zp),Y`/`(zp,X)`,
@@ -831,7 +833,9 @@ value less one, as a `JSR`'s return address when the stack is kept in memory) wh
 prints `(uint8_t)(R3_ORG + 4)`. A constant or-ed into a computed jump's target (the high byte of a
 `JMP` whose low operand byte is a cell) prints so too: `S_2F9 | CODE_ORG`. Not covered: an
 address half stored without its partner in the same block, or used other than as an address
-(compared, added to data).
+(compared, added to data). What is added to a pointer the code computes is a displacement, a
+number whatever region starts at that address (`data_at(O0_0, 1 + v2)`), unless relocation moves
+it.
 
 An access to an array never holds a code or image address: its constant is an offset
 (*Memory*). `CODE_ORG` and `IMG_ORG` stay in the `.c` only where the value is a 6502 address:

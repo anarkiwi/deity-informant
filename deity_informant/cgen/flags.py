@@ -2,7 +2,9 @@
 
 The lift keeps a flag as a byte that is 0 or 1 and tests, inverts and subtracts it as one. Here
 each is the ``i1`` it was made as wherever it is tested, inverted by ``xori``, and a branch
-decides on the flag itself, so that LLVM knows on either side what it is.
+decides on the flag itself, so that LLVM knows on either side what it is. LLVM leaves a test of
+one bit as whichever compare it holds canonical, one below the top as a shifted byte's sign;
+:func:`bits` makes each one of that bit once it is done.
 """
 
 from __future__ import annotations

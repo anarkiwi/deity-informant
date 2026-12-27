@@ -11,6 +11,7 @@ import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from test_certified import proof, started
 from deity_informant import cgen
+from deity_informant.devices import Model, Named
 
 pytestmark = T.pytestmark
 
@@ -111,3 +112,58 @@ def test_a_test_of_one_bit_masks_it(prefix, tmp_path):
     assert re.search(r"\(v\d+ & 0x40\) [!=]= 0", c) and re.search(r"\(v\d+ & 0x20\) [!=]= 0", c)
     assert re.search(r"\(int8_t\)\w+\[v\d+\] (<|>=) 0\b", c)
     assert "<<" not in c
+
+
+#: Three copies of a voice's code, each with the offset of its registers as a constant, and a
+#: register at an offset the program stores.
+VOICES = (
+    """
+init:   LDA #$00
+        STA moved
+        RTS
+play:
+"""
+    + "".join(f"""
+v{k}:     LDX #${7 * k:02X}
+        INC freq{k}
+        LDA freq{k}
+        STA $C001,X
+        AND #$05
+        BEQ n{k}
+        STA $C004,X
+        INC gate{k}
+n{k}:     JMP v{k + 1}
+""" for k in range(3))
+    + """
+v3:     LDX moved
+        STA $C001,X
+        LDA freq0
+        AND #$0F
+        STA moved
+        RTS
+moved:  .byte 0
+freq0:  .byte 3
+gate0:  .byte 0
+freq1:  .byte 5
+gate1:  .byte 0
+freq2:  .byte 9
+gate2:  .byte 0
+end:
+"""
+)
+
+
+def voices(addr):
+    """The register at ``addr`` of three voices of seven from $C000."""
+    voice, reg = divmod(addr - 0xC000, 7)
+    name = {1: "TONE_V_FREQ", 4: "TONE_V_CTRL"}.get(reg)
+    return Named(name, voice, 0xC000 + reg, 7) if name and 0 <= voice < 3 else None
+
+
+def test_a_voices_registers_print_by_name_where_the_code_reads_its_offset(prefix, tmp_path):
+    """The offset each copy of a voice's code has names its registers; one the program stores may
+    be any register's, and stays an address."""
+    c, _, _ = tune(prefix, tmp_path, VOICES, devices=Model({}, names=voices))
+    assert re.search(r"io_write\(TONE_V_CTRL\(0\) \+ v\d+, ", c)
+    assert re.search(r"io_write\(TONE_V_FREQ\(0\) \+ v\d+, ", c)
+    assert len(re.findall(r"io_write\(0xC0", c)) == 1

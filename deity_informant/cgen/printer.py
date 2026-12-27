@@ -1413,6 +1413,21 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 return np.array(sorted(vals), dtype=np.int64) if vals else None
         return None
 
+    def addresses(self, a):
+        """The ascending values address ``a`` takes for those of the one byte it is computed
+        from, through loads of bytes holding one value (:meth:`evaluate`); else None."""
+        free = self.free_args(a)
+        v = next(iter(free), None)
+        if len(free) != 1 or self.types.get(v) != "i8":
+            return None
+        if (vals := self.index_values(v, a)) is None:
+            lo, hi = self.iv(v)
+            vals = np.arange(lo, hi + 1)
+        try:
+            return np.unique(self.evaluate(a, {v: vals}, {}, True)).tolist()
+        except Unknown:
+            return None
+
     def loads_in(self, v, seen=None):
         """The loads value ``v`` is computed from."""
         seen = set() if seen is None else seen
@@ -2385,13 +2400,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return None
         c, rest = self.f.split(a)
         reg = names(c)
-        addrs = self.mod.io_set(self.f, o) if rest is not None else [c]
+        addrs = [c] if rest is None else self.mod.io_set(self.f, o) or self.f.addresses(a)
         if reg is None or not addrs:
             return None
-        for x in addrs:
-            r = names(x)
-            if r is None or r.name != reg.name:
-                return None
+        if any((r := names(x)) is None or r.name != reg.name for x in addrs):
+            return None
         self.mod.hw_names[reg.name] = reg
         node = cn.ident(reg.name)
         if reg.index is not None:
