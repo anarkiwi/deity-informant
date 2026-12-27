@@ -16,6 +16,7 @@ import networkx as nx
 import numpy as np
 from dd import cudd
 
+from . import bdds
 from .arithmetic import CASTS
 
 #: Ways a value is known in; one of more is known as itself alone.
@@ -24,9 +25,6 @@ WAYS = 8
 NODES = 256
 #: Entries of the cache of the BDDs, which else grows with what they are asked.
 CACHE = 1 << 20
-#: The managers BDDs may be left of. One collected in a cycle with its BDDs may go before them,
-#: and they read it as they go: held here it is in none.
-_MANAGERS = []
 #: Alternatives a condition is written in; one of more is written with less of it named.
 MOST = 16
 
@@ -121,9 +119,7 @@ class Paths:
     def begin(self, name):
         """Start with no place known, each named by ``name``."""
         self.loop, self.name, self.fresh = None, name, count()
-        self.bdd = cudd.BDD()
-        _MANAGERS.append(self.bdd)
-        self.bdd.configure(reordering=False, max_cache_hard=CACHE)
+        self.bdd = bdds.manager(self, reordering=False, max_cache_hard=CACHE)
         self.always, self.never = self.bdd.true, self.bdd.false
         #: The variables of each place, the highest bit's first, and the place of each.
         self.vars, self.place, self.tables, self.said = {}, {}, {}, {}
@@ -143,7 +139,7 @@ class Paths:
         for held in (*all_held, self.memo, self.known, self.truth):
             held.clear()
         self.loop = self.bdd = self.always = self.never = self.turns = None
-        _MANAGERS[:] = [bdd for bdd in _MANAGERS if len(bdd)]
+        bdds.release()
 
     def either(self, conditions):
         """The condition that any of ``conditions`` holds."""

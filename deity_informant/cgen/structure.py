@@ -18,7 +18,8 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import networkx as nx
-from dd import cudd
+
+from . import bdds
 
 #: The stack and recursion limit :func:`deep` runs a structuring under: it recurses once per
 #: level of the dominator tree, which a long chain of branches makes deep.
@@ -45,8 +46,7 @@ class Conds:
     other (:meth:`under`)."""
 
     def __init__(self):
-        self.bdd = cudd.BDD()
-        self.bdd.configure(reordering=True)
+        self.bdd = bdds.manager(self, reordering=True)
         self.keys, self.vars, self.families = {}, {}, {}
         #: The declared variables' names.
         self.names = set()
@@ -89,6 +89,7 @@ class Conds:
         """Release every BDD so the manager can go."""
         self.vars, self.memo, self.none, self.own = {}, {}, {}, {}
         self.bdd = None
+        bdds.release()
 
     def sel(self, fam, k):
         """The condition that selector ``fam`` is ``k``; ``None``: none of its atoms."""
