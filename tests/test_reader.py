@@ -120,3 +120,13 @@ def test_accessors_are_found_by_token():
     assert row == "t[i] = O0_1[(uint16_t)((2 + (t[10 + (v)]\n)) - O0_1_ORG)];"
     nested = reader.Lift("y = word(w, word(w, 0));", lift.info).bytewise
     assert "word" not in nested and nested.count("a[0]") == 2
+
+
+def test_patterns_link_the_held_rate_to_the_sweep(lifts):
+    """The reader can follow the rate into the word after a JSON round trip."""
+    labels, lift, _ = lifts[SWEEP]
+    rate = lift.patterns[lift.place(labels["rate"])[0]]
+    assert rate.kind == "rate_latch" and rate.consumers == (labels["lo"],)
+    labels, lift, _ = lifts[VOICES]
+    ((word, pair),) = lift.words.items()
+    assert lift.patterns[word] == lift.patterns[pair.lo] == lift.patterns[pair.hi]

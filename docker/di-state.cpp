@@ -197,10 +197,10 @@ struct State {
       const SCEV *Index = nullptr;
       if (L || S) {
         Value *P = L ? L->getPointerOperand() : S->getPointerOperand();
-        if (auto *G = dyn_cast<GlobalVariable>(getUnderlyingObject(P));
-            G && G != M)
+        auto *Object = getUnderlyingObject(P);
+        if (auto *G = dyn_cast<GlobalVariable>(Object); G && G != M)
           continue;
-        if (isa<AllocaInst>(getUnderlyingObject(P)))
+        if (isa<AllocaInst>(Object))
           continue;
         if (L ? !L->isSimple() || !L->getType()->isIntegerTy(8)
               : !S->isSimple() ||
@@ -223,22 +223,38 @@ struct State {
         if (!Write && Name != "io_read" &&
             !(Name.starts_with("__ld.M.") && Name.ends_with(".d"))) {
           if (M && Name != "trap" && Name != "__word" && Name != "__low" &&
-              Name != "__high" &&
-              isModSet(AA.getModRefInfo(C, M, LocationSize::precise(Size)))) {
-            Fixed.clear();
-            return;
+              Name != "__high") {
+            auto Effects = AA.getModRefInfo(C, M, LocationSize::precise(Size));
+            if (isModSet(Effects)) {
+              Fixed.clear();
+              return;
+            }
+            if (isRefSet(Effects))
+              Mirror.set();
           }
           continue;
         }
         Index = SE.getSCEV(C->getArgOperand(Name == "__st.M.d"));
+      } else if (I.mayReadOrWriteMemory()) {
+        Fixed.clear();
+        return;
       } else
         continue;
 
       auto Key =
           std::to_string(I.getDebugLoc() ? I.getDebugLoc().getLine() : 0);
+      auto *List = I.getMetadata(LLVMContext::MD_alias_scope);
       if (auto *Direct = Facts.getObject("fixed")) {
         if (auto A = Direct->getInteger(Key);
-            A && *A >= 0 && *A < Size && Index) {
+            A && *A >= 0 && *A < Size && Index &&
+            (!List || llvm::all_of(
+                          List->operands(),
+                          [&](const MDOperand &Op) {
+                            auto *Targets =
+                                Sets.lookup(dyn_cast<MDNode>(Op.get()));
+                            return Targets && Targets->size() == 1 &&
+                                   (*Targets)[0].getAsInteger() == A;
+                          }))) {
           Fixed[*A].push_back(&I);
           continue;
         }
@@ -251,8 +267,7 @@ struct State {
             Blocked.set(*T.getAsInteger());
           return true;
         };
-        if (auto *List = I.getMetadata(LLVMContext::MD_alias_scope);
-            List && List->getNumOperands()) {
+        if (List && List->getNumOperands()) {
           if (llvm::all_of(List->operands(), [&](const MDOperand &Op) {
                 return Block(Sets.lookup(dyn_cast<MDNode>(Op.get())));
               }))
@@ -272,13 +287,13 @@ struct State {
           Hi = std::min<unsigned>(Hi, R.getUnsignedMax().getZExtValue());
         }
       }
-      if (Lo > Hi || Hi >= Size) {
+      if (Lo > Hi) {
         Lo = 0;
         Hi = Size - 1;
       }
       if (Write)
         Blocked.set(Lo, Hi + 1);
-      else if (Hi - Lo <= 255)
+      else
         Mirror.set(Lo, Hi + 1);
     }
     for (auto It = Fixed.begin(); It != Fixed.end();)

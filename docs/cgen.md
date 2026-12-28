@@ -924,7 +924,7 @@ every byte in memory. LLVM alias analysis checks whether other calls can modify 
 
 A data access with a single certified RAM target across copies can become a fixed
 access in the analysis copy. This excludes volatile targets, guarded stores and
-reads that can also fetch an indirect pointer. Stores visible to byte-indexed reads
+reads that can also fetch an indirect pointer. Stores visible to indirect reads
 are mirrored in memory. LLVM's IR builder rewrites the fixed accesses and initializes
 their slots with `cell` calls before LLVM promotes the slots to SSA.
 
@@ -1103,11 +1103,38 @@ accessor's spelling. `Lift(c, info)` takes the `.c` and the `info`, or its JSON:
 | `arrays` | `{name: Array(address, state, role, word, half)}` |
 | `words` | `{name: Word(lo, hi)}`, the arrays of each |
 | `moves` | `{name: Move(role, steps, rates, by, sets, loads, source, after, registers)}` of the arrays stored to, words and variables (*What a call does to its state*), a place as `(name, offset)` |
+| `patterns` | `{name: Pattern}` of common state updates and how their results are used |
 | `place(address)` | the `(name, offset)` of an address |
 | `constants` | `{name: Constant(enum, value)}`, the named values and the states of patched opcodes |
 | `bytewise` | the same C, line for line, with each word read and written as its two bytes and each row's field as a byte of its array |
 
 `info["objects"]`, `info["words"]` and `info["block_objects"]` hold what these answer from.
+
+### State patterns
+
+`Lift.patterns` summarizes the same state as `Lift.moves`. For every address, including
+those without a C name, use `deity_informant.cgen.patterns.recover(info["state_moves"])`.
+It accepts the in-memory data and its JSON round trip. Both halves of a word share a pattern.
+
+A cursor advances a read position. A counter advances a value. For a uniform
+increment, `stride` and `modulus` describe the advance and `orbit` gives the number
+of distinct residues under that advance alone. For example, `(position + 6) & 1023`
+has stride 6, modulus 1024 and orbit 512. A call may skip, repeat or replace an
+advance. The original moves retain the order and branch conditions.
+
+`operations` lists the distinct whole-value operations. A step includes its signed
+increment and modulus. Bit latches clear, set or toggle a mask. A shift register
+shifts by a constant and a sign flip negates the previous value. `reloads` separates
+constant writes, copies, indexed table reads and stream reads. An unknown expression
+or an update to only half of a word prevents claiming a uniform stride.
+
+A modulator is a counter, accumulator or sweep whose value reaches a SID frequency,
+pulse width or filter cutoff register without indexing a read. `outputs` lists the
+register families. The movement alone does not establish a waveform or an audible
+effect. A rate latch contributes to a variable step and `consumers` lists the affected
+addresses. Selectors index reads. Other latches can hold register inputs, values
+with a finite transition table, or direct stream, table or copy inputs. When no
+more specific form follows from the data, `kind` retains the original role.
 
 ### Data objects
 

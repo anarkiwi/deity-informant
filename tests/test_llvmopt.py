@@ -793,7 +793,10 @@ def test_lost_store_locations_keep_masked_index_bounds(prefix):
     assert cells == {4099, 4108}
 
 
-@pytest.mark.parametrize("store", ["store i8 1, ptr %alias", "store i16 1, ptr %p"])
+@pytest.mark.parametrize(
+    "store",
+    ["store i8 1, ptr %alias", "store i16 1, ptr %p", "%v = atomicrmw add ptr %p, i8 1 monotonic"],
+)
 def test_unknown_or_wide_store_blocks_promotion(prefix, store):
     """Even fixed bytes accessed before the unsupported store must stay in memory."""
     text = INDEXED.replace("i64 %index)", "i64 %index, ptr %alias)")
@@ -820,7 +823,7 @@ def test_certified_store_targets_preserve_holes(prefix):
     text = text.replace("ptr %p, align 1", "ptr %p, align 1, !dbg !5")
     text += STORE_DEBUG
     reach = {3: (4100, 4107)}
-    cells, _ = llvmopt._promote(text, reach, {3: {4100, 4107}}, {4108}, prefix)
+    cells, _ = llvmopt._promote(text, reach, {3: [4100, 4107]}, {4108}, prefix)
     assert cells == {4099, 4103}
 
 
@@ -846,8 +849,8 @@ define i8 @cgen.main(i64 %p) {
   ret i8 %v
 }
 """
-    assert llvmopt._promote(text, {}, {0: {42}}, set(), prefix)[0] == set()
-    cells, out = llvmopt._promote(text, {}, {0: {42}}, set(), prefix, fixed={0: 42})
+    assert llvmopt._promote(text, {}, {0: [42]}, set(), prefix)[0] == set()
+    cells, out = llvmopt._promote(text, {}, {0: [42]}, set(), prefix, fixed={0: 42})
     assert cells == {42} and "call i8 @cell.42()" in out
     assert "call i8 @__ld.M.d" not in out and "call void @__st.M.d" not in out
     mlir.run(prefix, ["opt", "-passes=verify", "-disable-output"], out)
@@ -940,10 +943,23 @@ end:
         + "!6 = !DILocation(line: 4, column: 1, scope: !4)\n"
     )
     text = text.replace("BRANCHES", branches)
-    stores = {3: {4, 6}, 4: {4}} if conditional else {3: {4}, 4: {6}}
+    stores = {3: [4, 6], 4: [4]} if conditional else {3: [4], 4: [6]}
     wrapped = llvmopt._state(text, {}, stores, set(), prefix, entry="play")
     flat = mlir.run(prefix, [*llvmopt.ENDLESS, f"-passes={llvmopt.FLATTEN}"], wrapped)
-    if not conditional:
-        assert "line: 0," in flat and flat.count("!alias.scope") == 1
-    cells, _ = llvmopt._promote(flat, {}, stores, set(), prefix)
+    # A surviving location can only describe one of the original stores.
+    fixed = {} if conditional else {0: 4, 3: 4, 4: 6}
+    cells, _ = llvmopt._promote(flat, {}, stores, set(), prefix, fixed=fixed)
     assert cells == {5}
+
+
+@pytest.mark.parametrize("read", ["load i8, ptr %p", "call i8 @read()"])
+def test_broad_reads_observe_fixed_stores(prefix, read):
+    """A pointer spanning multiple pages or a readonly call can read promoted RAM."""
+    text = INDEXED.replace("and i64 %index, 7", "and i64 %index, 511")
+    text = text.replace("store i8 1, ptr %p, align 1", f"%x = {read}")
+    text = text.replace("define void", "define i8").replace("ret void", "ret i8 %x")
+    text += "declare i8 @read() memory(read)\n"
+    cells, out = llvmopt._promote(text, {}, {}, set(), prefix)
+    assert 4103 in cells
+    assert "store i8 4, ptr getelementptr (i8, ptr @M, i64 4103)" in out
+    mlir.run(prefix, ["opt", "-passes=verify", "-disable-output"], out)

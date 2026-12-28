@@ -78,11 +78,12 @@ ENDLESS = (
 )
 #: Inline every call and unroll the loops over state, as many turns as a byte index counts, no
 #: call peeled off the endless one.
-FLATTEN = (
-    "forceattrs,internalize,always-inline,globaldce,function(instcombine<no-verify-fixpoint>,"
+UNROLL = (
+    "function(instcombine<no-verify-fixpoint>,"
     "loop-simplify,loop(loop-rotate,indvars),loop-unroll<no-peeling;full-unroll-max=256;O3>,"
     "instcombine<no-verify-fixpoint>,simplifycfg)"
 )
+FLATTEN = f"forceattrs,internalize,always-inline,globaldce,{UNROLL}"
 #: Make the state bytes values of the loop.
 PROMOTE = (
     "function(sroa,instcombine<no-verify-fixpoint>,gvn,simplifycfg,"
@@ -206,6 +207,8 @@ class Table:  # pylint: disable=too-many-instance-attributes
     branches: dict = field(default_factory=dict)
     operands: dict = field(default_factory=dict)
     reach: dict = field(default_factory=dict)
+    stores: dict = field(default_factory=dict)
+    fixed: dict = field(default_factory=dict)
     close: str = "}) : () -> ()"
 
     def number(self, where, name="", props="", attrs=""):
@@ -252,7 +255,8 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
     ``llvm.range`` of its call's result; ``device``: per function name, of each of its
     accesses and I/O calls in order, what its callee is named apart by and its address's
     interval: ``.d`` no plain one of memory (an access that may reach a device or not be made,
-    a call that reaches a device alone), ``.s`` a load of what no store reaches."""
+    a call that reaches a device alone), ``.s`` a load of what no store reaches. The interval
+    can be followed by the certified store targets and a single unconditional RAM address."""
     table, out, stack, gets = Table(), [], [], {}
     label, terms, conds, made = "", {}, [], {}
     ranges, ranged, mine, nload = ranges or {}, set(), (), 0
@@ -312,7 +316,14 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
             continue
         n = table.number(where, name, props, attrs)
         if reach:
-            table.reach[n] = tuple(reach)
+            lo, hi, *proof = reach
+            table.reach[n] = lo, hi
+            if proof:
+                targets, single = proof
+                if targets:
+                    table.stores[n] = targets
+                if single is not None:
+                    table.fixed[n] = single
         made.update(dict.fromkeys(mlir.result_names(m.group(1), m.group(2)), n))
         table.operands[n] = tuple(made.get(a.strip(), 0) for a in m.group(4).split(","))
         if name in TERMINATORS:
@@ -359,10 +370,10 @@ def result_names(head):
     return mlir.type_list(m.group(2)) if m else []
 
 
-def number(o, pattern=_LOC):
-    """The location number of llvm operation ``o`` by ``pattern``, 0 where unknown or merged: one
+def number(o):
+    """The location number of LLVM operation ``o``, 0 where unknown or merged: one
     LLVM made without a location takes its position in the IR text, a column past the first."""
-    m = pattern.search(o.where)
+    m = _LOC.search(o.where)
     return int(m.group(1)) if m else 0
 
 
@@ -746,7 +757,7 @@ def endless(text, entry, reach, prefix, stores=None, *, fixed=None):
     A state byte starts as the result of
     ``@cell.<address>``, two a word is made of or split into as that of
     ``@cell.<low>.<high>``; one a store at no constant address may ``reach`` stays in memory,
-    and what is stored to one a load at a byte's index may is stored there too."""
+    and stores visible to indirect loads are mirrored in memory."""
 
     def opt(passes, text):
         return mlir.run(prefix, [*ENDLESS, f"-passes={passes}"], text)
@@ -761,9 +772,8 @@ def endless(text, entry, reach, prefix, stores=None, *, fixed=None):
         if not cells:
             break
         done.update(cells)
-        text = opt(f"{PROMOTE},{FLATTEN}", text)
-    last = f"-passes=forceattrs,always-inline,globaldce,{PROMOTE}"
-    return mlir.run(prefix, [*ENDLESS, last], text)
+        text = opt(f"{PROMOTE},{UNROLL}", text)
+    return opt(f"globaldce,{PROMOTE}", text)
 
 
 def loops(text, prefix):
@@ -835,7 +845,7 @@ def _state(text, reach, stores, done, prefix, **extra):
     """Supply the LLVM helper with address facts indexed by source location."""
     facts = {
         "reach": reach,
-        "stores": {k: sorted(v) for k, v in (stores or {}).items()},
+        "stores": stores or {},
         "done": sorted(done),
         **extra,
     }
