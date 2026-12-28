@@ -886,6 +886,12 @@ may be the index another loop unrolls by. Two bytes the lift's words
 ([arithmetic](arithmetic.md)) are joined of or split into are one 16-bit value there, each
 access of a byte one of the whole word, so that no pass splits it. What the
 way back passes for a value is what one call makes of it (`deity_informant/cgen/playloop.py`).
+For a dynamic store, the loop uses its certified targets across copies and synthetic
+paths when available. Gaps in that set are safe from the store. Where LLVM merges
+stores and loses the source location, a pointer into memory plus a zero-extended
+byte and a constant still bounds the store to a 256-byte interval. An unknown
+store without either bound keeps every byte in memory.
+
 LLVM has no closed form for most of these: a position that starts again is no recurrence to its
 scalar evolution. So the sums are read by the algebra the words are found by.
 

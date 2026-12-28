@@ -748,3 +748,27 @@ def test_a_load_of_no_address_is_poison(prefix, lowered):
     raised = mlir.run(prefix, list(llvmopt.RAISE), hidden)
     out = llvmopt.recover(raised, lowered[1])
     assert '"ub.poison"()' in out and '"llvm.' not in out
+
+
+def test_lost_store_locations_keep_the_byte_index_bounds():
+    """A merged store through M plus a byte and a displacement can only reach that page."""
+    text = """
+  %i = zext nneg i8 %index to i64
+  %base = getelementptr i8, ptr @M, i64 %i
+  %p = getelementptr i8, ptr %base, i64 4100
+  store i8 %v, ptr %p, align 1
+"""
+    text += "".join(
+        f"  store i8 0, ptr getelementptr (i8, ptr @M, i64 {a}), align 1\n"
+        for a in (4099, 4100, 4355, 4356)
+    )
+    assert llvmopt._promotable(text, {}) == {4099, 4356}
+    assert not llvmopt._promotable(text.replace("zext nneg", "sext"), {})
+
+
+def test_certified_store_targets_preserve_holes():
+    """A store through a patched address reaches either endpoint but never the byte between."""
+    text = ENDLESS.replace("ptr %p, align 1", "ptr %p, align 1, !dbg !9")
+    text += "!9 = !DILocation(line: 3, column: 1, scope: !1)\n"
+    assert llvmopt._promotable(text, {3: (0, 8192)}, {3: {0, 8192}}) == {4096}
+    assert not llvmopt._promotable(text, {3: (0, 8192)})

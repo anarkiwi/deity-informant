@@ -853,6 +853,18 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 b.ops = [o for o in b.ops if id(o) not in gone]
             f.reindex()
 
+    def loop_stores(self, at):
+        """Store targets over all copies and proven paths, by LLVM location."""
+        if self.paths is None:
+            return {}
+        targets = defaultdict(set)
+        for f in self.funcs:
+            for o in f.walk():
+                if o.name == "memref.store" and o.pc is not None:
+                    for pc in self.copies_of(f.name, o.pc):
+                        targets[o.pc].update(self.path_accesses.get((pc, True), ()))
+        return {n: targets[pc] for n, (pc, _) in at.items() if targets.get(pc)}
+
     def simplify(self):
         """Take the functions after LLVM's passes over their words, each of memory's two
         bytes one value to it (:func:`arithmetic.hide`), and find what a call of the one entry
@@ -862,7 +874,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         def view(low, table):
             if len(entries) == 1:
                 at = {n: self.pointer(where) for n, where in enumerate(table.locs, 1)}
-                found = playloop.analyse(low, entries[0], table.reach, self.prefix, at)
+                found = playloop.analyse(
+                    low, entries[0], table.reach, self.prefix, at, stores=self.loop_stores(at)
+                )
                 self.calls_do, self.elements_do, self.turns_do = found
 
         for f in self.funcs:

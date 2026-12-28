@@ -758,3 +758,27 @@ def test_moves_are_written_in_one_order_however_they_were_found():
     got = playloop._moves(paths, made)
     assert got == playloop._moves(paths, dict(reversed(made.items())))
     assert [m["when"] for m in got] == [[3], [1], [0], [2]]
+
+
+def test_store_with_a_gap_preserves_the_counter_in_it(prefix):
+    """The indexed store alternates between the two bytes flanking a counter."""
+    src = """
+entry:  INC tick
+        LDA tick
+        AND #2
+        TAX
+        STA first,X
+        LDA tick
+        STA $C000
+        RTS
+first:  .byte 0
+tick:   .byte 0,0
+end:
+"""
+    img, labels, loaded = T.assemble(src)
+    entry = labels["entry"]
+    proof = runfacts.certify([bytes(img)], entry, [T.W.IO])
+    _, _, info = cgen.translate(
+        img, [(entry, "entry")], [T.W.IO], loaded=loaded, prefix=prefix, proof=proof
+    )
+    assert info["state_moves"]["cells"][labels["tick"]]["steps"] == [1]
