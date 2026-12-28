@@ -1151,6 +1151,26 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 return np.array(sorted(vals), dtype=np.int64) if vals else None
         return None
 
+    def field_selector(self, o, cells):
+        """The byte selecting field ``cells`` through known pointer tables, in element order.
+
+        Evaluate the whole address for every possible selector in this block. The value
+        of a selector at the access, including when its producer is a load, is symbolic.
+        """
+        a = self.address(o)
+        indices = {i[1] for d in self.loads_in(a) if (i := self.byte_index(d)) is not None}
+        if len(indices) != 1:
+            return None
+        w = indices.pop()
+        lo, hi = self.iv_at(w, self.where[id(o)][0].name)
+        if hi - lo + 1 != len(cells):
+            return None
+        try:
+            got = self.evaluate(a, {w: np.arange(lo, hi + 1)}, {}, True)
+        except Unknown:
+            return None
+        return (w, lo, 1, 1) if np.array_equal(got, cells) else None
+
     def addresses(self, a):
         """The ascending values address ``a`` takes for those of the one byte it is computed
         from, through loads of bytes holding one value (:meth:`evaluate`); else None."""

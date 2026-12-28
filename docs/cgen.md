@@ -524,6 +524,11 @@ instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
   state between the voices' code is. A field one of whose elements is such an instruction
   byte is taken so at every element, its copies' code run or not, as it is kept whole or not at
   all; an access whose interval holds one element alone reaches that one.
+- A pointer reaching only separate mutable operands can select a field. Where the address
+  comes from tables indexed by the same byte, `Func.field_selector` evaluates the address
+  for every possible index at the access. If all table values it uses are known and the
+  addresses are the field's elements in order, the index selects the element directly,
+  offset by its first value. Otherwise the pointer still selects by address.
 - A **family** is the accesses reaching one address per copy: an instance function's access
   at a per-copy offset (the copy index's table), or a counted loop's at a constant plus a
   byte block argument whose values (enumerated to their fixpoint) step by a constant, every

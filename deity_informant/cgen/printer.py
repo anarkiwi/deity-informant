@@ -1189,7 +1189,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         darc-cyty decides one scalar or bytes of one field, though its own interval, its index's
         set or another copy's address reaches past them: the scalar, a copy's own element (a copy
         no path takes the access at has no other), the one element its interval holds, or the
-        field by its record's number; else None."""
+        field by its record's number or a pointer table selector; else None."""
         if self.decided is None or o.name not in ("memref.load", "memref.store"):
             return None
         pcs, store, (lo, hi) = self.copies_of(f.name, o.pc), is_write(o), f.addr_iv(o)
@@ -1214,7 +1214,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if len(reached) == 1:
             return (sorted(reached), None) if paths == reached else None
         if index is None:
-            return None
+            selector = f.field_selector(o, cells) if place and paths <= set(cells) else None
+            return (cells, selector) if selector else None
         base, w = index
         cells = [a for a in cells if base <= a <= base + 0xFF]
         steps = set(np.diff(cells).tolist())
