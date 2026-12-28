@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from pycparser.c_lexer import CLexer
 
-from . import lookaside, uses
+from . import lookaside, patterns, uses
 
 __all__ = ["Array", "Constant", "Lift", "Move", "Word"]
 
@@ -108,14 +108,24 @@ class Lift:
         return rows
 
     @cached_property
-    def moves(self):
-        """``{name: Move}`` of the arrays stored to, the words and the variables of the state a
-        call's effect on is known."""
+    def _named(self):
         named = {n: a.address for n, a in self.arrays.items() if a.state}
         named |= {w: named[pair.lo] for w, pair in self.words.items() if pair.lo in named}
         named |= {x: int(a) for x, a in self.info["state"]["vars"].items()}
+        return named
+
+    @cached_property
+    def patterns(self):
+        """Common update forms by state name, including both halves of a word."""
+        found = patterns.recover(self.info["state_moves"])
+        return {name: found[a] for name, a in self._named.items() if a in found}
+
+    @cached_property
+    def moves(self):
+        """``{name: Move}`` of the arrays stored to, the words and the variables of the state a
+        call's effect on is known."""
         out = {}
-        for name, a in named.items():
+        for name, a in self._named.items():
             if row := self._rows.get(a):
                 have = {k: tuple(row.get(k, ())) for k in ("steps", "rates", "sets", "regs")}
                 places = {k: tuple(map(self.place, row.get(k, ()))) for k in ("by", "source")}

@@ -9,11 +9,11 @@ locations and attributes. :func:`endless` shows a copy as the body of an endless
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
-from collections import Counter, deque
+from collections import deque
 from dataclasses import dataclass, field, replace
-from itertools import product
 
 import networkx as nx
 
@@ -72,15 +72,18 @@ ENDLESS = (
     "-force-attribute=alwaysinline",
     f"-internalize-public-api-list={MAIN}",
     "-unroll-threshold=100000",
+    # Speculating a conditional store discards its certified alias scopes.
+    "-simplifycfg-hoist-cond-stores=false",
     "-data-layout=n8:16:32:64",
 )
 #: Inline every call and unroll the loops over state, as many turns as a byte index counts, no
 #: call peeled off the endless one.
-FLATTEN = (
-    "forceattrs,internalize,always-inline,globaldce,function(instcombine<no-verify-fixpoint>,"
+UNROLL = (
+    "function(instcombine<no-verify-fixpoint>,"
     "loop-simplify,loop(loop-rotate,indvars),loop-unroll<no-peeling;full-unroll-max=256;O3>,"
     "instcombine<no-verify-fixpoint>,simplifycfg)"
 )
+FLATTEN = f"forceattrs,internalize,always-inline,globaldce,{UNROLL}"
 #: Make the state bytes values of the loop.
 PROMOTE = (
     "function(sroa,instcombine<no-verify-fixpoint>,gvn,simplifycfg,"
@@ -91,25 +94,6 @@ ENTERED = "function(sccp,instcombine<no-verify-fixpoint>,simplifycfg,gvn,sccp,si
 #: The function whose result :func:`endless` starts the byte at an address with, or the word
 #: of the bytes at two, the low one's first.
 CELL = "cell."
-#: What the calls on words of :func:`endless` compute, once each word is one value.
-WORDS = """
-define internal i16 @__word(i8 %high, i8 %low) {
-  %h = zext i8 %high to i16
-  %s = shl nuw i16 %h, 8
-  %l = zext i8 %low to i16
-  %w = or disjoint i16 %s, %l
-  ret i16 %w
-}
-define internal i8 @__high(i16 %word) {
-  %s = lshr i16 %word, 8
-  %h = trunc nuw i16 %s to i8
-  ret i8 %h
-}
-define internal i8 @__low(i16 %word) {
-  %l = trunc i16 %word to i8
-  ret i8 %l
-}
-"""
 #: The lowering of ``index``: the lift has no 64-bit integers of its own.
 INDEX = "i64"
 BINARY = {
@@ -182,29 +166,7 @@ _LOAD = re.compile(rf"^  (%\S+) = load i8, ptr {_PTR}, align 1(.*)$", re.M)
 _NOWHERE = re.compile(r"^  (%\S+) = load i8, ptr (?:poison|undef), align 1(.*)$", re.M)
 _STORE = re.compile(rf"^  store i8 (\S+), ptr {_PTR}, align 1(.*)$", re.M)
 _GEP = re.compile(r"^  (%\S+) = getelementptr [\w ]*?i8, ptr @(\w+), i64 (\S+?)(?:, .*)?\n", re.M)
-_BYTE_INDEX = re.compile(r"^  (%\S+) = zext (?:nneg )?i8 \S+ to i64(?:,|$)", re.M)
-_OFFSET = re.compile(r"^  (%\S+) = getelementptr [\w ]*?i8, ptr (%\S+), i64 (\d+)(?:,|$)", re.M)
 _AT = re.compile(r"@(\w+)(?:, i64 (-?\d+))?")
-#: A byte of the program's memory at a constant address, and an access of one.
-_PLACE = re.compile(r"getelementptr [\w ]*\(i8, ptr @M, i64 (\d+)\)")
-_CELL = re.compile(rf"(?:= load i8|store i8 \S+), ptr {_PLACE.pattern}")
-#: A store left a call, since it may reach a device or not be made.
-_MAY_STORE = re.compile(r"^  (?:tail )?call void @__st\.M\.d\(i8 \S+, i64 \S+\)(.*)$", re.M)
-_MAY_LOAD = re.compile(r"^  %\S+ = (?:tail )?call .*i8 @__ld\.M\.d\(i64 \S+\)(.*)$", re.M)
-_AT_LOAD = re.compile(rf"(%\S+) = load i8, ptr {_PLACE.pattern}")
-_AT_STORE = re.compile(rf"store i8 (%\S+), ptr {_PLACE.pattern}")
-#: An access of a byte at a constant address, by itself: what it loads into or stores.
-_ACCESS = re.compile(
-    rf"^  (?:(%\S+) = load i8|store i8 (\S+)), ptr {_PLACE.pattern}, align 1(.*)$", re.M
-)
-_STORED = re.compile(rf"^  store i8 \S+, ptr {_PLACE.pattern}, align 1.*\n", re.M)
-#: The program's memory as an operand, and as the stores there of bytes made values have it.
-_M, _KEPT = "ptr @M,", "ptr @M.kept,"
-#: The calls on words, as text.
-_JOINED = re.compile(r"call i16 @__word\(i8 (%\S+), i8 (%\S+)\)")
-_BYTE = re.compile(r"(%\S+) = call i8 @__(high|low)\(i16 (%\S+)\)")
-_LINE = re.compile(r"^(!\d+) = (?:distinct )?!DILocation\(line: (\d+),", re.M)
-_ENTRY = re.compile(r"^define .*\{\n(?:[\w.]+:.*\n)?", re.M)
 _RANGE = re.compile(r", !range (!\d+)")
 _FIXED = re.compile(r", !invariant\.load !\d+")
 _BOUNDS = re.compile(r"^(!\d+) = !\{i8 (-?\d+), i8 (-?\d+)\}$", re.M)
@@ -245,6 +207,8 @@ class Table:  # pylint: disable=too-many-instance-attributes
     branches: dict = field(default_factory=dict)
     operands: dict = field(default_factory=dict)
     reach: dict = field(default_factory=dict)
+    stores: dict = field(default_factory=dict)
+    fixed: dict = field(default_factory=dict)
     close: str = "}) : () -> ()"
 
     def number(self, where, name="", props="", attrs=""):
@@ -291,7 +255,8 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
     ``llvm.range`` of its call's result; ``device``: per function name, of each of its
     accesses and I/O calls in order, what its callee is named apart by and its address's
     interval: ``.d`` no plain one of memory (an access that may reach a device or not be made,
-    a call that reaches a device alone), ``.s`` a load of what no store reaches."""
+    a call that reaches a device alone), ``.s`` a load of what no store reaches. The interval
+    can be followed by the certified store targets and a single unconditional RAM address."""
     table, out, stack, gets = Table(), [], [], {}
     label, terms, conds, made = "", {}, [], {}
     ranges, ranged, mine, nload = ranges or {}, set(), (), 0
@@ -351,7 +316,14 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
             continue
         n = table.number(where, name, props, attrs)
         if reach:
-            table.reach[n] = tuple(reach)
+            lo, hi, *proof = reach
+            table.reach[n] = lo, hi
+            if proof:
+                targets, single = proof
+                if targets:
+                    table.stores[n] = targets
+                if single is not None:
+                    table.fixed[n] = single
         made.update(dict.fromkeys(mlir.result_names(m.group(1), m.group(2)), n))
         table.operands[n] = tuple(made.get(a.strip(), 0) for a in m.group(4).split(","))
         if name in TERMINATORS:
@@ -398,10 +370,10 @@ def result_names(head):
     return mlir.type_list(m.group(2)) if m else []
 
 
-def number(o, pattern=_LOC):
-    """The location number of llvm operation ``o`` by ``pattern``, 0 where unknown or merged: one
+def number(o):
+    """The location number of LLVM operation ``o``, 0 where unknown or merged: one
     LLVM made without a location takes its position in the IR text, a column past the first."""
-    m = pattern.search(o.where)
+    m = _LOC.search(o.where)
     return int(m.group(1)) if m else 0
 
 
@@ -779,53 +751,29 @@ def _spelled(m):
     )
 
 
-def endless(text, entry, reach, prefix, stores=None):
+def endless(text, entry, reach, prefix, stores=None, *, fixed=None):
     """LLVM IR of a loop calling ``entry`` of LLVM IR ``text``, None where a call is left.
 
     A state byte starts as the result of
     ``@cell.<address>``, two a word is made of or split into as that of
     ``@cell.<low>.<high>``; one a store at no constant address may ``reach`` stays in memory,
-    and what is stored to one a load at a byte's index may is stored there too."""
+    and stores visible to indirect loads are mirrored in memory."""
 
     def opt(passes, text):
         return mlir.run(prefix, [*ENDLESS, f"-passes={passes}"], text)
 
-    head = re.search(rf"^define (?:internal )?(.*?) @{re.escape(entry)}\((.*?)\)", text, re.M)
-    ret, args = head.groups()
-    args = ", ".join(f"{a.split()[0]} 0" for a in args.split(",") if a.strip())
-    text = re.sub(r"(?m)^(attributes #\d+ = \{.*)\bnoinline\b", r"\1nounwind", text)
-    text += (
-        f"define void @{MAIN}() {{\n  br label %call\ncall:\n"
-        f"  call {ret} @{entry}({args})\n  br label %call\n}}\n"
-    )
-    text, done = opt(FLATTEN, text), set()
-    if len(_ENTRY.findall(text)) != 1:
-        return None
+    wrapped = _state(text, reach, stores, set(), prefix, entry=entry)
+    text, done = opt(FLATTEN, wrapped), set()
     # A byte made a value may be the index another loop unrolls by.
-    while cells := _promotable(text, reach, stores) - done:
-        words = _words(text, cells)
-        whole = {(low, high): "i16" for high, low in words.items()}
-        whole |= {(a,): "i8" for a in sorted(cells - words.keys() - set(words.values()))}
-        inits, starts = "", ""
-        for at, t in whole.items():
-            name = ".".join(map(str, at))
-            inits += f"  %of.{name} = alloca {t}\n  %init.{name} = call {t} @{CELL}{name}()\n"
-            inits += f"  store {t} %init.{name}, ptr %of.{name}\n"
-            if len(at) == 1:
-                inits += f"  %at.{name} = getelementptr i8, ptr %of.{name}, i64 0\n"
-            starts += f"declare {t} @{CELL}{name}() memory(none)\n"
-        read = cells & _indexed(text, reach)
-        text = _STORED.sub(
-            lambda m, read=read: m[0] + (_kept(m[0]) if int(m[1]) in read else ""), text
-        )
-        text = _by_words(text, words, f"word{len(done)}")
-        text = _PLACE.sub(lambda m, new=cells: f"%at.{m[1]}" if int(m[1]) in new else m[0], text)
-        text = text.replace(_KEPT, _M)
-        text = _ENTRY.sub(lambda m, inits=inits: m[0] + inits, text) + starts
-        text, done = opt(f"{PROMOTE},{FLATTEN}", text), done | cells
-    text = re.sub(r"(?m)^declare .*@__(?:word|high|low)\(.*\n", "", text) + WORDS
-    last = f"-passes=forceattrs,always-inline,globaldce,{PROMOTE}"
-    return mlir.run(prefix, [*ENDLESS, last], text)
+    while True:
+        cells, text = _promote(text, reach, stores, done, prefix, fixed=fixed)
+        if cells is None:
+            return None
+        if not cells:
+            break
+        done.update(cells)
+        text = opt(f"{PROMOTE},{UNROLL}", text)
+    return opt(f"globaldce,{PROMOTE}", text)
 
 
 def loops(text, prefix):
@@ -893,98 +841,23 @@ def left(copy):
     return out
 
 
-def _words(text, cells):
-    """``{high: low}`` of the bytes of ``cells`` the calls on words join or split, each in the
-    word it is most often a half of, and accessed at its address alone."""
-    apart = Counter(_PLACE.findall(text)) - Counter(m[3] for m in _ACCESS.finditer(text))
-    cells = cells - set(map(int, apart))
-    read = {v: int(a) for v, a in _AT_LOAD.findall(text)}
-    halves = {v: (word, half) for v, half, word in _BYTE.findall(text)}
-    found, split = Counter(), {}
-    for high, low in _JOINED.findall(text):
-        found[read.get(high), read.get(low)] += 1
-    for v, a in _AT_STORE.findall(text):
-        if v in halves:
-            split.setdefault(halves[v], set()).add(int(a))
-    for (word, half), at in split.items():
-        if half == "high":
-            found.update(product(at, split.get((word, "low"), ())))
-    out, held = {}, set()
-    for pair, _ in found.most_common():
-        if set(pair) <= cells and len(set(pair)) == 2 and not held & set(pair):
-            held.update(pair)
-            out[pair[0]] = pair[1]
-    return out
+def _state(text, reach, stores, done, prefix, **extra):
+    """Supply the LLVM helper with address facts indexed by source location."""
+    facts = {
+        "reach": reach,
+        "stores": stores or {},
+        "done": sorted(done),
+        **extra,
+    }
+    return mlir.run(prefix, ["di-state"], json.dumps(facts, default=int) + "\n" + text)
 
 
-def _by_words(text, words, name):
-    """LLVM IR ``text`` with each access of a byte of ``words`` (:func:`_words`) one of the whole
-    word, so that SROA has no part of one to split off; new values are called after ``name``."""
-    at = {a: (f"%of.{l}.{h}", 8 * (a == h)) for h, l in words.items() for a in (h, l)}
-    count = iter(range(len(text)))
-
-    def access(m):
-        res, v, a, rest = m.groups()
-        if int(a) not in at:
-            return m[0]
-        (word, shift), x = at[int(a)], f"%{name}.{next(count)}"
-        rest = _RANGE.sub("", rest)
-        read = f"  {x} = load i16, ptr {word}, align 1{rest}\n"
-        if res:
-            return f"{read}  {x}.s = lshr i16 {x}, {shift}\n  {res} = trunc i16 {x}.s to i8"
-        return (
-            f"{read}  {x}.k = and i16 {x}, {0xFF00 >> shift}\n  {x}.z = zext i8 {v} to i16\n"
-            f"  {x}.s = shl nuw i16 {x}.z, {shift}\n  {x}.w = or disjoint i16 {x}.k, {x}.s\n"
-            f"  store i16 {x}.w, ptr {word}, align 1{rest}"
-        )
-
-    return _ACCESS.sub(access, text)
-
-
-def _promotable(text, reach, stores=None):
-    """The bytes accesses at constant addresses reach that no other store may (``reach``)."""
-    free = {int(a) for a in _CELL.findall(text)}
-    bounds = None
-    for site, ptr in _sites(text, _STORE, _MAY_STORE):
-        if stores and site in stores:
-            free.difference_update(stores[site])
-            continue
-        if site not in reach and ptr:
-            if bounds is None:
-                bounds = _byte_offsets(text)
-            lo, hi = bounds.get(ptr, (0, 0xFFFF))
-        else:
-            lo, hi = reach.get(site, (0, 0xFFFF))
-        free -= {a for a in free if lo <= a <= hi}
-    return free
-
-
-def _indexed(text, reach):
-    """The addresses loads at a byte's index may ``reach``, not those through any pointer."""
-    bounds = (reach.get(n, (0, 0xFFFF)) for n, _ in _sites(text, _LOAD, _MAY_LOAD))
-    spans = {(lo, hi) for lo, hi in bounds if hi - lo <= 0xFF}
-    return {a for lo, hi in spans for a in range(lo, hi + 1)}
-
-
-def _byte_offsets(text):
-    """Bounds of pointers into M by a zero-extended byte plus a constant offset."""
-    indices = set(_BYTE_INDEX.findall(text))
-    bases = {p for p, g, i in _GEP.findall(text) if g == "M" and i in indices}
-    return {p: (int(k), int(k) + 255) for p, b, k in _OFFSET.findall(text) if b in bases}
-
-
-def _sites(text, plain, call):
-    """Location numbers of accesses at nonconstant addresses, zero for a lost location."""
-    lines = dict(_LINE.findall(text))
-    accesses = [(m[3], m[2]) for m in plain.finditer(text) if m[2][0] == "%"]
-    for tail, ptr in accesses + [(t, None) for t in call.findall(text)]:
-        at = re.search(r"!dbg (!\d+)", tail)
-        yield (int(lines.get(at[1], 0)) if at else 0), ptr
-
-
-def _kept(store):
-    """``store`` again, to memory that no byte made a value is taken out of."""
-    return store.replace(_M, _KEPT)
+def _promote(text, reach, stores, done, prefix, *, fixed=None):
+    """Promote fixed accesses, returning None for the set if inlining was incomplete."""
+    out = _state(text, reach, stores, done, prefix, fixed=fixed or {})
+    header, _, body = out.partition("\n")
+    cells = json.loads(header)
+    return (None if cells is None else set(cells)), body
 
 
 def recover(text, table):

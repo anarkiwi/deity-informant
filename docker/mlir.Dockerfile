@@ -1,4 +1,4 @@
-# MLIR and LLVM tools (apt.llvm.org): mlir-opt, mlir-translate and opt.
+# MLIR and LLVM tools (apt.llvm.org): mlir-opt, mlir-translate, opt and di-state.
 # The install layer is isolated so source edits do not rebuild it.
 ARG LLVM_VERSION=22
 
@@ -16,5 +16,11 @@ RUN apt-get update \
     && ln -s /usr/lib/llvm-${LLVM_VERSION}/bin/opt /usr/local/bin/opt \
     && rm -rf /var/lib/apt/lists/*
 
+FROM mlir AS analyzer
+RUN apt-get update && apt-get install -y --no-install-recommends g++ llvm-${LLVM_VERSION}-dev
+COPY build-di-state.sh di-state.cpp /src/
+RUN LLVM_CONFIG=llvm-config-${LLVM_VERSION} sh /src/build-di-state.sh /di-state
+
 FROM mlir AS run
+COPY --from=analyzer /di-state /usr/local/bin/
 WORKDIR /work

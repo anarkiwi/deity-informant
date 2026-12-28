@@ -8,7 +8,6 @@ off.
 from __future__ import annotations
 
 import json
-import re
 from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -38,7 +37,6 @@ KINDS = {"cursor": "pos", "accumulator": "acc"}
 CHOICES = ("arith.select", "llvm.freeze")
 #: The index of a ``getelementptr`` that an operand gives.
 DYNAMIC = -(1 << 31)
-#: The location of an operation's instruction, the first of those it was inlined through.
 #: What :meth:`_Loop.value` calls each operation, and the parts it is written in.
 COMPUTES = {
     f"arith.{how}": name
@@ -55,7 +53,6 @@ COMPUTES = {
 ROOM = 64
 #: When what a call leaves is, in :attr:`_Loop.order`.
 END = "end"
-SITE = re.compile(r'"o":(\d+):')
 #: Those that join two halves of a word.
 JOINS = ("arith.addi", "arith.ori")
 #: Those a bit of whose result is, carries aside, the same bit of an operand.
@@ -181,8 +178,6 @@ class _Loop(mlir.Values):
             if o.name == "llvm.store" or self.callee(o).startswith("__st.M"):
                 self.stores.setdefault(self.address(o.args[1])[1], []).append(o)
                 self.writes.append((o, self.span(o, *o.args[::-1])))
-        #: The addresses of the bytes made values.
-        self.kept = {a for at in self.cells.values() for a in at}
         #: ``{name of the first block of a loop inside: when a turn of it starts}``.
         self.order, self.now, self.turn, self.moments = {}, None, {}, []
         #: ``{when a turn of a loop inside starts: {value it carries to the next: its number}}``.
@@ -429,7 +424,7 @@ class _Loop(mlir.Values):
         added to the pointer, the ``index`` that of an array's element."""
         filled, made, rest, k = self.pointed(o)
         filled = filled or tuple(sorted(set().union(*(self.origins(x, set()) for x in made))))
-        pc, pair = self.pointers.get(llvmopt.number(o, SITE), (None, ()))
+        pc, pair = self.pointers.get(llvmopt.number(o), (None, ()))
         if not rest:
             return [(Stream(pair, filled, None, k, False, pc), None, self.paths.always)]
         unknown = Stream(pair, filled, None, k, True, pc)
@@ -471,17 +466,12 @@ class _Loop(mlir.Values):
         terms, k = self.address(at)
         if not terms:
             return k, k + self.width(v) // 8 - 1
-        return self.spans.get(llvmopt.number(o, SITE), (0, 0xFFFF))
+        return self.spans.get(llvmopt.number(o), (0, 0xFFFF))
 
     def written(self, o):
-        """Whether a store may come before load or call ``o`` of the same call to what it reads;
-        one at a byte's index alone reads what the state is."""
+        """Whether a previous store in this call may reach what the load reads."""
         low, high = self.span(o, o.args[0], o.res[0])
-        state = self.kept if high - low > 0xFF else ()
-        return any(
-            a <= high and low <= b and not (a == b and a in state) and self.paths.before(s, o)
-            for s, (a, b) in self.writes
-        )
+        return any(a <= high and low <= b and self.paths.before(s, o) for s, (a, b) in self.writes)
 
     def places(self, o):
         """``[(place, condition)]`` of the byte load or call ``o`` reads, by what names it as the
@@ -1155,11 +1145,11 @@ def elements(loop):
     return out
 
 
-def analyse(text, entry, reach, prefix, pointers=None, *, stores=None):
+def analyse(text, entry, reach, prefix, pointers=None, *, stores=None, fixed=None):
     """:func:`steps` of the loop calling ``entry`` of LLVM IR ``text``
     (:func:`llvmopt.endless`); empty where it does not flatten to one. ``pointers``: the address
     of each access's instruction and of the pointer it reads through, by location number."""
-    text = llvmopt.endless(text, entry, reach, prefix, stores)
+    text = llvmopt.endless(text, entry, reach, prefix, stores, fixed=fixed)
     if text is None:
         return {}, {}, {}
     blocks = llvmopt.loops(text, prefix)[llvmopt.MAIN]
@@ -1213,12 +1203,18 @@ def _left(ways, text, prefix):
     return out
 
 
+def register(address):
+    """The SID register shared by the corresponding offsets of each voice."""
+    offset = address - SID[0]
+    return REGISTERS[offset if offset >= 21 else offset % 7]
+
+
 def kind(cell):
     """What an array is called after its first byte ``cell``: a value moved on its way to a
     SID register after the register, else its role; ``array`` where nothing is known of it."""
     if cell is None or cell.role == "latch":
         return "array"
-    regs = {REGISTERS[r - SID[0] if r >= SID[21] else (r - SID[0]) % 7] for r in cell.regs}
+    regs = {register(r) for r in cell.regs}
     if cell.role in ("sweep", "accumulator") and len(regs) == 1:
         return regs.pop()
     return KINDS.get(cell.role, cell.role)

@@ -322,8 +322,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
         device = {f.name: [] for f in self.funcs}
         for f, o, lo, hi in accesses:
             fixed = o.name == "memref.load" and not written[lo : hi + 1].any()
-            tag = ".d" if self.apart(f, o) else ".s" if fixed else ""
-            device[f.name].append((tag, lo, hi))
+            bounded = is_write(o) and (self.run_of(f, o) is not None or self.overruns(f, o))
+            if o.name == "func.call":
+                apart = self.mem.io[lo : hi + 1].all()
+            else:
+                apart = bounded or self.mem.vol[lo : hi + 1].any()
+            tag = ".d" if apart else ".s" if fixed else ""
+            targets, single = (
+                self.loop_targets(f, o, lo, hi, bounded) if kw.get("view") else ((), None)
+            )
+            device[f.name].append((tag, lo, hi, targets, single))
         text = mlir.generic(self.top)
         self.load(mlir.parse(llvmopt.combined(text, self.prefix, ivs, device, **kw)))
 
@@ -334,15 +342,24 @@ class Module:  # pylint: disable=too-many-instance-attributes
             o.name == "func.call" and o.prop("callee") in ("@io_read", "@io_write")
         )
 
-    def apart(self, f, o):
-        """Whether access ``o`` of ``f`` is no plain one of memory: one that may reach a
-        volatile byte, a store made only inside the array it is bounded to (:meth:`run_of`,
-        :meth:`overruns`), or an I/O call that reaches nothing but volatile bytes."""
-        lo, hi = f.addr_iv(o)
-        if o.name == "func.call":
-            return bool(self.mem.io[lo : hi + 1].all())
-        bounded = is_write(o) and (self.run_of(f, o) is not None or self.overruns(f, o))
-        return bool(bounded or self.mem.vol[lo : hi + 1].any())
+    def loop_targets(self, f, o, lo, hi, bounded):
+        """Exact store targets and a single unconditional RAM address over all copies."""
+        if self.paths is None or o.pc is None:
+            return (), None
+        store = is_write(o)
+        pcs = self.copies_of(f.name, o.pc)
+        # An indirect load can fetch its pointer and its data under the same PC.
+        if not store and (
+            o.name == "func.call" or any(not self.modes(q) <= {"zp", "abs"} for q in pcs)
+        ):
+            return (), None
+        targets = set().union(*(self.path_accesses.get((q, store), ()) for q in pcs))
+        single = None
+        if len(targets) == 1 and not bounded and o.name != "func.call":
+            a = next(iter(targets))
+            if lo <= a <= hi and not self.mem.vol[a]:
+                single = a
+        return sorted(targets) if store else (), single
 
     def copies_of(self, name, pc):
         """The instruction PCs of every copy of instruction ``pc`` of function ``name``."""
@@ -853,18 +870,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 b.ops = [o for o in b.ops if id(o) not in gone]
             f.reindex()
 
-    def loop_stores(self, at):
-        """Store targets over all copies and proven paths, by LLVM location."""
-        if self.paths is None:
-            return {}
-        targets = defaultdict(set)
-        for f in self.funcs:
-            for o in f.walk():
-                if o.name == "memref.store" and o.pc is not None:
-                    for pc in self.copies_of(f.name, o.pc):
-                        targets[o.pc].update(self.path_accesses.get((pc, True), ()))
-        return {n: targets[pc] for n, (pc, _) in at.items() if targets.get(pc)}
-
     def simplify(self):
         """Take the functions after LLVM's passes over their words, each of memory's two
         bytes one value to it (:func:`arithmetic.hide`), and find what a call of the one entry
@@ -875,7 +880,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if len(entries) == 1:
                 at = {n: self.pointer(where) for n, where in enumerate(table.locs, 1)}
                 found = playloop.analyse(
-                    low, entries[0], table.reach, self.prefix, at, stores=self.loop_stores(at)
+                    low,
+                    entries[0],
+                    table.reach,
+                    self.prefix,
+                    at,
+                    stores=table.stores,
+                    fixed=table.fixed,
                 )
                 self.calls_do, self.elements_do, self.turns_do = found
 

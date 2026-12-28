@@ -492,7 +492,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     )
     run = mlir.runner(build=True) if prefix is None else prefix
     if run is None:
-        raise RuntimeError("needs mlir-opt on PATH or Docker")
+        raise RuntimeError(f"needs {', '.join(mlir.TOOLS)} on PATH or Docker")
     top = mlir.parse(mlir.optimize(text, run, emit.procedures(funcs)))
     timed("mlir")
     memory = _memory(p)

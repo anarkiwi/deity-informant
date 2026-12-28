@@ -36,9 +36,17 @@ deity-informant = "deity_informant.cli:main"
 [tool.setuptools.packages.find]
 include = ["deity_informant*"]
 
+[tool.setuptools.package-data]
+deity_informant = ["_llvm/mlir.Dockerfile", "_llvm/build-di-state.sh", "_llvm/di-state.cpp"]
+
 # Wheels carry the native IR as `deity_informant._native`: `maturin build --release` (CI) or
 # `maturin develop`. The sdist builds with setuptools above and installs pure Python only.
 [tool.maturin]
+include = [
+    "deity_informant/_llvm/mlir.Dockerfile",
+    "deity_informant/_llvm/di-state.cpp",
+    "deity_informant/_llvm/build-di-state.sh",
+]
 manifest-path = "crates/di-py/Cargo.toml"
 module-name = "deity_informant._native"
 python-source = "."
