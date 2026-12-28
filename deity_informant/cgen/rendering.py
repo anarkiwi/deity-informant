@@ -19,6 +19,7 @@ from . import (
     cost,
     emit,
     folds,
+    frame,
     inventory,
     lookaside,
     mlir,
@@ -53,7 +54,7 @@ from .layout import Names
 from .program import code_facts, layout_facts, prologue_name
 from .regions import Memory, code_bytes, pointer_pairs
 from .runtime import HELPERS, OOB_HELPERS, OOB_TRAP, access_helpers, checked_reader, prologue_c
-from .scratch import scratch_bytes
+from .scratch import cyclic_scratch, scratch_bytes
 
 PROLOGUE = """#include <stdint.h>
 #include "{header}"
@@ -249,6 +250,8 @@ def _text(p, mod, header):
     """The :class:`_Text` of the structured module ``mod``: the runtime its accesses need, its
     data and its functions."""
     mem, fns = mod.mem, mod.functions()
+    if mod.frame:
+        frame.scope(fns, {name for _, name in p.entries}, {mod.var_name(a) for a in mod.frame})
     used, helpers = set(mod.uses.symbols), set(mod.uses.helpers)
     var_spans, mapped = mod.var_spans()
     helpers |= ({"oob_rd"} if mod.uses.checked else set()) | ({"cgen_var"} if mapped else set())
@@ -492,13 +495,16 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if p.fixed is not None and p.fixed.size:
         funcs = copy.deepcopy(funcs)
         symbols = _guard_symbols(funcs, _reads_fixed(p.image, p.starts, p.fixed))
-    access = AccessFacts(p.image, p.opcodes)
+    memory = _memory(p)
+    access = AccessFacts(p.image, p.opcodes, memory[0].pairs)
+    scratch = scratch_bytes(p, funcs, access)
+    shared = cyclic_scratch(funcs, scratch, access.pairs)
     text, traps, whys, regfile = emit.emit(
         funcs,
         p.entries,
         bool(p.sensitive),
         len(symbols),
-        scratch_bytes(p, funcs, access),
+        scratch - shared,
         dead_pcs(p, funcs),
         None if p.below is None else (p.below, p.volatile),
     )
@@ -507,13 +513,13 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         raise RuntimeError(f"needs {', '.join(mlir.TOOLS)} on PATH or Docker")
     top = mlir.parse(mlir.optimize(text, run, emit.procedures(funcs)))
     timed("mlir")
-    memory = _memory(p)
     mod = _module(p, top, memory, symbols, regfile, placed=placed, compact=compact, layout=layout)
     mod.access = access
     mod.combine(run)
     mod.prune()
     mod.partition()
     timed("layout")
+    mod.frame = shared.intersection(mod.state.scalars).difference(mod.var_at)
     mod.structure()
     timed("structure")
     text = _text(p, mod, header)

@@ -241,7 +241,10 @@ naming its address in `stored`.
    Calls with unused results can disappear if the callee has no effects or loops.
    A function with no remaining results returns `void`. A single result uses its
    scalar type. Multiple results share a C record returned by value, with a local
-   at each call site so the call executes once.
+   at each call site so the call executes once. A trap ends the path even if
+   the IR has a placeholder return after it. After C function splitting, the
+   printer drops unused field copies while preserving the call. A caller that
+   returns all fields unchanged in order forwards the record directly.
    The arithmetic pass ([arithmetic](arithmetic.md)) reads byte operations joined by a carry
    as one word operation: an `ADC` or `SBC` chain, a carry branch that steps the high byte, a
    two-byte shift, and a store the next store to its byte overwrites.

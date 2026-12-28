@@ -89,6 +89,15 @@ memory. For `(zp),Y`, separate bus slots can prove that every folded copy reads
 the same fixed pointer. Both halves can then travel together through parameters
 and results if neither byte is also a data target.
 
+For recursive call groups, the storage planner compares the number of internal
+call edges with the number of direct accesses to each scratch byte. When the
+edges outnumber the accesses and a writer in the group reaches a separate
+reader, the planner considers shared storage. Pointer pairs stay together in
+SSA. Directly addressed scalars chosen for sharing live in an automatic
+`struct cgen_scratch` at the public entry. Only helpers reaching those scalars
+receive a pointer to it. The inventory records these addresses in
+`frame_scratch` separately from `ssa_scratch` and mutable globals.
+
 ## Song data
 
 A different song of the set may change only extents, sizes, packing and placement, which the

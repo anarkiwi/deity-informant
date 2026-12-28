@@ -66,6 +66,8 @@ def _uses(parts, registers):
 
 def _state(mod, plan, owners):
     for addr in mod.state.scalars:
+        if addr in mod.frame:
+            continue
         name = mod.var_name(addr)
         yield name, "scalar", [int(addr)], name, 0
     addresses = []
@@ -203,6 +205,7 @@ def report(mod, text, made, info, program):
         "schema": 1,
         "layouts": layouts,
         "ssa_scratch": scratch,
+        "frame_scratch": sorted(mod.frame),
         "io": io,
         "smc": smc,
         "helpers": sorted(text.helpers),

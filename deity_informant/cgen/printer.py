@@ -215,6 +215,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: Per indexed access asked about (:meth:`clamped`) whether it is clamped.
         self.clamps, self.contra, self.overrun_sites = {}, None, None
         #: The promoted cells an access may find by address (:meth:`mapped`).
+        self.frame = set()
         self.var_at = []
         self.offsets, self.insn = {}, np.zeros(0x10000, dtype=bool)
         #: The bytes the caller reads between calls: no store of them is unread.
@@ -959,26 +960,26 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def forward(self):
         """Read each result a lifted function returns unchanged from a parameter (on every
-        return, through block arguments and the calls that forward theirs) as the argument
+        reachable return, through block arguments and the calls that forward theirs) as the argument
         its call passes. Also fold duplicate and constant results. Return whether
         any use changed so dead-value elimination can trim signatures."""
-        through = {}
+        columns = {f: f.return_columns() for f in self.funcs if f.private}
+        through = {f.name: {} for f in columns}
         changed = True
         while changed:
             changed = False
-            for f in self.funcs:
-                if not f.private:
-                    continue
-                rets = [o for o in f.walk() if o.name == "func.return"]
+            for f, results in columns.items():
                 params = [a for a, _ in f.blocks[0].args]
-                have = through.setdefault(f.name, {})
-                for j, t in enumerate(f.results()):
-                    ps = {f.param_of(r.args[j], through, set()) for r in rets}
+                have = through[f.name]
+                for j, values in enumerate(results):
+                    if j in have:
+                        continue
+                    ps = {f.param_of(v, through, set()) for v in values}
                     p = ps.pop() if len(ps) == 1 else None
-                    if p is not None and j not in have and f.types[params[p]] == t:
+                    if p is not None and f.types[params[p]] == f.types[values[0]]:
                         have[j] = p
                         changed = True
-        return unused.forward(self.funcs, through)
+        return unused.forward(self.funcs, through, columns)
 
     def reg_iv(self, name, pcs, j):
         """The hull of the values register-file position ``j`` (``A``, ``X`` or ``Y``) holds at
@@ -1477,7 +1478,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
             )
         out += [
             cn.decl(n, "uint8_t", cn.ident(n + "_INIT"))
-            for n in map(self.var_name, self.state.scalars)
+            for n in map(
+                self.var_name, (a for a in self.state.scalars if not plan or a not in self.frame)
+            )
         ]
         if plan and plan.backing:
             return [*out, plan.definition()]
@@ -1496,7 +1499,15 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def state_h(self, plan):
         """The ``.h``'s initial values of the promoted state."""
         img = self.mem.init
-        out = [f"#define {self.var_name(a)}_INIT 0x{img[a]:02X}" for a in self.state.scalars]
+        out = [
+            f"#define {self.var_name(a)}_INIT 0x{img[a]:02X}"
+            for a in self.state.scalars
+            if a not in self.frame
+        ]
+        if self.frame:
+            out.append("struct cgen_scratch {")
+            out.extend(f"uint8_t {self.var_name(a)};" for a in sorted(self.frame))
+            out.append("};")
         out.extend(plan.header(img))
         return out
 

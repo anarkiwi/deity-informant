@@ -52,6 +52,8 @@ from .statements import (
     merge_tails,
     namer,
     negation,
+    prune_projections,
+    result_pieces,
     shared_jump,
     strip_continue,
     zeroed,
@@ -1758,10 +1760,12 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         got = reduce_function(
             cn.define(head, [*locals_, *body]),
             NORETURN,
-            cn.type_decl(self.mod.ret_type(self.f) if self.f.gives else "uint8_t"),
+            cn.type_decl("uint8_t"),
             outer=self.mod.outer,
             name=namer(self.mod.hw_names),
         )
+        if self.f.gives:
+            result_pieces(got, self.mod.ret_type(self.f))
         self.prov["pieces"] = [
             x.decl.name for x in got if x.decl.name != self.name and not is_helper(x)
         ]
@@ -1773,6 +1777,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             else:
                 self.prov["reduced"].append(e)
         for fd in got:
+            if self.mod.result_types:
+                fd.body.block_items = prune_projections(fd.body.block_items, self.mod.result_types)
             zeroed(fd.body.block_items)
             conditionals(fd, self.mod.outer)
         if not self.f.private:

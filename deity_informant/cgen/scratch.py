@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, defaultdict, deque
 
+import networkx as nx
 import numpy as np
 from cloudchaymber.flow.graph import Graph
 from cloudchaymber.flow.lattice import MustSet
@@ -48,7 +49,8 @@ def scratch_bytes(p, funcs, access=None):
                 keep -= paths.addresses([op[4]])
             else:
                 keep -= access.dynamic(paths, pcs, stored)
-    return frozenset(_whole_words(keep, pointer_pairs(p.image, p.starts)))
+    pairs = access.pairs if access.pairs is not None else pointer_pairs(p.image, p.starts)
+    return frozenset(_whole_words(keep, pairs))
 
 
 def _whole_words(keep, pairs):
@@ -167,3 +169,39 @@ def _load_bytes(ops):
         if op[0] == "LOAD" and op[2][0][0] == "c":
             out |= _bytes(op)
     return out
+
+
+def cyclic_scratch(funcs, candidates, pairs):
+    """Scratch reaching readers through a cycle of calls from a distinct writer.
+
+    A recursive component can carry a value through each of its edges. Keep
+    storage at the entry if the cycle has more internal transfers than direct
+    accesses to the byte. Pointer pairs retain their common SSA representation.
+    """
+    if not candidates:
+        return set()
+    candidates = candidates.difference(pairs, pairs.values())
+    calls = nx.DiGraph()
+    accesses = Counter()
+    loads, stores = defaultdict(set), defaultdict(set)
+    for i, fn in enumerate(funcs):
+        for op in emit.ops(fn):
+            if op[0] == "CALL":
+                calls.add_edge(i, op[3])
+            elif op[0] in ("LOAD", "STORE") and op[2][0][0] == "c":
+                for a in candidates.intersection(_bytes(op)):
+                    accesses[a] += 1
+                    (loads if op[0] == "LOAD" else stores)[a].add(i)
+    shared = set()
+    for group in nx.strongly_connected_components(calls):
+        if len(group) == 1:
+            continue
+        transfers = calls.subgraph(group).number_of_edges()
+        written = [a for a, owners in stores.items() if owners & group and transfers > accesses[a]]
+        if written:
+            reached = nx.descendants(calls, next(iter(group))) | group
+            for a in written:
+                readers = loads[a] & reached
+                if readers - stores[a]:
+                    shared.add(a)
+    return shared

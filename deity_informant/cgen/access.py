@@ -10,7 +10,8 @@ class AccessFacts:
     data by an indirect operation can overlap either byte of its pointer.
     """
 
-    def __init__(self, image, forms=None):
+    def __init__(self, image, forms=None, pairs=None):
+        self.pairs = pairs
         self.image = image
         self.forms = forms or {}
         self._last = {}

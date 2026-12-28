@@ -37,6 +37,7 @@ def test_discontiguous_fields():
     mod = SimpleNamespace(
         state=SimpleNamespace(scalars=[], structs=[([10, 20], [1])]),
         field_name=lambda s, d: "field",
+        frame=set(),
         regfile=[],
         result_types={},
     )

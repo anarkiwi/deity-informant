@@ -622,6 +622,24 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 self.uses[a] = self.uses.get(a, 0) + 1
                 self.users.setdefault(a, []).append(o)
 
+    def return_columns(self):
+        """One tuple per result, over exits reachable without passing through a trap."""
+        exits, seen, todo = [], set(), [self.blocks[0].name]
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            block = self.block_of[name]
+            if self.traps(block):
+                continue
+            term = block.ops[-1]
+            if term.name == "func.return":
+                exits.append(term.args)
+            else:
+                todo.extend(term.succs)
+        return tuple(zip(*exits, strict=True))
+
     def param_of(self, v, through, seen):
         """The index of the parameter value ``v`` always equals, or None: the parameter, a
         block argument every edge gives one, or a call's result its callee returns from the

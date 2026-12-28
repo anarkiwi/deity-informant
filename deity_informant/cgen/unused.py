@@ -175,11 +175,10 @@ def _restore(op, kept):
     return tables
 
 
-def _forwarded(f, through):
+def _forwarded(f, through, columns):
     """Results identical to an argument, constant or earlier result on every exit."""
-    exits = [o.args for o in f.walk() if o.name == "func.return"]
     seen = {}
-    for i, column in enumerate(zip(*exits, strict=True)):
+    for i, column in enumerate(columns):
         values = set(column)
         if i in through:
             yield i, "argument", through[i]
@@ -192,9 +191,9 @@ def _forwarded(f, through):
         seen.setdefault(column, i)
 
 
-def forward(funcs, through):
+def forward(funcs, through, columns):
     """Bypass proven call results. Dead-value elimination owns signature changes."""
-    plans = {f.name: list(_forwarded(f, through[f.name])) for f in funcs if f.private}
+    plans = {f.name: list(_forwarded(f, through[f.name], cols)) for f, cols in columns.items()}
     changed = False
     for f in funcs:
         sub, constants = {}, {}

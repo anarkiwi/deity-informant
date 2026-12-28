@@ -7,7 +7,7 @@ import copy
 from collections import Counter
 
 from pycparser import c_ast
-from wayward_eagle.c import query as cq, stmt as cs
+from wayward_eagle.c import is_helper, query as cq, stmt as cs
 
 from . import cnodes as cn
 
@@ -119,6 +119,94 @@ def conditionals(fd, outer):
     for body, i, st in cs.positions(fd.body.block_items):
         if isinstance(st, c_ast.If) and cs.block(st.iffalse):
             body[i] = _choice(st, types)
+
+
+def result_pieces(definitions, result_type):
+    """Propagate the entry's result type down returned calls to extracted helpers.
+
+    The reducer also creates helpers for control flow. Those return scalar
+    exit codes even when the original function returns a record.
+    """
+    pieces = {fd.decl.name: fd for fd in definitions[:-1] if not is_helper(fd)}
+    todo = [definitions[-1]]
+    while todo and pieces:
+        for st in cs.walk(todo.pop().body.block_items):
+            if isinstance(st, c_ast.Return) and isinstance(st.expr, c_ast.FuncCall):
+                name = st.expr.name.name
+                if name in pieces:
+                    fd = pieces.pop(name)
+                    fd.decl.type.type = cn.type_decl(result_type, name)
+                    todo.append(fd)
+
+
+def _forward_record(body, end, records, changes):
+    """Replace a call, its ordered field copies and identical return by a tail call."""
+    literal = body[end].expr
+    if not isinstance(literal, c_ast.CompoundLiteral):
+        return
+    tag = tuple(literal.type.type.type.names)
+    fields = records.get(tag)
+    if not fields or end <= len(fields) or len(literal.init.exprs) != len(fields):
+        return
+    start = end - len(fields) - 1
+    base = body[start]
+    if not (
+        isinstance(base, c_ast.Decl)
+        and isinstance(base.init, c_ast.FuncCall)
+        and isinstance(base.type, c_ast.TypeDecl)
+        and tuple(base.type.type.names) == tag
+    ):
+        return
+    for decl, value, field in zip(body[start + 1 : end], literal.init.exprs, fields, strict=True):
+        if not (
+            isinstance(decl, c_ast.Decl)
+            and isinstance(value, c_ast.ID)
+            and decl.name == value.name
+            and isinstance(decl.init, c_ast.StructRef)
+            and decl.init.type == "."
+            and isinstance(decl.init.name, c_ast.ID)
+            and decl.init.name.name == base.name
+            and decl.init.field.name == field
+        ):
+            return
+    for i in range(start, end):
+        changes[id(body), i] = []
+    changes[id(body), end] = [c_ast.Return(base.init, base.coord)]
+
+
+def prune_projections(items, result_types=None):
+    """Drop unused fields copied from local result records after function splitting.
+    Keep the call for its effects even if no field survives.
+    """
+    records = {
+        tuple(tag.split()): [name for name, _ in fields]
+        for fields, tag in (result_types or {}).items()
+    }
+    mentions = cs.mentions(items)
+    changes, projected, calls = {}, set(), {}
+    for body, i, st in cs.positions(items):
+        if isinstance(st, c_ast.Return):
+            _forward_record(body, i, records, changes)
+        if not isinstance(st, c_ast.Decl):
+            continue
+        spot = id(body), i
+        init = st.init
+        if isinstance(init, c_ast.FuncCall):
+            calls[st.name] = spot, init
+        elif (
+            isinstance(init, c_ast.StructRef)
+            and init.type == "."
+            and isinstance(init.name, c_ast.ID)
+            and mentions[st.name] == 1
+        ):
+            changes[spot] = []
+            projected.add(init.name.name)
+            mentions[init.name.name] -= 1
+    for name in projected & calls.keys():
+        if mentions[name] == 1:
+            spot, call = calls[name]
+            changes[spot] = [call]
+    return cs.put(items, changes) if changes else items
 
 
 def zeroed(items):
