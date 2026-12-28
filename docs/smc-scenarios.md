@@ -142,3 +142,69 @@ individually place), `device-no-oracle` (a device no oracle models) and
 code or SH* value aiming). A cell witnessed by several programs records `inexact` if any
 witness is, else `exact_deopt` or `exact_nodeopt` from its exact witnesses, and a lift reason
 only when no witness lifts.
+
+## Generating play routines from lift inventories
+
+For a certified program, collect the storage plan while translating. Use the same
+arguments as a normal translation, including the device model for register groups.
+
+```python
+from deity_informant.cgen import infojson, inventory, translate
+
+with inventory.collect():
+    c, header, info = translate(*args, **kwargs)
+infojson.write(info["inventory"], "build/target.json")
+```
+
+Each layout records emitted mutable storage and views. Count a row once when
+its key equals its backing. Sizes describe the default C layout before linking.
+Placed addresses describe the alternative external placement. Packed runs use
+half-open intervals. The audit includes masks and packed search indexes, but
+omits general constant tables, automatic locals and host storage.
+
+The evidence spans all certified paths including synthetic paths. Each site
+contains the PC, read or write, whether its access set contains several bytes,
+and the addressing mode in the original image. A pointer fetch can account for
+several bytes. Functions are direct identifier references in generated function
+ASTs. Macro expansion and runtime dispatch can leave a backing without a direct
+reference. Scratch means every certified path that reads a byte first stores it.
+Unknown lifetime leaves persistence open. Roles annotate their source addresses.
+A role somewhere in a block says nothing about its other bytes. Unclassified
+lists both allocations and views lacking any role.
+
+Run with the C lift test toolchain available. Repeat `--target` to combine
+inventories or full info files. Omit it for unguided generation.
+
+```sh
+python -m deity_informant.smc.corpus --target build/target.json --seed 42 --rounds 8 --out build/suite.json
+python -m deity_informant.smc.corpus --replay build/suite.json --out build/check.json
+```
+
+The fixed progression adds a timer, indexed state, offset tables, reversed
+order, pointer loads, helpers, patched immediates and aliased accesses.
+Random rounds combine those operations and vary the timer step, initial value
+and destination register. Each case runs init and two complete timer cycles.
+The harness checks the compiled lift against the original routine.
+
+The first routine exhibiting each signature supplies a witness in `retained`.
+Read its `new` entries alongside `case.features` and the saved assembly.
+Replay uses that assembly directly and fails on changed signatures or execution
+errors. An intended improvement can change a signature. Review the difference
+before replacing a suite. Missing target signatures are coverage gaps and do
+not fail execution. Signature coverage alone cannot establish equivalence on
+programs outside the suite.
+
+Use `missing` to choose the next generator operation. For example,
+
+* For `modes/region/scratch/indy+zp`, have one helper store a zero-page
+  pointer and another read through it. Call each from several sites.
+* For `io/group_offset`, load byte offsets from a table and index a grouped
+  register. Check the AST classification after lifting.
+* For a mixed block with counter, flag and latch roles, interleave those
+  updates and scratch in a common indexed range. Verify both the observed
+  role combination and the storage plan. Independent variables can lower
+  to separate allocations.
+
+Targets measure the resulting lifts. The random sampler draws from its
+implemented operations independently of the target. Adding more rounds
+cannot cover an operation absent from that vocabulary.

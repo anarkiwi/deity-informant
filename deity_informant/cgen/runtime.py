@@ -162,7 +162,9 @@ def _rd(regions, vol, spans, var=False, below=False):
     )
 
 
-def _unheld_h(mem, used, cases, program, ram=None):
+def _unheld_h(
+    mem, used, cases, program, ram=None, storage=None
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
     """The ``.h``'s tables of :func:`_unheld` over the bytes ``cgen_rd`` finds in no array
     (none in a region, a held span when ``used`` holds the code, or a promoted cell of
     ``cases``) outside the volatile ranges: those of ``loaded`` and the ``program`` mask
@@ -197,6 +199,17 @@ def _unheld_h(mem, used, cases, program, ram=None):
             f"#define CGEN_{name}_LEN {hexes((n for _, n in runs), 0) or '0'}",
         ]
         if name == "RAM":
+            if storage is not None:
+                storage["RAM"] = {
+                    "kind": "runtime",
+                    "address": 0,
+                    "backing": "RAM",
+                    "offset": 0,
+                    "mutable": True,
+                    "static": True,
+                    "bytes": max(1, sum((n for _, n in runs))),
+                    "runs": [[int(o), int(o + n)] for o, n in runs],
+                }
             at = np.cumsum([0] + [n for _, n in runs])
             data = b"".join(bytes(mem.image[o : o + n]) for o, n in runs)
             out += [
@@ -241,7 +254,7 @@ def _wr(vol, var=False, ext=False, below=False):
 
 
 def access_helpers(
-    mem, helpers, used, cases, program, ram, ext=False
+    mem, helpers, used, cases, program, ram, ext=False, storage=None
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """``(c lines, h lines)``: ``oob_rd`` (unless the host's) and ``wr`` over the regions
     outside the held spans, the volatile ranges and the held spans (whose data bytes ``Cj_DATA``
@@ -271,7 +284,7 @@ def access_helpers(
         out += _var(cases, ext)
     if reads or writes:
         program = np.zeros(0x10000, dtype=bool) if program is None else program
-        h = _unheld_h(mem, used, cases if var else (), program, ram if writes else None)
+        h = _unheld_h(mem, used, cases if var else (), program, ram if writes else None, storage)
         out += UNHELD + (RAM if writes else []) + _unheld(writes)
     if reads:
         out += _rd(regions, vol, spans, var, below)
