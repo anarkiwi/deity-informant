@@ -170,7 +170,12 @@ ASTs. Macro expansion and runtime dispatch can leave a backing without a direct
 reference. Scratch means every certified path that reads a byte first stores it.
 Unknown lifetime leaves persistence open. Roles annotate their source addresses.
 A role somewhere in a block says nothing about its other bytes. Unclassified
-lists both allocations and views lacking any role.
+lists both allocations and views lacking any role. The metric
+`unclassified_fields` counts individual arrays without a role, including
+members of a shared allocation. The `ssa_scratch` list identifies the original
+addresses promoted to the register file. A value record returned from a helper
+contributes `ssa/multi_result` to the coverage target and occupies no global
+storage.
 
 Use the development dependencies, including pyelftools, and the C lift test
 toolchain. The [storage target](../tests/fixtures/storage.json) contains only
@@ -200,8 +205,10 @@ guide new designs. For example,
 
 * `modes/region/scratch/indy+zp` suggests passing a zero-page pointer between
   helpers called from multiple sites.
-* `io/group_offset` suggests loading byte offsets from a table to index grouped
-  hardware registers.
+* `io/group` exercises proven voice selectors. A table of byte offsets tests
+  whether the lift can recover a selector from its index.
+* `ssa/scratch` and `ssa/multi_result` exercise temporaries that cross calls
+  and helpers returning several live values.
 * A mixed block with counters, flags, latches and sweeps suggests interleaving
   these updates with scratch and varying which addresses a pointer spans.
 

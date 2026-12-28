@@ -8,6 +8,7 @@ from cloudchaymber.isa import OPCODES
 from pycparser import c_ast
 
 from . import cnodes as cn
+from .emit import SCRATCH
 from .program import code_facts
 
 enabled = ContextVar("storage_inventory", default=False)
@@ -63,14 +64,19 @@ def _uses(parts, registers):
     return owners, io
 
 
-def _state(mod):
+def _state(mod, plan, owners):
     for addr in mod.state.scalars:
-        yield mod.var_name(addr), "scalar", [int(addr)], 1
-    for i, (bases, fields) in enumerate(mod.state.structs):
-        for offset in fields:
-            yield mod.field_name(i, offset), "field", [int(a + offset) for a in bases], len(bases)
-    for reg, width in sorted(mod.structs.items()):
-        yield f"rv{reg}", "result", [], (width + 7) // 8
+        if addr in mod.frame:
+            continue
+        name = mod.var_name(addr)
+        yield name, "scalar", [int(addr)], name, 0
+    addresses = []
+    for name, cells in plan.arrays.items():
+        yield name, "field", list(cells), plan.backing or name, len(addresses)
+        addresses.extend(cells)
+    if plan.backing:
+        owners[plan.backing] = set().union(*(owners[name] for name in plan.arrays))
+        yield plan.backing, "fields", addresses, plan.backing, 0
 
 
 def _evidence(moves, program):
@@ -94,8 +100,6 @@ def _evidence(moves, program):
 
 def _describe(row, evidence):
     roles, sites, scratch = evidence
-    if row["kind"] == "result":
-        return {"roles": ["multi_result"], "lifetime": "register"}
     start = row["address"]
     runs = row.get("runs", [(start, start + row["bytes"])])
     addresses = row.get("addresses")
@@ -174,20 +178,25 @@ def report(mod, text, made, info, program):
     owners, io = _uses(text.parts, mod.hw_names)
     evidence = _evidence(info["state_moves"], program)
     signatures = {"io/" + x["form"] for x in io}
+    scratch = [r - SCRATCH for r in mod.regfile if r >= SCRATCH]
+    if scratch:
+        signatures.add("ssa/scratch")
+    if mod.result_types:
+        signatures.add("ssa/multi_result")
     smc = info["state"]["smc_operands"]
     signatures.update("operand/" + key for key, value in smc.items() if key != "bytes" and value)
     layouts = []
     for key, (_, _, rows) in made.items():
-        for name, kind, addresses, size in _state(mod):
+        for name, kind, addresses, backing, offset in _state(mod, text.fields, owners):
             rows[name] = {
                 "kind": kind,
                 "addresses": addresses,
                 "address": addresses[0] if addresses else None,
-                "bytes": size,
-                "backing": name,
+                "bytes": len(addresses),
+                "backing": backing,
                 "mutable": True,
-                "static": kind == "result",
-                "offset": 0,
+                "static": False,
+                "offset": offset,
             }
         layout, features = _layout(rows, owners, evidence)
         layouts.append({"state": key, **layout})
@@ -195,6 +204,8 @@ def report(mod, text, made, info, program):
     return {
         "schema": 1,
         "layouts": layouts,
+        "ssa_scratch": scratch,
+        "frame_scratch": sorted(mod.frame),
         "io": io,
         "smc": smc,
         "helpers": sorted(text.helpers),

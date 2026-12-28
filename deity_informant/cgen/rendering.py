@@ -19,6 +19,7 @@ from . import (
     cost,
     emit,
     folds,
+    frame,
     inventory,
     lookaside,
     mlir,
@@ -28,6 +29,8 @@ from . import (
     traps as trapinfo,
     units,
 )
+from .access import AccessFacts
+from .fields import Fields
 from .enums import Enums
 from .header import (
     IX,
@@ -51,7 +54,7 @@ from .layout import Names
 from .program import code_facts, layout_facts, prologue_name
 from .regions import Memory, code_bytes, pointer_pairs
 from .runtime import HELPERS, OOB_HELPERS, OOB_TRAP, access_helpers, checked_reader, prologue_c
-from .scratch import scratch_bytes
+from .scratch import cyclic_scratch, scratch_bytes
 
 PROLOGUE = """#include <stdint.h>
 #include "{header}"
@@ -150,6 +153,7 @@ class _Text:
     #: The ``.h``'s tables of the bytes no array holds.
     unheld: list
     storage: dict
+    fields: Fields
 
 
 def _held(p, b):
@@ -221,7 +225,7 @@ def _module(p, top, memory, symbols, regfile, *, placed, compact, layout):
     mod.opcodes = {
         int(a): sorted(v) for a, v in sorted((p.sets or {}).items()) if a in p.starts and cells[a]
     }
-    mod.forms = p.opcodes or {}
+
     mod.cells[lo:hi] |= ~mem.constant[lo:hi] & ~mem.vol[lo:hi]
     mod.lifted = {f"f{j}": (fn["pc"], list(fn.get("copies", ()))) for j, fn in enumerate(p.funcs)}
     mod.lifted.update({name: (pc, []) for pc, name in p.entries})
@@ -246,6 +250,8 @@ def _text(p, mod, header):
     """The :class:`_Text` of the structured module ``mod``: the runtime its accesses need, its
     data and its functions."""
     mem, fns = mod.mem, mod.functions()
+    if mod.frame:
+        frame.scope(fns, {name for _, name in p.entries}, {mod.var_name(a) for a in mod.frame})
     used, helpers = set(mod.uses.symbols), set(mod.uses.helpers)
     var_spans, mapped = mod.var_spans()
     helpers |= ({"oob_rd"} if mod.uses.checked else set()) | ({"cgen_var"} if mapped else set())
@@ -269,7 +275,8 @@ def _text(p, mod, header):
     for b in sorted(mem.blocks_used & mem.searched) if states else ():
         c.append(units.Part((runtime, packing.IX.format(b=b)), units.EVERY))
     c.append(units.Part((runtime, "CGEN_STORAGE"), units.STATE))
-    for x in mod.state_c():
+    fields = Fields.plan(mod)
+    for x in mod.state_c(fields):
         c.append(units.Part(_tagged(x, runtime), units.STATE if x.name else units.HEADER))
     ram = mod.stored()
     ram = True if ram is None else ram
@@ -312,7 +319,7 @@ def _text(p, mod, header):
         )
         for x in fns
     ]
-    return _Text(c, used, helpers, regions, states, unheld, storage)
+    return _Text(c, used, helpers, regions, states, unheld, storage, fields)
 
 
 def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
@@ -323,6 +330,7 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     mem.packs, extents = state_packs(mem, mod, c_text, text.states[k]) if text.states else ({}, {})
     at = placement(mem, mod, mem.packs, extents) if placed else None
     store = [] if named is None else named.header()
+    store.extend(mod.result_decls())
     rows = copy.deepcopy(text.storage)
     store += storage_h(mem, text.used, text.helpers, text.regions, at, rows)
     if at is not None:
@@ -332,7 +340,7 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     written = mod.arrays | mod.mirrored
     store += objects_h(mem, mod.dobjs, mem.packs, extents, run, written, mod.ext_len, rows)
     store += overrun_h(mod.dobjs, mod.ext_len, mod.ext_end)
-    store += mod.state_h()
+    store += mod.state_h(text.fields)
     store += block_objects_h(mem, mod, mem.packs, extents)
     store += rows_h(mem, mod)
     store += ([] if writes is None else io_h(writes)) + text.unheld
@@ -487,12 +495,16 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if p.fixed is not None and p.fixed.size:
         funcs = copy.deepcopy(funcs)
         symbols = _guard_symbols(funcs, _reads_fixed(p.image, p.starts, p.fixed))
+    memory = _memory(p)
+    access = AccessFacts(p.image, p.opcodes, memory[0].pairs)
+    scratch = scratch_bytes(p, funcs, access)
+    shared = cyclic_scratch(funcs, scratch, access.pairs)
     text, traps, whys, regfile = emit.emit(
         funcs,
         p.entries,
         bool(p.sensitive),
         len(symbols),
-        scratch_bytes(p, funcs),
+        scratch - shared,
         dead_pcs(p, funcs),
         None if p.below is None else (p.below, p.volatile),
     )
@@ -501,12 +513,13 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         raise RuntimeError(f"needs {', '.join(mlir.TOOLS)} on PATH or Docker")
     top = mlir.parse(mlir.optimize(text, run, emit.procedures(funcs)))
     timed("mlir")
-    memory = _memory(p)
     mod = _module(p, top, memory, symbols, regfile, placed=placed, compact=compact, layout=layout)
+    mod.access = access
     mod.combine(run)
     mod.prune()
     mod.partition()
     timed("layout")
+    mod.frame = shared.intersection(mod.state.scalars).difference(mod.var_at)
     mod.structure()
     timed("structure")
     text = _text(p, mod, header)

@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace
 
+from deity_informant.cgen.fields import Fields
 from deity_informant.cgen import inventory
 from deity_informant.smc import corpus
 
@@ -32,18 +33,20 @@ def test_select_and_replay(tmp_path, monkeypatch):
     assert result["failed"][0]["missing"] == ["first"]
 
 
-def test_discontiguous_fields_and_results():
+def test_discontiguous_fields():
     mod = SimpleNamespace(
         state=SimpleNamespace(scalars=[], structs=[([10, 20], [1])]),
         field_name=lambda s, d: "field",
-        structs={2: 16},
+        frame=set(),
+        regfile=[],
+        result_types={},
     )
     moves = {"cells": {}, "words": {10: {"role": "cursor", "high": 11}}, "elements": {}}
     paths = SimpleNamespace(scratch={11}, accesses={})
     program = SimpleNamespace(proof=paths)
     info = {"state_moves": moves, "state": {"smc_operands": {"unlifted": 1}}}
     mod.hw_names = {}
-    text = SimpleNamespace(parts=[], helpers=set())
+    text = SimpleNamespace(parts=[], helpers=set(), fields=Fields.plan(mod))
     rows = {
         "B": {
             "kind": "block",
@@ -57,8 +60,7 @@ def test_discontiguous_fields_and_results():
     }
     result = inventory.report(mod, text, {None: ("", None, rows)}, info, program)
     layout = result["layouts"][0]
-    assert layout["mutable_bytes"] == 6 and layout["mutable_globals"] == 3
+    assert layout["mutable_bytes"] == 4 and layout["mutable_globals"] == 2
     assert rows["field"]["roles"] == ["cursor"] and rows["field"]["lifetime"] == "mixed"
     assert rows["B"]["roles"] == [] and rows["B"]["views"] == ["view"]
-    assert rows["rv2"]["roles"] == ["multi_result"]
     assert "operand/unlifted" in result["signatures"]

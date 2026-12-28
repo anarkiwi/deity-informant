@@ -171,6 +171,8 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         self.ivs = self.ivs0 = {}
         #: The loads printed as their base and index (a block's checked read).
         self.split_reads = set()
+        #: The selector, sign, bias, register and address bounds of an indexed I/O call.
+        self.io_indices = {}
         self.kparam, self.kvals, self.ktabs, self.kmemo, self.kiv = None, None, {}, {}, {}
         self.kptrs, self.wide, self.promoted, self.aware = {}, {}, {}, set()
         self.knowns, self.symbols = {}, None
@@ -619,6 +621,24 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             for a in o.args:
                 self.uses[a] = self.uses.get(a, 0) + 1
                 self.users.setdefault(a, []).append(o)
+
+    def return_columns(self):
+        """One tuple per result, over exits reachable without passing through a trap."""
+        exits, seen, todo = [], set(), [self.blocks[0].name]
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            block = self.block_of[name]
+            if self.traps(block):
+                continue
+            term = block.ops[-1]
+            if term.name == "func.return":
+                exits.append(term.args)
+            else:
+                todo.extend(term.succs)
+        return tuple(zip(*exits, strict=True))
 
     def param_of(self, v, through, seen):
         """The index of the parameter value ``v`` always equals, or None: the parameter, a
@@ -1671,6 +1691,9 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         out = []
         for i, a in enumerate(o.args):
             if a in self.globals:
+                continue
+            if i == addr and id(o) in self.io_indices:
+                out.append(self.io_indices[id(o)][0])
                 continue
             if i == addr and id(o) in self.promoted:
                 e = self.promoted[id(o)][-1]

@@ -1138,11 +1138,27 @@ def elements(loop):
                 scale = 256 if k == high else 1
                 way = loop.paths.then(here[block], way)
                 loop.moved(cell, end, loop.forms[8], set(had), scale, way)
-    for reg, made in loop.sounds():
-        for k in {place[x][1] for x in made.keys() & place.keys() if place[x][0]}:
-            for at in out.keys() & {(k,), (k, pairs.get(k)), (lows.get(k), k)}:
-                out[at].regs.add(reg)
+    _element_uses(loop, place, out)
     return out
+
+
+def _element_uses(loop, place, arrays):
+    """Mark array values that feed read addresses or SID register data, including word halves."""
+    if not arrays:
+        return
+    fields = {}
+    for at, cell in arrays.items():
+        for k in at:
+            fields.setdefault(k, []).append(cell)
+    loads = {v: fields[k] for v, (terms, k) in place.items() if terms and k in fields}
+    for v in place:
+        for x in loop.makes(loop.defs[v].args[0]).keys() & loads.keys():
+            for cell in loads[x]:
+                cell.reads = True
+    for reg, made in loop.sounds():
+        for x in made.keys() & loads.keys():
+            for cell in loads[x]:
+                cell.regs.add(reg)
 
 
 def analyse(text, entry, reach, prefix, pointers=None, *, stores=None, fixed=None):

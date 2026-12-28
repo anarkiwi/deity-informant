@@ -963,3 +963,17 @@ def test_broad_reads_observe_fixed_stores(prefix, read):
     assert 4103 in cells
     assert "store i8 4, ptr getelementptr (i8, ptr @M, i64 4103)" in out
     mlir.run(prefix, ["opt", "-passes=verify", "-disable-output"], out)
+
+
+def test_forwarding_reopens_dead_store_elimination(prefix):
+    """Forwarding a live read lets a later store kill the first one."""
+    ir = """
+define i8 @play(ptr %p, i8 %a, i8 %b) {
+  store i8 %a, ptr %p
+  %read = load i8, ptr %p
+  store i8 %b, ptr %p
+  ret i8 %read
+}
+"""
+    out = llvmopt._state(ir, {}, {}, (), prefix, memory="dse,early-cse<memssa>")
+    assert "store i8 %a" not in out and "store i8 %b" in out and "ret i8 %a" in out

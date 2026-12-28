@@ -293,7 +293,7 @@ def test_each_voices_patched_pointer_names_one_pattern(prefix, tmp_path):
 
     labels, img, (c, h, _), (c1, h1, info) = translated(prefix, VOICES, {}, laid(voices))
     renamed(c + h, c1 + h1)
-    assert "data_at(notes, word(note_ptr, v1)" in c1 and "uint8_t voice_step[3]" in c1
+    assert "data_at(notes, word(note_ptr, v1)" in c1 and "uint8_t voice_step[3]" in h1
     assert [r["points"] for r in info["layout"]] == [["notes"], ["notes"], []]
     plays(tmp_path, img, labels, c1, info, 5)
 

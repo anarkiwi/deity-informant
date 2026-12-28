@@ -6,6 +6,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/MDBuilder.h"
+#include "llvm/IR/Verifier.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/JSON.h"
@@ -384,13 +385,6 @@ int main() {
     M->print(outs(), nullptr);
     return 0;
   }
-  if (llvm::count_if(*M, [](auto &Fn) { return !Fn.isDeclaration(); }) != 1) {
-    outs() << "null\n";
-    return 0;
-  }
-  auto *F = M->getFunction("cgen.main");
-  if (!F || F->empty())
-    return 1;
   LoopAnalysisManager LAM;
   FunctionAnalysisManager FAM;
   CGSCCAnalysisManager CGAM;
@@ -401,6 +395,40 @@ int main() {
   PB.registerFunctionAnalyses(FAM);
   PB.registerLoopAnalyses(LAM);
   PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+  if (auto Pipeline = Facts.getAsObject()->getString("memory")) {
+    FunctionPassManager PM;
+    Check(PB.parsePassPipeline(PM, *Pipeline));
+    for (auto &Fn : *M) {
+      if (Fn.isDeclaration())
+        continue;
+      auto Accesses = [&] {
+        return llvm::count_if(instructions(Fn), [](Instruction &I) {
+          return isa<LoadInst, StoreInst>(I);
+        });
+      };
+      // A removed access can expose forwarding or a dead store earlier in the
+      // function.
+      auto Before = Accesses();
+      while (true) {
+        PM.run(Fn, FAM);
+        auto After = Accesses();
+        if (!After || After >= Before)
+          break;
+        Before = After;
+      }
+    }
+    if (verifyModule(*M, &errs()))
+      return 1;
+    M->print(outs(), nullptr);
+    return 0;
+  }
+  if (llvm::count_if(*M, [](auto &Fn) { return !Fn.isDeclaration(); }) != 1) {
+    outs() << "null\n";
+    return 0;
+  }
+  auto *F = M->getFunction("cgen.main");
+  if (!F || F->empty())
+    return 1;
   exposeChoices(*F);
   State Cells;
   Cells.scan(*F, FAM.getResult<ScalarEvolutionAnalysis>(*F),

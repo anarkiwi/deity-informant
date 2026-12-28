@@ -88,6 +88,10 @@ def _reload(value, own):
         return "table"
     if value.keys() == {"cell"} and "cell" in own and value != own:
         return "copy"
+    if "word" in own and value.keys() == {"word"} and len(value["word"]) == 2:
+        halves = {_reload(v, x) for v, x in zip(value["word"], own["word"])}
+        if len(halves) == 1:
+            return halves.pop()
     return None
 
 
@@ -176,7 +180,7 @@ def recover(moves):
                 }
             )
         )
-        uses = tuple(sorted(consumers.get(a, ())))
+        uses = tuple(sorted(consumers[a] | consumers.get(high, set())))
         kind = _kind(row, ops, outputs, uses, reloads)
         found[a] = Pattern(kind, stride, modulus, outputs, uses, ops, reloads)
         if high is not None and high not in rows:

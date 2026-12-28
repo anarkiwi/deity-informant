@@ -10,9 +10,9 @@ another origin, give a byte-identical `.c`. Every path the static lift reaches i
 
 C generation requires the [native extension](native.md) from a wheel or checkout.
 It runs `mlir-opt`, `mlir-translate`, `opt` and `di-state` from `PATH`. If any
-are missing, the runner uses Docker and builds the `di-mlir:llvm22-state` image on first use.
+are missing, the runner uses Docker and builds the `di-mlir:llvm22-feedback` image on first use.
 The wheel and source distribution include the Docker build context and the C++ source
-of `di-state`, the LLVM ScalarEvolution analyzer.
+of `di-state`, the LLVM memory optimizer and ScalarEvolution analyzer.
 
 For a local installation with the [LLVM apt repository](https://apt.llvm.org/) enabled,
 run these commands in the Python environment where you installed deity-informant.
@@ -182,9 +182,11 @@ naming its address in `stored`.
    stores (`expose`, `hide`): a byte already loaded or stored on every way is not loaded again,
    and a store overwritten before anything reads it goes. GVN forwards no load: across a join
    or around a loop that makes a value the join must carry, a register where the byte is one.
-   They only drop accesses, so each one left keeps its instruction. An access that may reach a
+   The native helper runs these passes per function and reuses LLVM's analysis managers.
+   It repeats the group while loads and stores remain and their combined count decreases.
+   The group only drops accesses, so each one left keeps its instruction. An access that may reach a
    volatile byte and a store made only inside the array it is bounded to stay calls there
-   (`Module.apart`), with what they do to memory declared (`EFFECTS`) and not that they return,
+   (`Module.optimize`), with what they do to memory declared (`EFFECTS`) and not that they return,
    since they may trap; every other pass sees
    calls, since InstCombine would merge accesses of different instructions. A load of bytes no
    store of the lift reaches is marked `!invariant.load`. Carries are then still spelled as the
@@ -220,23 +222,29 @@ naming its address in `stored`.
    truncation below a byte as a mask.
 4. **Liveness** (`printer.Module.prune`). MLIR's `--remove-dead-values` keeps what something
    observable needs, over the whole module (`unused.py`); what it has to be told is what is
-   observable. A store no load may read back (outside the code span, a byte no load of any
-   entry may read by its address interval, nor init's copies, nor is `live`) is dropped before
-   it, as a return address pulled into a pointer whose reads the lift forwarded
-   (`unread_stores`). A read that may meet no read-sensitive address and a table over the copies
+   observable. After MLIR removes unused values, `unread_stores` checks every remaining
+   store against reads in all entries and the caller's `Program.live` ranges. Stores to
+   constant code remain checks. Removing a store can leave the value it takes unused,
+   so the printer reruns dead-value elimination and recomputes the memory facts until
+   no more stores disappear. A read that may meet no read-sensitive address and a table over the copies
    stand as `arith` operations while it runs, so an unused one goes. An entry returns nothing.
    Each parameter and result carries its place in the register file as an attribute
    (`cgen.at`), which names those left. In LLVM 22 the pass rewrites a `cf.cond_br` passing one
    value to both successors into an invalid branch, and drops the operands of calls in blocks
    it finds unreachable: a branch passes copies made for it alone and decides on an operation
-   the pass cannot evaluate, both undone after. A result a function returns unchanged from a
-   parameter (on every return, through block arguments and calls forwarding theirs) is read as
-   the argument its call passes, as a register the callee leaves alone (before the round trip,
-   which folds the offsets that leaves), and a function left
-   with no effect and no loop is not called where its results are unused. Functions
-   return only used results (none: `void`, one: its type; more: `void`, each result left in
-   the static variable `rvJ` of its register-file position `J`, read into locals right after
-   the call, as the 6502 leaves its registers across `RTS`).
+   the pass cannot evaluate, both undone after.
+   Before the LLVM round trip and after each dead-value pass, the printer checks
+   every return of each private function. It substitutes the caller's argument for
+   an unchanged parameter, follows forwarded parameters through calls and block
+   arguments, shares identical results and materializes constant results in the
+   caller. Each substitution exposes unused results to the next dead-value pass.
+   Calls with unused results can disappear if the callee has no effects or loops.
+   A function with no remaining results returns `void`. A single result uses its
+   scalar type. Multiple results share a C record returned by value, with a local
+   at each call site so the call executes once. A trap ends the path even if
+   the IR has a placeholder return after it. After C function splitting, the
+   printer drops unused field copies while preserving the call. A caller that
+   returns all fields unchanged in order forwards the record directly.
    The arithmetic pass ([arithmetic](arithmetic.md)) reads byte operations joined by a carry
    as one word operation: an `ADC` or `SBC` chain, a carry branch that steps the high byte, a
    two-byte shift, and a store the next store to its byte overwrites.
@@ -574,9 +582,15 @@ instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
   `V<struct>_f<offset>[copy]` (structs by ascending first copy): an instance indexes it by its
   copy index (or a table of the copies it reaches), a loop by the element number the layout
   adds as a block argument beside the index (stepped as the index steps), a constant address
-  by its copy. One array per field, not an array of structs: the 6502 indexes it with
-  `abs,X`, where an element of a struct would be a multiplication, and separate arrays keep
-  their accesses apart for the compiler's alias analysis.
+  by its copy.
+  With several fields, the state unit defines one `struct cgen_fields` containing
+  a byte array per field. Each array has its own name, initializer and element
+  count. Header macros expose the arrays as lvalues in every translation unit.
+  This lets generated code share a base address and index each array by one byte.
+  A lone array keeps its standalone definition. The storage inventory records
+  original addresses on each field and its byte offset within the allocation.
+  `unclassified_fields` counts fields without roles even if another field
+  in the same record has a known role.
 - **Records.** A data byte outside the code span (not volatile, the stack page or a table) is
   a candidate too where an access reaches it at a stride of at least 2 for each value of its
   index: a counted loop's block argument (above), or a byte whose values the lift bounds to
@@ -612,12 +626,13 @@ instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
   operand read beside another's constant one) keeps no byte of the code span a byte: what it reads or writes there goes through
   `cgen_var`, the promoted byte at an address (a `switch` on its offset from `CODE_ORG`,
   after one range test), so its reader (`rdCj`, `rd`) reads the variable and `wr` writes it.
-  Pointers the lift bounds to the state's data reach no code byte and need none of it.
+  Its cases are the union of the promoted cells reachable by those indirect accesses.
+  An unknown address keeps the full set. A direct-only cell needs no lookup case.
 
 A promoted byte no load reads is dropped with its stores (`unread`): darc-cyty counts the
 machine's fetch of an operand byte as a read, so a cell whose every read is a fetch the lift
 replaces (a dispatch's jump operand, an immediate folded into a switch) and that no lifted load
-reads joins `unread` in the printer (`_read_in_c`); and a store into cells
+reads joins `unread` in the printer (`promotion.read_in_c`); and a store into cells
 left bytes no load may read is dead too (`Module.unread_stores`: only the constant bytes of the
 code span count as read, a store there being a code check): a computed jump switching on its
 index reads its operand cells no more, so their stores go and no array holds them. The `.c` defines the
@@ -629,7 +644,13 @@ code span's promoted bytes through `cgen_var` first, so a read past the hull the
 reads the variable. Patched immediates are then plain variables: a compare or loop bound reads
 one (`while (v < S_15)`), a patched opcode is a test of its state.
 
-**Opcode states.** A scalar opcode cell whose values the lift bounds is an enumerated state:
+**Opcode states.** At a patched instruction with certified fetches the decoder takes the
+opcodes the runs fetched. A store can write a transient value that another store replaces
+before the next instruction fetch. Such a value can still be read as data. The lift checks
+the full set of possible stored values before treating an opcode cell as closed.
+Without fetch facts, the decoder retains its static alternatives.
+
+A scalar opcode cell whose values the lift bounds is an enumerated state:
 each value is named by the cell's variable and the mnemonic of the instruction it makes there
 (with its mode where the mnemonic repeats, and its value where both do), the enumerator's
 value its byte, so the `.h`'s initial values and `cgen_var` hold as for any scalar
@@ -1538,7 +1559,7 @@ out with no column limit, so each line keeps its directive:
 | `check` | the check's index in `checks` plus 1 | a check and its failure arm |
 | `trap` | `k` plus 1 | `trap(k)` |
 | `access` | 1 | the access helpers (`rd`, `wr`, `oob_*`, `rdCj`, `rdBj`, `codechk`, `cgen_var`) |
-| `copy` | 1 | block arguments' copies, results left in `rv*` |
+| `copy` | 1 | block arguments' copies |
 | `frame` | 1 | function heads and closing braces |
 | `runtime` | 1 | the prologue, init's replay and whatever follows the `.c` (the host's) |
 

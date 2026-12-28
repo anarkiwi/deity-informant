@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import re
 from collections import Counter, defaultdict
 from dataclasses import replace
 
@@ -16,6 +15,7 @@ from pycparser import c_ast
 from wayward_eagle.c import stmt as cs, unique_helpers
 from wayward_eagle.c.reduce import declarators
 
+from .access import AccessFacts
 from . import (
     arithmetic,
     cnodes as cn,
@@ -149,7 +149,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.addr_sets, self.data = {}, {}
         #: The readers and writers of data blocks of several regions, by kind and places.
         self.block_fns = {}
-        self.funcs, self.mains, self.structs = [], {}, {}
+        self.funcs, self.mains = [], {}
+        self.result_types = {}
         self.marks = marks.Marks()
         self.order, self.edges, self.ids, self.entries = [], {}, new_ids(), []
         self.sites, self.made, self.lifted, self.prov = {}, Counter(), {}, {}
@@ -174,7 +175,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The facts of every code path (the runs' and the synthetic ones'), or None.
         self.paths = None
         #: Per instruction and kind, the index of its last slot in the proven facts.
-        self.last_slot = {}
+        self.access = AccessFacts(mem.image)
         #: The register named at an address (``devices.Model.names``), or None, and the
         #: names the ``.c`` prints (``devices.Named`` by name).
         self.names, self.hw_names = None, {}
@@ -213,7 +214,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.ext_seen = set()
         #: Per indexed access asked about (:meth:`clamped`) whether it is clamped.
         self.clamps, self.contra, self.overrun_sites = {}, None, None
-        #: The promoted cells an access may find by address (:meth:`var_cases`).
+        #: The promoted cells an access may find by address (:meth:`mapped`).
+        self.frame = set()
         self.var_at = []
         self.offsets, self.insn = {}, np.zeros(0x10000, dtype=bool)
         #: The bytes the caller reads between calls: no store of them is unread.
@@ -253,7 +255,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.opcodes = {}
         self.operands = np.zeros(0x10000, dtype=bool)
         #: Per instruction start whose opcode is no constant byte, the opcodes lifted at it.
-        self.forms = {}
+
         #: Per entry name, the C lines that start it (the host's check of its arguments).
         self.guards = {}
         #: The instruction bytes each lift decodes as constant (opcodes intervals are read by).
@@ -493,7 +495,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def modes(self, pc):
         """The addressing modes of the instruction at ``pc``: those of the opcodes the lift gives
         it (:attr:`forms`), which start states of unlike code tell apart, else its one."""
-        return {OPS[op][1] for op in self.forms.get(pc, (self.mem.image[pc],))}
+        return self.access.modes(pc)
 
     def view_bases(self):
         """``{base: written}``: the constant base of every indexed access of the functions
@@ -777,11 +779,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         indirect load's last slot (:attr:`.facts.Facts.slots`), apart from its pointer's bytes,
         where the facts have its slots and it is one in every form (:meth:`modes`); else all its
         accesses of the kind, an indirect store's loads being its pointer's bytes alone."""
-        at = self.proof.accesses.get((pc, store), frozenset())
-        if store or not self.modes(pc) <= {"indx", "indy"}:
-            return at
-        i = self.last_slots(self.proof).get((pc, False))
-        return at if i is None or i < 2 else self.proof.slots[(pc, False, i)]
+        return self.access.data(self.proof, pc, store)
 
     def run_reads(self, f, o):
         """The addresses the proven runs read as the data of load ``o``'s instruction, at every
@@ -798,19 +796,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
         out, st = set(), is_write(o)
         for q in self.copies_of(f.name, o.pc) if self.proof is not None else ():
             facts = self.proof if self.proof.ran(q) or self.paths is None else self.paths
-            got = (facts.bases or {}).get((q, st, self.last_slots(facts).get((q, st), -1)))
+            got = (facts.bases or {}).get((q, st, self.access.last_slots(facts).get((q, st), -1)))
             if not got and facts.ran(q):
                 return set()
             out |= {y if base is None else (b + y - base) & 0xFFFF for b, y in got or ()}
         return out
-
-    def last_slots(self, facts):
-        """``{(pc, store): i}``: the last access of each instruction ``facts`` have slots of."""
-        if id(facts) not in self.last_slot:
-            last = self.last_slot[id(facts)] = {}
-            for q, st, i in facts.slots or ():
-                last[(q, st)] = max(i, last.get((q, st), i))
-        return self.last_slot[id(facts)]
 
     def block(self, f, o):
         """The runs ``[(lo, hi)]`` (``hi`` exclusive) of the data block access ``o`` of function
@@ -869,6 +859,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             for b in f.blocks:
                 b.ops = [o for o in b.ops if id(o) not in gone]
             f.reindex()
+        return bool(gone)
 
     def simplify(self):
         """Take the functions after LLVM's passes over their words, each of memory's two
@@ -878,7 +869,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
         def view(low, table):
             if len(entries) == 1:
-                at = {n: self.pointer(where) for n, where in enumerate(table.locs, 1)}
+                at = {n: (pc, self.access.pointer(pc)) for n, pc in table.pcs.items()}
                 found = playloop.analyse(
                     low,
                     entries[0],
@@ -899,18 +890,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         ops[:] = [o for o in ops if o.prop("sym_name") not in arithmetic.CALLS]
         for f in self.funcs:
             arithmetic.show(f)
-
-    def pointer(self, where):
-        """``(pc, (low, high))``: the instruction at location ``where`` and the addresses of the
-        pointer it accesses memory through: one in zero page, or the operand the program stores;
-        none where it is of neither kind."""
-        if (at := re.search(r"0x([0-9a-f]+)", where)) is None:
-            return None, ()
-        pc, image = int(at[1], 16), self.mem.image
-        mode = OPS.get(image[pc], ("", ""))[1]
-        if mode in ("indx", "indy"):
-            return pc, (image[pc + 1 & 0xFFFF], image[pc + 1 & 0xFFFF] + 1 & 0xFF)
-        return pc, (pc + 1 & 0xFFFF, pc + 2 & 0xFFFF) if mode in ("abs", "absx", "absy") else ()
 
     def drop_unused(self):
         """Keep of the functions what something observable needs (:func:`unused.drop`): an
@@ -933,6 +912,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     f.takes, f.gives = takes, gives
             self.calls()
             again = unused.uncall(self.funcs, discarded)
+            again |= self.forward()
         self.dropped_reads |= (made - self.io_reads()).keys()
 
     def io_reads(self):
@@ -972,40 +952,34 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.calls()
         for f in self.funcs:
             f.kfold()
-        self.unread_stores()
         self.drop_unused()
         self.unwritten()
+        while self.unread_stores():
+            self.drop_unused()
+            self.unwritten()
 
     def forward(self):
         """Read each result a lifted function returns unchanged from a parameter (on every
-        return, through block arguments and the calls that forward theirs) as the argument
-        its call passes: the result is then dead, as a register the callee leaves alone."""
-        through = {}
+        reachable return, through block arguments and the calls that forward theirs) as the argument
+        its call passes. Also fold duplicate and constant results. Return whether
+        any use changed so dead-value elimination can trim signatures."""
+        columns = {f: f.return_columns() for f in self.funcs if f.private}
+        through = {f.name: {} for f in columns}
         changed = True
         while changed:
             changed = False
-            for f in self.funcs:
-                if not f.private:
-                    continue
-                rets = [o for o in f.walk() if o.name == "func.return"]
+            for f, results in columns.items():
                 params = [a for a, _ in f.blocks[0].args]
-                have = through.setdefault(f.name, {})
-                for j, t in enumerate(f.results()):
-                    ps = {f.param_of(r.args[j], through, set()) for r in rets}
+                have = through[f.name]
+                for j, values in enumerate(results):
+                    if j in have:
+                        continue
+                    ps = {f.param_of(v, through, set()) for v in values}
                     p = ps.pop() if len(ps) == 1 else None
-                    if p is not None and j not in have and f.types[params[p]] == t:
+                    if p is not None and f.types[params[p]] == f.types[values[0]]:
                         have[j] = p
                         changed = True
-        for f in self.funcs:
-            sub = {}
-            for o in f.walk():
-                callee = o.prop("callee")[1:] if o.name == "func.call" else None
-                for j, p in through.get(callee, {}).items():
-                    sub[o.res[j]] = o.args[p]
-            if not sub:
-                continue
-            f.substitute(sub)
-            f.reindex()
+        return unused.forward(self.funcs, through, columns)
 
     def reg_iv(self, name, pcs, j):
         """The hull of the values register-file position ``j`` (``A``, ``X`` or ``Y``) holds at
@@ -1148,31 +1122,31 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return runs, INDEXED if kind in ("span", "array", "copies") else POINTER
 
     def mapped(self, f, o, runs, kind):
-        """Whether access ``o`` of function ``f`` (touching ``runs``, of :data:`state.WHY`
-        kind ``kind``) leaves the cells it may reach to promotion: a load through a pointer the
-        lift bounds by a hull, a load or store of unknown address, or one of self-modified
-        instruction bytes held as cells, of code span cells only, goes through a
-        reader or ``wr`` that finds a promoted cell's variable."""
+        """Code cells that access ``o`` can reach through the indirect reader or writer.
+        A pointer hull, unknown address or access to patched code needs lookup when
+        all the cells it can hit lie within the code span. Return None otherwise."""
         hull = (
             kind == POINTER
             and o.name == "memref.load"
             and not self.addr_set(f, o)
             and self.reach_of(f, o) is not None
         )
-        if o.name == "func.call":
-            return False
         lo, hi = self.mem.code_span
         hit = np.flatnonzero(masks.mask(runs, True) & self.cells)
         if not hit.size or hit.min() < lo or hit.max() >= hi:
-            return False
+            return None
+        if kind == INDEXED and is_write(o) and self.operands[hit].any() and self.certified(f, o):
+            return hit
+        if o.name == "func.call":
+            return None
         if hull or kind == UNKNOWN:
-            return True
+            return hit
         if self.decided is None:
-            return False
+            return None
         operands = hit[self.operands[hit]]
         if operands.size and (kind == POINTER or (self.decided.why[operands] == POINTER).any()):
-            return True
-        return bool((self.insn & self.decided.mask())[hit].any())
+            return hit
+        return hit if (self.insn & self.decided.mask())[hit].any() else None
 
     def field_load(self, f, o, lo, hi):
         """Dynamic index into an existing field for a byte-indexed load whose certified
@@ -1276,6 +1250,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         scalar's address, or a field's struct, field and element (a value of the copy index)."""
         why, found, left = np.zeros(0x10000, dtype=np.int8), [], []
         seen = self.live.copy()
+        indirect = np.zeros_like(seen)
         if self.decided is None and self.extents is not None and self.extents.objects is not None:
             self.decided = decide_cells(self.extents, self.objects())
         held = self.objects() if self.decided is None else self.decided.mask()
@@ -1312,7 +1287,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 if o.name == "memref.load":
                     masks.mask(runs, True, out=seen)
                 mapped = self.mapped(f, o, runs, kind)
-                if mapped:
+                if mapped is not None:
+                    indirect[mapped] = True
                     f.aware.add(id(o))
                     continue
                 if step is not None:
@@ -1344,7 +1320,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 self.field_reasons[int(a)] = (
                     "unread" if a in st.unread else WHY[why[a]] or "field excluded"
                 )
-        self.var_at = self.var_cases()
+        self.var_at = [a for a in sorted(st.at) if indirect[a]]
         made, gone, by = {}, set(st.unread), defaultdict(set)
         for f, o, one, v in found:
             if len(set(one)) == 1 and one[0] in st.at:
@@ -1455,12 +1431,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return f"S_I{a - self.mem.loaded[0]:X}"
         return f"S_A{a:04X}"
 
-    def var_cases(self):
-        """The promoted cells of the code span, ascending: what ``cgen_var`` finds for an
-        access :meth:`mapped` leaves to them."""
-        lo, hi = self.mem.code_span
-        return [a for a in sorted(self.state.at) if lo <= a < hi]
-
     def var_lvalues(self):
         """``[(offset, lvalue)]`` of the cells :attr:`var_at` holds, by offset from the code
         span's origin as the ``.c`` names it: the span may have grown since they were found."""
@@ -1488,7 +1458,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         return enum_names(self.var_name(a), self.opcodes[a])
 
-    def state_c(self):
+    def state_c(self, plan=None):
         """The ``.c``'s definitions of the promoted state, initialized from the ``.h``: each
         field of a struct is an array over its copies; an opcode cell's states are named."""
         out = []
@@ -1508,8 +1478,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
             )
         out += [
             cn.decl(n, "uint8_t", cn.ident(n + "_INIT"))
-            for n in map(self.var_name, self.state.scalars)
+            for n in map(
+                self.var_name, (a for a in self.state.scalars if not plan or a not in self.frame)
+            )
         ]
+        if plan and plan.backing:
+            return [*out, plan.definition()]
         for s, (bases, fields) in enumerate(self.state.structs):
             out += [
                 cn.decl(
@@ -1522,16 +1496,19 @@ class Module:  # pylint: disable=too-many-instance-attributes
             ]
         return out
 
-    def state_h(self):
+    def state_h(self, plan):
         """The ``.h``'s initial values of the promoted state."""
         img = self.mem.init
-        out = [f"#define {self.var_name(a)}_INIT 0x{img[a]:02X}" for a in self.state.scalars]
-        for s, (bases, fields) in enumerate(self.state.structs):
-            out += [
-                f"#define {self.field_name(s,d)}_INIT "
-                f"{cn.hexes(img[(int(b) + d) & 0xFFFF] for b in bases)}"
-                for d in fields
-            ]
+        out = [
+            f"#define {self.var_name(a)}_INIT 0x{img[a]:02X}"
+            for a in self.state.scalars
+            if a not in self.frame
+        ]
+        if self.frame:
+            out.append("struct cgen_scratch {")
+            out.extend(f"uint8_t {self.var_name(a)};" for a in sorted(self.frame))
+            out.append("};")
+        out.extend(plan.header(img))
         return out
 
     def certified_reads(self):
@@ -1988,18 +1965,37 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.whole_views.add(name)
         return self.table("ptr", [(name, d) for d in offs])
 
-    def ret_type(self, f):
-        """The C return type of function ``f``'s results: none, its one result, or with
-        several none, the results being left in the register variables (:meth:`reg_var`)."""
-        ws = [WIDTH[t] for t in f.results()]
-        return CTYPE[ws[0]] if len(ws) == 1 else "void"
+    def outputs(self, f):
+        """C fields associated with the surviving register file positions."""
+        registers = {
+            0: "acc",
+            1: "x",
+            2: "y",
+            3: "sp",
+            8: "carry",
+            9: "zero",
+            13: "overflow",
+            14: "negative",
+        }
+        return tuple(
+            (registers.get(self.regfile[r], f"part{j}"), CTYPE[WIDTH[t]])
+            for j, (r, t) in enumerate(zip(f.gives, f.results(), strict=True))
+        )
 
-    def reg_var(self, f, j):
-        """The static variable result ``j`` of function ``f`` (a register of the register
-        file) is left in when ``f`` returns several, as the 6502 leaves its registers."""
-        r = f.gives[j]
-        self.structs[r] = WIDTH[f.results()[j]]
-        return f"rv{r}"
+    def ret_type(self, f):
+        """SSA results mapped to void, a scalar, or a value record."""
+        types = f.results()
+        if len(types) < 2:
+            return CTYPE[WIDTH[types[0]]] if types else "void"
+        return self.result_types.setdefault(
+            self.outputs(f), f"struct cgen_result{len(self.result_types)}"
+        )
+
+    def result_decls(self):
+        """The value records visible in every translation unit."""
+        for fields, tag in self.result_types.items():
+            members = " ".join(f"{t} {name};" for name, t in fields)
+            yield f"{tag} {{ {members} }};"
 
     def name_of(self, target, caller):
         """The name of C function ``target``, named on its first call."""
@@ -2065,10 +2061,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             c.body, c.covers, c.g = None, {}, None
         for f in self.funcs:
             f.conds.close()
-        out = [
-            cn.decl(f"rv{j}", CTYPE[w], storage=("static",))
-            for j, w in sorted(self.structs.items())
-        ]
+        out = []
         for (w, vals), n in self.tables.items():
             if w == "ptr":
                 items = [
@@ -2175,7 +2168,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             c.places[id(o)]
             for c in self.mains.values()
             for o, _, _ in (c.f.accesses() if self.var_at else ())
-            if id(o) in c.places and c.mapped(o)
+            if id(o) in c.places and c.mapped(o) and c.target(o)[0] != "patch"
         ]
         return {how[2] for how in found if how[0] == "checked"}, bool(found)
 

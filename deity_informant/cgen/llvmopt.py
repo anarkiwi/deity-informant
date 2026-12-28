@@ -198,6 +198,7 @@ class Table:  # pylint: disable=too-many-instance-attributes
     of their definitions, each access's address interval and the module's last line."""
 
     locs: list = field(default_factory=list)
+    pcs: dict = field(default_factory=dict)
     names: list = field(default_factory=list)
     props: list = field(default_factory=list)
     attrs: list = field(default_factory=list)
@@ -262,7 +263,7 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
     ranges, ranged, mine, nload = ranges or {}, set(), (), 0
     device, apart, tags, plain = device or {}, {}, iter(()), ("", 0, 0xFFFF)
     for raw in text.splitlines():
-        s, _, _, where = mlir.strip_locs(raw.strip())
+        s, pc, _, where = mlir.strip_locs(raw.strip())
         if s.startswith("^"):
             label = mlir.BLOCK_HEAD.match(s).group(1)
         if not s or s.startswith("//") or s.startswith("^"):
@@ -315,6 +316,8 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
             out.append(s)
             continue
         n = table.number(where, name, props, attrs)
+        if pc is not None:
+            table.pcs[n] = pc
         if reach:
             lo, hi, *proof = reach
             table.reach[n] = lo, hi
@@ -1012,8 +1015,8 @@ def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
     head, rest = text.split("\n", 1)
     text = "\n".join([head, *(_declare(n, *t) for n, t in (pure or {}).items()), rest])
     low, table = lower(text, ranges, device)
-    reduce = ("opt", f"-passes={MEMORY if pure is None else OVERWRITTEN}", "-S")
-    low = _run(prefix, [reduce], expose(_run(prefix, LOWER, low), pure or ()))
+    low = expose(_run(prefix, LOWER, low), pure or ())
+    low = _state(low, {}, {}, (), prefix, memory=MEMORY if pure is None else OVERWRITTEN)
     if view:
         view(low, table)
     low = hide(low)
