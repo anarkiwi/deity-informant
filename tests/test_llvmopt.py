@@ -570,12 +570,14 @@ def test_load_ranges_fold_end_to_end(prefix):
 
 ENDLESS = """
 @M = external global [0 x i8]
+declare i16 @__word(i8, i8)
 define void @play(i8 %a) {
   %x = load i8, ptr getelementptr (i8, ptr @M, i64 4096), align 1
   %y = call i8 @step(i8 %x) #0
   store i8 %y, ptr getelementptr (i8, ptr @M, i64 4096), align 1
   store i8 7, ptr getelementptr (i8, ptr @M, i64 8192), align 1
-  %n = zext i8 %y to i64
+  %address = call i16 @__word(i8 %y, i8 %x)
+  %n = zext i16 %address to i64
   %p = getelementptr i8, ptr @M, i64 %n
   store i8 1, ptr %p, align 1
   ret void
@@ -723,14 +725,32 @@ j:
     assert "= load i8" in out.split("call i8 @io_read.d(")[1]
 
 
-def test_a_word_read_for_its_byte_has_no_range_of_the_bytes():
-    """An access of a byte widened to its word keeps its other metadata, not the range a load of
-    ``i8`` has: LLVM refuses one on an ``i16``."""
-    at = "getelementptr (i8, ptr @M, i64 {})"
-    text = f"  %a = load i8, ptr {at.format(5)}, align 1, !dbg !3, !range !9\n"
-    out = llvmopt._by_words(text, {5: 4}, "word0")
-    assert "%word0.0 = load i16, ptr %of.4.5, align 1, !dbg !3\n" in out
-    assert "%a = trunc i16" in out and "!range" not in out
+WORD = """
+@M = external global [65536 x i8]
+declare i16 @__word(i8, i8)
+declare i8 @__high(i16)
+declare i8 @__low(i16)
+define void @cgen.main() {
+  %lo = load i8, ptr getelementptr (i8, ptr @M, i64 4), align 1
+  %hi = load i8, ptr getelementptr (i8, ptr @M, i64 5), align 1, !range !0
+  %word = call i16 @__word(i8 %hi, i8 %lo)
+  %next = add i16 %word, 1
+  %l = call i8 @__low(i16 %next)
+  %h = call i8 @__high(i16 %next)
+  store i8 %l, ptr getelementptr (i8, ptr @M, i64 4), align 1
+  store i8 %h, ptr getelementptr (i8, ptr @M, i64 5), align 1
+  ret void
+}
+!0 = !{i8 0, i8 4}
+"""
+
+
+def test_a_word_read_for_its_byte_has_no_range_of_the_bytes(prefix):
+    """Both halves share one initial word and its widened loads carry no byte range."""
+    cells, out = llvmopt._promote(WORD, {}, {}, set(), prefix)
+    assert cells == {4, 5}
+    assert "call i16 @cell.4.5()" in out and "!range" not in out
+    mlir.run(prefix, ["opt", "-passes=verify", "-disable-output"], out)
 
 
 def test_a_load_of_no_address_is_poison(prefix, lowered):
@@ -750,25 +770,61 @@ def test_a_load_of_no_address_is_poison(prefix, lowered):
     assert '"ub.poison"()' in out and '"llvm.' not in out
 
 
-def test_lost_store_locations_keep_the_byte_index_bounds():
-    """A merged store through M plus a byte and a displacement can only reach that page."""
-    text = """
-  %i = zext nneg i8 %index to i64
+INDEXED = """
+@M = external global [65536 x i8]
+define void @cgen.main(i64 %index) {
+  %i = and i64 %index, 7
   %base = getelementptr i8, ptr @M, i64 %i
   %p = getelementptr i8, ptr %base, i64 4100
-  store i8 %v, ptr %p, align 1
+  store i8 2, ptr getelementptr (i8, ptr @M, i64 4099), align 1
+  store i8 3, ptr getelementptr (i8, ptr @M, i64 4100), align 1
+  store i8 4, ptr getelementptr (i8, ptr @M, i64 4103), align 1
+  store i8 5, ptr getelementptr (i8, ptr @M, i64 4107), align 1
+  store i8 6, ptr getelementptr (i8, ptr @M, i64 4108), align 1
+  store i8 1, ptr %p, align 1
+  ret void
+}
 """
-    text += "".join(
-        f"  store i8 0, ptr getelementptr (i8, ptr @M, i64 {a}), align 1\n"
-        for a in (4099, 4100, 4355, 4356)
-    )
-    assert llvmopt._promotable(text, {}) == {4099, 4356}
-    assert not llvmopt._promotable(text.replace("zext nneg", "sext"), {})
 
 
-def test_certified_store_targets_preserve_holes():
-    """A store through a patched address reaches either endpoint but never the byte between."""
-    text = ENDLESS.replace("ptr %p, align 1", "ptr %p, align 1, !dbg !9")
-    text += "!9 = !DILocation(line: 3, column: 1, scope: !1)\n"
-    assert llvmopt._promotable(text, {3: (0, 8192)}, {3: {0, 8192}}) == {4096}
-    assert not llvmopt._promotable(text, {3: (0, 8192)})
+def test_lost_store_locations_keep_masked_index_bounds(prefix):
+    """A masked index excludes both neighbours of the interval it reaches."""
+    cells, _ = llvmopt._promote(INDEXED, {}, {}, set(), prefix)
+    assert cells == {4099, 4108}
+
+
+@pytest.mark.parametrize("store", ["store i8 1, ptr %alias", "store i16 1, ptr %p"])
+def test_unknown_or_wide_store_blocks_promotion(prefix, store):
+    """Even fixed bytes accessed before the unsupported store must stay in memory."""
+    text = INDEXED.replace("i64 %index)", "i64 %index, ptr %alias)")
+    text = text.replace("store i8 1, ptr %p", store)
+    assert llvmopt._promote(text, {}, {}, set(), prefix) == (set(), "")
+
+
+def test_certified_store_targets_preserve_holes(prefix):
+    """An exact set of store targets leaves the interior free for promotion."""
+    text = INDEXED.replace("%index) {", "%index) !dbg !4 {")
+    text = text.replace("ptr %p, align 1", "ptr %p, align 1, !dbg !5")
+    text += """
+!llvm.dbg.cu = !{!0}
+!llvm.module.flags = !{!1}
+!0 = distinct !DICompileUnit(language: DW_LANG_C, file: !2, emissionKind: FullDebug)
+!1 = !{i32 2, !"Debug Info Version", i32 3}
+!2 = !DIFile(filename: "o", directory: ".")
+!3 = !DISubroutineType(types: !{})
+!4 = distinct !DISubprogram(name: "cgen.main", scope: !2, file: !2, line: 1, type: !3,
+                           spFlags: DISPFlagDefinition, unit: !0)
+!5 = !DILocation(line: 3, column: 1, scope: !4)
+"""
+    reach = {3: (4100, 4107)}
+    cells, _ = llvmopt._promote(text, reach, {3: {4100, 4107}}, {4108}, prefix)
+    assert cells == {4099, 4103}
+
+
+def test_indexed_load_sees_mirrored_stores(prefix):
+    """Stores to promoted bytes visible to the indexed read also update memory."""
+    text = INDEXED.replace("store i8 1, ptr %p", "%read = load i8, ptr %p")
+    text = text.replace("define void", "define i8").replace("ret void", "ret i8 %read")
+    cells, out = llvmopt._promote(text, {0: (4100, 4107)}, {}, set(), prefix)
+    assert cells == {4099, 4100, 4103, 4107, 4108}
+    assert {int(a) for a in re.findall(r"store i8 .*?ptr @M, i64 (\d+)", out)} == {4100, 4103, 4107}
