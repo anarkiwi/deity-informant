@@ -12,6 +12,7 @@ class Case:
     source: str
     features: tuple[str, ...]
     plays: int
+    origin: int = 0x1000
 
 
 def _case(name, features, step=1, register=0, bias=0):
