@@ -12,7 +12,7 @@ connect. This is the only description of the stack. Other repos link here and do
 | memory model | The program's memory objects: tables, extents, records, words, pointers, overrun entries, mirrors | darc-cyty |
 | record table | A table whose entries are records of fields | darc-cyty |
 | call records | A machine's per-call registers, I/O and RAM, which the lift is replayed against | deity-informant (`records`) |
-| observed facts | What one run is seen to do. Diagnostic only, never a proof | awhbitahl (`trace`) |
+| observed facts | What one run is seen to do. Diagnostic only, never a proof | awhbitahl (`trace`: the type, and host-driven runs); vagrant-moses (`freerun`: C64 runs) |
 | certified facts | Exact facts over a routine's whole orbit from one start state, proven by a verified certificate: one type, `facts.Facts` | awhbitahl (`runfacts.certify`, `facts`) |
 | synthetic facts | Certified facts of runs from synthesized states that reach code the song set leaves unrun | awhbitahl (`synth`) |
 | song set | The start states the lift serves: init's state for every song of the program, plus every variant the consumer declares | the consumer chooses it; awhbitahl `provenance` computes it |
@@ -30,7 +30,7 @@ Dependencies point one way. Each library depends only on the libraries above it 
 | cloudchaymber | What code means without running it | `isa`, `opcodes`, `alu` (the only opcode tables, modes, lengths, cycles, P-Code templates, NMOS ALU, instruction walker); `flow` (roles, dependences, bit rules, lattices, graphs, solver, memory oracles); `ranges`, `vsa`, `masks`, `strided`; `frontier` (unrun code, unreachable sides); `vm` (the reference interpreter of the semantics); `sleigh` | Producing facts from runs; holding any copy of run facts beyond its oracle inputs |
 | jennings | Executing code natively, deciding nothing | the native NMOS 6510 core, bus, banked `NativeMemory`, the device C ABI (`machine`), assembler, ACME, the py65 surface | ISA tables of its own; analysis; disassembly; machine-specific knowledge |
 | dejennings | Presenting code without running it | linear sweep, the recursive-descent driver (over cloudchaymber's successors, resolution and unreachable sides), byte classes, CPU-port banking and hardware names (from vagrant-moses' memory map), labels and symbol files, cross references, text, ACME source and its round trip through jennings' assembler, the py65-compatible instruction text, loaders of PRG, VICE snapshot, dump and raw images, the disassembling CLI | Deciding successors, computed targets or unreachable sides itself; importing awhbitahl or darc-cyty (run facts and extents enter as plain data); C |
-| awhbitahl | What running proves | `trace` (observation), `provenance` (init's runs, start states, byte provenance), `memo`, `orbit`, `runfacts`, `certificate`, `components`, `segments`, `compose`, `facts` (the facts types, their union over the song set, footprint, song data), `synth`, run taint, `coverage` (maps, the coverage.py plugin and sidecars; coverage listings are presentation and live in the consumer, jennings-handler) | Static analysis over code; memory objects; C |
+| awhbitahl | What running proves | `trace` (observation), `provenance` (init's runs, start states, byte provenance), `memo`, `orbit`, `runfacts`, `certificate`, `components`, `segments`, `compose`, `facts` (the facts types, their union over the song set, footprint, song data), `synth`, run taint, `coverage` (maps, the coverage.py plugin and sidecars; coverage listings are presentation and live in the consumer, jennings-handler) | Static analysis over code; memory objects; C; any one machine's hardware |
 | darc-cyty | What the program's memory is | `extents` (tables, extents and their proofs, records, index families, overrun entries by kind), mirror decisions, external memory assertions and their contradictions; layout recovery (words, pointers, address tables) | Running code; static analysis over code beyond its use of cloudchaymber; storage choices in C; emitting C |
 | wayward-eagle | Making C readable without machine knowledge | `c` (load, rewrites, `reduce_function`, printer, `format_c`), `census`, the `wayward-census` budget adapter | Any 6502, machine or facts knowledge |
 | deity-informant | Turning facts and the memory model into C | `wholeprog` and `crates/` (IR, native lift, deopts), `cgen` (storage, regions and packing, structuring, printing, emitting mirrors, the harness), `devices` (the device-model type), `records`, `sleigh` (the SMC overlay), `smc` (the lifter's SMC scenario corpus) | Producing or merging facts; deciding extents, overruns or mirrors; static analysis cloudchaymber gives; re-exporting another library |
@@ -39,7 +39,7 @@ Beside the layers:
 
 | Library | Job | Position |
 |---|---|---|
-| vagrant-moses | The C64 machine: memory map, bus, ROMs, chips, cycle-exact machine, volatile ranges | Platform. Its core depends on jennings only, and dejennings depends on that core. |
+| vagrant-moses | The C64 machine: memory map, bus, ROMs, chips, cycle-exact machine, volatile ranges; observing a program, snapshot or tune running free on it (`freerun`) | Platform. Its core depends on jennings only, and dejennings depends on that core. Only its `freerun` extra depends on awhbitahl, whose `trace.Facts` it fills; awhbitahl never depends on vagrant-moses. |
 | levytayshun | The C64 host of the lifter and the C64 layer of 6502 → C: the C64 device model, machine description, oracle, call and frame checks, SMC scenarios | Consumer of vagrant-moses' core, deity-informant and awhbitahl. Its dev extra pins deity-informant exactly, because its trap tests' expectations change between releases. |
 | pypsid | SID files: PSID/RSID headers v1-v5, parse and write | Leaf library with no stack dependencies. Consumers read `.sid` through it. |
 | pysidtracker | Tracker formats and SID-specific tooling | Consumer of jennings, cloudchaymber, awhbitahl, vagrant-moses and pypsid |
@@ -61,10 +61,11 @@ Inputs and outputs that cross each boundary:
 | dejennings | consumers | `Listing` (instructions, byte classes, labels, rows, resolutions, unresolved transfers, pruned sides, banks), text, ACME source |
 | consumer | awhbitahl | image, init and play entries, songs, declared variants, volatile ranges, device machine |
 | awhbitahl | darc-cyty, deity-informant, consumers | `provenance.State` start states, one facts type `facts.Facts` and its union, `synth.Synthesized` and `synth.join` (each fact's provenance: song or synthetic), `facts.footprint`/`song_data` masks, `trace` observed facts (diagnostics) |
+| awhbitahl | vagrant-moses' `freerun` extra | the `trace.Facts` type, `copies.runs` |
 | consumer | darc-cyty | external assertions (`Declaration`: table layouts and any other declared memory fact) |
 | darc-cyty | deity-informant | `Layout`: objects, extents with proofs, overrun entries by kind, pointers and address tables, contradictions; `Cells`: scalar cells, record-family fields, mirrors `(store pc, bytes, object, always)` |
 | wayward-eagle | deity-informant, consumers | C ASTs and text; census counts |
-| vagrant-moses | consumers | memory map, volatile ranges, entries, the machine for replay |
+| vagrant-moses | consumers | memory map, volatile ranges, entries, the machine for replay; from `freerun`, observed `trace.Facts`, run states and stages |
 | levytayshun | consumers | the C64 device model (a deity-informant `devices.Model`), machine description, oracle, call and frame checks |
 | deity-informant | consumers | `.c`, one `.h` per state of the song set, `info` (deopts, unreachable sides, extents, mirrors, checks) |
 
@@ -72,8 +73,8 @@ Inputs and outputs that cross each boundary:
 
 Ask in order and stop at the first yes:
 
-1. Is it about one machine's hardware (address windows, chips, ROMs, banking, device behaviour)?
-   Then vagrant-moses. SID files go to pypsid and tracker formats to pysidtracker; loading a container is composed in the consumer, on vagrant-moses' media.
+1. Is it about one machine's hardware (address windows, chips, ROMs, banking, device behaviour),
+   or observing a program as it runs free on that machine? Then vagrant-moses. SID files go to pypsid and tracker formats to pysidtracker; loading a container is composed in the consumer, on vagrant-moses' media.
 2. Does it say what an instruction is or does (tables, P-Code, ALU, bit rules), or interpret
    that semantics as a reference? Then cloudchaymber.
 3. Does it decide something about code without running it (control flow, decode walks, value
@@ -256,7 +257,8 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 | Disassembly: linear sweep, recursive descent, byte classes, banking, labels, cross references, text, ACME source and its round trip, the disassembling CLI | `dejennings` |
 | C64 memory map, chips, machine, volatile ranges | `vagrant-moses` (`memmap`, `bus`, `machine`) |
 | C64 device model, machine description, oracle, call and frame checks, SMC scenarios, the C64 layer of 6502 → C | `levytayshun` |
-| Observation (observed facts, effective-address evidence) | `awhbitahl.trace` |
+| Observation (the observed facts type, host-driven runs, effective-address evidence) | `awhbitahl.trace` |
+| Free-running C64 observation: run states, stages, value search, last writers, copies, inputs, drives | `vagrant-moses` (`freerun`, `peripherals`, `copies`, `cuts`; the `freerun` extra) |
 | Init's runs, start states, byte provenance | `awhbitahl.provenance` |
 | Orbits, certificates, segments, composition | `awhbitahl` (`memo`, `orbit`, `certificate`, `segments`, `compose`) |
 | The facts type and its union over the song set | `awhbitahl` (`facts.Facts`, `facts.union`, `synth.join`) |
