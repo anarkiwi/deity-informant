@@ -2,7 +2,7 @@
 //! (code bytes the program writes) by a fixpoint over static store analysis and observed
 //! writes, and per-access address intervals.
 
-use crate::addressing::{index_reg, through_pointer};
+use crate::addressing::{fixed_address, through_pointer};
 use crate::bank::{Back, BankMap};
 use crate::ir::mask;
 use crate::steps::{Runs, Steps};
@@ -1161,8 +1161,8 @@ pub fn stored(g: &Graph) -> FixedBitSet {
     out
 }
 
-/// The bytes the stores of `g` from a constant base plus an index register with no address
-/// set may write: their address intervals.
+/// The bytes the stores of `g` from a constant base that is not their address, with no address
+/// set, may write: their address intervals.
 fn indexed_writes(g: &Graph) -> FixedBitSet {
     let mut out = FixedBitSet::with_capacity(0x10000);
     for (&pc, vs) in &g.vars {
@@ -1172,7 +1172,9 @@ fn indexed_writes(g: &Graph) -> FixedBitSet {
             continue;
         }
         for v in vs {
-            if Template::of(v.op).len != 3 || index_reg(v.op).is_none() {
+            let len = Template::of(v.op).len;
+            let b = operand_bytes(&g.img, &g.cells, pc, len);
+            if len != 3 || fixed_address(v.op, b).is_some() {
                 continue;
             }
             for x in v.acc.iter().filter(|x| x.store && !x.dummy) {

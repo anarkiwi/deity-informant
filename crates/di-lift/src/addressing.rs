@@ -8,9 +8,17 @@ fn role(op: u8) -> &'static Role {
     &Sem::of(op).role
 }
 
-/// The index register the addressing mode of opcode `op` adds, if any: not one it only stores.
+/// The addressing mode of opcode `op` where its operand and index register alone give the
+/// address: none for a store whose address depends on the byte it stores.
+fn mode(op: u8) -> Option<&'static str> {
+    let r = role(op);
+    (!r.wild).then_some(r.mode)
+}
+
+/// The index register the addressing mode of opcode `op` ([`mode`]) adds, if any: not one it
+/// only stores.
 pub(crate) fn index_reg(op: u8) -> Option<usize> {
-    match role(op).mode {
+    match mode(op)? {
         "zpx" | "absx" | "indx" => Some(reg::X),
         "zpy" | "absy" | "indy" => Some(reg::Y),
         _ => None,
@@ -23,20 +31,24 @@ pub(crate) fn through_pointer(op: u8) -> bool {
 }
 
 /// The zero-page address of the pointer the `(zp),Y` access of opcode `op` with operand bytes
-/// `b` adds `Y` to: none for a store whose address depends on the byte it stores.
+/// `b` adds `Y` to ([`mode`]).
 pub(crate) fn zpy(op: u8, b: [Option<u8>; 2]) -> Option<u8> {
-    let r = role(op);
-    b[0].filter(|_| r.mode == "indy" && !r.wild)
+    b[0].filter(|_| mode(op) == Some("indy"))
 }
 
-/// The address the operand bytes `b` of opcode `op` name, its index register zero: none
-/// through a pointer or where one of them is not known.
+/// The address the operand bytes `b` of opcode `op` ([`mode`]) name, its index register
+/// zero: none through a pointer or where one of them is not known.
 pub(crate) fn address(op: u8, b: [Option<u8>; 2]) -> Option<u16> {
-    match role(op).mode {
+    match mode(op)? {
         "zp" | "zpx" | "zpy" => b[0].map(u16::from),
         "abs" | "absx" | "absy" => Some(u16::from_le_bytes([b[0]?, b[1]?])),
         _ => None,
     }
+}
+
+/// [`address`] where no index register moves it: the one address opcode `op` accesses.
+pub(crate) fn fixed_address(op: u8, b: [Option<u8>; 2]) -> Option<u16> {
+    address(op, b).filter(|_| index_reg(op).is_none())
 }
 
 /// [`address`] of a three-byte opcode `op` that makes one store and no load.
@@ -100,6 +112,10 @@ mod tests {
                 let acc = accesses(op, b, Iv::exact(0));
                 let at = |a: &Access| a.addr.value().map(|x| x as u16);
                 if acc.is_empty() || is_stack_op(op) {
+                    continue;
+                }
+                if role(op).wild {
+                    assert_eq!((index_reg(op), address(op, b)), (None, None), "{op:02x}");
                     continue;
                 }
                 if !matches!(role(op).mode, "indx" | "indy") {

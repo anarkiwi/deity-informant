@@ -39,7 +39,7 @@
 //! any machine state in which the entries are called with their declared registers, since only
 //! lifted control edges are followed and every other one deopts.
 
-use crate::addressing::{address, index_reg, reads, stack_delta, store_base, zpy};
+use crate::addressing::{fixed_address, index_reg, reads, stack_delta, store_base, zpy};
 use crate::analysis::{
     absint_ranges, flow_succs, operand_bytes, Access, Entry, Env, Flow, Iv, Tg, Var, TOP_ENV,
 };
@@ -2908,7 +2908,7 @@ fn telling(code: &Code) -> Aimed {
         .collect();
     let constant = |&(pc, op, _): &(u16, u8, usize)| {
         let b = operand_bytes(code.img, code.cells, pc, Template::of(op).len);
-        address(op, b).filter(|_| index_reg(op).is_none())
+        fixed_address(op, b)
     };
     (code.aimed.iter())
         .filter(|(k, to)| !constant(k).is_some_and(|x| to[..] == [x] || !held.contains(&x)))

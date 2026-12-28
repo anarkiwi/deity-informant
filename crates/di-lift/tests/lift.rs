@@ -1548,6 +1548,36 @@ fn stores_of_x_are_indexed_by_y() {
     }
 }
 
+/// A store whose address depends on the byte it stores once its index crosses a page writes
+/// where the registers it stores send it: a load there holds what it stored.
+#[test]
+fn stores_across_a_page_go_where_their_value_sends_them() {
+    // SHX, SHA, TAS abs,Y; SHY abs,X; the third also sets SP.
+    for (store, to_index) in [(0x9e, 0xa8), (0x9f, 0xa8), (0x9b, 0xa8), (0x9c, 0xaa)] {
+        let other = if to_index == 0xa8 { 0xa2 } else { 0xa0 };
+        let code = [
+            0xad, 0x00, 0xc0, 0x29, 0x01, 0x09, 0x10,
+            to_index, // LDA $C000; AND #$01; ORA #$10
+            other, 0x21, 0xa9, 0x21, // LDX or LDY #$21; LDA #$21
+            store, 0xf0, 0x20, // $20F0,Y or $20F0,X
+            0xad, 0x00, 0x21, 0xa8, // LDA $2100; TAY
+            0x8c, 0x01, 0xc0, 0x60, // STY $C001; RTS
+        ];
+        let img = image(&[(0x1000, &code)]);
+        let opts = Opts {
+            entry_sp: Some(0xfd),
+            loaded: Some((0x1000, 0x2200)),
+            ..Opts::default()
+        };
+        let p = bare(&img, &[0x1000], opts);
+        let y = held(&p, 0x1013, 2);
+        assert!(y.contains(&0) && y.contains(&0x21), "{store:x}: {y:x?}");
+        if store != 0x9b {
+            diff(&img, &p, &calls(4, |_| 0), IO);
+        }
+    }
+}
+
 /// Callees reading one- and two-byte inline arguments through the return address they pull,
 /// each called from two sites, are continuation functions: the calls hand them their return
 /// addresses in registers and every call continues past its arguments, no deopt.

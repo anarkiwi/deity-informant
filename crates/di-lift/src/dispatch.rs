@@ -1652,7 +1652,8 @@ fn pointer_set(
 
 /// The address set of the store of opcode `op` at `pc` through its cell operand bytes, where
 /// they hold tagged table bytes (a byte that is not a cell, its constant) on every path into
-/// it ([`tagged_in`]), plus each value of its index register.
+/// it ([`tagged_in`]), plus each value of its index register: none where those do not give
+/// the address ([`address`]).
 fn operand_set(
     g: &Pointers,
     w: &FixedBitSet,
@@ -1664,6 +1665,7 @@ fn operand_set(
     if t.len != 3 || b.iter().all(Option::is_some) {
         return None;
     }
+    address(op, [Some(0); 2])?;
     let ys = match index_reg(op) {
         Some(r) => g.sets.of(pc, r)?,
         None => vec![0],
