@@ -97,6 +97,8 @@ def main(argv=None):
     jumps = {f"0x{pc:04X}": [f"0x{t:04X}" for t in ts] for pc, ts in sorted(info["jumps"].items())}
     traps = {k: (key[0], f"0x{key[1]:04X}") for k, key in sorted(info["traps"].items())}
     print(f"jumps from the code {jumps}; traps {traps}")
+    operands = info["state"]["smc_operands"]
+    print(f"unlifted SMC operand bytes {operands['unlifted']} {operands['bytes']}")
     print(f"structure {info['structure']}")
     stages = ", ".join(f"{k} {v:.3f} s" for k, v in info["times"].items())
     print(f"translate {r.seconds:.3f} s ({stages})", flush=True)

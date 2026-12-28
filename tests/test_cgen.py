@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from cloudchaymber.isa import OPCODES
+from darc_cyty.cells import INDEXED, POINTER, Cells
 from wayward_eagle.c import text as c_text
 
 import wholeprog_progs as W
@@ -5369,6 +5370,20 @@ end:
 """
 
 
+def test_unlifted_smc_operands():
+    """Only mutable operand bytes left in memory contribute to the unlifted count."""
+    cells = np.zeros(0x10000, dtype=bool)
+    cells[[0x1000, 0x1001, 0x1002, 0x1004, 0x1006, 0x1008, 0x100A]] = True
+    state = Cells(scalars=[0x1004], structs=[([0x1005, 0x1007], [1])], unread=[0x100A])
+    state.why[[0x1000, 0x1001]] = INDEXED
+    state.why[0x1002] = POINTER
+    counts = rendering._smc_operands(state, cells, {0x1000, 0x1003, 0x1005, 0x1007, 0x1009})
+    assert counts["bytes"] == {"indexed": 1, "pointer": 1}
+    assert counts["unlifted"] == 2
+    assert counts["scalars"] == 1 and counts["fields"] == 2 and counts["unread"] == 1
+    assert cells[0x1000]
+
+
 def test_patched_operand_is_a_scalar(prefix, tmp_path):
     """An operand cell every access reaches at its constant address is a scalar named by its
     offset from the code's origin, its initial value in the header: the same ``.c`` at
@@ -5383,6 +5398,8 @@ def test_patched_operand_is_a_scalar(prefix, tmp_path):
         "mirrors": 0,
         "bytes": {},
     }
+    operands = info["state"]["smc_operands"]
+    assert operands["scalars"] == 1 and operands["unlifted"] == 0
     assert info["state"]["vars"] == {"S_8": 0x1008}
     img, labels = W.assemble(PATCHED, 0x2345)
     assert translate(prefix, img, labels, (0x2345, labels["end"]))[0] == c
@@ -7407,7 +7424,7 @@ def test_unbounded_lists_the_pointer_accesses_no_address_set_bounds(prefix):
     assert translate(prefix, img, labels, loaded)[2]["unbounded"] == []
 
 
-def test_command_lines_translate_and_replay(prefix, tmp_path):
+def test_command_lines_translate_and_replay(prefix, tmp_path, capsys):
     """``python -m deity_informant.cgen`` writes the ``.c`` the library gives, and
     ``tools/cgenplay.py`` replays it."""
     img, labels, loaded = assemble(TABLES)
@@ -7419,6 +7436,7 @@ def test_command_lines_translate_and_replay(prefix, tmp_path):
     assert "void entry(" in (tmp_path / "p.c").read_text()
     calls = ",".join(f"entry:{a}" for a in range(4))
     assert cgenplay.main([*args, "--calls", calls, "-o", str(tmp_path / "play")]) == 0
+    assert "unlifted SMC operand bytes 0 {}" in capsys.readouterr().out
 
 
 def test_unbounded_pointer_finds_the_promoted_cell(prefix, tmp_path):

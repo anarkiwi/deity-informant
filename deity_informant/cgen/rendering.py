@@ -360,6 +360,16 @@ def _blocks_info(mod):
     return {"blocks": blocks} | ({"block_objects": objects_info} if objects_info else {})
 
 
+def _smc_operands(state, cells, starts):
+    """Count mutable operand bytes by promotion outcome, giving opcode starts priority."""
+    operands = cells.copy()
+    operands[list(starts)] = False
+    counts = state.counts(operands)
+    del counts["mirrors"]
+    counts["unlifted"] = sum(counts["bytes"].values())
+    return counts
+
+
 def _info(p, mod, cells):
     """What the lift and the printed module ``mod`` say of a translation of ``p`` whose
     self-modified instruction bytes are the mask ``cells``."""
@@ -405,6 +415,7 @@ def _info(p, mod, cells):
         "fixed": [] if p.fixed is None else p.fixed.tolist(),
         "state": {
             "cells": mod.state.counts(cells),
+            "smc_operands": _smc_operands(mod.state, cells, p.starts),
             "span": mod.state.counts(mod.cells & ~cells),
             "vars": {mod.var_ref(a): a for a in sorted(mod.state.at)},
             "opcodes": {
