@@ -10,7 +10,7 @@
 //! inputs: every instruction it runs reads, on every run, the operand bytes it read there.
 
 use crate::analysis::{absint_known, Access, Entry, Iv};
-use di_pcode::{reg, Cpu, Template};
+use di_pcode::{reg, Cpu, CtrlKind, Template};
 use fixedbitset::FixedBitSet;
 use rustc_hash::FxHashMap;
 
@@ -20,17 +20,6 @@ pub type Ran = FxHashMap<u16, [u8; 3]>;
 
 /// The instructions the run sets no bound on: at most this many before it returns.
 pub const STEPS: u64 = 1 << 22;
-
-/// The flag a conditional branch of opcode `op` tests.
-fn branch_flag(op: u8) -> Option<usize> {
-    match op {
-        0x10 | 0x30 => Some(reg::N),
-        0x50 | 0x70 => Some(reg::V),
-        0x90 | 0xb0 => Some(reg::C),
-        0xd0 | 0xf0 => Some(reg::Z),
-        _ => None,
-    }
-}
 
 /// [`Ran`] of `entry`, called at `sp` on `img` once, where no input decides its run: `input`
 /// the bytes it starts with that are inputs. `None` where an input decides a transfer, the
@@ -68,19 +57,20 @@ pub fn run(img: &[u8; 0x10000], entry: &Entry, sp: u8, input: &FixedBitSet) -> O
         let whole = (0..t.len as usize - 1).all(|i| b[i].is_some());
         let s = env[reg::SP].value()? as u16;
         let stacked = |n: u16| (1..=n).all(|i| at(0x100 | (s + i) & 0xff).is_some());
-        let decided = match op {
-            0x60 if s == sp as u16 => break,
-            0x4c | 0x20 => whole,
-            0x6c => {
+        let decided = match t.ctrl {
+            CtrlKind::Rts if s == sp as u16 => break,
+            CtrlKind::Jmp | CtrlKind::Jsr => whole,
+            CtrlKind::JmpInd => {
                 whole && {
                     let p = u16::from_le_bytes([ops[1], ops[2]]);
                     at(p).is_some() && at(di_pcode::ind_hi(p)).is_some()
                 }
             }
-            0x60 => stacked(2),
-            0x40 => stacked(3),
-            0x00 => false,
-            _ => branch_flag(op).is_none_or(|f| env[f].value().is_some()),
+            CtrlKind::Rts => stacked(2),
+            CtrlKind::Rti => stacked(3),
+            CtrlKind::Brk => false,
+            CtrlKind::Br { flag, .. } => env[flag as usize].value().is_some(),
+            CtrlKind::Next | CtrlKind::Jam => true,
         };
         if !decided {
             return None;
@@ -94,14 +84,14 @@ pub fn run(img: &[u8; 0x10000], entry: &Entry, sp: u8, input: &FixedBitSet) -> O
         absint_known(t.ops(), b, &mut env, &mut acc, &known);
         cpu.step(&mut *mem).ok()?;
         // The stack pointer a transfer moves, the status `RTI` pulls (from decided bytes).
-        if matches!(op, 0x20 | 0x60 | 0x40) {
+        if matches!(t.ctrl, CtrlKind::Jsr | CtrlKind::Rts | CtrlKind::Rti) {
             env[reg::SP] = Iv::exact(cpu.r(reg::SP) as u32);
         }
-        if op == 0x20 {
+        if t.ctrl == CtrlKind::Jsr {
             unknown.set(0x100 | s as usize, false);
             unknown.set(0x100 | s.wrapping_sub(1) as usize & 0xff, false);
         }
-        if op == 0x40 {
+        if t.ctrl == CtrlKind::Rti {
             for (f, _) in reg::STATUS_BITS {
                 env[f] = Iv::exact(cpu.r(f) as u32);
             }

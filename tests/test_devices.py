@@ -165,6 +165,30 @@ def test_a_device_answer_is_no_constant_byte():
     assert not [a for a in prog.code if DISP <= a < 0xCC00]
 
 
+@pytest.mark.skipif(not NATIVE, reason="needs the native extension")
+@pytest.mark.parametrize(
+    "regs, message",
+    [
+        ([], "names register 0xc91b, which is not described"),
+        ([(TONE + 0x1B, 0, 0, 0, TONE + 0x12, 0x18, [D.bitmap([0])] * 2)], "has 2 sets"),
+        ([(TONE + 0x1B, 0, 0, 0, -1, 0, [b""])], "a set is 32 bytes"),
+    ],
+)
+def test_a_malformed_lowered_model_is_refused(regs, message):
+    """A described address without its register, sets that are not one per value of the control
+    bits and a set of another size are errors, not reads out of range."""
+
+    class Lowered:
+        def lower(self, _volatile):
+            return regs, [(TONE + 0x1B, TONE + 0x1B)]
+
+    a = TONE + 0x1B
+    img = bytearray(0x10000)
+    img[0x1000:0x1007] = bytes([0xAD, a & 0xFF, a >> 8, 0x8D, 0x00, 0x20, 0x60])
+    with pytest.raises(ValueError, match=message):
+        wholeprog.lift(bytes(img), [0x1000], [(TONE, TONE + 0x100)], devices=Lowered())
+
+
 def test_submasks_in_byte_order():
     for mask in range(256):
         assert D.submasks(mask) == [v for v in range(256) if v & mask == v]

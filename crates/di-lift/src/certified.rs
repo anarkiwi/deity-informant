@@ -6,7 +6,8 @@
 //! that never ran where another of its class did traps before its access, so it needs no check
 //! either.
 
-use crate::analysis::{is_stack_op, Access, AccessKey, Flow, Graph, Iv, Var, Vars};
+use crate::addressing::is_stack_op;
+use crate::analysis::{Access, AccessKey, Flow, Graph, Iv, Var, Vars};
 use crate::steps::OwnAccesses;
 use crate::Opts;
 use fixedbitset::FixedBitSet;

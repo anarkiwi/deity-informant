@@ -6,6 +6,7 @@
 //! provably balance are `CALL`/`RETURN`, cycles are counted in a register, and every
 //! assumption is guarded by a deopt to the reference interpreter. [`Runner`] executes one.
 
+mod addressing;
 pub mod analysis;
 pub mod bank;
 pub mod carry;
@@ -36,7 +37,8 @@ pub use exec::{Backend, Exec, Outcome, Runner};
 pub use ir::{Block, Function, LOp, Program, Stats};
 pub use jit::Jit;
 
-use analysis::{discover, is_stack_op, page1_check, AccessKey, Check, Flow, Iv, Vars};
+use addressing::is_stack_op;
+use analysis::{discover, page1_check, AccessKey, Check, Flow, Iv, Vars};
 use fixedbitset::FixedBitSet;
 use func::H;
 use rayon::prelude::*;
@@ -68,9 +70,6 @@ pub struct Opts {
     /// run order): bytes the image holds one run's values of, whose values the lift does not
     /// take (*Init*).
     pub free: Vec<(u16, Vec<u8>)>,
-    /// Operand pairs of `free` one pointer variable holds: `(lo, g, delta)`, the pair at `lo`
-    /// holding the pair at `g` plus `delta` (`deity_informant.postinit`). The entries read `g`.
-    pub alias: Vec<(u16, u16, u16)>,
     /// Bytes the host's init stored that hold one value after it on every run, the image's:
     /// data the program has past its image, as the bytes of `free` are (*Init*).
     pub held: Vec<u16>,
@@ -177,7 +176,6 @@ impl Default for Opts {
             loaded: None,
             fold: false,
             free: Vec::new(),
-            alias: Vec::new(),
             held: Vec::new(),
             hold: false,
             once: false,
@@ -666,29 +664,6 @@ fn declared(entries: &[Entry]) -> Vec<Entry> {
             }
             e
         })
-        .collect()
-}
-
-/// The pairs of `alias` (`(lo, g, delta)`) whose four bytes are cells no lifted store may
-/// write: the host's init leaves them and nothing changes them after.
-fn aliases(g: &analysis::Graph, alias: &[(u16, u16, u16)]) -> FxHashMap<u16, (u16, u16)> {
-    let mut late = FixedBitSet::with_capacity(0x10000);
-    for ((pc, _, _), _, a) in g.vars.accesses().filter(|(_, _, a)| a.store) {
-        match g.addr_sets.get(&(pc, true)) {
-            Some(set) => late.extend(set.iter().map(|&x| x as usize)),
-            None => late.insert_range(a.addr.lo as usize..a.addr.hi.min(0xffff) as usize + 1),
-        }
-    }
-    let ok = |q: u16| {
-        (0..2).all(|i| {
-            let a = q.wrapping_add(i) as usize;
-            g.cells.contains(a) && g.free.contains(a) && !late.contains(a)
-        })
-    };
-    alias
-        .iter()
-        .filter(|&&(lo, q, _)| ok(lo) && ok(q))
-        .map(|&(lo, q, d)| (lo, (q, d)))
         .collect()
 }
 
@@ -1538,7 +1513,6 @@ fn lift_holding(cx: &Cx, facts: &Facts, hold: Option<&mut analysis::Hold>) -> Op
         carries: carry::alloc(g, plans, &l.callees, &l.recursive),
         seen: l.seen.clone(),
         sensitive: opts.sensitive.as_deref(),
-        alias: aliases(g, &opts.alias),
         read: {
             let mut r = g.cells.clone();
             r.union_with(&cx.held);

@@ -2,6 +2,7 @@
 //! (code bytes the program writes) by a fixpoint over static store analysis and observed
 //! writes, and per-access address intervals.
 
+use crate::addressing::{fixed_address, through_pointer};
 use crate::bank::{Back, BankMap};
 use crate::ir::mask;
 use crate::steps::{Runs, Steps};
@@ -219,33 +220,14 @@ pub fn slot_range(slot: Slot, bi: [Iv; 2], size: u32) -> Iv {
     }
 }
 
-/// Interval of operand slot `slot` of an instruction whose operand bytes are `b` (`None`
-/// for a cell).
+/// The interval of each operand byte of `b`: any byte where it is not known (a cell).
+pub fn byte_ivs(b: [Option<u8>; 2]) -> [Iv; 2] {
+    b.map(|x| x.map_or(Iv::full(1), |v| Iv::exact(v as u32)))
+}
+
+/// [`slot_range`] of an instruction whose operand bytes are `b` (`None` for a cell).
 pub fn slot_iv(slot: Slot, b: [Option<u8>; 2], size: u32) -> Iv {
-    let byte = |x: Option<u8>| x.map_or(Iv::full(1), |v| Iv::exact(v as u32));
-    let inc = |x: Option<u8>| x.map_or(Iv::full(1), |v| Iv::exact(v.wrapping_add(1) as u32));
-    let iv = match slot {
-        Slot::Fixed => unreachable!(),
-        Slot::B1 => byte(b[0]),
-        Slot::Word => match b {
-            [Some(lo), Some(hi)] => Iv::exact(u16::from_le_bytes([lo, hi]) as u32),
-            [lo, None] => Iv {
-                lo: lo.unwrap_or(0) as u32,
-                hi: lo.map_or(0xffff, |v| 0xff00 | v as u32),
-            },
-            [None, Some(hi)] => Iv {
-                lo: (hi as u32) << 8,
-                hi: (hi as u32) << 8 | 0xff,
-            },
-        },
-        Slot::B1Inc => inc(b[0]),
-        Slot::B2Inc => inc(b[1]),
-    };
-    if iv.hi > mask(size) {
-        Iv::full(size)
-    } else {
-        iv
-    }
+    slot_range(slot, byte_ivs(b), size)
 }
 
 /// Register intervals (the `lift()` file).
@@ -296,15 +278,6 @@ pub(crate) fn indexed(op: u8) -> bool {
     let ops = di_pcode::Template::of(op).ops();
     (ops.iter().flat_map(|o| o.ins))
         .any(|v| v.space() == Space::Reg && matches!(v.off() as usize, X | Y))
-}
-
-/// Whether opcode `op`'s template writes register `r`.
-pub(crate) fn writes(op: u8, r: usize) -> bool {
-    use di_pcode::ir::Space;
-    di_pcode::Template::of(op)
-        .ops()
-        .iter()
-        .any(|o| o.out.space() == Space::Reg && o.out.off() as usize == r)
 }
 
 /// A memory access of an instruction's template: address interval and value interval
@@ -369,16 +342,14 @@ pub fn absint_known(
     acc: &mut Vec<Access>,
     known: &dyn Fn(u32) -> Option<u8>,
 ) {
-    let bi = b.map(|x| x.map_or(Iv::full(1), |v| Iv::exact(v as u32)));
     let load = |a: Iv| a.value().and_then(known).map(|x| Iv::exact(x as u32));
-    absint_ranges(ops, b, bi, env, acc, &load)
+    absint_ranges(ops, byte_ivs(b), env, acc, &load)
 }
 
-/// [`absint`] with cell operand bytes in the intervals `bi` and byte loads from an address
+/// [`absint`] with operand bytes in the intervals `bi` and byte loads from an address
 /// interval in the values `load` gives.
 pub fn absint_ranges(
     ops: &[Op],
-    b: [Option<u8>; 2],
     bi: [Iv; 2],
     env: &mut Env,
     acc: &mut Vec<Access>,
@@ -395,9 +366,6 @@ pub fn absint_ranges(
         let get = |v: Vn, u: &[Iv], env: &Env| -> Iv {
             match v.space() {
                 Space::Const if v.slot() == Slot::Fixed => Iv::exact(v.off()),
-                Space::Const if (0..2).all(|i| b[i].is_some() || bi[i] == Iv::full(1)) => {
-                    slot_iv(v.slot(), b, v.size())
-                }
                 Space::Const => slot_range(v.slot(), bi, v.size()),
                 Space::Reg => env[v.off() as usize],
                 Space::Unique => u[v.off() as usize],
@@ -721,22 +689,6 @@ impl Graph {
             hi: a.hi.max(b.hi),
         })
     }
-}
-
-/// Stack-pointer effect of a `Next` instruction: pushes and pulls by count, `None` for an
-/// instruction that sets SP (TXS, TAS, LAS).
-pub fn stack_delta(op: u8) -> Option<i32> {
-    match op {
-        0x48 | 0x08 => Some(-1),
-        0x68 | 0x28 => Some(1),
-        0x9a | 0x9b | 0xbb => None,
-        _ => Some(0),
-    }
-}
-
-/// Opcodes whose template accesses are pushes and pulls.
-pub fn is_stack_op(op: u8) -> bool {
-    matches!(op, 0x48 | 0x08 | 0x68 | 0x28)
 }
 
 /// How a run-time page-1 check covers access `i` of `op`'s template.
@@ -1169,7 +1121,7 @@ pub fn pointer_pairs(img: &[u8; 0x10000], starts: impl Iterator<Item = u16>) -> 
         if Template::of(op).len == 3 {
             out.push((pc.wrapping_add(1), pc.wrapping_add(2)));
         }
-        if op & 0x1d == 0x01 || op & 0x1d == 0x11 {
+        if through_pointer(op) {
             out.push((b1 as u16, b1.wrapping_add(1) as u16));
         }
         if op == 0x6c {
@@ -1209,8 +1161,8 @@ pub fn stored(g: &Graph) -> FixedBitSet {
     out
 }
 
-/// The bytes the stores of `g` from a constant base plus an index register with no address
-/// set may write: their address intervals.
+/// The bytes the stores of `g` from a constant base that is not their address, with no address
+/// set, may write: their address intervals.
 fn indexed_writes(g: &Graph) -> FixedBitSet {
     let mut out = FixedBitSet::with_capacity(0x10000);
     for (&pc, vs) in &g.vars {
@@ -1220,8 +1172,9 @@ fn indexed_writes(g: &Graph) -> FixedBitSet {
             continue;
         }
         for v in vs {
-            let t = Template::of(v.op);
-            if t.len != 3 || crate::dispatch::index_reg(v.op).is_none() {
+            let len = Template::of(v.op).len;
+            let b = operand_bytes(&g.img, &g.cells, pc, len);
+            if len != 3 || fixed_address(v.op, b).is_some() {
                 continue;
             }
             for x in v.acc.iter().filter(|x| x.store && !x.dummy) {
@@ -2379,6 +2332,7 @@ mod tests {
     #[test]
     fn flags_written_by_their_templates() {
         let (c, z) = (di_pcode::reg::C, di_pcode::reg::Z);
+        use crate::addressing::writes;
         assert!(writes(0x69, c) && writes(0xe6, z) && !writes(0xe6, c));
         assert!(!writes(0x85, c) && !writes(0x85, z) && writes(0x18, c));
     }

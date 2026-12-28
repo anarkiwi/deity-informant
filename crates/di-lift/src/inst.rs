@@ -5,7 +5,8 @@
 //! from the index (`base + stride * k` where they are affine in it), and each copy's entry
 //! becomes a call of it.
 
-use crate::analysis::{operand_bytes, stack_delta, Flow, Graph, Iv, Tg};
+use crate::addressing::stack_delta;
+use crate::analysis::{operand_bytes, Flow, Graph, Iv, Tg};
 use di_pcode::Template;
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};

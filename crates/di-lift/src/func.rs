@@ -4,9 +4,10 @@
 //! from the heights the facts saw), the bank configuration each runs in, and the control
 //! each instruction lifts to.
 
+use crate::addressing::stack_delta;
 use crate::analysis::{
-    absint, operand_bytes, page1_check, stack_delta, Access, Check, Env, Facts, Flow, Graph, Iv,
-    Tg, Var, TOP_ENV,
+    absint, operand_bytes, page1_check, Access, Check, Env, Facts, Flow, Graph, Iv, Tg, Var,
+    TOP_ENV,
 };
 use crate::bank::{Back, BankMap};
 use crate::inst::{Class, Succ};

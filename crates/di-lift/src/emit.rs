@@ -3,9 +3,8 @@
 //! stack-slot registers, optional cycle accounting in the `CY` register, and guards that
 //! deopt when an assumption fails.
 
-use crate::analysis::{
-    is_stack_op, operand_bytes, page1_check, Access, Check, Entry, Graph, Iv, Tg, Vars,
-};
+use crate::addressing::is_stack_op;
+use crate::analysis::{operand_bytes, page1_check, Access, Check, Entry, Graph, Iv, Tg, Vars};
 use crate::bank::{Back, BankMap};
 use crate::dispatch::Index;
 use crate::func::{Arm, Ctl, Exit, Key, Plan, H};
@@ -65,8 +64,6 @@ pub struct Shared<'a> {
     pub stack: Option<Iv>,
     /// The volatile addresses whose reads have effects (none: all).
     pub sensitive: Option<&'a [u16]>,
-    /// Operand pairs read as another pair plus a constant: `lo -> (g, delta)`.
-    pub alias: FxHashMap<u16, (u16, u16)>,
     /// The bytes data operands are read from memory at: the cells and the bytes the host's
     /// init holds ([`crate::Opts::held`]), whose values are data the program has, not code.
     pub read: FixedBitSet,
@@ -1721,23 +1718,8 @@ impl<'a> Em<'a, '_> {
         };
         let bytes = operand_bytes(self.sh.img, read, pc, t.len);
         // Operand bytes that are cells are read once, before the instruction's ops.
-        let alias = (t.len == 3 && bytes[0].is_none() && bytes[1].is_none())
-            .then(|| self.sh.alias.get(&pc.wrapping_add(1)).copied())
-            .flatten();
         let (ob, wv): ([Vn; 2], Option<Vn>) = match self.mem.clone() {
             Some((_, _, ms)) => self.inst_operands(&ms, t.len, read),
-            None if alias.is_some() => {
-                let (q, d) = alias.unwrap();
-                let ld = |em: &mut Self, a: u16| em.load(k(a as u32, 2), Iv::exact(a as u32), 0);
-                let lo = ld(self, q);
-                let hi = ld(self, q.wrapping_add(1));
-                let w = self.word(lo, hi);
-                let w = self.op(Opc::IntAdd, 2, w, k(d as u32, 2));
-                let lo = self.op(Opc::Copy, 1, w, NONE);
-                let hi = self.op(Opc::IntRight, 2, w, k(8, 1));
-                let hi = self.op(Opc::Copy, 1, hi, NONE);
-                ([lo, hi], Some(w))
-            }
             None => (
                 std::array::from_fn(|i| match bytes[i] {
                     Some(b) => k(b as u32, 1),
@@ -1821,7 +1803,7 @@ impl<'a> Em<'a, '_> {
                     chk.push((r1(R::D), Why::new(Kind::Decimal, pc)));
                 }
                 self.check(chk, k(next as u32, 2));
-                let sets_sp = crate::analysis::stack_delta(*op).is_none();
+                let sets_sp = crate::addressing::stack_delta(*op).is_none();
                 self.exit_or(exit, k(*n as u32, 2), |em| {
                     if sets_sp && em.plan.top {
                         em.sp_dispatch(*n);
