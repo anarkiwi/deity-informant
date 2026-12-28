@@ -16,6 +16,7 @@ from os.path import commonprefix
 import numpy as np
 from networkx.utils import UnionFind
 
+from .func import Unknown
 from .mlir import Op
 
 #: The place in the register file of a parameter that is no register.
@@ -338,11 +339,40 @@ class Records:
         return out
 
 
-def multiple(f, v, step):
-    """What the zero-extended byte ``v`` is ``step`` times, or None."""
-    d = f.defining(v, "arith.extui")
-    d = f.defining(d.args[0], "arith.muli") if d else None
-    return d.args[0] if d and f.const_of(d.args[1]) == step else None
+def register_index(f, o, rest, step):
+    """Return selector, sign and bias for a byte offset in units of register stride.
+
+    Check every reachable selector of an immutable table or instance family.
+    A wrapped byte product need not identify the same register as its factors.
+    """
+    ext = f.defining(rest, "arith.extui")
+    if not ext or f.width(v := ext.args[0]) != 8 or step <= 0:
+        return None
+    block = f.where[id(o)][0].name
+    if d := f.defining(v, "arith.muli"):
+        w, k = d.args
+        if f.const_of(k) == step and f.iv_at(w, block)[1] * step < 256:
+            return w, 1, 0
+        return None
+    if v in f.ktabs:
+        w, domain = f.kparam, f.kvals
+        offsets = f.ktabs[v][domain]
+    elif (d := f.defining(v, "memref.load")) and (index := f.byte_index(d)):
+        w = index[1]
+        lo, hi = f.iv_at(w, block)
+        domain = np.arange(lo, hi + 1)
+        try:
+            offsets = f.evaluate(v, {w: domain}, {}, True)
+        except Unknown:
+            return None
+    else:
+        return None
+    if len(domain) and not np.any(offsets % step):
+        for sign in (1, -1):
+            bias = offsets.astype(np.int64) // step - sign * domain.astype(np.int64)
+            if np.all(bias == bias[0]):
+                return w, sign, int(bias[0])
+    return None
 
 
 def rows(name, takes, names, info):

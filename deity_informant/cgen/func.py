@@ -171,6 +171,8 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         self.ivs = self.ivs0 = {}
         #: The loads printed as their base and index (a block's checked read).
         self.split_reads = set()
+        #: The selector, sign, bias, register and address bounds of an indexed I/O call.
+        self.io_indices = {}
         self.kparam, self.kvals, self.ktabs, self.kmemo, self.kiv = None, None, {}, {}, {}
         self.kptrs, self.wide, self.promoted, self.aware = {}, {}, {}, set()
         self.knowns, self.symbols = {}, None
@@ -1671,6 +1673,9 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         out = []
         for i, a in enumerate(o.args):
             if a in self.globals:
+                continue
+            if i == addr and id(o) in self.io_indices:
+                out.append(self.io_indices[id(o)][0])
                 continue
             if i == addr and id(o) in self.promoted:
                 e = self.promoted[id(o)][-1]

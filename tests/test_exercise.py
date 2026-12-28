@@ -17,8 +17,8 @@ def test_inventory_of_checked_playroutine():
     assert not inventory.enabled.get()
     assert report["smc"]["scalars"] == 1 and not report["smc"]["unlifted"]
     rows = list(report["layouts"][0]["storage"].values())
-    assert any("multi_result" in row.get("roles", []) for row in rows)
-    assert any(row.get("scratch") == [0xFB, 0xFC] and len(row["functions"]) > 1 for row in rows)
+    assert all("multi_result" not in row.get("roles", []) for row in rows)
+    assert all(not {0xFB, 0xFC}.intersection(row.get("scratch", [])) for row in rows)
 
 
 @pytest.mark.usefixtures("prefix")

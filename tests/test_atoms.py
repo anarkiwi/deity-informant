@@ -171,8 +171,8 @@ def test_a_voices_registers_print_by_name_where_the_code_reads_its_offset(prefix
     """The offset each copy of a voice's code has names its registers; one the program stores may
     be any register's, and stays an address."""
     c, _, _ = tune(prefix, tmp_path, VOICES, devices=Model({}, names=voices))
-    assert re.search(r"io_write\(TONE_V_CTRL\(0\) \+ v\d+, ", c)
-    assert re.search(r"io_write\(TONE_V_FREQ\(0\) \+ v\d+, ", c)
+    assert re.search(r"io_write\(TONE_V_CTRL\(v\d+\), ", c)
+    assert re.search(r"io_write\(TONE_V_FREQ\(v\d+\), ", c)
     assert len(re.findall(r"io_write\(0xC0", c)) == 1
 
 

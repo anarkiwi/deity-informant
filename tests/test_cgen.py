@@ -2798,9 +2798,9 @@ def test_constant_code_is_held_only_where_an_access_reaches(prefix, tmp_path):
     assert lo == labels["ptrs"] and hi <= labels["end"]
 
 
-def test_registers_left_in_register_variables(prefix, tmp_path):
+def test_multiple_results_returned_by_value(prefix, tmp_path):
     c, _, _ = check(prefix, tmp_path, REGS, entry_calls([0, 1, 2, 3]))
-    assert "struct" not in c and "static uint8_t rv" in c
+    assert "struct cgen_result" in c and "static uint8_t rv" not in c
 
 
 def test_constant_table_bounds_an_index(prefix, tmp_path):
@@ -4291,13 +4291,6 @@ def compiled(tmp_path, c, h):
     return harness.build(tmp_path / "t.c", tmp_path / "t.so")
 
 
-READBACK = [
-    ["LOAD", ["u", 1, 2], [["c", 0x20, 2]], None],
-    ["STORE", None, [["c", 0xC000, 2], ["u", 1, 2]], None],
-    ["RETURN", None, [None], None],
-]
-
-
 @pytest.mark.parametrize("name", sorted(OPS) + sorted(UNARY))
 def test_op_semantics(prefix, tmp_path, name):
     """Every P-Code op through MLIR and the printer, on edge values, against its meaning."""
@@ -4311,15 +4304,14 @@ def test_op_semantics(prefix, tmp_path, name):
         def meaning(a, _b, _s):
             return unary(a)
 
-    # Another entry reads the result back: a store no load reads is not kept.
-    probe = {**fn, "pc": 0x1100, "blocks": [{"pc": 0x1100, "ops": READBACK}]}
     p = cgen.Program(
-        [fn, probe],
-        [(0x1000, "entry"), (0x1100, "probe")],
+        [fn],
+        [(0x1000, "entry")],
         bytes(0x10000),
         set(),
         [W.IO],
         loaded=(0x10, 0x22),
+        live=((0x20, 0x20 + out),),
     )
     c, h, info = cgen.render(p, header="t.h", prefix=prefix)
     lib = compiled(tmp_path, c, h)
@@ -6964,6 +6956,30 @@ def test_unread_stores_are_dropped(prefix, tmp_path):
     assert "R0[0] = a;" in translate(prefix, img, labels, loaded, entries=("entry", "probe"))[0]
 
 
+def test_dead_state_chain_across_entries(prefix):
+    """Each eliminated store leaves the preceding entry's byte unread."""
+    src = """
+entry:  STA $F0
+        STA $C000
+        RTS
+copy:   LDA $F0
+        STA $F1
+        RTS
+last:   LDA $F1
+        STA $F2
+        RTS
+probe:  LDA $F2
+        STA $C001
+        RTS
+end:
+"""
+    img, labels, loaded = assemble(src)
+    entries = ("entry", "copy", "last")
+    assert "R0" not in translate(prefix, img, labels, loaded, entries=entries)[0]
+    live = translate(prefix, img, labels, loaded, entries=(*entries, "probe"))[0]
+    assert "R0[0] = a;" in live and "R0[2]" in live
+
+
 def test_txs_to_a_saved_stack_pointer_unwinds(prefix, tmp_path):
     """`TXS` to the stack pointer `TSX; STX save` took in an enclosing frame leaves the frames
     between as a non-local exit."""
@@ -8516,7 +8532,11 @@ def test_edges_of_one_branch_to_one_block_each_pass_their_values(tmp_path):
     mod.structure()
     text, _ = cn.render(mod.functions(), mod.marks.recs)
     assert not re.search(r"^ *v\d+ = 0;", text, re.M)
-    get = "unsigned g(uint8_t a, uint8_t b) { f(a, b); return rv0 | rv1 << 8 | rv2 << 16; }"
+    text = "\n".join([*mod.result_decls(), text])
+    get = """unsigned g(uint8_t a, uint8_t b) {
+    struct cgen_result0 r = f(a, b);
+    return r.part0 | r.part1 << 8 | r.part2 << 16;
+    }"""
     (tmp_path / "f.c").write_text(f"#include <stdint.h>\n{text}\n{get}\n")
     out = tmp_path / "f.so"
     subprocess.run(["gcc", "-shared", "-fPIC", "-o", out, tmp_path / "f.c"], check=True)
@@ -8609,8 +8629,8 @@ end:
 
 def test_device_registers_print_by_their_names(prefix):
     """An I/O access at a register the device model names prints by its name: a group's
-    item by its index, plus the rest of its address where every address it takes is an item
-    of the group; a mirror, and every access with no model, keeps its address."""
+    item by its index where the offset table proves the mapping. A mirror, and every
+    access with no model, keeps its address."""
     img, labels, loaded = assemble(TONE_WRITES)
     vol = [(0xC000, 0xC010), (0xC900, 0xC940)]
     entries = [(labels["entry"], "entry")]
@@ -8618,7 +8638,7 @@ def test_device_registers_print_by_their_names(prefix):
     c, _, _ = cgen.translate(img, entries, vol, devices=synthdev.MODEL, **kw)
     assert "#define TONE_V_CTRL(k) (0xC904 + 7 * (k))" in c
     assert "#define TONE_MODE_VOL 0xC918" in c
-    assert re.search(r"io_write\(TONE_V_CTRL\(0\) \+ [^;]*a & 1\)\], 0x41\);", c)
+    assert "io_write(TONE_V_CTRL(a & 1), 0x41);" in c
     assert "io_write(TONE_MODE_VOL, 0xF);" in c and "io_write(0xC935, 0xF);" in c
     assert "io_read(TONE_OSC3)" in c and "#define TONE_OSC3 0xC91B" in c
     raw, _, _ = cgen.translate(img, entries, vol, **kw)
@@ -8765,3 +8785,31 @@ def test_classes_of_unlike_numbers_of_copies_name_their_own(prefix, tmp_path):
     heads = {labels[f"c{p}{k}"] for p, m in enumerate((4, 3)) for k in range(m)}
     assert info["stats"]["instance_copies"] == 7
     assert set(info["provenance"]["loops"]) == heads
+
+
+def test_forwarded_results_shrink_signatures(prefix):
+    """Keep the computed result, preserving the call's side effects and all its uses."""
+    source = """
+    func.func private @observe(i8, i8, i8, i8)
+    func.func private @helper(%a: i8, %b: i8) -> (i8, i8, i8, i8) {
+      %k = arith.constant 7 : i8
+      %sum = arith.addi %a, %b : i8
+      return %a, %sum, %sum, %k : i8, i8, i8, i8
+    }
+    func.func @entry(%x: i8, %y: i8) {
+      %a, %b, %c, %d = call @helper(%x, %y) : (i8, i8) -> (i8, i8, i8, i8)
+      call @observe(%a, %b, %c, %d) : (i8, i8, i8, i8) -> ()
+      return
+    }
+    """
+    top = mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], source))
+    mem = regions.Memory(bytes(65536), np.zeros(65536, dtype=bool), [], (0, 0))
+    mod = printer.Module(top, mem)
+    mod.prefix = prefix
+    mod.drop_unused()
+    assert mod.by_name["helper"].gives == [1]
+    entry = mod.by_name["entry"]
+    call, observe = [o for o in entry.walk() if o.name == "func.call"]
+    assert observe.args[:3] == [entry.blocks[0].args[0][0], *call.res, *call.res]
+    assert entry.const_of(observe.args[3]) == 7
+    assert not mod.forward()

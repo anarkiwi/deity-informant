@@ -80,13 +80,14 @@ store, but for one the runs only execute (*Start states of different code*). Wha
 outside the set reads is no bound on it: a song whose runs leave these addresses belongs in
 the set.
 
-A scratch byte lives in no memory (`cgen.scratch.scratch_bytes`) where the code alone shows it:
-every path through each entry, callees followed, stores it at a constant address before any
-load there (`cgen.scratch.stored_locally`), it is no instruction byte, and every access
-the facts have reach it takes it at a constant address (the pointer bytes of a `(zp),Y`
-outside an instance function count as such, unless the runs also take one as its data). Its loads and stores are a register of the
-functions, which pass it as they pass `A`, `X` and `Y`, so it is an SSA value of each
-function, a parameter or result where a call carries it, and no global.
+The lift promotes a certified scratch byte to SSA when every path through an
+entry stores the byte before reading it. The analysis in
+`cgen.scratch.stored_on_entry` propagates reads before stores and stores guaranteed
+on return from each callee to its callers. Instruction bytes and caller-visible
+live ranges stay in memory. Dynamic accesses also keep their possible targets in
+memory. For `(zp),Y`, separate bus slots can prove that every folded copy reads
+the same fixed pointer. Both halves can then travel together through parameters
+and results if neither byte is also a data target.
 
 ## Song data
 

@@ -731,6 +731,7 @@ struct Ctx<'a> {
     took: &'a FxHashMap<u16, Vec<u16>>,
     /// What the runs executed at the starts their states hold different code at.
     steps: &'a Steps,
+    fetches: &'a [(u16, Vec<u8>)],
     /// The transfers the code leaves unresolved ([`Fixpoint::failed`]).
     failed: &'a FxHashSet<u16>,
     /// Targets from the code, which replace the facts'.
@@ -778,6 +779,12 @@ impl Ctx<'_> {
     fn opcodes(&self, pc: u16) -> Vec<u8> {
         if let Some(ops) = self.steps.opcodes(pc) {
             return ops;
+        }
+        if let Ok(i) = self.fetches.binary_search_by_key(&pc, |e| e.0) {
+            let ops = &self.fetches[i].1;
+            if !ops.is_empty() {
+                return ops.clone();
+            }
         }
         let held = self.img[pc as usize];
         let mut v = BTreeSet::from([held]);
@@ -1328,6 +1335,8 @@ pub struct Input<'a> {
     pub(crate) ran_own: Vec<crate::steps::Own>,
     /// The transfers the certified runs record ([`crate::Opts::ran_edges`]).
     pub ran_edges: &'a [(u16, u16)],
+    /// Certified values at instruction fetch, independent of stores between fetches.
+    fetches: &'a [(u16, Vec<u8>)],
     /// The field of each byte of a decided field ([`crate::Opts::fields`]).
     pub fields: FxHashMap<u16, u32>,
     /// Each entry runs once ([`discover`]).
@@ -1381,6 +1390,7 @@ impl<'a> Input<'a> {
             ran_at: accesses(&opts.ran_accesses),
             ran_own: owned(volatile, &opts.ran_accesses, &opts.ran_states),
             ran_edges: &opts.ran_edges,
+            fetches: &opts.ran_fetches,
             fields: opts.fields.iter().copied().collect(),
             once: opts.once,
             entry_sp: opts.entry_sp,
@@ -1582,6 +1592,11 @@ impl Fixpoint<'_> {
                     edges: &self.edges,
                     took: &self.took,
                     steps: &self.steps,
+                    fetches: if self.executed.is_some() && bank.is_none() {
+                        inp.fetches
+                    } else {
+                        &[]
+                    },
                     failed: &self.failed,
                     stat: &stat,
                     values: &values,

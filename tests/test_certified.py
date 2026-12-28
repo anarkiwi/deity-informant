@@ -21,6 +21,7 @@ from deity_informant import cgen, wholeprog
 from deity_informant.cgen import (
     cfunc,
     cnodes as cn,
+    emit,
     header,
     mlir,
     printer,
@@ -1324,23 +1325,19 @@ def test_an_indirect_reads_own_addresses_are_its_last_slots():
     image[0x10], image[0x20], image[0x30] = 0xB1, 0xBD, 0xB1
     mod = types.SimpleNamespace(
         proof=types.SimpleNamespace(accesses=acc, slots=slots),
-        mem=types.SimpleNamespace(image=image),
-        last_slot={},
-        forms={},
+        access=printer.AccessFacts(image),
     )
-    mod.last_slots = lambda facts: printer.Module.last_slots(mod, facts)
-    mod.modes = lambda pc: printer.Module.modes(mod, pc)
     own = printer.Module.own_accesses
     assert own(mod, 0x10, False) == {0x1A13}
     assert own(mod, 0x20, False) == {0x1A00}
     assert own(mod, 0x10, True) == frozenset()
     acc[(0x30, False)] = frozenset({0xFC, 0x2000})
     assert own(mod, 0x30, False) == {0xFC, 0x2000}
-    mod.forms = {0x10: {0xB1, 0xBD}}
+    mod.access.forms = {0x10: {0xB1, 0xBD}}
     assert own(mod, 0x10, False) == acc[(0x10, False)]
     image[0x40], acc[(0x40, False)] = 0x81, frozenset({0xFC, 0xFD})
     slots.update({(0x40, False, 0): {0xFC}, (0x40, False, 1): {0xFD}})
-    mod.last_slot.clear()
+    mod.access = printer.AccessFacts(image)
     assert own(mod, 0x40, False) == {0xFC, 0xFD}
 
 
@@ -1708,21 +1705,11 @@ def _held(text, header, a):
     return f"R0[{a - org}]" in text or f"R0[0x{a - org:X}]" in text
 
 
-@pytest.mark.parametrize(
-    "src, memory",
-    [(CALLED, True), (SCRATCH, False), (LOCAL, False)],
-    ids=["crosses", "inlined", "local"],
-)
-def test_a_scratch_byte_is_memory_only_where_its_value_crosses_a_call(
-    prefix, tmp_path, src, memory
-):
-    """The byte every call stores before loading it: where play hands its value to a
-    subroutine and the subroutine hands it back, it lives across those calls and stays
-    memory, never an argument or a result; where the subroutine is inlined, or each function
-    stores it before its own loads, it is a local and no access reads or writes it. The
-    counter stays memory either way, and both states replay."""
+@pytest.mark.parametrize("src", [CALLED, SCRATCH, LOCAL], ids=["crosses", "inlined", "local"])
+def test_scratch_is_local_across_calls(prefix, tmp_path, src):
+    """A temporary crosses calls in SSA while the persistent counter stays in memory."""
     labels, img, _, (c, h, info) = both(prefix, src)
-    assert _held(c, h, labels["tmp"]) == memory and _held(c, h, labels["cnt"])
+    assert not _held(c, h, labels["tmp"]) and _held(c, h, labels["cnt"])
     plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -1775,8 +1762,8 @@ def test_storage_does_not_depend_on_the_address_class(prefix, tmp_path, monkeypa
     seen = []
     native = scratch.scratch_bytes
 
-    def scratch_bytes(p, funcs):
-        got = native(p, funcs)
+    def scratch_bytes(p, funcs, access):
+        got = native(p, funcs, access)
         if p.proof is not None:
             seen.append((set(p.proof.scratch), set(got)))
         return got
@@ -2073,7 +2060,8 @@ def test_operand_through_a_pointer_and_as_an_immediate(prefix, tmp_path, other, 
     src = f"""
 init:   STA toggle
         RTS
-play:   INC value+1
+play:   INC direct+1
+        INC value+1
         LDA toggle
         EOR #1
         STA toggle
@@ -2087,6 +2075,8 @@ play:   INC value+1
         STA $C000
 value:  LDA #1
         STA $C001
+direct: LDA #2
+        STA $C002
         RTS
 toggle: .byte 0
 lows:   .byte lo(value+1),lo(other)
@@ -2096,9 +2086,55 @@ other:  .byte 99
 end:
 """
     labels, img, (c, _, info) = translated(prefix, src, {})
-    assert labels["value"] + 1 in info["state"]["vars"].values()
+    names = {a: name for name, a in info["state"]["vars"].items()}
+    assert labels["value"] + 1 in names
+    assert f"return &{names[labels['direct'] + 1]};" not in c
+    if other == "$1400" and access.startswith("TXA"):
+        assert f"return &{names[labels['value'] + 1]};" in c
     assert info["state"]["smc_operands"]["unlifted"] == 0
     plays(tmp_path, img, labels, c, info, 8)
+
+
+@pytest.mark.parametrize(
+    "transient,alternatives,access",
+    [(0x8D, (0xAD, 0x4D), "LOAD"), (0xAD, (0x8D, 0x8E), "STORE")],
+    ids=["lda-or-eor", "sta-or-stx"],
+)
+def test_certified_opcode_alternatives_exclude_transient_accesses(transient, alternatives, access):
+    """A temporary opcode is overwritten before the instruction fetch on every call."""
+    src = f"""
+play:   LDA #${transient:02X}
+        STA op
+        LDA flip
+        EOR #1
+        STA flip
+        TAX
+        LDA ops,X
+        STA op
+op:     .byte ${alternatives[0]:02X},$00,$30
+        STA $C010
+        RTS
+flip:   .byte 0
+ops:    .byte ${alternatives[0]:02X},${alternatives[1]:02X}
+end:
+"""
+    img, labels, loaded = T.assemble(src)
+    entries = [(labels["play"], "play")]
+    facts = proof(img, labels, ("play",))
+    pc = labels["op"]
+    assert set(facts.fetches[pc]) == set(alternatives)
+    for given in (None, facts):
+        p, _ = cgen.lift(img, entries, [T.W.IO], proof=given, loaded=loaded)
+        expected = set(alternatives) if given else {*alternatives, transient}
+        assert set(p.opcodes[pc]) == expected
+        accesses = {
+            op[0]
+            for fn in p.funcs
+            for op in emit.ops(fn)
+            if op[0] in ("LOAD", "STORE") and op[2][0] == ["c", 0x3000, 2]
+        }
+        assert accesses == ({access} if given else {"LOAD", "STORE"})
+        assert any(lo <= 0x3000 < hi for lo, hi in p.written) == ("STORE" in accesses)
 
 
 def test_only_invariant_operand_fetches_can_be_constants():
@@ -2534,11 +2570,7 @@ def scratch_program(entry_ops):
 
 
 def test_a_byte_some_path_loads_before_storing_is_not_scratch():
-    """Scratch is what the runs hold scratch and each function stores before every load on
-    every path: a load on an arm before the stores, or in a callee called first, keeps the
-    pair in memory whatever the runs took, and so does a callee storing it on every path to
-    its return, its value then coming back from the call; a callee that stores it before
-    its own loads leaves it scratch, a local of each function."""
+    """Every path to a load must store the pair, including paths through helpers."""
     load = ["LOAD", ["u", 1, 2], [["c", 0xFB, 2]], None, 0x0FF0]
     p, funcs = scratch_program([["CBRANCH", None, [["r", 9, 1]], 2, 0x0FF0]])
     funcs[0]["blocks"].append({"pc": 0x0FF0, "ops": [load, ["BRANCH", None, [], 1, 0x0FF0]]})
@@ -2553,7 +2585,7 @@ def test_a_byte_some_path_loads_before_storing_is_not_scratch():
     callee["blocks"][0]["ops"][0:1] = stores
     assert scratch.scratch_bytes(p, funcs + [callee]) == {0xFB, 0xFC}
     del funcs[0]["blocks"][1]["ops"][:2]
-    assert not scratch.scratch_bytes(p, funcs + [callee])
+    assert scratch.scratch_bytes(p, funcs + [callee]) == {0xFB, 0xFC}
 
 
 def test_the_two_cells_of_a_word_share_one_storage():

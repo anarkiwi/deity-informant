@@ -69,8 +69,6 @@ def _state(mod):
     for i, (bases, fields) in enumerate(mod.state.structs):
         for offset in fields:
             yield mod.field_name(i, offset), "field", [int(a + offset) for a in bases], len(bases)
-    for reg, width in sorted(mod.structs.items()):
-        yield f"rv{reg}", "result", [], (width + 7) // 8
 
 
 def _evidence(moves, program):
@@ -94,8 +92,6 @@ def _evidence(moves, program):
 
 def _describe(row, evidence):
     roles, sites, scratch = evidence
-    if row["kind"] == "result":
-        return {"roles": ["multi_result"], "lifetime": "register"}
     start = row["address"]
     runs = row.get("runs", [(start, start + row["bytes"])])
     addresses = row.get("addresses")

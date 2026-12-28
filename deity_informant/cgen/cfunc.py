@@ -124,8 +124,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         kept = (x for x in self.f.accesses() if id(x[0]) not in self.f.dropped)
         for o, iv, per in kept:
             how = self.decide(o, iv, per)
+            if how[0] == "io" and o.name == "func.call":
+                self.hw_index(o)
             found = self.mapped(o) and how[0] not in ("checked", "io", "var")
-            self.places[id(o)] = ("any",) if found else how
+            self.places[id(o)] = self.mapped_target(o, how) if found else how
         s = Structurer(
             self.f.conds,
             self.f.quiet,
@@ -144,7 +146,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         print as assignments: none tested against the bounds of the array or the regions it
         may write."""
         return self.f.exprable(items) and not any(
-            o.name == "memref.store" and self.target(o)[0] in ("set", "block")
+            id(o) in self.places and self.target(o)[0] in ("set", "block", "patch")
             for o in items[0][1].ops[:-1]
             if id(o) not in self.f.dropped
         )
@@ -171,6 +173,12 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 if id(o) not in self.f.dropped and self.f.printed(o) and not self.f.pure(o):
                     for a in self.f.reads(o):
                         use(a, o)
+                    if (
+                        o.name == "memref.store"
+                        and id(o) in self.places
+                        and self.target(o)[0] == "patch"
+                    ):
+                        use(self.f.split(self.f.address(o))[1], o)
         while work:
             d = self.f.defs.get(work.pop())
             if d is None or id(d) in seen or not self.f.pure(d) or id(d) in self.f.dropped:
@@ -457,31 +465,46 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             return self.ex(rest)
         return binary("+", self.based(c, rest), self.ex(rest), 16)
 
-    def hw_addr(self, o):
-        """The address of I/O call ``o`` named by the register at its constant
-        (``Module.names``), ``NAME``, ``NAME(k)`` or either plus the rest, where every address
-        the call takes is that register or another item of its group; else None."""
-        names, a = self.mod.names, o.args[0]
-        if names is None or self.f.width(a) < 16:
-            return None
-        c, rest = self.f.split(a)
-        reg = names(c)
-        addrs = [c] if rest is None else self.mod.io_set(self.f, o) or self.f.addresses(a)
-        if reg is None or not addrs:
-            return None
-        if any((r := names(x)) is None or r.name != reg.name for x in addrs):
+    def hw_constant(self, address):
+        """Named register node for a fixed I/O address, or None."""
+        if self.mod.names is None or (reg := self.mod.names(address)) is None:
             return None
         self.mod.hw_names[reg.name] = reg
-        node = cn.ident(reg.name)
-        if reg.index is not None:
-            node = cn.call(reg.name, lit(reg.index, 8).node)
-        e = E(node, c, c, True)
-        if rest is None:
-            return e
-        if reg.index is not None and (n := records.multiple(self.f, rest, reg.stride)) is not None:
-            by = self.ex(n) if not reg.index else binary("+", lit(reg.index, 8), self.ex(n), 8)
-            return E(cn.call(reg.name, by.node), min(addrs), max(addrs), True, refs=by.refs)
-        return binary("+", e, self.ex(rest), 16)
+        if reg.index is None:
+            return cn.ident(reg.name)
+        return cn.call(reg.name, lit(reg.index, 8).node)
+
+    def hw_index(self, o):
+        """Use a proven group selector as the address input to SSA and emission."""
+        names, a = self.mod.names, o.args[0]
+        if names is None or self.f.width(a) < 16:
+            return
+        c, rest = self.f.split(a)
+        if rest is None or (reg := names(c)) is None or reg.index is None:
+            return
+        addrs = self.mod.io_set(self.f, o) or self.f.addresses(a)
+        if not addrs or any((r := names(x)) is None or r.name != reg.name for x in addrs):
+            return
+        if index := records.register_index(self.f, o, rest, reg.stride):
+            self.f.io_indices[id(o)] = (*index, reg, min(addrs), max(addrs))
+
+    def hw_addr(self, o):
+        """Name a fixed register or a group selected by a proven item index."""
+        if id(o) not in self.f.io_indices:
+            c, rest = self.f.split(o.args[0])
+            if rest is None and self.f.width(o.args[0]) >= 16:
+                node = self.hw_constant(c)
+                if node is not None:
+                    return E(node, c, c, True)
+            return None
+        w, sign, bias, reg, lo, hi = self.f.io_indices[id(o)]
+        by, bias = self.ex(w), bias + reg.index
+        if sign < 0:
+            by = binary("-", lit(bias, 16), by, 16)
+        elif bias:
+            by = binary("+" if bias > 0 else "-", by, lit(abs(bias), 16), 16)
+        self.mod.hw_names[reg.name] = reg
+        return E(cn.call(reg.name, by.node), lo, hi, True, refs=by.refs)
 
     def placed_read(self, o, bi, idx, name):
         """``name_AT(X, K)`` of block object read ``o`` (``bi`` its base and index, ``idx``
@@ -503,6 +526,27 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
     def mapped(self, o):
         """Whether access ``o`` may reach a promoted cell, whose variable it then finds."""
         return id(o) in self.f.aware and bool(self.mod.var_at)
+
+    def mapped_target(self, o, how):
+        """Split a byte-indexed store between one scalar operand and a single
+        region or device, otherwise use the general address lookup."""
+        mod = self.mod
+        if not is_write(o) or not self.f.byte_index(o) or mod.site_extent(self.f, o) is not None:
+            return ("any",)
+        targets = set(mod.certified(self.f, o) or ())
+        cells = targets.intersection(mod.state.at)
+        if len(cells) != 1 or cells == targets:
+            return ("any",)
+        (a,) = cells
+        if mod.state.at[a] is not None or not mod.operands[a]:
+            return ("any",)
+        if how[0] in ("region", "held") and o.name == "memref.store":
+            return ("patch", a, how)
+        if o.name == "func.call" and mod.below is None and len(targets) == 2:
+            (device,) = targets - cells
+            if mod.mem.io[device]:
+                return ("patch", a, ("io", device))
+        return ("any",)
 
     def decide(self, o, iv, per):
         """How access ``o`` (address interval ``iv``, per copy ``per``) reaches memory:
@@ -1261,6 +1305,28 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         at = (bases[0] + d - anchor) & 0xFFFF
         return plus(lit(at, 16), el) if at else el
 
+    def array_store(self, o, how, v):
+        """An indexed assignment, including any guard on its view."""
+        self.guard = None
+        ref = self.block_ref(o, how[1]) if how[0] == "barray" else None
+        ref = ref or self.mem_ref(o, how[1], how[0] == "held")
+        st = cn.assign(ref.node, v)
+        return st if self.guard is None else c_ast.If(self.guard.node, st, None)
+
+    def patch_store(self, o, how, v):
+        """Select the operand by its offset within the indexed store's byte range."""
+        _, a, other = how
+        base, index = self.f.split(self.f.address(o))
+        test = cn.binop("==", clean(self.ex(index), 8).node, lit((a - base) & 0xFFFF, 16).node)
+        yes = cn.assign(self.mod.var_name(a), v)
+        if other[0] == "io":
+            addr = self.hw_constant(other[1]) or lit(other[1], 16).node
+            no = cn.call("io_write", addr, v)
+            cn.prov(no.name).access = (tuple(self.mod.copies_of(self.f.name, o.pc)), True)
+        else:
+            no = self.array_store(o, other, v)
+        return c_ast.If(test, yes, no)
+
     def write(
         self, o, how, val, v, out
     ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -1269,6 +1335,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         k = self.f.const_of(val) if self.mod.enums and isinstance(v, c_ast.Constant) else None
         if k is not None and (got := self.mod.enums.stored(self.f, o, k & 0xFF)):
             v = calling(v, got)
+        if how[0] == "patch":
+            out.append(self.patch_store(o, how, v))
+            return
         if how[0] == "var":
             ref, p = self.var(o), self.f.promoted[id(o)]
             names = self.mod.enum_of(p[1]) if p[0] == "s" else None
@@ -1276,11 +1345,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             out.append(cn.assign(ref.node, got.node if got else v))
             return
         if how[0] in ("region", "held", "barray"):
-            self.guard = None
-            ref = self.block_ref(o, how[1]) if how[0] == "barray" else None
-            ref = ref or self.mem_ref(o, how[1], how[0] == "held")
-            st = cn.assign(ref.node, v)
-            out.append(st if self.guard is None else c_ast.If(self.guard.node, st, None))
+            out.append(self.array_store(o, how, v))
             return
         a = self.addr(self.f.address(o))
         if how[0] == "block":
@@ -1312,18 +1377,20 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             target = self.mod.mains[callee]
             args = [self.ex(a, (o, i)) for i, a in enumerate(o.args)]
             node = cn.call(self.mod.name_of(target, self), *(a.node for a in args))
-            res = o.res
-            used = [r for r in res if self.uses.get(r)]
-            if len(res) == 1 and used:
-                out.append(cn.assign(self.var_of(res[0], f.width(res[0])), node))
-            elif len(res) > 1 and used:
+            if not any(self.uses.get(r) for r in o.res):
                 out.append(node)
-                for j, r in enumerate(res):
-                    if self.uses.get(r):
-                        rv = self.mod.reg_var(target.f, j)
-                        self.define(r, named(rv, hi=(1 << f.width(r)) - 1), out)
+            elif len(o.res) == 1:
+                r = o.res[0]
+                out.append(cn.assign(self.var_of(r, f.width(r)), node))
             else:
-                out.append(node)
+                self.nvar += 1
+                temp = f"v{self.nvar}"
+                self.types[temp] = self.mod.ret_type(target.f)
+                out.append(cn.assign(temp, node))
+                for r, (field, _) in zip(o.res, self.mod.outputs(target.f), strict=True):
+                    if self.uses.get(r):
+                        member = c_ast.StructRef(cn.ident(temp), ".", cn.ident(field))
+                        out.append(cn.assign(self.var_of(r, f.width(r)), member))
             return
         how = self.target(o)
         if callee == "io_write":
@@ -1380,13 +1447,14 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         es = [self.ex(v, edge) for v, edge in vals]
         if len(es) == 1:
             return [cn.ret(stored(es[0], self.f.width(vals[0][0])).node)]
-        regs = [self.mod.reg_var(self.f, j) for j in range(len(es))]
-        sets = [
-            cn.assign(r, e.node)
-            for r, e in zip(regs, es)
-            if not (isinstance(e.node, c_ast.ID) and e.node.name == r)
+        fields = [stored(e, self.f.width(v)).node for e, (v, _) in zip(es, vals, strict=True)]
+        return [
+            cn.ret(
+                c_ast.CompoundLiteral(
+                    cn.typename(self.mod.ret_type(self.f)), c_ast.InitList(fields), []
+                )
+            )
         ]
-        return sets + [cn.ret()]
 
     def convert(self, items):  # pylint: disable=too-many-branches
         """The C statements of structured ``items``."""
@@ -1483,7 +1551,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def halt(self):
         """The return after a ``trap``, which does not return: zero results."""
-        rt = self.mod.ret_type(self.f) if self.f.private else "void"
+        rt = self.mod.ret_type(self.f)
+        if len(self.f.gives) > 1:
+            return cn.ret(c_ast.CompoundLiteral(cn.typename(rt), c_ast.InitList([cn.const(0)]), []))
         return cn.ret() if rt == "void" else cn.ret(cn.const(0))
 
     def tail_site(self, p, t):
@@ -1658,11 +1728,17 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             names = ["a", "p"][: 1 + f.reads_status()]
             for (arg, _), n in zip(f.blocks[0].args, names):
                 self.names[self.classes.get(arg, arg)] = n
-            return cn.function(self.name, "void", [(n, "uint8_t") for n in names]), names
+            return (
+                cn.function(self.name, self.mod.ret_type(f), [(n, "uint8_t") for n in names]),
+                names,
+            )
         params = [a for a, _ in f.blocks[0].args]
         self.params = names = [self.var_of(p, f.width(p)) for p in params]
         ps = [(n, self.types.pop(n)) for n in names]
-        return cn.function(self.name, self.mod.ret_type(f), ps, ("static",)), names
+        return (
+            cn.function(self.name, self.mod.ret_type(f), ps, ("static",)),
+            names,
+        )
 
     def definition(self):
         """The C definitions of the function: wayward-eagle's pieces of it, their
@@ -1682,7 +1758,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         got = reduce_function(
             cn.define(head, [*locals_, *body]),
             NORETURN,
-            cn.type_decl("uint8_t"),
+            cn.type_decl(self.mod.ret_type(self.f) if self.f.gives else "uint8_t"),
             outer=self.mod.outer,
             name=namer(self.mod.hw_names),
         )

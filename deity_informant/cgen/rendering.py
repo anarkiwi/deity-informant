@@ -28,6 +28,7 @@ from . import (
     traps as trapinfo,
     units,
 )
+from .access import AccessFacts
 from .enums import Enums
 from .header import (
     IX,
@@ -221,7 +222,7 @@ def _module(p, top, memory, symbols, regfile, *, placed, compact, layout):
     mod.opcodes = {
         int(a): sorted(v) for a, v in sorted((p.sets or {}).items()) if a in p.starts and cells[a]
     }
-    mod.forms = p.opcodes or {}
+
     mod.cells[lo:hi] |= ~mem.constant[lo:hi] & ~mem.vol[lo:hi]
     mod.lifted = {f"f{j}": (fn["pc"], list(fn.get("copies", ()))) for j, fn in enumerate(p.funcs)}
     mod.lifted.update({name: (pc, []) for pc, name in p.entries})
@@ -323,6 +324,7 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     mem.packs, extents = state_packs(mem, mod, c_text, text.states[k]) if text.states else ({}, {})
     at = placement(mem, mod, mem.packs, extents) if placed else None
     store = [] if named is None else named.header()
+    store.extend(mod.result_decls())
     rows = copy.deepcopy(text.storage)
     store += storage_h(mem, text.used, text.helpers, text.regions, at, rows)
     if at is not None:
@@ -487,12 +489,13 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if p.fixed is not None and p.fixed.size:
         funcs = copy.deepcopy(funcs)
         symbols = _guard_symbols(funcs, _reads_fixed(p.image, p.starts, p.fixed))
+    access = AccessFacts(p.image, p.opcodes)
     text, traps, whys, regfile = emit.emit(
         funcs,
         p.entries,
         bool(p.sensitive),
         len(symbols),
-        scratch_bytes(p, funcs),
+        scratch_bytes(p, funcs, access),
         dead_pcs(p, funcs),
         None if p.below is None else (p.below, p.volatile),
     )
@@ -503,6 +506,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     timed("mlir")
     memory = _memory(p)
     mod = _module(p, top, memory, symbols, regfile, placed=placed, compact=compact, layout=layout)
+    mod.access = access
     mod.combine(run)
     mod.prune()
     mod.partition()

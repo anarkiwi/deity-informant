@@ -173,3 +173,51 @@ def _restore(op, kept):
         for o in block.ops:
             o.args = [same.get(a, a) for a in o.args]
     return tables
+
+
+def _forwarded(f, through):
+    """Results identical to an argument, constant or earlier result on every exit."""
+    exits = [o.args for o in f.walk() if o.name == "func.return"]
+    seen = {}
+    for i, column in enumerate(zip(*exits, strict=True)):
+        values = set(column)
+        if i in through:
+            yield i, "argument", through[i]
+        elif column in seen:
+            yield i, "result", seen[column]
+        elif all(f.defining(x, "arith.constant") for x in values):
+            props = {f.defs[x].props for x in values}
+            if len(props) == 1:
+                yield i, "constant", props.pop()
+        seen.setdefault(column, i)
+
+
+def forward(funcs, through):
+    """Bypass proven call results. Dead-value elimination owns signature changes."""
+    plans = {f.name: list(_forwarded(f, through[f.name])) for f in funcs if f.private}
+    changed = False
+    for f in funcs:
+        sub, constants = {}, {}
+        for o in f.walk():
+            for i, kind, source in plans.get(_callee(o), ()):
+                v = o.res[i]
+                if not f.users.get(v):
+                    continue
+                if kind == "constant":
+                    sub[v] = f.kop(
+                        constants,
+                        "arith.constant",
+                        [],
+                        f.types[v],
+                        None,
+                        props=source,
+                        prefix="%forward",
+                    )
+                else:
+                    sub[v] = (o.args if kind == "argument" else o.res)[source]
+        if sub:
+            f.prepend(constants)
+            f.substitute(sub)
+            f.reindex()
+            changed = True
+    return changed

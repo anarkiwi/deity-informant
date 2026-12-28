@@ -14,7 +14,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-IMAGE = "di-mlir:llvm22-state"
+IMAGE = "di-mlir:llvm22-feedback"
 TOOLS = ("mlir-opt", "mlir-translate", "opt", "di-state")
 DOCKERFILE = (Path(__file__).resolve().parents[1] / "_llvm" / "mlir.Dockerfile").resolve()
 #: Generic form with explicit integer lists for :meth:`Op.ints` and :meth:`Op.edges`.
