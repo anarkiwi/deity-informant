@@ -39,6 +39,7 @@ from deity_informant.cgen import (
     exprs,
     func,
     harness,
+    inventory,
     llvmopt,
     mlir,
     printer,
@@ -8813,3 +8814,35 @@ def test_forwarded_results_shrink_signatures(prefix):
     assert observe.args[:3] == [entry.blocks[0].args[0][0], *call.res, *call.res]
     assert entry.const_of(observe.args[3]) == 7
     assert not mod.forward()
+
+
+def test_split_field_storage(prefix, tmp_path):
+    """All units share a single backing record, with per-field evidence and initial data."""
+    img, labels, loaded = assemble(STRIDED)
+    img = bytearray(img)
+    img[0x3000:0x3002] = bytes((13, 19))
+    img = bytes(img)
+    pcs = {"entry": labels["entry"]}
+    with inventory.collect():
+        files, h, info = cgen.translate(
+            img,
+            [(pcs["entry"], "entry")],
+            [W.IO],
+            loaded=loaded,
+            header="t.h",
+            prefix=prefix,
+            split=True,
+            placed=True,
+        )
+    rows = info["inventory"]["layouts"][0]["storage"]
+    fields = rows["cgen_fields"]
+    assert fields["bytes"] == 9
+    assert set(fields["views"]) == {"V0_f00", "V0_f01", "V1_f00"}
+    assert rows["V0_f01"]["addresses"] == [0x3001, 0x3008, 0x300F]
+    assert sorted(rows[n]["offset"] for n in fields["views"]) == [0, 3, 6]
+    assert "entry" in fields["functions"]
+    (tmp_path / "t.h").write_text(h)
+    for name, code in files.items():
+        (tmp_path / name).write_text(code)
+    lib = harness.build(sorted(tmp_path.glob("t_*.c")), tmp_path / "t.so")
+    assert harness.replay(lib, img, pcs, entry_calls([0], 6), [W.IO]) == 6

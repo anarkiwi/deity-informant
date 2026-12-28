@@ -579,9 +579,15 @@ instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
   `V<struct>_f<offset>[copy]` (structs by ascending first copy): an instance indexes it by its
   copy index (or a table of the copies it reaches), a loop by the element number the layout
   adds as a block argument beside the index (stepped as the index steps), a constant address
-  by its copy. One array per field, not an array of structs: the 6502 indexes it with
-  `abs,X`, where an element of a struct would be a multiplication, and separate arrays keep
-  their accesses apart for the compiler's alias analysis.
+  by its copy.
+  With several fields, the state unit defines one `struct cgen_fields` containing
+  a byte array per field. Each array has its own name, initializer and element
+  count. Header macros expose the arrays as lvalues in every translation unit.
+  This lets generated code share a base address and index each array by one byte.
+  A lone array keeps its standalone definition. The storage inventory records
+  original addresses on each field and its byte offset within the allocation.
+  `unclassified_fields` counts fields without roles even if another field
+  in the same record has a known role.
 - **Records.** A data byte outside the code span (not volatile, the stack page or a table) is
   a candidate too where an access reaches it at a stride of at least 2 for each value of its
   index: a counted loop's block argument (above), or a byte whose values the lift bounds to

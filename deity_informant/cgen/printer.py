@@ -1457,7 +1457,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         return enum_names(self.var_name(a), self.opcodes[a])
 
-    def state_c(self):
+    def state_c(self, plan=None):
         """The ``.c``'s definitions of the promoted state, initialized from the ``.h``: each
         field of a struct is an array over its copies; an opcode cell's states are named."""
         out = []
@@ -1479,6 +1479,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
             cn.decl(n, "uint8_t", cn.ident(n + "_INIT"))
             for n in map(self.var_name, self.state.scalars)
         ]
+        if plan and plan.backing:
+            return [*out, plan.definition()]
         for s, (bases, fields) in enumerate(self.state.structs):
             out += [
                 cn.decl(
@@ -1491,16 +1493,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
             ]
         return out
 
-    def state_h(self):
+    def state_h(self, plan):
         """The ``.h``'s initial values of the promoted state."""
         img = self.mem.init
         out = [f"#define {self.var_name(a)}_INIT 0x{img[a]:02X}" for a in self.state.scalars]
-        for s, (bases, fields) in enumerate(self.state.structs):
-            out += [
-                f"#define {self.field_name(s,d)}_INIT "
-                f"{cn.hexes(img[(int(b) + d) & 0xFFFF] for b in bases)}"
-                for d in fields
-            ]
+        out.extend(plan.header(img))
         return out
 
     def certified_reads(self):

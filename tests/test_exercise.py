@@ -16,6 +16,7 @@ def test_inventory_of_checked_playroutine():
     report = exercise(case)
     assert not inventory.enabled.get()
     assert report["smc"]["scalars"] == 1 and not report["smc"]["unlifted"]
+    assert {0xFB, 0xFC} <= set(report["ssa_scratch"])
     rows = list(report["layouts"][0]["storage"].values())
     assert all("multi_result" not in row.get("roles", []) for row in rows)
     assert all(not {0xFB, 0xFC}.intersection(row.get("scratch", [])) for row in rows)

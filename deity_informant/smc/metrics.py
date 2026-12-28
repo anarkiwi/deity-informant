@@ -19,6 +19,9 @@ def recovery(report):
         "mutable_globals": layout["mutable_globals"],
         "mutable_bytes": layout["mutable_bytes"],
         "unclassified_globals": sum(not r["roles"] for r in physical),
+        "unclassified_fields": sum(
+            r.get("kind") == "field" and not r["roles"] for r in layout["storage"].values()
+        ),
         "classified_bytes": sum(
             len(set().union(*r.get("role_addresses", {}).values())) for r in physical
         ),

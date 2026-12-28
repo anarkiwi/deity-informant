@@ -29,7 +29,12 @@ def test_physical_coverage():
     }
     unknown = {"mutable": True, "backing": "B", "roles": []}
     layout = {
-        "storage": {"R": row, "alias": row, "B": unknown, "view": unknown},
+        "storage": {
+            "R": row,
+            "alias": dict(unknown, kind="field", backing="R"),
+            "B": unknown,
+            "view": unknown,
+        },
         "mutable_globals": 2,
         "mutable_bytes": 4,
     }
@@ -43,6 +48,7 @@ def test_physical_coverage():
         "mutable_bytes": 4,
         "classified_bytes": 2,
         "unclassified_globals": 1,
+        "unclassified_fields": 1,
         "unlifted_smc_operands": 3,
         "io_sites": 2,
         "raw_io_sites": 1,

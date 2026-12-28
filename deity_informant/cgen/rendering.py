@@ -29,6 +29,7 @@ from . import (
     units,
 )
 from .access import AccessFacts
+from .fields import Fields
 from .enums import Enums
 from .header import (
     IX,
@@ -151,6 +152,7 @@ class _Text:
     #: The ``.h``'s tables of the bytes no array holds.
     unheld: list
     storage: dict
+    fields: Fields
 
 
 def _held(p, b):
@@ -270,7 +272,8 @@ def _text(p, mod, header):
     for b in sorted(mem.blocks_used & mem.searched) if states else ():
         c.append(units.Part((runtime, packing.IX.format(b=b)), units.EVERY))
     c.append(units.Part((runtime, "CGEN_STORAGE"), units.STATE))
-    for x in mod.state_c():
+    fields = Fields.plan(mod)
+    for x in mod.state_c(fields):
         c.append(units.Part(_tagged(x, runtime), units.STATE if x.name else units.HEADER))
     ram = mod.stored()
     ram = True if ram is None else ram
@@ -313,7 +316,7 @@ def _text(p, mod, header):
         )
         for x in fns
     ]
-    return _Text(c, used, helpers, regions, states, unheld, storage)
+    return _Text(c, used, helpers, regions, states, unheld, storage, fields)
 
 
 def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
@@ -334,7 +337,7 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     written = mod.arrays | mod.mirrored
     store += objects_h(mem, mod.dobjs, mem.packs, extents, run, written, mod.ext_len, rows)
     store += overrun_h(mod.dobjs, mod.ext_len, mod.ext_end)
-    store += mod.state_h()
+    store += mod.state_h(text.fields)
     store += block_objects_h(mem, mod, mem.packs, extents)
     store += rows_h(mem, mod)
     store += ([] if writes is None else io_h(writes)) + text.unheld

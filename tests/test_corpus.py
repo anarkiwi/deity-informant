@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace
 
+from deity_informant.cgen.fields import Fields
 from deity_informant.cgen import inventory
 from deity_informant.smc import corpus
 
@@ -36,13 +37,15 @@ def test_discontiguous_fields():
     mod = SimpleNamespace(
         state=SimpleNamespace(scalars=[], structs=[([10, 20], [1])]),
         field_name=lambda s, d: "field",
+        regfile=[],
+        result_types={},
     )
     moves = {"cells": {}, "words": {10: {"role": "cursor", "high": 11}}, "elements": {}}
     paths = SimpleNamespace(scratch={11}, accesses={})
     program = SimpleNamespace(proof=paths)
     info = {"state_moves": moves, "state": {"smc_operands": {"unlifted": 1}}}
     mod.hw_names = {}
-    text = SimpleNamespace(parts=[], helpers=set())
+    text = SimpleNamespace(parts=[], helpers=set(), fields=Fields.plan(mod))
     rows = {
         "B": {
             "kind": "block",
