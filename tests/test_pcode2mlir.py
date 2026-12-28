@@ -5,23 +5,19 @@ import ctypes
 import re
 import shutil
 import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
+import cmetrics
+import cplay
+import cslice as slicer
+import pcode2c
+import pcode2mlir
+import structure
 import wholeprog_progs as W
 from _common import locked
 from awhbitahl import trace
 from deity_informant import NATIVE, wholeprog
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-import cmetrics  # noqa: E402  pylint: disable=wrong-import-position
-import cplay  # noqa: E402  pylint: disable=wrong-import-position
-import pcode2c  # noqa: E402  pylint: disable=wrong-import-position
-import pcode2mlir  # noqa: E402  pylint: disable=wrong-import-position
-import cslice as slicer  # noqa: E402  pylint: disable=wrong-import-position
-import structure  # noqa: E402  pylint: disable=wrong-import-position
 
 pytestmark = pytest.mark.skipif(
     not NATIVE or not shutil.which("gcc"), reason="needs the native extension and gcc"
@@ -59,6 +55,19 @@ loop:   STX $C010
 neg:    STA $C013
         RTS
 """
+NESTED_SLOTS = """
+entry:  LDA $1800
+        PHA
+        JSR sub
+        PLA
+        STA $1801
+        RTS
+sub:    LDA #$09
+        PHA
+        PLA
+        STA $C010
+        RTS
+"""
 LOOPS = {"countdown"}
 
 
@@ -87,17 +96,32 @@ def lifted(name):
     return lift_source(COUNTDOWN if src == "COUNTDOWN" else getattr(W, src), inputs)
 
 
-def play(tmp_path, text, img, pc, inputs, skip=()):
-    """Compile C ``text`` and replay it, RAM included except the cells ``skip``."""
+def play(tmp_path, text, img, pc, inputs):
+    """Compile C ``text`` and replay it, RAM included."""
     (tmp_path / "p.c").write_text(text)
     lib = cplay.build(tmp_path / "p.c", tmp_path / "p.so")
-    cplay.replay(lib, img, pc, inputs, [W.IO], skip=skip)
+    cplay.replay(lib, img, pc, inputs, [W.IO])
 
 
 @pytest.mark.parametrize("name", sorted(PROGRAMS))
 def test_c_matches_reference(name, tmp_path):
     img, pc, inputs, funcs = lifted(name)
     play(tmp_path, pcode2c.emit(funcs, pc), img, pc, inputs)
+
+
+def test_callee_stack_slots_do_not_clobber_the_caller(tmp_path):
+    img, pc, inputs, funcs = lift_source(NESTED_SLOTS, [0, 1, 7, 0x80])
+    play(tmp_path, pcode2c.emit(funcs, pc), img, pc, inputs)
+
+
+def test_replay_detects_a_mutation(tmp_path):
+    """A constant changed in the first ``io_write`` of the C fails its replay."""
+    img, pc, inputs, funcs = lifted("jumptab")
+    text = pcode2c.emit(funcs, pc)
+    wrong = re.sub(r"^(\s+io_write\(\w+, )", r"\1 1 ^ ", text, count=1, flags=re.M)
+    assert wrong != text
+    with pytest.raises(AssertionError):
+        play(tmp_path, wrong, img, pc, inputs)
 
 
 @pytest.mark.parametrize("name", sorted(PROGRAMS))
