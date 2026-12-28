@@ -1158,8 +1158,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return True
         if self.decided is None:
             return False
-        if kind == POINTER and o.name == "memref.load" and self.operands[hit].any():
-            return True
+        if o.name == "memref.load":
+            operands = hit[self.operands[hit]]
+            if operands.size and (kind == POINTER or (self.decided.why[operands] == POINTER).any()):
+                return True
         return bool((self.insn & self.decided.mask())[hit].any())
 
     def field_load(self, f, o, lo, hi):

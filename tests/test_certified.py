@@ -2066,9 +2066,10 @@ end:
 """
 
 
-def test_operand_read_through_a_pointer_and_as_an_immediate(prefix, tmp_path):
-    """The pointer sees the updated immediate on alternate calls and a distant byte otherwise."""
-    src = """
+@pytest.mark.parametrize("other", ["$1100", "$1400"])
+def test_operand_read_through_a_pointer_and_as_an_immediate(prefix, tmp_path, other):
+    """The pointer sees the updated immediate on alternate calls and a near or distant byte."""
+    src = f"""
 init:   STA toggle
         RTS
 play:   INC value+1
@@ -2089,7 +2090,7 @@ value:  LDA #1
 toggle: .byte 0
 lows:   .byte lo(value+1),lo(other)
 highs:  .byte hi(value+1),hi(other)
-        .org $1400
+        .org {other}
 other:  .byte 99
 end:
 """
