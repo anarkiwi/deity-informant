@@ -2066,6 +2066,56 @@ end:
 """
 
 
+def test_operand_read_through_a_pointer_and_as_an_immediate(prefix, tmp_path):
+    """The pointer sees the updated immediate on alternate calls and a distant byte otherwise."""
+    src = """
+init:   STA toggle
+        RTS
+play:   INC value+1
+        LDA toggle
+        EOR #1
+        STA toggle
+        TAX
+        LDA lows,X
+        STA $FB
+        LDA highs,X
+        STA $FC
+        LDY #0
+        LDA ($FB),Y
+        STA $C000
+value:  LDA #1
+        STA $C001
+        RTS
+toggle: .byte 0
+lows:   .byte lo(value+1),lo(other)
+highs:  .byte hi(value+1),hi(other)
+        .org $1400
+other:  .byte 99
+end:
+"""
+    labels, img, (c, _, info) = translated(prefix, src, {})
+    assert labels["value"] + 1 in info["state"]["vars"].values()
+    assert info["state"]["smc_operands"]["unlifted"] == 0
+    plays(tmp_path, img, labels, c, info, 8)
+
+
+def test_only_invariant_operand_fetches_can_be_constants():
+    """A start-state difference, runtime access or externally visible byte precludes folding."""
+    states = np.zeros((2, 0x10000), dtype=np.uint8)
+    states[1, 0x1003] = 1
+    mod = types.SimpleNamespace(
+        starts=states,
+        paths=cfacts.Facts(fetches={0x1005: (0, 1)}),
+        path_accesses={(0x1100, True): {0x1007}},
+        live=masks.mask(at=[0x1009]),
+        mem=types.SimpleNamespace(vol=masks.mask(at=[0x100B])),
+    )
+    cells = masks.mask(at=range(0x1000, 0x100C))
+    operands, fixed = rendering._operand_masks(mod, cells, range(0x1000, 0x100C, 2))
+    assert np.flatnonzero(operands).tolist() == [0x1001, 0x1005, 0x1007, 0x1009, 0x100B]
+    assert np.flatnonzero(fixed).tolist() == [0x1001]
+
+
 def test_a_header_keeps_the_operands_its_code_fetches(prefix, tmp_path):
     """An operand init patches is a byte of the block the ``.c`` reads though no data access of
     the run does: each state's header holds it. Both states replay."""

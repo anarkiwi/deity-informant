@@ -210,6 +210,9 @@ def _module(p, top, memory, symbols, regfile, *, placed, compact, layout):
             mod.init_stored = p.init_stored | p.below.ram & (
                 states != np.frombuffer(p.image, np.uint8)
             ).any(axis=0)
+    if mod.paths is not None:
+        mod.operands, fixed = _operand_masks(mod, cells, p.starts)
+        mod.folded = (mod.folded[0] | fixed, p.image, mod.folded[2] | fixed)
     # Promotion candidates: the cells and the other variable bytes inside the code span.
     lo, hi = mem.code_span
     mod.cells = cells.copy()
@@ -360,11 +363,28 @@ def _blocks_info(mod):
     return {"blocks": blocks} | ({"block_objects": objects_info} if objects_info else {})
 
 
-def _smc_operands(state, cells, starts):
-    """Count mutable operand bytes by promotion outcome, giving opcode starts priority."""
+def _operands(cells, starts):
+    """Mutable instruction bytes excluding opcode starts, including overlapping code."""
     operands = cells.copy()
     operands[list(starts)] = False
-    counts = state.counts(operands)
+    return operands
+
+
+def _operand_masks(mod, cells, starts):
+    """Operands common to the start states and those the paths only fetch as constants."""
+    operands = _operands(cells, starts)
+    at = np.flatnonzero(operands)
+    if not at.size:
+        return operands, operands
+    operands[at] &= (mod.starts[:, at] == mod.starts[0, at]).all(axis=0)
+    fixed = operands & ~mod.live & ~mod.mem.vol
+    fixed[list(set(mod.paths.fetches or ()).union(*mod.path_accesses.values()))] = False
+    return operands, fixed
+
+
+def _smc_operands(state, cells, starts):
+    """Count mutable operand bytes by promotion outcome, giving opcode starts priority."""
+    counts = state.counts(_operands(cells, starts))
     del counts["mirrors"]
     counts["unlifted"] = sum(counts["bytes"].values())
     return counts

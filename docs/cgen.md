@@ -508,6 +508,13 @@ cannot keep stays a byte of memory, except a byte of a reached instruction (a pa
 or opcode): the lift fails (`promotion.UnexpressedCell`, naming each) rather than leave code
 the facts decided is a variable in memory.
 
+For operands left outside those cells, the printer classifies the surviving lifted
+accesses as scalars or fields when all initial states agree on the byte. A pointer
+load that also reads other data can read the promoted byte through the address
+dispatcher. An operand only fetched as code, never touched as data on any proven
+path and absent from the mutable fetches, can use its initial value from the
+header. This also requires that it is neither volatile nor live at the boundary.
+
 The code span is the hull of the constant bytes and of the reached instructions' bytes, each
 instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
 

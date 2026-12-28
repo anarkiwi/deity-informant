@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import re
 from collections import Counter, defaultdict
+from dataclasses import replace
 
 import numpy as np
 from cloudchaymber import masks
@@ -250,6 +251,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.enums = None
         #: Per opcode cell whose values the lift bounds, its values, ascending.
         self.opcodes = {}
+        self.operands = np.zeros(0x10000, dtype=bool)
         #: Per instruction start whose opcode is no constant byte, the opcodes lifted at it.
         self.forms = {}
         #: Per entry name, the C lines that start it (the host's check of its arguments).
@@ -1124,7 +1126,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """Whether access ``o`` of function ``f`` (touching ``runs``, of :data:`state.WHY`
         kind ``kind``) leaves the cells it may reach to promotion: a load through a pointer the
         lift bounds by a hull, a load or store of unknown address, or one of self-modified
-        instruction bytes darc-cyty decides cells, of code span cells only, goes through a
+        instruction bytes held as cells, of code span cells only, goes through a
         reader or ``wr`` that finds a promoted cell's variable."""
         hull = (
             kind == POINTER
@@ -1140,7 +1142,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return False
         if hull or kind == UNKNOWN:
             return True
-        return self.decided is not None and bool((self.insn & self.decided.mask())[hit].any())
+        if self.decided is None:
+            return False
+        if kind == POINTER and o.name == "memref.load" and self.operands[hit].any():
+            return True
+        return bool((self.insn & self.decided.mask())[hit].any())
 
     def field_load(self, f, o, lo, hi):
         """Dynamic index into an existing field for a byte-indexed load whose certified
@@ -1236,6 +1242,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.decided = decide_cells(self.extents, self.objects())
         held = self.objects() if self.decided is None else self.decided.mask()
         taken = self.path_cells()
+        extra = self.operands & ~held
+        if self.decided is not None:
+            held |= extra
         for f in self.funcs:
             for o, (lo, hi), per in f.accesses():
                 if id(o) in f.dropped or o.name == "func.call" and self.mem.is_volatile(lo, hi):
@@ -1276,6 +1285,15 @@ class Module:  # pylint: disable=too-many-instance-attributes
         decided = self.decided
         if decided is None:
             decided = Cells(*classify(held, [a for _, _, a, _ in found], why))
+        elif extra.any():
+            groups = [a for _, _, a, _ in found if extra[a].any()]
+            groups.extend([a] for a in np.flatnonzero(extra & self.folded[0]))
+            scalars, structs, _ = classify(extra, groups, why)
+            decided = replace(
+                decided,
+                scalars=sorted([*decided.scalars, *scalars]),
+                structs=[*decided.structs, *structs],
+            )
         st = expressible(decided, found, why)
         while gone := self.offset_fields(st, found, left) - set(np.flatnonzero(taken).tolist()):
             why[list(gone)] = INDEXED
