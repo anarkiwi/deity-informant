@@ -1217,8 +1217,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         paths = {a for q in pcs for a in self.path_accesses.get((q, store), ()) if lo <= a <= hi}
         at = self.decided.at
-        if not paths or not paths <= at.keys() or not held[list(paths)].all():
+        if not paths or not held[list(paths)].all():
             return None
+        if not paths <= at.keys():
+            if per or not paths.isdisjoint(at) or not self.operands[list(paths)].all():
+                return None
+            if len(paths) == 1:
+                return sorted(paths), None
+            if (index := f.byte_index(o)) is None:
+                return None
+            return self.indexed_cells(f, sorted(paths), paths, index)
         if per:
             if any(x != y for x, y in per):
                 return None
@@ -1236,6 +1244,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if index is None:
             selector = f.field_selector(o, cells) if place and paths <= set(cells) else None
             return (cells, selector) if selector else None
+        return self.indexed_cells(f, cells, paths, index)
+
+    def indexed_cells(self, f, cells, paths, index):
+        """Elements of a field addressed by a byte index with a proven constant stride."""
         base, w = index
         cells = [a for a in cells if base <= a <= base + 0xFF]
         steps = set(np.diff(cells).tolist())
@@ -1301,7 +1313,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             decided = Cells(*classify(held, [a for _, _, a, _ in found], why))
         elif extra.any():
             groups = [a for _, _, a, _ in found if extra[a].any()]
-            groups.extend([a] for a in np.flatnonzero(extra & self.folded[0]))
+            groups.extend([a] for a in np.flatnonzero(extra))
             scalars, structs, _ = classify(extra, groups, why)
             decided = replace(
                 decided,

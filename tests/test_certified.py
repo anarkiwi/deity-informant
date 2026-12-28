@@ -3533,6 +3533,18 @@ def test_an_operand_past_a_table_or_of_several_fields_is_a_variable(prefix, tmp_
     plays(tmp_path, img, labels, c, info, 40)
 
 
+def test_lifted_index_recovers_a_field_across_unclassified_operands(prefix, tmp_path, monkeypatch):
+    """A byte index selects the same operand of each voice without prior field assignments."""
+    src = spaced_voices(STATE_TOO, (1, 1, 1)).replace("LDX #$24", "LDX cnt")
+    src = src.replace("BCS lp", "BCS next\n        LDA #$24\nnext:   STA cnt")
+    monkeypatch.setattr(printer, "decide_cells", lambda *_: Cells())
+    labels, img, (c, _, info) = translated(prefix, src, {})
+    operands = {labels[f"v{i}"] + 1 for i in range(3)}
+    names = {k for k, a in info["state"]["vars"].items() if a in operands}
+    assert len(names) == 3 and len({k.split("[")[0] for k in names}) == 1
+    plays(tmp_path, img, labels, c, info, 12)
+
+
 def test_an_operand_read_beside_a_constant_one_is_its_tables(prefix, tmp_path):
     """An operand patched past the first voice's, read by an index another voice's constant
     operand is read by too, is an entry of one array over the voices' operands."""
