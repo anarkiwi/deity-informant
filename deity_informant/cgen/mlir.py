@@ -14,8 +14,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-IMAGE = "di-mlir"
-DOCKERFILE = Path(__file__).resolve().parents[2] / "docker" / "mlir.Dockerfile"
+IMAGE = "di-mlir:llvm22-state"
+TOOLS = ("mlir-opt", "mlir-translate", "opt", "di-state")
+DOCKERFILE = (Path(__file__).resolve().parents[1] / "_llvm" / "mlir.Dockerfile").resolve()
 #: Generic form with explicit integer lists for :meth:`Op.ints` and :meth:`Op.edges`.
 PRINT = (
     "--mlir-print-op-generic",
@@ -49,10 +50,10 @@ def have_docker_image():
     return done.returncode == 0
 
 
-def runner(build=False, local=True):
-    """The command prefix running ``mlir-opt``: none when on ``PATH`` (and ``local``), else
+def runner(build=False, local=True, *, tools=TOOLS):
+    """The command prefix for ``tools``: empty when all are on ``PATH`` (and ``local``), else
     ``docker run``; None when neither is available (``build`` builds the image if missing)."""
-    if local and shutil.which("mlir-opt"):
+    if local and all(map(shutil.which, tools)):
         return []
     if not shutil.which("docker"):
         return None

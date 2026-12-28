@@ -29,10 +29,11 @@ RUN mkdir -p crates/di-lift/src crates/di-py/src \
     && cargo fetch --locked
 COPY pyproject.toml README.md LICENSE ./
 COPY crates crates
+COPY docker docker
 COPY deity_informant deity_informant
 RUN maturin build --release --locked -i python -o /wheels
 
-FROM pydeps AS test
+FROM pydeps AS mlir
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && curl -fsSL -o /etc/apt/keyrings/llvm.asc https://apt.llvm.org/llvm-snapshot.gpg.key \
     && . /etc/os-release \
@@ -41,6 +42,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && apt-get update && apt-get install -y --no-install-recommends llvm-22 mlir-22-tools \
     && ln -s /usr/lib/llvm-22/bin/mlir-opt /usr/lib/llvm-22/bin/mlir-translate /usr/lib/llvm-22/bin/opt /usr/local/bin/ \
     && rm -rf /var/lib/apt/lists/*
+
+FROM mlir AS analyzer
+RUN apt-get update && apt-get install -y --no-install-recommends g++ llvm-22-dev
+COPY docker/build-di-state.sh docker/di-state.cpp /src/
+RUN sh /src/build-di-state.sh /di-state
+
+FROM mlir AS test
+COPY --from=analyzer /di-state /usr/local/bin/
 ENV OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
 COPY --from=build /wheels /wheels
 RUN pip install --no-cache-dir --no-deps /wheels/*.whl \

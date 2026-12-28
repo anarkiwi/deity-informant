@@ -6,6 +6,31 @@ length and initial bytes). The `.c` names nothing by address or content, nor any
 leaves (*Init*), so two programs with the same code and different data, or the same program at
 another origin, give a byte-identical `.c`. Every path the static lift reaches is translated; one it cannot express calls `trap(k)`.
 
+## LLVM tools
+
+C generation requires the [native extension](native.md) from a wheel or checkout.
+It runs `mlir-opt`, `mlir-translate`, `opt` and `di-state` from `PATH`. If any
+are missing, the runner uses Docker and builds the `di-mlir:llvm22-state` image on first use.
+The wheel and source distribution include the Docker build context and the C++ source
+of `di-state`, the LLVM ScalarEvolution analyzer.
+
+For a local installation with the [LLVM apt repository](https://apt.llvm.org/) enabled,
+run these commands in the Python environment where you installed deity-informant.
+
+```bash
+sudo apt-get install g++ llvm-22-dev llvm-22 mlir-22-tools
+mkdir -p "$HOME/.local/bin"
+src=$(python -c 'from importlib.resources import files; print(files("deity_informant") / "_llvm")')
+sh "$src/build-di-state.sh" "$HOME/.local/bin/di-state"
+export PATH="$HOME/.local/bin:/usr/lib/llvm-22/bin:$PATH"
+```
+
+Rebuild the executable after upgrading deity-informant. From a checkout the same script
+is `docker/build-di-state.sh`. Set `LLVM_CONFIG` and `CXX` to override `llvm-config-22` and
+`g++`.
+
+## Translation
+
 ```python
 from deity_informant import cgen
 from awhbitahl.provenance import State

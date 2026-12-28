@@ -16,6 +16,8 @@ pip install deity-informant                  # from PyPI
 pip install -e ".[dev]" && maturin develop --profile dev-release   # from a checkout, with the native extension
 ```
 
+C generation needs the native extension and either Docker or the [local LLVM 22 tools](docs/cgen.md#llvm-tools).
+
 ## Use
 
 ```bash

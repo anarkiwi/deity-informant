@@ -6,7 +6,6 @@ EmitC conversions) and ``mlir-translate``, from ``PATH`` or else the ``di-mlir``
 """
 
 import re
-import shutil
 import sys
 from pathlib import Path
 
@@ -23,10 +22,7 @@ HEADER = "#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n"
 def runner(build=False):
     """The command prefix running the MLIR tools: none when ``mlir-opt`` and ``mlir-translate``
     are on ``PATH``, else ``docker run``; None when neither is available."""
-    prefix = cgen_mlir.runner(build)
-    if prefix == [] and not shutil.which("mlir-translate"):
-        prefix = cgen_mlir.runner(build, local=False)
-    return prefix
+    return cgen_mlir.runner(build, tools=("mlir-opt", "mlir-translate"))
 
 
 def structure(mlir, prefix):
