@@ -81,7 +81,8 @@ play:   LDX cur
         BNE keep
         LDX #$00
 keep:   STX cur
-        STX arg+1
+        LDA #$55
+        STA arg+1
         LDA cur
         ASL A
         PHP
@@ -183,12 +184,15 @@ def test_an_io_call_touches_its_certified_addresses(prefix, tmp_path):
     C.plays(tmp_path, img, labels, c, info, 9)
 
 
-def test_a_cell_an_io_call_reaches_stays_a_byte(prefix, tmp_path):
-    """The same accesses over a buffer whose last byte is the patched immediate: a certified
-    run reaches it through the pointer, so it stays a byte of memory. Both states replay."""
+def test_a_pointer_store_updates_the_promoted_immediate(prefix, tmp_path):
+    """The last buffer byte aliases the immediate. A pointer store replaces its fixed value
+    on the calls reaching it, and both states replay."""
     src = device_pointer("buf:    .byte 0,0,0,0", "")
     labels, img, c, info = lifted(prefix, src)
-    assert not re.search(r"io_write\(0xC010, S_", T.body_of(c, "play"))
+    cell = f"S_{labels['arg'] + 1 - labels['play']:X}"
+    body = T.body_of(c, "play")
+    assert "wr(" in body
+    assert f"io_write(0xC010, {cell});" in body
     C.plays(tmp_path, img, labels, c, info, 9)
 
 
