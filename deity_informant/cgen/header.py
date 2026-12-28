@@ -24,6 +24,11 @@ def held_slices(mem, used):
     return [mem.holding(org, org + n - 1) if "CODE" in used else None for org, n in mem.regions]
 
 
+def _data_bits(mem, lo, hi):
+    """The span's data mask ends at its last constant byte."""
+    return int(np.flatnonzero(mem.constant[lo:hi]).max(initial=-1)) + 1
+
+
 def header_text(mem, used, traps, konsts, store, regions=None):
     """The ``.h``: origins, lengths and initial bytes of the regions (bytes only of those the
     ``.c`` uses, ``regions``, where given; those inside a held span are its slices), of the
@@ -51,10 +56,9 @@ def header_text(mem, used, traps, konsts, store, regions=None):
         if _block(mem, lo, hi) is None:
             out.append(f"#define C{j}_INIT {hexes(mem.init[lo:hi])}")
         if j in slices:
-            # Past the span's last constant byte every byte is data: the bits stop there.
-            top = lo + int(np.flatnonzero(mem.constant[lo:hi]).max(initial=-1)) + 1
-            bits = np.packbits(mem.owner[lo : max(top, lo + 1)] >= 0, bitorder="little")
-            out += [f"#define C{j}_BITS {top - lo}", f"#define C{j}_DATA_INIT {hexes(bits)}"]
+            n = _data_bits(mem, lo, hi)
+            bits = np.packbits(mem.owner[lo : lo + max(n, 1)] >= 0, bitorder="little")
+            out += [f"#define C{j}_BITS {n}", f"#define C{j}_DATA_INIT {hexes(bits)}"]
     if "IMG_ORG" in used:
         out.append(f"#define IMG_ORG 0x{mem.loaded[0]:04X}")
     out += [f"#define {k} 0x{v:02X}" for k, v in sorted(konsts.items())]
@@ -96,36 +100,80 @@ def _type(mem, name):
     return DATA if name in mem.displaced else "uint8_t"
 
 
-def storage_h(mem, used, helpers, regions, placed=None):
+def _block_size(block, runs):
+    """Bytes allocated for a whole or packed block."""
+    return block[1] - block[0] if runs is None else sum(z - a for a, z in runs)
+
+
+def storage_h(mem, used, helpers, regions, placed=None, inventory=None):
     """The ``.h``'s arrays, laid out by where the state puts its data: ``CGEN_STORAGE`` (the
     ``.c`` defines them by it) holds the held spans, the ``regions`` not inside one and the
     spans' data bits; a region inside a span is its slice; ``rd`` and ``wr`` find them by
     the ``CGEN_ARRAYS`` and ``CGEN_REGIONS`` lists; ``CGEN_EXTERN`` declares them (a block
     laid out as ``mem.packs`` gives); where ``placed`` (:func:`placement`) is given, built
-    with ``CGEN_PLACED`` they leave its blocks out, at their addresses."""
+    with ``CGEN_PLACED`` they leave its blocks out, at their addresses.
+
+    ``inventory`` records each declaration and view by name. A declaration backs itself,
+    a view names its physical backing and its offset there (None for a packed-out origin).
+    Addresses and view lengths refer to the original image, block sizes to packed storage.
+    Each searched packed block also defines two static index arrays (:data:`packing.IX`)."""
     packs = mem.packs
     spans = range(len(mem.held)) if "CODE" in used else range(0)
-    blocks = sorted(mem.blocks_used)
-    defs = [(DATA, f"B{b}", f"B{b}_LEN", f"B{b}_INIT") for b in blocks]
-    out, slices = [], held_slices(mem, used)
-    for j in spans:
-        b = _block(mem, *mem.held[j])
-        if b is None:
-            defs.append((_type(mem, f"C{j}"), f"C{j}", f"C{j}_LEN", f"C{j}_INIT"))
-        else:
-            out.append(packing.view(b, packs.get(b), f"C{j}", mem.held[j][0]))
-    for k in regions:
-        j, (org, n) = slices[k], mem.regions[k]
-        b = _block(mem, org, org + n)
-        if j is not None and packs.get(b) is None:
-            out.append(f"#define R{k} (C{j} + (R{k}_ORG - C{j}_ORG))")
+    defs, out, slices = [], [], held_slices(mem, used)
+
+    def record(name, kind, org, size, backing=None, offset=0):
+        inventory[name] = {
+            "kind": kind,
+            "address": None if org is None else int(org),
+            "bytes": int(size),
+            "backing": backing or name,
+            "offset": None if offset is None else int(offset),
+            "mutable": kind not in ("mask", "index"),
+            "static": kind == "index",
+        }
+
+    def array(name, kind, org, size, span=None):
+        b = _block(mem, org, org + size)
+        runs = packs.get(b)
+        if span is not None and runs is None:
+            out.append(f"#define {name} (C{span} + ({name}_ORG - C{span}_ORG))")
         elif b is not None:
-            out.append(packing.view(b, packs.get(b), f"R{k}", org))
+            out.append(packing.view(b, runs, name, org))
         else:
-            defs.append((_type(mem, f"R{k}"), f"R{k}", f"R{k}_LEN", f"R{k}_INIT"))
+            defs.append((_type(mem, name), name, f"{name}_LEN", f"{name}_INIT"))
+        if inventory is None:
+            return
+        if b is not None:
+            offset = org - mem.blocks[b][0] if runs is None else packing.place(runs, org)
+            record(name, kind, org, size, f"B{b}", offset)
+        elif span is not None:
+            record(name, kind, org, size, f"C{span}", org - mem.held[span][0])
+        else:
+            record(name, kind, org, size)
+
+    for b in sorted(mem.blocks_used):
+        name = f"B{b}"
+        defs.append((DATA, name, f"{name}_LEN", f"{name}_INIT"))
+        if inventory is not None:
+            record(name, "block", mem.blocks[b][0], _block_size(mem.blocks[b], packs.get(b)))
+            if (runs := packs.get(b)) is not None:
+                inventory[name]["runs"] = [[int(a), int(z)] for a, z in runs]
+                if b in mem.searched:
+                    for part in ("lo", "pos"):
+                        record(f"cgen_{part}_b{b}", "index", None, 2 * len(runs))
+            if placed is not None and b in placed:
+                inventory[name]["placed_address"] = int(placed[b]["addr"])
+    for j in spans:
+        lo, hi = mem.held[j]
+        array(f"C{j}", "held", lo, hi - lo)
+    for k in regions:
+        array(f"R{k}", "region", *mem.regions[k], slices[k])
     for j in spans if "codechk" in helpers else ():
         if j in slices:
-            defs.append(("const uint8_t", f"C{j}_DATA", "", f"C{j}_DATA_INIT"))
+            name = f"C{j}_DATA"
+            defs.append(("const uint8_t", name, "", f"{name}_INIT"))
+            if inventory is not None:
+                record(name, "mask", None, max(1, (_data_bits(mem, *mem.held[j]) + 7) // 8))
     out += _defined(defs, None if placed is None else {f"B{b}" for b in placed})
     whole = [f"R{k}" for k in regions if slices[k] is None]
     for name, arrays in (
@@ -162,7 +210,7 @@ def _array(k):
 
 
 def objects_h(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    mem, dobjs, packs, extents, acc=None, written=(), proven=None
+    mem, dobjs, packs, extents, acc=None, written=(), proven=None, inventory=None
 ):
     """The ``.h`` lines of the data objects ``dobjs`` (``{base: (name, region, pcs)}``):
     each one's origin, length and place, in its block as ``packs`` lays it out, its length
@@ -178,12 +226,27 @@ def objects_h(  # pylint: disable=too-many-arguments,too-many-positional-argumen
         if b in packs:
             ext = extents.get(base)
             size = proven.get(base, 0 if ext is None else ext[1] - base)
+        else:
+            ext = None if acc is None else packing.extent((org, org + n), base, pcs, acc)
+            size = org + n - base if acc is None else (0 if ext is None else ext[1] - base)
+            size = proven.get(base, size)
+        if inventory is not None:
+            parent = inventory[_array(k)]
+            root = inventory[parent["backing"]]
+            offset = packing.place(packs[b], base) if b in packs else base - root["address"]
+            inventory[name] = {
+                "kind": "object",
+                "address": int(base),
+                "bytes": int(size),
+                "backing": parent["backing"],
+                "offset": offset,
+                "mutable": name in written,
+                "static": False,
+            }
+        if b in packs:
             out.append(f"#define {name}_LEN {size}")
             out.append(packing.view(b, packs[b], name, base, typed))
             continue
-        ext = None if acc is None else packing.extent((org, org + n), base, pcs, acc)
-        size = org + n - base if acc is None else (0 if ext is None else ext[1] - base)
-        size = proven.get(base, size)
         out.append(f"#define {name}_LEN {size}")
         arr = _array(k)
         at = f"{arr} + ({name}_ORG - {arr}_ORG)"
@@ -378,8 +441,7 @@ def placement(mem, mod, packs, extents):
         sites = collections.Counter(mod.block_objects(b)[1].values())
         best = max((sites[k[1]], -k[1], k) for k in keys)[2]
         lo, pos = _object_place(mem, mod, packs, extents, best)
-        runs = packs.get(b)
-        size = mem.blocks[b][1] - mem.blocks[b][0] if runs is None else sum(z - a for a, z in runs)
+        size = _block_size(mem.blocks[b], packs.get(b))
         addr = lo - pos
         if addr < 0 or addr + size > 0x10000:
             raise ValueError(f"block {b} placed at its object's origin wraps: ${addr:X}+{size}")

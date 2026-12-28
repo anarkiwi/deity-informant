@@ -19,6 +19,7 @@ from . import (
     cost,
     emit,
     folds,
+    inventory,
     lookaside,
     mlir,
     packing,
@@ -148,6 +149,7 @@ class _Text:
     states: list
     #: The ``.h``'s tables of the bytes no array holds.
     unheld: list
+    storage: dict
 
 
 def _held(p, b):
@@ -272,7 +274,10 @@ def _text(p, mod, header):
     ram = mod.stored()
     ram = True if ram is None else ram
     var_at = mod.var_lvalues()
-    dispatch, unheld = access_helpers(mem, helpers, used, var_at, mod.init_stored, ram)
+    storage = {} if inventory.enabled.get() else None
+    dispatch, unheld = access_helpers(
+        mem, helpers, used, var_at, mod.init_stored, ram, storage=storage
+    )
     if dispatch:
         given = frozenset(HELPERS) & (
             helpers | {"oob_rd", "oob_wr"} | ({"cgen_var_at"} if mod.var_at else set())
@@ -307,7 +312,7 @@ def _text(p, mod, header):
         )
         for x in fns
     ]
-    return _Text(c, used, helpers, regions, states, unheld)
+    return _Text(c, used, helpers, regions, states, unheld, storage)
 
 
 def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
@@ -318,13 +323,14 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     mem.packs, extents = state_packs(mem, mod, c_text, text.states[k]) if text.states else ({}, {})
     at = placement(mem, mod, mem.packs, extents) if placed else None
     store = [] if named is None else named.header()
-    store += storage_h(mem, text.used, text.helpers, text.regions, at)
+    rows = copy.deepcopy(text.storage)
+    store += storage_h(mem, text.used, text.helpers, text.regions, at, rows)
     if at is not None:
         objects = {key for key in mod.uses.objects if len(key) == 2 and key[0] in at}
         store += placed_h(at, objects)
     run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
     written = mod.arrays | mod.mirrored
-    store += objects_h(mem, mod.dobjs, mem.packs, extents, run, written, mod.ext_len)
+    store += objects_h(mem, mod.dobjs, mem.packs, extents, run, written, mod.ext_len, rows)
     store += overrun_h(mod.dobjs, mod.ext_len, mod.ext_end)
     store += mod.state_h()
     store += block_objects_h(mem, mod, mem.packs, extents)
@@ -333,7 +339,7 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     for name, macro in (("CGEN_IX", IX), *lookaside.MACROS.items()):
         store += macro.splitlines() if name in text.used else []
     h = header_text(mem, text.used, traps, mod.konsts, store + extern, set(text.regions))
-    return cn.format_h(h if named is None else named.value(h)), at
+    return cn.format_h(h if named is None else named.value(h)), at, rows
 
 
 def _blocks_info(mod):
@@ -549,7 +555,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         )
         for a, x in states.items()
     }
-    headers = {a: h for a, (h, _) in made.items()}
+    headers = {a: h for a, (h, _, _) in made.items()}
     info = {
         "times": times,
         **_info(p, mod, memory[2]),
@@ -567,7 +573,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             c_text, accesses, None if p.proof is None else code_facts(p), p.proof, p.addr_sets
         )
     if placed:
-        info["placed"] = {a: at for a, (_, at) in made.items()}
+        info["placed"] = {a: at for a, (_, at, _) in made.items()}
+    if inventory.enabled.get():
+        info["inventory"] = inventory.report(mod, text, made, info, p)
     if named is not None:
         info = named.info(info)
     return (files if split else c_text), next(iter(headers.values())), info

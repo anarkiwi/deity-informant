@@ -16,6 +16,7 @@ import sys
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 import networkx as nx
 
@@ -34,7 +35,7 @@ def deep(fn, *args, **kw):
     threading.stack_size(STACK)
     try:
         with ThreadPoolExecutor(1) as pool:
-            return pool.submit(fn, *args, **kw).result()
+            return pool.submit(copy_context().run, fn, *args, **kw).result()
     finally:
         threading.stack_size(stack)
         sys.setrecursionlimit(limit)
