@@ -121,6 +121,86 @@ def conditionals(fd, outer):
             body[i] = _choice(st, types)
 
 
+def _tail_sites(items):
+    """Yield early exits whose fallthrough suffix leads directly to the common call."""
+    for i, branch in enumerate(items):
+        if not isinstance(branch, c_ast.If):
+            continue
+        yes = cs.block(branch.iftrue)
+        if branch.iffalse is None and len(yes) >= 2 and isinstance(yes[-1], c_ast.Return):
+            if yes[-1].expr is None and isinstance(yes[-2], c_ast.FuncCall):
+                yield items, i, yes
+        if i == len(items) - 1:
+            yield from _tail_sites(yes)
+            yield from _tail_sites(cs.block(branch.iffalse))
+
+
+def _tail_argument(early, common):
+    """One constant operation on an existing argument can share the call setup."""
+    if not early.args or cn.key(early.name) != cn.key(common.name):
+        return None
+    if len(early.args.exprs) != len(common.args.exprs):
+        return None
+    pairs = list(zip(early.args.exprs, common.args.exprs))
+    changed = [i for i, (a, b) in enumerate(pairs) if cn.key(a) != cn.key(b)]
+    if len(changed) == 1:
+        index = changed[0]
+        expr, base = pairs[index]
+        if (
+            isinstance(expr, c_ast.BinaryOp)
+            and expr.op in {"&", "|", "^", "+", "-"}
+            and isinstance(expr.right, c_ast.Constant)
+            and cn.key(expr.left) == cn.key(base)
+        ):
+            return index
+    return None
+
+
+def join_tail_calls(fd, pieces):
+    """Keep one call to an outlined piece when a branch only adjusts one argument."""
+    body = fd.body.block_items
+    if not body or len(body) < 2 or not isinstance(body[-2], c_ast.If):
+        return
+    common = body[-1]
+    if not (
+        isinstance(common, c_ast.FuncCall)
+        and isinstance(common.name, c_ast.ID)
+        and common.name.name in pieces
+        and common.args
+    ):
+        return
+    for items, i, yes in _tail_sites(body[-2:-1]):
+        early = yes[-2]
+        index = _tail_argument(early, common)
+        if index is None:
+            continue
+        flag = "alternate"
+        names = {n.name for n in cn.walk(common) if isinstance(n, c_ast.ID)}
+        if any(
+            isinstance(n, (c_ast.Label, c_ast.Case, c_ast.Default))
+            or isinstance(n, c_ast.Decl)
+            and n.name in names
+            for n in cn.walk(body[-2])
+        ):
+            return
+        if any(isinstance(n, (c_ast.Decl, c_ast.ID)) and n.name == flag for n in cn.walk(fd)):
+            return
+        branch = items[i]
+        branch.iftrue = c_ast.Compound([*yes[:-2], cn.assign(flag, cn.const(1))])
+        if items[i + 1 :]:
+            branch.iffalse = c_ast.Compound(items[i + 1 :])
+            del items[i + 1 :]
+        args = common.args.exprs
+        for j, arg in enumerate(args):
+            if j != index:
+                cn.agree([arg], [early.args.exprs[j]])
+        args[index] = c_ast.TernaryOp(
+            cn.ident(flag), _carried(early, early.args.exprs[index]), args[index]
+        )
+        body.insert(-2, cn.decl(flag, "uint8_t", cn.const(0)))
+        return
+
+
 def result_pieces(definitions, result_type):
     """Propagate the entry's result type down returned calls to extracted helpers.
 

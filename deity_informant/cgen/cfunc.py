@@ -49,6 +49,7 @@ from .statements import (
     expressions,
     goto_edges,
     iff,
+    join_tail_calls,
     merge_tails,
     namer,
     negation,
@@ -1776,11 +1777,13 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 left[tuple(e)] -= 1
             else:
                 self.prov["reduced"].append(e)
+        pieces = set(self.prov["pieces"])
         for fd in got:
             if self.mod.result_types:
                 fd.body.block_items = prune_projections(fd.body.block_items, self.mod.result_types)
             zeroed(fd.body.block_items)
             conditionals(fd, self.mod.outer)
+            join_tail_calls(fd, pieces)
         if not self.f.private:
             got[-1].body.block_items[:0] = self.mod.guards.get(self.name, [])
         tag = self.mod.marks.add
