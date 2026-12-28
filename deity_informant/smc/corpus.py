@@ -2,12 +2,13 @@
 
 import argparse
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from tqdm import tqdm
 
 from ..cgen.infojson import plain
+from . import selection
 from .exercise import exercise
 from .playroutine import Case, cases
 
@@ -24,38 +25,114 @@ def _target(paths):
     return wanted
 
 
-def _run(inputs, wanted):
-    covered = set()
-    retained = []
-    failed = []
-    for case, expected in tqdm(inputs, unit="routine"):
+@dataclass
+class _Run:
+    wanted: set
+    minimize_requested: bool = False
+    results: list = field(default_factory=list)
+    covered: set = field(default_factory=set)
+    failed: list = field(default_factory=list)
+    history: list = field(default_factory=list)
+    deltas: dict = field(default_factory=dict)
+
+    def check(self, case):
+        """Keep the exact source of every failed attempt, including reductions."""
         try:
-            report = exercise(case)
+            return exercise(case)
         except Exception as exc:  # pylint: disable=broad-exception-caught
-            failed.append({"case": asdict(case), "error": f"{type(exc).__name__}: {exc}"})
-            continue
-        observed = set(report["signatures"])
-        new = observed - covered
-        covered.update(new)
-        if expected is not None and observed != set(expected):
-            failed.append(
-                {
-                    "case": asdict(case),
-                    "missing": sorted(set(expected) - observed),
-                    "added": sorted(observed - set(expected)),
-                }
+            self.failed.append({"case": asdict(case), "error": f"{type(exc).__name__}: {exc}"})
+            return None
+
+    def attempt(self, case, expected=None):
+        report = self.check(case)
+        observed = set(report["signatures"]) if report else set()
+        gained = observed - self.covered
+        self.history.append(
+            {
+                "name": case.name,
+                "matched": sorted(gained & self.wanted),
+                "source_bytes": selection.size(case) if report else None,
+            }
+        )
+        if report is None:
+            return
+        self.covered.update(observed)
+        if gained or expected is not None or self.minimize_requested:
+            self.results.append((case, report))
+        if expected is not None:
+            previous = set(expected["signatures"])
+            if observed != previous:
+                self.failed.append(
+                    {
+                        "case": asdict(case),
+                        "missing": sorted(previous - observed),
+                        "added": sorted(observed - previous),
+                    }
+                )
+            before = expected.get("metrics", {})
+            self.deltas[case.name] = {
+                k: v - before[k] for k, v in report.get("metrics", {}).items() if k in before
+            }
+
+    def adapt(self, seed, budget):
+        pool = selection.candidates(seed)
+        for _ in tqdm(range(min(len(pool), budget)), unit="variant"):
+            remaining = self.wanted - self.covered
+            if not remaining:
+                break
+            case = selection.prioritize(pool, remaining)
+            pool.remove(case)
+            self.attempt(case)
+
+    def minimize(self, goals):
+        """Reduce a cover, preserving the target signatures unique to each witness."""
+        chosen = selection.cover(self.results, goals)
+        trials = 0
+        for i, (case, report) in enumerate(chosen):
+            others = set().union(
+                *(set(r["signatures"]) for j, (_, r) in enumerate(chosen) if i != j)
             )
-        if new or expected is not None:
-            retained.append({"case": asdict(case), "new": sorted(new), "inventory": report})
-    return {
-        "schema": 1,
-        "attempted": len(inputs),
-        "retained": retained,
-        "failed": failed,
-        "signatures": sorted(covered),
-        "matched": sorted(wanted & covered),
-        "missing": sorted(wanted - covered),
-    }
+            reduced, observed, n = selection.shrink(case, report, goals - others, self.check)
+            chosen[i] = (reduced, observed)
+            trials += n
+        self.results = selection.cover(chosen, goals)
+        return trials
+
+    def output(self, replay):
+        retained = []
+        seen = set()
+        for case, report in self.results:
+            new = set(report["signatures"]) - seen
+            if new or replay:
+                retained.append(
+                    {
+                        "case": asdict(case),
+                        "new": sorted(new),
+                        "inventory": report,
+                        "source_bytes": selection.size(case),
+                    }
+                )
+                seen.update(new)
+        return {
+            "schema": 2,
+            "attempted": len(self.history),
+            "history": self.history,
+            "retained": retained,
+            "failed": self.failed,
+            "deltas": self.deltas,
+            "signatures": sorted(seen),
+            "matched": sorted(self.wanted & seen),
+            "missing": sorted(self.wanted - seen),
+        }
+
+
+def _replay(run, path):
+    old = _read(path)
+    run.wanted.update(old["matched"] + old["missing"])
+    inputs = [(Case(**row["case"]), row["inventory"]) for row in old["retained"]]
+    inputs.extend((Case(**row["case"]), None) for row in old["failed"] if "error" in row)
+    for case, expected in tqdm(inputs, unit="routine"):
+        run.attempt(case, expected)
 
 
 def main(argv=None):
@@ -64,28 +141,51 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--rounds", type=int, default=0)
     parser.add_argument("--target", type=Path, action="append", default=[])
+    parser.add_argument(
+        "--adaptive",
+        type=int,
+        default=0,
+        metavar="BUDGET",
+        help="additional target-directed trials",
+    )
+    parser.add_argument(
+        "--minimize", action="store_true", help="reduce witnesses for matched target signatures"
+    )
+    parser.add_argument(
+        "--require-coverage", action="store_true", help="fail on missing target signatures"
+    )
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    wanted = _target(args.target)
+    run = _Run(_target(args.target), args.minimize)
+    if args.adaptive < 0 or args.rounds < 0:
+        parser.error("budgets must be nonnegative")
     if args.replay:
-        old = _read(args.replay)
-        inputs = [(Case(**row["case"]), row["inventory"]["signatures"]) for row in old["retained"]]
-        inputs.extend((Case(**row["case"]), None) for row in old["failed"] if "error" in row)
-        wanted.update(old["matched"] + old["missing"])
+        if args.minimize or args.adaptive or args.rounds:
+            parser.error("replay requires unchanged cases")
+        _replay(run, args.replay)
+        result = run.output(True)
     else:
-        inputs = [(case, None) for case in cases(args.seed, args.rounds)]
-    result = _run(inputs, wanted)
-    if not args.replay:
-        result.update(seed=args.seed, rounds=args.rounds)
+        if (args.adaptive or args.minimize) and not run.wanted:
+            parser.error("adaptive generation and minimization need a nonempty target")
+        for case in tqdm(cases(args.seed, args.rounds), unit="routine"):
+            run.attempt(case)
+        if args.adaptive:
+            run.adapt(args.seed, args.adaptive)
+        trials = (
+            run.minimize((run.wanted | {"operand/unlifted"}) & run.covered) if args.minimize else 0
+        )
+        result = run.output(False)
+        result.update(seed=args.seed, rounds=args.rounds, adaptive=args.adaptive, reductions=trials)
     args.out.write_text(
         json.dumps(plain(result), indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     print(
-        f"{len(inputs)} attempted, {len(result['retained'])} retained, "
-        f"{len(result['failed'])} failed, {len(result['matched'])}/{len(wanted)} target signatures"
+        f"{result['attempted']} attempted, {len(result['retained'])} retained, "
+        f"{len(result['failed'])} failed, "
+        f"{len(result['matched'])}/{len(run.wanted)} target signatures"
     )
-    return int(bool(result["failed"]))
+    return int(bool(result["failed"] or (args.require_coverage and result["missing"])))
 
 
 if __name__ == "__main__":

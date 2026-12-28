@@ -172,39 +172,70 @@ Unknown lifetime leaves persistence open. Roles annotate their source addresses.
 A role somewhere in a block says nothing about its other bytes. Unclassified
 lists both allocations and views lacking any role.
 
-Run with the C lift test toolchain available. Repeat `--target` to combine
-inventories or full info files. Omit it for unguided generation.
+Use the development dependencies, including pyelftools, and the C lift test
+toolchain. The [storage target](../tests/fixtures/storage.json) contains only
+signature strings. It requires no tune files. Repeat `--target` to combine
+targets, inventories or full info files.
 
 ```sh
-python -m deity_informant.smc.corpus --target build/target.json --seed 42 --rounds 8 --out build/suite.json
-python -m deity_informant.smc.corpus --replay build/suite.json --out build/check.json
+mkdir -p build
+python -m deity_informant.smc.corpus --target tests/fixtures/storage.json --seed 42 --rounds 8 --adaptive 32 --minimize --require-coverage --out build/suite.json
+python -m deity_informant.smc.corpus --replay build/suite.json --require-coverage --out build/check.json
 ```
 
-The fixed progression adds a timer, indexed state, offset tables, reversed
-order, pointer loads, helpers, patched immediates and aliased accesses.
-Random rounds combine those operations and vary the timer step, initial value
-and destination register. Each case runs init and two complete timer cycles.
-The harness checks the compiled lift against the original routine.
+### Choosing witnesses
 
-The first routine exhibiting each signature supplies a witness in `retained`.
-Read its `new` entries alongside `case.features` and the saved assembly.
-Replay uses that assembly directly and fails on changed signatures or execution
-errors. An intended improvement can change a signature. Review the difference
-before replacing a suite. Missing target signatures are coverage gaps and do
-not fail execution. Signature coverage alone cannot establish equivalence on
-programs outside the suite.
+The fixed progression introduces a timer, indexed state, offset tables, reversed
+order, pointers, helpers, patched immediates and aliases. Random rounds combine
+those operations and vary the step, initial state and destination. Each case
+runs init followed by its declared play count. The harness checks compiled C
+against the original assembled program.
 
-Use `missing` to choose the next generator operation. For example,
+After each adaptive trial the generator removes observed signatures from its
+goals. It chooses the remaining design sharing the most signature terms with
+the outstanding goals. The seed orders ties. Only actual lift evidence counts
+toward coverage. Generation stops at full coverage, the additional trial budget
+or exhaustion of the available designs. Unmatched combinations in `missing`
+guide new designs. For example,
 
-* For `modes/region/scratch/indy+zp`, have one helper store a zero-page
-  pointer and another read through it. Call each from several sites.
-* For `io/group_offset`, load byte offsets from a table and index a grouped
-  register. Check the AST classification after lifting.
-* For a mixed block with counter, flag and latch roles, interleave those
-  updates and scratch in a common indexed range. Verify both the observed
-  role combination and the storage plan. Independent variables can lower
-  to separate allocations.
+* `modes/region/scratch/indy+zp` suggests passing a zero-page pointer between
+  helpers called from multiple sites.
+* `io/group_offset` suggests loading byte offsets from a table to index grouped
+  hardware registers.
+* A mixed block with counters, flags, latches and sweeps suggests interleaving
+  these updates with scratch and varying which addresses a pointer spans.
 
-Targets measure the resulting lifts. The random sampler draws from its
-implemented operations independently of the target. Adding more rounds
-cannot cover an operation absent from that vocabulary.
+`history` records which targets each trial added. `source_bytes` measures
+assembled instructions and data. By default the suite retains the first case
+for each new observed signature. With `--minimize` it selects cases covering
+the most remaining matched targets, preferring smaller programs on ties.
+It also protects an observed `operand/unlifted` signature. It removes redundant
+cases and tries deleting standalone hardware stores while preserving at least
+one output and all required signatures across the suite. Each deletion must
+pass a fresh lift and replay. This is a local reduction over generated output
+stores. It makes no claim of globally minimal machine code. The features
+describe the parent recipe. The saved assembly is authoritative.
+
+### Checking regressions
+
+Replay assembles the saved source at its recorded origin and checks every
+signature per witness. Failed trials retain their input and error for replay.
+An execution failure or changed signatures give a nonzero exit. Missing targets
+also fail with `--require-coverage`. Review intentional signature changes before
+replacing a baseline. Matching signatures alone cannot establish equivalence
+on programs outside the suite.
+
+`inventory.metrics` counts mutable physical globals and bytes, allocations with
+no known role, distinct physical addresses with role evidence, remaining SMC
+operands and I/O sites. `text_bytes` sums executable ELF sections of the
+uninstrumented GCC host object. `block_visits` counts GCC trace-pc callbacks
+during a second checked replay of init and all plays. Only the lifted code is
+instrumented. These measurements depend on compiler, flags and host architecture.
+They cannot predict exact 6502 cycles or target binary size. Replay reports
+signed changes under `deltas` when both versions have a measurement.
+
+The separate `test_device_operand` exercise documents a known translation
+failure for an indexed store that alternates between an immediate operand and
+a device. It uses a strict expected failure for `UnexpressedCell`. Keep it
+separate from the successfully translated witnesses so fixes and different
+exceptions both trigger review.
