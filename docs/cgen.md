@@ -913,11 +913,20 @@ may be the index another loop unrolls by. Two bytes the lift's words
 ([arithmetic](arithmetic.md)) are joined of or split into are one 16-bit value there, each
 access of a byte one of the whole word, so that no pass splits it. What the
 way back passes for a value is what one call makes of it (`deity_informant/cgen/playloop.py`).
-For a dynamic store, the loop uses its certified targets across copies and synthetic
-paths when available. Gaps in that set are safe from the store. Where LLVM merges
-stores and loses the source location, a pointer into memory plus a zero-extended
-byte and a constant still bounds the store to a 256-byte interval. An unknown
-store without either bound keeps every byte in memory.
+The LLVM 22 helper `di-state` walks the flattened function's instructions. ScalarEvolution
+separates each pointer into its base and integer offset. Its unsigned offset range bounds
+an indexed store even when LLVM merges source locations. Exact store targets from the
+certified and synthetic paths preserve gaps in a range. Each certified store has an
+LLVM alias scope. A merged store inherits the union of the target sets represented by
+its scopes. A load that selects between two fixed RAM addresses becomes a selection
+of the two byte values in the analysis copy. A write with no bound keeps
+every byte in memory. LLVM alias analysis checks whether other calls can modify memory.
+
+A data access with a single certified RAM target across copies can become a fixed
+access in the analysis copy. This excludes volatile targets, guarded stores and
+reads that can also fetch an indirect pointer. Stores visible to byte-indexed reads
+are mirrored in memory. LLVM's IR builder rewrites the fixed accesses and initializes
+their slots with `cell` calls before LLVM promotes the slots to SSA.
 
 LLVM has no closed form for most of these: a position that starts again is no recurrence to its
 scalar evolution. So the sums are read by the algebra the words are found by.

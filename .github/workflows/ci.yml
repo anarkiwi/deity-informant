@@ -81,7 +81,7 @@ jobs:
       - name: Duplication
         run: pysayme check --behaviour
       - name: Test
-        run: pytest tests/ -n auto --cov=deity_informant --cov-fail-under=85
+        run: pytest tests/ -n auto --dist=worksteal --cov=deity_informant --cov-fail-under=85
 
   rust:
     needs: cargo-preflight

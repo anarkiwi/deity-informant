@@ -853,17 +853,43 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 b.ops = [o for o in b.ops if id(o) not in gone]
             f.reindex()
 
-    def loop_stores(self, at):
-        """Store targets over all copies and proven paths, by LLVM location."""
+    def loop_accesses(self, at, table):
+        """Proven store sets and single RAM targets of data accesses, by LLVM location."""
         if self.paths is None:
-            return {}
-        targets = defaultdict(set)
+            return {}, {}
+        targets, guarded = defaultdict(set), set()
         for f in self.funcs:
             for o in f.walk():
-                if o.name == "memref.store" and o.pc is not None:
-                    for pc in self.copies_of(f.name, o.pc):
-                        targets[o.pc].update(self.path_accesses.get((pc, True), ()))
-        return {n: targets[pc] for n, (pc, _) in at.items() if targets.get(pc)}
+                if o.pc is None or not self.is_access(o):
+                    continue
+                key = o.pc, o.name
+                store = is_write(o)
+                if o.name == "func.call" and not store:
+                    continue
+                if (
+                    o.name == "func.call"
+                    or store
+                    and (self.run_of(f, o) is not None or self.overruns(f, o))
+                ):
+                    guarded.add(key)
+                for pc in self.copies_of(f.name, o.pc):
+                    targets[key].update(self.path_accesses.get((pc, store), ()))
+                    if not store and not self.modes(pc) <= {"zp", "abs"}:
+                        guarded.add(key)
+        stores, fixed = {}, {}
+        for n, (pc, _) in at.items():
+            key = pc, table.names[n - 1]
+            if not (addresses := targets.get(key)):
+                continue
+            if key[1] in ("memref.store", "func.call"):
+                stores[n] = addresses
+            if key not in guarded and len(addresses) == 1 and n in table.reach:
+                # Operand fetches share the instruction's PC with the data access.
+                lo, hi = table.reach[n]
+                a = next(iter(addresses))
+                if lo <= a <= hi and not self.mem.vol[a]:
+                    fixed[n] = a
+        return stores, fixed
 
     def simplify(self):
         """Take the functions after LLVM's passes over their words, each of memory's two
@@ -874,8 +900,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         def view(low, table):
             if len(entries) == 1:
                 at = {n: self.pointer(where) for n, where in enumerate(table.locs, 1)}
+                stores, fixed = self.loop_accesses(at, table)
                 found = playloop.analyse(
-                    low, entries[0], table.reach, self.prefix, at, stores=self.loop_stores(at)
+                    low, entries[0], table.reach, self.prefix, at, stores=stores, fixed=fixed
                 )
                 self.calls_do, self.elements_do, self.turns_do = found
 
