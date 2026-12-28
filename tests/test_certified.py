@@ -3746,35 +3746,32 @@ end:
 """
 
 
-def test_table_selects_patched_operands(prefix, tmp_path):
-    """The pointer table indexes the operand field directly."""
-    labels, img, (c, _, info) = translated(prefix, TABLE_OPERANDS, {"synthetic": True})
-    operands = info["state"]["smc_operands"]
-    assert operands["fields"] == 2 and operands["unlifted"] == 0
-    assert "cgen_var" not in c and re.search(r"V0_f00\[v\d+\] = ", c)
-    plays(tmp_path, img, labels, c, info, 8)
-
-
-def test_permuted_pointer_table_keeps_its_selection(prefix, tmp_path):
-    """The table order differs from the elements' address order."""
-    src = TABLE_OPERANDS.replace("lo(op0+1),lo(op1+1)", "lo(op1+1),lo(op0+1)")
-    labels, img, (c, _, info) = translated(prefix, src, {"synthetic": True})
-    assert info["state"]["smc_operands"]["fields"] == 2
-    plays(tmp_path, img, labels, c, info, 8)
-
-
-def test_pointer_tables_vary_between_states(prefix, tmp_path):
-    """The two headers select opposite orders of the same operand bytes."""
-    src = TABLE_OPERANDS.replace(
-        "init:   STA cnt",
-        """init:   STA cnt
+@pytest.mark.parametrize(
+    "src, direct",
+    [
+        (TABLE_OPERANDS, True),
+        (TABLE_OPERANDS.replace("lo(op0+1),lo(op1+1)", "lo(op1+1),lo(op0+1)"), False),
+        (
+            TABLE_OPERANDS.replace(
+                "init:   STA cnt",
+                """init:   STA cnt
         BEQ done
         LDA #lo(op0+1)
         STA plo+1
         LDA #lo(op1+1)
         STA plo
 done:""",
-    )
+            ),
+            False,
+        ),
+    ],
+    ids=["ordered", "permuted", "state-dependent"],
+)
+def test_table_selects_patched_operands(prefix, tmp_path, src, direct):
+    """Only a table selecting the operands in order in every state gives the field index."""
     labels, img, (c, _, info) = translated(prefix, src, {"synthetic": True})
-    assert info["state"]["smc_operands"]["fields"] == 2
+    operands = info["state"]["smc_operands"]
+    assert operands["fields"] == 2 and operands["unlifted"] == 0
+    if direct:
+        assert "cgen_var" not in c and re.search(r"V0_f00\[v\d+\] = ", c)
     plays(tmp_path, img, labels, c, info, 8)
