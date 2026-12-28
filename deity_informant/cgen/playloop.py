@@ -1155,11 +1155,11 @@ def elements(loop):
     return out
 
 
-def analyse(text, entry, reach, prefix, pointers=None):
+def analyse(text, entry, reach, prefix, pointers=None, *, stores=None):
     """:func:`steps` of the loop calling ``entry`` of LLVM IR ``text``
     (:func:`llvmopt.endless`); empty where it does not flatten to one. ``pointers``: the address
     of each access's instruction and of the pointer it reads through, by location number."""
-    text = llvmopt.endless(text, entry, reach, prefix)
+    text = llvmopt.endless(text, entry, reach, prefix, stores)
     if text is None:
         return {}, {}, {}
     blocks = llvmopt.loops(text, prefix)[llvmopt.MAIN]

@@ -182,6 +182,8 @@ _LOAD = re.compile(rf"^  (%\S+) = load i8, ptr {_PTR}, align 1(.*)$", re.M)
 _NOWHERE = re.compile(r"^  (%\S+) = load i8, ptr (?:poison|undef), align 1(.*)$", re.M)
 _STORE = re.compile(rf"^  store i8 (\S+), ptr {_PTR}, align 1(.*)$", re.M)
 _GEP = re.compile(r"^  (%\S+) = getelementptr [\w ]*?i8, ptr @(\w+), i64 (\S+?)(?:, .*)?\n", re.M)
+_BYTE_INDEX = re.compile(r"^  (%\S+) = zext (?:nneg )?i8 \S+ to i64(?:,|$)", re.M)
+_OFFSET = re.compile(r"^  (%\S+) = getelementptr [\w ]*?i8, ptr (%\S+), i64 (\d+)(?:,|$)", re.M)
 _AT = re.compile(r"@(\w+)(?:, i64 (-?\d+))?")
 #: A byte of the program's memory at a constant address, and an access of one.
 _PLACE = re.compile(r"getelementptr [\w ]*\(i8, ptr @M, i64 (\d+)\)")
@@ -777,7 +779,7 @@ def _spelled(m):
     )
 
 
-def endless(text, entry, reach, prefix):
+def endless(text, entry, reach, prefix, stores=None):
     """LLVM IR of a loop calling ``entry`` of LLVM IR ``text``, None where a call is left.
 
     A state byte starts as the result of
@@ -800,7 +802,7 @@ def endless(text, entry, reach, prefix):
     if len(_ENTRY.findall(text)) != 1:
         return None
     # A byte made a value may be the index another loop unrolls by.
-    while cells := _promotable(text, reach) - done:
+    while cells := _promotable(text, reach, stores) - done:
         words = _words(text, cells)
         whole = {(low, high): "i16" for high, low in words.items()}
         whole |= {(a,): "i8" for a in sorted(cells - words.keys() - set(words.values()))}
@@ -939,26 +941,45 @@ def _by_words(text, words, name):
     return _ACCESS.sub(access, text)
 
 
-def _promotable(text, reach):
+def _promotable(text, reach, stores=None):
     """The bytes accesses at constant addresses reach that no other store may (``reach``)."""
     free = {int(a) for a in _CELL.findall(text)}
-    for lo, hi in _spans(text, reach, _STORE, _MAY_STORE):
+    bounds = None
+    for site, ptr in _sites(text, _STORE, _MAY_STORE):
+        if stores and site in stores:
+            free.difference_update(stores[site])
+            continue
+        if site not in reach and ptr:
+            if bounds is None:
+                bounds = _byte_offsets(text)
+            lo, hi = bounds.get(ptr, (0, 0xFFFF))
+        else:
+            lo, hi = reach.get(site, (0, 0xFFFF))
         free -= {a for a in free if lo <= a <= hi}
     return free
 
 
 def _indexed(text, reach):
     """The addresses loads at a byte's index may ``reach``, not those through any pointer."""
-    spans = {(lo, hi) for lo, hi in _spans(text, reach, _LOAD, _MAY_LOAD) if hi - lo <= 0xFF}
+    bounds = (reach.get(n, (0, 0xFFFF)) for n, _ in _sites(text, _LOAD, _MAY_LOAD))
+    spans = {(lo, hi) for lo, hi in bounds if hi - lo <= 0xFF}
     return {a for lo, hi in spans for a in range(lo, hi + 1)}
 
 
-def _spans(text, reach, plain, call):
-    """What each access at no constant address, a ``plain`` one or a ``call``, may ``reach``."""
+def _byte_offsets(text):
+    """Bounds of pointers into M by a zero-extended byte plus a constant offset."""
+    indices = set(_BYTE_INDEX.findall(text))
+    bases = {p for p, g, i in _GEP.findall(text) if g == "M" and i in indices}
+    return {p: (int(k), int(k) + 255) for p, b, k in _OFFSET.findall(text) if b in bases}
+
+
+def _sites(text, plain, call):
+    """Location numbers of accesses at nonconstant addresses, zero for a lost location."""
     lines = dict(_LINE.findall(text))
-    for tail in [m[3] for m in plain.finditer(text) if m[2][0] == "%"] + call.findall(text):
+    accesses = [(m[3], m[2]) for m in plain.finditer(text) if m[2][0] == "%"]
+    for tail, ptr in accesses + [(t, None) for t in call.findall(text)]:
         at = re.search(r"!dbg (!\d+)", tail)
-        yield reach.get(int(lines.get(at[1], 0)) if at else 0, (0, 0xFFFF))
+        yield (int(lines.get(at[1], 0)) if at else 0), ptr
 
 
 def _kept(store):

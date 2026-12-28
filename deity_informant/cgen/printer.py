@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import re
 from collections import Counter, defaultdict
+from dataclasses import replace
 
 import numpy as np
 from cloudchaymber import masks
@@ -250,6 +251,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.enums = None
         #: Per opcode cell whose values the lift bounds, its values, ascending.
         self.opcodes = {}
+        self.operands = np.zeros(0x10000, dtype=bool)
         #: Per instruction start whose opcode is no constant byte, the opcodes lifted at it.
         self.forms = {}
         #: Per entry name, the C lines that start it (the host's check of its arguments).
@@ -851,6 +853,18 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 b.ops = [o for o in b.ops if id(o) not in gone]
             f.reindex()
 
+    def loop_stores(self, at):
+        """Store targets over all copies and proven paths, by LLVM location."""
+        if self.paths is None:
+            return {}
+        targets = defaultdict(set)
+        for f in self.funcs:
+            for o in f.walk():
+                if o.name == "memref.store" and o.pc is not None:
+                    for pc in self.copies_of(f.name, o.pc):
+                        targets[o.pc].update(self.path_accesses.get((pc, True), ()))
+        return {n: targets[pc] for n, (pc, _) in at.items() if targets.get(pc)}
+
     def simplify(self):
         """Take the functions after LLVM's passes over their words, each of memory's two
         bytes one value to it (:func:`arithmetic.hide`), and find what a call of the one entry
@@ -860,7 +874,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
         def view(low, table):
             if len(entries) == 1:
                 at = {n: self.pointer(where) for n, where in enumerate(table.locs, 1)}
-                found = playloop.analyse(low, entries[0], table.reach, self.prefix, at)
+                found = playloop.analyse(
+                    low, entries[0], table.reach, self.prefix, at, stores=self.loop_stores(at)
+                )
                 self.calls_do, self.elements_do, self.turns_do = found
 
         for f in self.funcs:
@@ -1124,7 +1140,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """Whether access ``o`` of function ``f`` (touching ``runs``, of :data:`state.WHY`
         kind ``kind``) leaves the cells it may reach to promotion: a load through a pointer the
         lift bounds by a hull, a load or store of unknown address, or one of self-modified
-        instruction bytes darc-cyty decides cells, of code span cells only, goes through a
+        instruction bytes held as cells, of code span cells only, goes through a
         reader or ``wr`` that finds a promoted cell's variable."""
         hull = (
             kind == POINTER
@@ -1140,7 +1156,11 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return False
         if hull or kind == UNKNOWN:
             return True
-        return self.decided is not None and bool((self.insn & self.decided.mask())[hit].any())
+        if self.decided is None:
+            return False
+        if kind == POINTER and o.name == "memref.load" and self.operands[hit].any():
+            return True
+        return bool((self.insn & self.decided.mask())[hit].any())
 
     def field_load(self, f, o, lo, hi):
         """Dynamic index into an existing field for a byte-indexed load whose certified
@@ -1197,8 +1217,16 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         paths = {a for q in pcs for a in self.path_accesses.get((q, store), ()) if lo <= a <= hi}
         at = self.decided.at
-        if not paths or not paths <= at.keys() or not held[list(paths)].all():
+        if not paths or not held[list(paths)].all():
             return None
+        if not paths <= at.keys():
+            if per or not paths.isdisjoint(at) or not self.operands[list(paths)].all():
+                return None
+            if len(paths) == 1:
+                return sorted(paths), None
+            if (index := f.byte_index(o)) is None:
+                return None
+            return self.indexed_cells(f, sorted(paths), paths, index)
         if per:
             if any(x != y for x, y in per):
                 return None
@@ -1216,6 +1244,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if index is None:
             selector = f.field_selector(o, cells) if place and paths <= set(cells) else None
             return (cells, selector) if selector else None
+        return self.indexed_cells(f, cells, paths, index)
+
+    def indexed_cells(self, f, cells, paths, index):
+        """Elements of a field addressed by a byte index with a proven constant stride."""
         base, w = index
         cells = [a for a in cells if base <= a <= base + 0xFF]
         steps = set(np.diff(cells).tolist())
@@ -1236,6 +1268,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
             self.decided = decide_cells(self.extents, self.objects())
         held = self.objects() if self.decided is None else self.decided.mask()
         taken = self.path_cells()
+        extra = self.operands & ~held
+        if self.decided is not None:
+            held |= extra
         for f in self.funcs:
             for o, (lo, hi), per in f.accesses():
                 if id(o) in f.dropped or o.name == "func.call" and self.mem.is_volatile(lo, hi):
@@ -1276,6 +1311,15 @@ class Module:  # pylint: disable=too-many-instance-attributes
         decided = self.decided
         if decided is None:
             decided = Cells(*classify(held, [a for _, _, a, _ in found], why))
+        elif extra.any():
+            groups = [a for _, _, a, _ in found if extra[a].any()]
+            groups.extend([a] for a in np.flatnonzero(extra))
+            scalars, structs, _ = classify(extra, groups, why)
+            decided = replace(
+                decided,
+                scalars=sorted([*decided.scalars, *scalars]),
+                structs=[*decided.structs, *structs],
+            )
         st = expressible(decided, found, why)
         while gone := self.offset_fields(st, found, left) - set(np.flatnonzero(taken).tolist()):
             why[list(gone)] = INDEXED

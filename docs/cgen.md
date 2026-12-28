@@ -508,6 +508,13 @@ cannot keep stays a byte of memory, except a byte of a reached instruction (a pa
 or opcode): the lift fails (`promotion.UnexpressedCell`, naming each) rather than leave code
 the facts decided is a variable in memory.
 
+For operands left outside those cells, the printer classifies the surviving lifted
+accesses as scalars or fields when all initial states agree on the byte. A pointer
+load that also reads other data can read the promoted byte through the address
+dispatcher. An operand only fetched as code, never touched as data on any proven
+path and absent from the mutable fetches, can use its initial value from the
+header. This also requires that it is neither volatile nor live at the boundary.
+
 The code span is the hull of the constant bytes and of the reached instructions' bytes, each
 instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
 
@@ -879,6 +886,12 @@ may be the index another loop unrolls by. Two bytes the lift's words
 ([arithmetic](arithmetic.md)) are joined of or split into are one 16-bit value there, each
 access of a byte one of the whole word, so that no pass splits it. What the
 way back passes for a value is what one call makes of it (`deity_informant/cgen/playloop.py`).
+For a dynamic store, the loop uses its certified targets across copies and synthetic
+paths when available. Gaps in that set are safe from the store. Where LLVM merges
+stores and loses the source location, a pointer into memory plus a zero-extended
+byte and a constant still bounds the store to a 256-byte interval. An unknown
+store without either bound keeps every byte in memory.
+
 LLVM has no closed form for most of these: a position that starts again is no recurrence to its
 scalar evolution. So the sums are read by the algebra the words are found by.
 
