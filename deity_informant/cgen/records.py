@@ -185,6 +185,8 @@ class Records:
         """The value ``first + gap * (w - base) / k`` of ``index``, ``gap`` a multiple of its
         unit."""
         w, base, k, _ = index
+        if k == 1:
+            return self._line(f, w, gap, first - base * gap)
         if (v := self.argument(f, index)) is None:
             if shift := self._shift(f, w, base, k):
                 return self._line(f, self._above(f, w, shift), gap, first - base // k * gap)

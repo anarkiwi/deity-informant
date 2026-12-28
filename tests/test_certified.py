@@ -3717,3 +3717,61 @@ def test_a_pointer_the_runs_take_to_the_stack_reads_what_was_pushed(prefix, tmp_
     kw = {"loaded": loaded, "header": "t.h", "prefix": prefix, "states": states, "prologue": name}
     c, _, info = cgen.translate(img, ents, [T.W.IO], proof=facts, **kw)
     plays(tmp_path, img, labels, c, info, 8, [0])
+
+
+TABLE_OPERANDS = """
+init:   STA cnt
+        RTS
+play:   LDA cnt
+        EOR #1
+        STA cnt
+        TAX
+        LDA plo,X
+        STA put+1
+        LDA phi,X
+        STA put+2
+        LDA cnt
+        CLC
+        ADC #7
+put:    STA op0+1
+op0:    LDA #0
+        STA $C000
+op1:    LDY #0
+        STY $C001
+        RTS
+cnt:    .byte 0
+plo:    .byte lo(op0+1),lo(op1+1)
+phi:    .byte hi(op0+1),hi(op1+1)
+end:
+"""
+
+
+@pytest.mark.parametrize(
+    "src, direct",
+    [
+        (TABLE_OPERANDS, True),
+        (TABLE_OPERANDS.replace("lo(op0+1),lo(op1+1)", "lo(op1+1),lo(op0+1)"), False),
+        (
+            TABLE_OPERANDS.replace(
+                "init:   STA cnt",
+                """init:   STA cnt
+        BEQ done
+        LDA #lo(op0+1)
+        STA plo+1
+        LDA #lo(op1+1)
+        STA plo
+done:""",
+            ),
+            False,
+        ),
+    ],
+    ids=["ordered", "permuted", "state-dependent"],
+)
+def test_table_selects_patched_operands(prefix, tmp_path, src, direct):
+    """Only a table selecting the operands in order in every state gives the field index."""
+    labels, img, (c, _, info) = translated(prefix, src, {"synthetic": True})
+    operands = info["state"]["smc_operands"]
+    assert operands["fields"] == 2 and operands["unlifted"] == 0
+    if direct:
+        assert "cgen_var" not in c and re.search(r"V0_f00\[v\d+\] = ", c)
+    plays(tmp_path, img, labels, c, info, 8)
