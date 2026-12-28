@@ -1,8 +1,8 @@
 """Print a whole-program lift (``wholeprog.Program.functions``) as C.
 
-``python tools/pcode2c.py FUNCS.pkl --entry PC [--layout MAP.json] [--compact] [-o OUT.c]``:
+``python tools/pcode2c.py FUNCS.pkl --entry PC [--layout MAP.json] [-o OUT.c]``:
 registers are globals, memory is ``M[]`` (volatile accesses through ``io_read``/``io_write``) and
-layout regions (``docs/layout.md``) name accesses; ``--compact`` optimizes and structures it.
+layout regions (``docs/layout.md``) name accesses.
 """
 
 import argparse
@@ -278,7 +278,8 @@ def emit(funcs, entry, regions=(), trace=False):
         "void deopt(uint16_t pc);",
         "uint8_t codechk(uint16_t a, uint8_t v);",
         "#define RD16(a) ((uint16_t)(M[(uint16_t)(a)] | M[(uint16_t)((a) + 1)] << 8))",
-        "#define WR16(a, v) (M[(uint16_t)(a)] = (uint8_t)(v), M[(uint16_t)((a) + 1)] = (uint8_t)((v) >> 8))",
+        "#define WR16(a, v) (M[(uint16_t)(a)] = (uint8_t)(v), "
+        "M[(uint16_t)((a) + 1)] = (uint8_t)((v) >> 8))",
         "uint8_t " + ", ".join(regs) + ";",
     ] + (["void trace(uint16_t pc);"] if trace else [])
     head += names.macros() + [f"uint8_t *const {s} = M + 0x{s[2:]};" for s in scalars]
@@ -316,7 +317,6 @@ def _options(ap):
     entry_option(ap)
     ap.add_argument("--layout")
     ap.add_argument("--trace", action="store_true", help="call trace(pc) at every block")
-    ap.add_argument("--compact", action="store_true", help="optimized, structured C (pcodec.py)")
 
 
 def _render(args):
@@ -324,10 +324,6 @@ def _render(args):
     regions = (
         json.loads(Path(args.layout).read_text(encoding="utf-8"))["regions"] if args.layout else ()
     )
-    if args.compact:
-        from pcodec import compact_c  # pylint: disable=import-outside-toplevel
-
-        return compact_c(funcs, args.entry, regions)[0]
     return emit(funcs, args.entry, regions, args.trace) + "\n"
 
 
