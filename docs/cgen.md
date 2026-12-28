@@ -608,6 +608,13 @@ count `{"scalars", "fields", "unread", "bytes": {reason: n}}`, over the cells an
 bytes of the span, and `at` each promoted byte's lvalue and original address (`{"S_23": 0x1023,
 "V0_f0A[1]": 0x1129}`), by which a tool maps the variables back to the original's memory.
 
+`info["state"]["smc_operands"]` counts distinct mutable instruction bytes excluding
+instruction starts, including when code overlaps. A two-byte operand can contribute two.
+`scalars` and `fields` count promoted bytes, including address-named variables such as
+`S_27D`. `unread` counts bytes eliminated because the C never reads them.
+`unlifted` sums the remaining bytes by reason in `bytes`. The counts exclude ordinary
+data in the code span. `tools/cgenplay.py` prints the unlifted count and reasons.
+
 ## Memory
 
 - **What an access may touch** is decided in one place (`Module.extent`): the first bound that
