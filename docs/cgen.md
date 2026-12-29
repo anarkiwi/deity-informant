@@ -1,6 +1,7 @@
 # Machine code as C
 
 See [MLIR experiments](mlir-experiments.md) for capture, schedule search and paired validation.
+See [decompilation evidence](planner.md) for recording and querying planner checkpoints.
 
 `deity_informant.cgen` translates the entry points of a 6502/6510 program to C99, structured
 with a `goto` exactly at each edge that has no structured form (*Structuring*): a `.c` holding only the code and a `.h` holding the data (each memory region's origin,
