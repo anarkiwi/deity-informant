@@ -72,9 +72,16 @@ def _resolve(plans, group):
             plan["reason"] = "no enabled constructor"
 
 
+def single(mod, anchor):
+    """Resolve a field or a held origin with no indexed stores."""
+    plans = {anchor: viewplan.options(mod, anchor)}
+    _resolve(plans, {anchor})
+    return plans[anchor]
+
+
 def select(mod):
     """Resolve the complete store graph before any view consumes a name."""
-    plans = {a: viewplan.choose(mod, a) for a in sorted(mod.store_anchors)}
+    plans = {a: viewplan.options(mod, a) for a in sorted(mod.store_anchors)}
     for group in _groups(plans):
         _resolve(plans, group)
     return plans

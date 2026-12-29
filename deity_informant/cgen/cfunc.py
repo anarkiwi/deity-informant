@@ -13,7 +13,7 @@ from wayward_eagle.c import is_helper, prototypes, reduce_function, stmt as cs
 from wayward_eagle.c.reduce import fallthrough
 
 from ..underlay import Unmapped
-from . import cnodes as cn, deviceplan, recompute, regions, ssa
+from . import cnodes as cn, deviceplan, recompute, regions, selection, ssa
 from .exprs import (
     BINOP,
     CMP,
@@ -128,7 +128,12 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         for o, iv, per in kept:
             how = self.decide(o, iv, per)
             if how[0] == "io" and o.name == "func.call":
-                form = self.device_plans[id(o)] = deviceplan.choose(self.f, o)
+                form = deviceplan.choose(self.f, o)
+                if not isinstance(form, deviceplan.Raw) and not selection.allowed(
+                    type(form).__name__
+                ):
+                    form = deviceplan.Raw("disabled constructor")
+                self.device_plans[id(o)] = form
                 if isinstance(form, deviceplan.Indexed):
                     self.f.io_indices[id(o)] = form
             found = self.mapped(o) and how[0] not in ("checked", "io", "var")

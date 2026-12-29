@@ -7,7 +7,7 @@ import test_cgen as cgen
 from test_cgen import fixture_prefix, pytestmark  # noqa: F401  pylint: disable=unused-import
 from deity_informant.devices import Model, Named
 
-from deity_informant.cgen import policy, viewplan, planner
+from deity_informant.cgen import policy, viewplan, planner, selection
 
 
 def test_store_relations():
@@ -41,16 +41,16 @@ def test_shared_alias():
         store_anchors={10: {11, 12}},
         view_stores={10: [site]},
     )
-    assert viewplan.choose(mod, 10)["choices"] == {
+    assert selection.single(mod, 10)["choices"] == {
         "consumer": "predicate_array",
         "update": "clear_view",
         "fallback": "array",
     }
     del mod.access_roles[12]
-    assert viewplan.choose(mod, 10)["rule"] == "update"
+    assert selection.single(mod, 10)["rule"] == "update"
     mod.view_stores[10].append(viewplan.Store((14,), 10, None))
-    assert viewplan.choose(mod, 10)["rule"] == "fallback"
-    assert viewplan.choose(mod, 60)["reason"] == "unknown store targets"
+    assert selection.single(mod, 10)["rule"] == "fallback"
+    assert selection.single(mod, 60)["reason"] == "unknown store targets"
 
 
 def test_exact_cover():

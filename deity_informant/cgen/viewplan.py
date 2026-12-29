@@ -58,20 +58,18 @@ def candidates(mod, anchor):
         yield "update", updates.pop() + "_view"
 
 
-def choose(mod, anchor):
-    """Resolve one view for all participating sites, preserving physical aliases."""
+def options(mod, anchor):
+    """Collect supported alternatives and the reason for a forced fallback."""
     choices = dict(candidates(mod, anchor))
     choices["fallback"] = "array"
-    rule = next(iter(choices))
     targets = sorted(mod.store_anchors.get(anchor, ()))
     reason = None
-    if rule == "fallback":
+    if len(choices) == 1:
         reason = "no common role or update" if targets else "unknown store targets"
     return {
         "anchor": anchor,
         "targets": targets,
         "stores": mod.view_stores.get(anchor, []),
         "choices": choices,
-        "rule": rule,
         "reason": reason,
     }
