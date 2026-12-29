@@ -177,6 +177,12 @@ addresses promoted to the register file. A value record returned from a helper
 contributes `ssa/multi_result` to the coverage target and occupies no global
 storage.
 
+Certified accesses carry roles from SSA consumers and producers, including
+selectors, predicates and I/O data. A machine stack view requires bounded
+stack accesses. Read-only views retain their backing association. A write
+through any view keeps the shared storage mutable. A classified allocation
+can still have fields whose musical purpose is unknown.
+
 Use the development dependencies, including pyelftools, and the C lift test
 toolchain. The [storage target](../tests/fixtures/storage.json) contains only
 signature strings. It requires no tune files. Repeat `--target` to combine

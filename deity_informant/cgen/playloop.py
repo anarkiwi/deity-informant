@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import NamedTuple
@@ -20,6 +20,7 @@ import numpy as np
 from . import conditions, llvmopt, mlir
 from .arithmetic import CASTS, SHIFTS, Forms
 from .carries import SUMS, is_truth
+from .func import is_write
 from .llvmopt import CELL
 
 SID = range(0xD400, 0xD419)
@@ -1228,7 +1229,7 @@ def register(address):
 def kind(cell):
     """What an array is called after its first byte ``cell``: a value moved on its way to a
     SID register after the register, else its role; ``array`` where nothing is known of it."""
-    if cell is None or cell.role == "latch":
+    if cell is None:
         return "array"
     regs = {register(r) for r in cell.regs}
     if cell.role in ("sweep", "accumulator") and len(regs) == 1:
@@ -1288,11 +1289,178 @@ def _moves(paths, made):
     return [move | {"when": paths.spelled(when)} for _, move, when in out]
 
 
-def info(cells, arrays, turns):
+def _inputs(f, v, row):
+    """Immediate sources of stores, looking through block arguments."""
+    todo, seen = [v], set()
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        d = f.defs.get(x)
+        if x in f.arg_src:
+            todo.extend(o.args[i] for o, i, _ in f.arg_src[x])
+        elif d is None:
+            row["inputs"].add("parameter")
+        elif d.name == "arith.constant":
+            row["inputs"].add("literal")
+            row["sets"].add(f.const_of(x) & 255)
+        elif d.name == "memref.load":
+            if d.args[-2] == f.symbols:
+                row["inputs"].add("symbol")
+            elif (at := f.const_of(f.address(d))) is None:
+                row["inputs"].add("indexed")
+            else:
+                row["inputs"].add("copy")
+                row["source"].add(at & 65535)
+        elif d.name == "func.call":
+            row["inputs"].add("io" if d.prop("callee") == "@io_read" else "result")
+        elif d.name.startswith("arith."):
+            row["inputs"].add("computed")
+
+
+def _feeds(f, v, row):
+    """Follow a scalar load to uses through SSA arithmetic and control-flow edges."""
+    todo, seen = [v], set()
+    feeds = row["feeds"]
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        for o in f.users.get(x, ()):
+            if id(o) in f.dropped:
+                continue
+            if o.name.startswith("arith."):
+                if o.name == "arith.select" and o.args[0] == x:
+                    feeds.add("predicate")
+                else:
+                    todo.extend(o.res)
+            elif o.name.startswith("cf."):
+                if o.name != "cf.br" and o.args[0] == x:
+                    feeds.add("predicate")
+                todo.extend(
+                    arg
+                    for succ, indices, _ in o.edges()
+                    for (arg, _), i in zip(f.block_of[succ].args, indices)
+                    if o.args[i] == x
+                )
+            elif o.name in ("memref.load", "memref.store"):
+                if o.args[-1] == x:
+                    feeds.add("selector")
+                if o.name == "memref.store" and o.args[0] == x:
+                    feeds.add("store_data")
+            elif o.name == "func.return":
+                feeds.add("result")
+            elif o.name == "func.call":
+                if o.prop("callee") not in ("@io_write", "@io_read"):
+                    feeds.add("argument")
+                elif o.args[0] == x:
+                    feeds.add("io_selector")
+                else:
+                    feeds.add("io_data")
+                    at = f.const_of(o.args[0])
+                    if at is not None and at & 65535 in SID:
+                        row["regs"].add(at & 65535)
+
+
+def scalar_roles(mod):
+    """SSA evidence for promoted scalars without a loop-carried state move."""
+    missing = set(mod.state.scalars).difference(mod.calls_do, mod.frame)
+    return _roles(mod.funcs, {("s", a): int(a) for a in missing})
+
+
+def field_roles(mod):
+    """Group promoted accesses to one field under the address of its first element."""
+    known = set(mod.calls_do).union(*mod.elements_do)
+    fields = {
+        ("v", s, d): a
+        for s, (bases, offsets) in enumerate(mod.state.structs)
+        for d in offsets
+        if (a := (int(bases[0]) + int(d)) & 65535) not in known
+    }
+    return _roles(mod.funcs, fields)
+
+
+def _roles(funcs, missing):
+    """Collect sources and sinks per promoted location across functions and copies."""
+    if not missing:
+        return {}
+    rows = defaultdict(lambda: defaultdict(set))
+    for f in funcs:
+        for key, place in f.promoted.items():
+            if (a := missing.get(place[:3])) is None or key in f.dropped:
+                continue
+            block, i = f.where[key]
+            o, row = block.ops[i], rows[a]
+            _flow(f, o, row)
+    return _summarize(rows)
+
+
+def _flow(f, op, row):
+    if op.name == "memref.store":
+        _inputs(f, op.args[0], row)
+    elif op.name == "func.call" and op.prop("callee") == "@io_write":
+        _inputs(f, op.args[1], row)
+    else:
+        _feeds(f, op.res[0], row)
+
+
+def access_roles(mod, *, dispatched=False):
+    """Value sources and uses for certified writable bytes outside promoted state.
+
+    Compute dataflow once per operation. Only its data slot contributes, so
+    an indirect load does not attribute the loaded value to the pointer.
+    """
+    if mod.proof is None:
+        return {}
+    rows = defaultdict(lambda: defaultdict(set))
+    wanted = {
+        a
+        for (_, write), at in mod.proof.accesses.items()
+        if write or dispatched
+        for a in at
+        if not mod.mem.vol[a]
+    }
+    wanted.difference_update(mod.state.at, mod.calls_do, *mod.elements_do)
+    for pc, write in mod.proof.accesses:
+        if not write and mod.access.modes(pc) <= {"indx", "indy"}:
+            for i in (0, 1):
+                for a in (mod.proof.slots or {}).get((pc, False, i), ()):
+                    if a in wanted:
+                        rows[int(a)]["feeds"].add("pointer")
+    for f in mod.funcs:
+        for op, _, _ in f.accesses():
+            if id(op) in f.dropped:
+                continue
+            targets = set()
+            for pc in mod.copies_of(f.name, op.pc):
+                targets.update(mod.own_accesses(pc, is_write(op)))
+            targets &= wanted
+            if targets:
+                row = defaultdict(set)
+                _flow(f, op, row)
+                for addr in targets:
+                    for key, values in row.items():
+                        rows[int(addr)][key].update(values)
+    return _summarize(rows)
+
+
+def _summarize(rows):
+    out = {}
+    for a, row in sorted(rows.items()):
+        if roles := row["feeds"] or row["inputs"]:
+            out[a] = {k: sorted(v) for k, v in row.items() if v}
+            out[a]["role"] = "_".join(sorted(roles)) + ("" if row["feeds"] else "_store")
+    return out
+
+
+def info(cells, arrays, turns, *, extra=None, fields=None):
     """``info["state_moves"]``: how many state bytes and words have each role, and by address
     the role of each byte, or by its low byte's of each word, and what :class:`Cell` holds;
     the same of an element of each of ``arrays`` (:func:`elements`); and what the loops inside
-    a call carry (:meth:`_Loop.turns`)."""
+    a call carry (:meth:`_Loop.turns`). Include SSA-only roles of additional scalars
+    (``extra``) and ``fields`` without loop-carried updates."""
 
     def row(c, regs):
         held = {k: v for k, v in vars(c).items() if v and k != "word"} | {"regs": regs}
@@ -1303,12 +1471,12 @@ def info(cells, arrays, turns):
         held = {k: sorted(v) if isinstance(v, set) else v for k, v in held.items() if v}
         return {"role": c.role} | held
 
-    out = {"cells": {}, "words": {}}
+    out = {"cells": dict(extra or {}), "words": {}}
     for a, c in sorted(cells.items()):
         if not c.word:
             out["cells"][a] = row(c, c.regs)
         elif a == c.word[0]:
             out["words"][a] = row(c, c.regs | cells[c.word[1]].regs)
     roles = Counter(r["role"] for rows in out.values() for r in rows.values())
-    out["elements"] = {at[0]: row(c, c.regs) for at, c in sorted(arrays.items())}
+    out["elements"] = (fields or {}) | {at[0]: row(c, c.regs) for at, c in sorted(arrays.items())}
     return {"roles": dict(sorted(roles.items())), **out, "loops": turns}

@@ -225,18 +225,21 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: Per array the ``.c`` indexes from its origin, the sites reading it so; the arrays
         #: it names otherwise, whose every byte a state holds.
         self.view_pcs, self.whole_views = {}, set()
+        self.stack_sites = set()
         #: Per array or object a site of no instruction names (operations the lift fused),
         #: the last byte such a site may reach.
         self.view_ends, self.view_operands = {}, {}
         self.read_only = None
         #: Per indexed base whether a store takes it (:meth:`view_bases`); where the views the
         #: stores take start; the views written.
-        self.ix_bases, self.store_anchors, self.arrays = None, set(), set()
+        self.ix_bases, self.store_anchors, self.arrays = None, defaultdict(set), set()
         self.neighbors, self.shared_views = set(), {}
         #: Per name made of a view's (its stores' end), the view's anchor and what follows its name.
         self.ends = {}
         self.field_reasons, self.signed_words = {}, []
         self.field_names = {}
+        self.scalar_names, self.element_cells = {}, {}
+        self.scalar_roles, self.field_roles, self.access_roles = {}, {}, {}
         #: The bytes of memory at each start state; the address a layout names a table at.
         self.starts, self.locate = np.frombuffer(bytes(mem.image), np.uint8)[None], lambda a: None
         #: The accesses to rows' fields (:mod:`rows`), at a byte offset and at a pointer; per
@@ -514,18 +517,20 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     if c is not None:
                         self.ix_bases[c] = self.ix_bases.get(c, False) or is_write(o)
                         if is_write(o):
-                            self.store_anchors |= self.anchors_of(f, o, c)
+                            self.index_stores(f, o, c)
                         if not self.compact and not is_write(o):
                             loads.add((c, f.split(f.address(o))[1]))
                 self.neighbors.update(c for c, w in loads if (c - 1, w) in loads)
         return self.ix_bases
 
-    def anchors_of(self, f, o, c):
+    def index_stores(self, f, o, c):
         """Where views of base ``c`` start (:func:`view_anchor`) in the regions holding the
         addresses the runs give store ``o`` of function ``f``."""
         at = {a for q in self.copies_of(f.name, o.pc) for a in self.own_accesses(q, True)}
-        ks = {int(k) for k in self.mem.owner[sorted(at)]} - {-1} if at else set()
-        return {view_anchor(c, *self.mem.regions[k]) for k in ks} - {None}
+        for a in at:
+            k = self.mem.owner[a]
+            if k >= 0 and (anchor := view_anchor(c, *self.mem.regions[k])) is not None:
+                self.store_anchors[anchor].add(a)
 
     def contradicted(self):
         """The instructions whose index a run takes outside the code's range."""
@@ -598,6 +603,28 @@ class Module:  # pylint: disable=too-many-instance-attributes
         got = [self.extents.extent(q, store)[3] for q in pcs if self.proof.ran(q)]
         return max(start, base), end, max(got + [reach])
 
+    def stack_view(self, f, o, k):
+        """Use the byte index of a stack instruction addressing a dedicated page-one region."""
+        if self.proof is None or self.mem.regions[k] != (0x100, 256):
+            return
+        a = f.address(o)
+        if f.stack_byte(a) is None:
+            return
+        pcs = self.copies_of(f.name, o.pc)
+        ops = {"PHA", "PHP", "JSR", "BRK"} if is_write(o) else {"PLA", "PLP", "RTS", "RTI"}
+        if not pcs or any(q in self.opcodes or OPS[self.mem.image[q]][0] not in ops for q in pcs):
+            return
+        if 0x100 in self.dobjs and self.dobjs[0x100][:2] != ("machine_stack", k):
+            return
+        for x in f.defs[a].args:
+            if (ext := f.defining(x, "arith.extui")) and f.types[ext.args[0]] == "i8":
+                f.stack_indices[id(o)] = ext.args[0]
+                self.stack_sites.update(pcs)
+                self.dobjs.setdefault(0x100, ("machine_stack", k, set()))[2].update(pcs)
+                self.ext_len[0x100] = 256
+                self.arrays.add("machine_stack")
+                return
+
     def view(self, f, o, k):
         """``(name, anchor, length)`` of the view access ``o`` of function ``f`` (an indexed
         access, :func:`indexed_base`) reads or writes in region (or held span) ``k``: at its
@@ -632,7 +659,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 st and view_anchor(b, org, n) == anchor for b, st in bases.items()
             )
             if written:
-                kind = playloop.kind(self.calls_do.get(anchor))
+                kind = self.array_kind(anchor)
                 name = f"{kind}{sum(x.rstrip('0123456789') == kind for x in self.arrays)}"
                 self.arrays.add(name)
             else:
@@ -1421,7 +1448,60 @@ class Module:  # pylint: disable=too-many-instance-attributes
         addrs = sorted({x for x, _ in per})
         return addrs if len(addrs) > 1 else []
 
+    def array_kind(self, anchor):
+        """Prefer the indexed update, including both halves of a word."""
+        cell = self.element_cells.get(anchor, self.calls_do.get(anchor))
+        if cell:
+            return playloop.kind(cell)
+        if anchor in self.field_roles:
+            return self.field_roles[anchor]["role"] + "_field"
+        if anchor in self.access_roles:
+            return self.access_roles[anchor]["role"] + "_array"
+        targets = self.store_anchors.get(anchor, ())
+        roles = {self.access_roles.get(a, {}).get("role") for a in targets}
+        if len(roles) == 1 and None not in roles:
+            return roles.pop() + "_array"
+        return "array"
+
+    def plan_names(self):
+        """Name certified state from the same role evidence used by the inventory."""
+        self.scalar_roles = playloop.scalar_roles(self)
+        self.field_roles = playloop.field_roles(self)
+        self.access_roles = playloop.access_roles(self)
+        if self.proof is None:
+            return
+        self.element_cells = {a: cell for pair, cell in self.elements_do.items() for a in pair}
+        counts = Counter()
+
+        def allocate(kind, suffix):
+            stem = f"{kind}_{suffix}"
+            counts[stem] += 1
+            return f"{stem}{counts[stem]-1}"
+
+        for a in sorted(self.state.scalars):
+            if a in self.frame:
+                continue
+            if a in self.opcodes:
+                self.scalar_names[a] = allocate("opcode", "state")
+                continue
+            cell = self.calls_do.get(a)
+            role = cell.role if cell else self.scalar_roles.get(a, {}).get("role")
+            if role:
+                self.scalar_names[a] = allocate(role, "state")
+        for i, (bases, offsets) in enumerate(self.state.structs):
+            for offset in offsets:
+                a = (int(bases[0]) + offset) & 65535
+                cell = self.element_cells.get(a, self.calls_do.get(a))
+                role = cell.role if cell else self.field_roles.get(a, {}).get("role")
+                key = f"V{i}_f{offset:02X}"
+                if role and key not in self.field_names:
+                    self.field_names[key] = allocate(role, "field")
+
     def var_name(self, a):
+        """A semantic state name when known, otherwise a relocation-stable identifier."""
+        return self.scalar_names.get(a) or self.address_name(a)
+
+    def address_name(self, a):
         """The name of scalar ``a``: by its offset from the code span's origin (or the loaded
         image's, else its address), so relocating the program keeps it."""
         lo, hi = self.mem.code_span
@@ -1610,6 +1690,28 @@ class Module:  # pylint: disable=too-many-instance-attributes
             sorted({h for f in self.funcs for h in self.block_hulls(f)}),
             across,
         )
+
+        self._share_held()
+
+    def _share_held(self):
+        """Resolve an unchanged, indirectly read scalar through its existing span."""
+        candidates = set(self.var_at).intersection(self.state.scalars)
+        for f in self.funcs:
+            candidates.difference_update(p[1] for p in f.promoted.values() if p[0] == "s")
+        if not candidates or (written := self.stored()) is None:
+            return
+        shared = {
+            a
+            for a in candidates
+            if not written[a] and not self.live[a] and self.mem.holding(a, a) is not None
+        }
+        if shared:
+            self.var_at = [a for a in self.var_at if a not in shared]
+            self.state = replace(
+                self.state,
+                scalars=[a for a in self.state.scalars if a not in shared],
+                unread=sorted(shared.union(self.state.unread)),
+            )
 
     def block_hulls(self, f):
         """The hulls ``(lo, hi)`` (``hi`` exclusive) of the data blocks the loads of function
@@ -1863,7 +1965,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         instruction as :meth:`var_name` gives it, numbered from its second."""
         pc, v = self.symbols[j]
         n = sum(q == pc for q, _ in self.symbols[:j])
-        name = "G_" + self.var_name(pc)[2:] + (f"_{n}" if n else "")
+        name = "G_" + self.address_name(pc)[2:] + (f"_{n}" if n else "")
         self.konsts[name] = v
         return name
 
@@ -1881,7 +1983,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """``(name, value, origin)`` :meth:`konst` gives the constant byte at ``addr``, its name
         marked ``k``; ``origin`` the symbol it is relative to, else None."""
         if self.folded[0][addr]:
-            return f"{k}_" + self.var_name(addr)[2:], int(self.folded[1][addr]), None
+            return f"{k}_" + self.address_name(addr)[2:], int(self.folded[1][addr]), None
         sym, off = self.mem.base(addr)
         if sym is None and self.mem.moves(addr):
             sym, off = "IMG_ORG", addr - self.mem.loaded[0]
@@ -2136,13 +2238,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
         renamed there and wherever its name is kept for its word."""
         views = {name for name, _, _ in self.dobjs.values()}
         fields = {
-            f"V{s}_f{d:02X}": (self.field_name(s, d), self.calls_do.get(int(bases[0]) + d))
+            f"V{s}_f{d:02X}": (self.field_name(s, d), (int(bases[0]) + d) & 65535)
             for s, (bases, ds) in enumerate(self.state.structs)
             for d in ds
         }
         arrays = views | {name for name, _ in fields.values()}
         words = lookaside.pairs(nodes, arrays)
-        kinds = {name: playloop.kind(cell) for name, cell in fields.values()}
+        kinds = {name: self.array_kind(a) for name, a in fields.values()}
         to = lookaside.names(words, kinds, arrays)
         if not to:
             return {}

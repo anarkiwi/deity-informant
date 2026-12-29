@@ -264,9 +264,9 @@ def test_the_facts_make_records_fields(prefix):
     records the lift without facts keeps as memory (a load it bounds by a whole byte reaches
     them) are fields with the facts, which show that load below them: the certified runs
     decide the records, the code's bound only checks them."""
-    assert "V0_f01[" in strided_c(prefix, T.STRIDED_CALLED, True)
+    assert "store_data_field0[" in strided_c(prefix, T.STRIDED_CALLED, True)
     assert "V0_f01[" not in strided_c(prefix, STRIDED_NEAR, False)
-    assert "V0_f01[" in strided_c(prefix, STRIDED_NEAR, True)
+    assert "store_data_field0[" in strided_c(prefix, STRIDED_NEAR, True)
 
 
 #: Bytes no state reads, between the states' patterns.
@@ -328,7 +328,7 @@ def test_states_hold_only_the_block_bytes_they_read(prefix, tmp_path):
     hs = info["headers"]
     lens = {a: int(re.search(r"#define B0_LEN (\d+)", h)[1]) for a, h in hs.items()}
     assert all(n < 300 < whole for n in lens.values())
-    assert "data_at(O0_0, " in c and not re.search(r"\bB\d+r\(|cgen_ix", c)
+    assert re.search(r"\bdata_at\(\s*O0_0,\s+", c) and not re.search(r"\bB\d+r\(|cgen_ix", c)
     plays(tmp_path, img, labels, c, info, 60)
 
 
@@ -1904,7 +1904,7 @@ def test_a_per_copy_pointer_pair_is_a_field_of_the_copies(prefix, tmp_path):
     (word,) = info["words"]
     assert f"word({word}, v1)" in proven
     assert [info["state"]["vars"][f"{half}[0]"] for half in info["words"][word]] == [0x20, 0x21]
-    assert re.search(r"V1_f00\[v1\] \^ 1", proven)
+    assert re.search(r"flag_field0\[v1\] \^ 1", proven)
     plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -1977,9 +1977,9 @@ def test_an_indexed_operand_the_facts_bases_name_is_an_array_of_its_own(prefix, 
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"R0\[1 \+ v\d+\]", plain) and re.search(r"R0\[2 \+ v\d+\]", plain)
     assert not re.search(r"R0\[\d \+ v", proven)
-    assert re.search(r"array0\[v1\] = v\d+;", proven) and re.search(r"array1\[v1\] = v\d+;", proven)
-    for h in info["headers"].values():
-        for n, at in (("array0", labels["cnt"]), ("array1", labels["flag"])):
+    for n, at in (("latch0", labels["cnt"]), ("flag0", labels["flag"])):
+        assert re.search(rf"\b{n}\[v1\] = v\d+;", proven)
+        for h in info["headers"].values():
             assert f"#define {n}_ORG 0x{at:04X}" in h
             assert f"#define {n} ((uint8_t *)(R0 + ({n}_ORG - R0_ORG)))" in h
     plays(tmp_path, img, labels, c, info, 9)
@@ -2479,7 +2479,10 @@ def test_cells_indexed_from_far_below_them_are_not_in_zero_page(prefix, tmp_path
     labels, img, c, info = objects_of(HIGH, prefix)
     plays(tmp_path, img, labels, c, info, 12)
     h = info["headers"][0]
-    cells = re.search(r"#define array0 \(\(uint8_t \*\)\((R\d+)", h)[1]
+    name = next(k for k, a in info["arrays"].items() if a == 0x3000)
+    cells = re.search(
+        rf"#define {name} \(\(uint8_t \*\)\((R\d+)", " ".join(h.replace("\\\n", " ").split())
+    )[1]
     held = re.findall(r'section\("\.data"\)\)\) uint8_t (\w+)\[', h)
     assert set(held) == {cells} and len(info["regions"]) == 2
 
@@ -3869,5 +3872,5 @@ def test_table_selects_patched_operands(prefix, tmp_path, src, direct):
     operands = info["state"]["smc_operands"]
     assert operands["fields"] == 2 and operands["unlifted"] == 0
     if direct:
-        assert "cgen_var" not in c and re.search(r"V0_f00\[v\d+\] = ", c)
+        assert "cgen_var" not in c and re.search(r"io_data_field0\[v\d+\] = ", c)
     plays(tmp_path, img, labels, c, info, 8)

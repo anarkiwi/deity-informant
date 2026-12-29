@@ -82,8 +82,8 @@ def _state(mod, plan, owners):
 def _evidence(moves, program):
     paths = code_facts(program)
     roles = defaultdict(set)
-    for section in ("cells", "words", "elements"):
-        for addr, row in moves[section].items():
+    for section in ("cells", "words", "elements", "accesses"):
+        for addr, row in moves.get(section, {}).items():
             roles[addr].add(row["role"])
             if "high" in row:
                 roles[row["high"]].add(row["role"])
@@ -148,14 +148,19 @@ def _layout(rows, owners, evidence):
     signatures = set()
     physical = []
     for name, row in rows.items():
+        root = row["backing"]
+        if root != name:
+            owners[root].update(owners.get(name, ()))
+            rows[root].setdefault("views", []).append(name)
+    for name, row in rows.items():
         if not row["mutable"]:
             continue
         row.update(_describe(row, evidence))
+        if row.get("stack_sites"):
+            row["roles"] = sorted({*row["roles"], "stack"})
         row["functions"] = sorted(owners.get(name, ()))
         if name == row["backing"]:
             physical.append(row)
-        else:
-            rows[row["backing"]].setdefault("views", []).append(name)
         signatures.add(_signature(row))
         modes = sorted({site[3] for site in row.get("sites", ())})
         if modes:
@@ -198,6 +203,10 @@ def report(mod, text, made, info, program):
                 "static": False,
                 "offset": offset,
             }
+        if getattr(mod, "stack_sites", None):
+            stack = mod.dobjs[0x100][0]
+            for name in (stack, rows[stack]["backing"]):
+                rows[name]["stack_sites"] = sorted(mod.stack_sites)
         layout, features = _layout(rows, owners, evidence)
         layouts.append({"state": key, **layout})
         signatures.update(features)

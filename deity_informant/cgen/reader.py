@@ -102,7 +102,7 @@ class Lift:
     def _rows(self):
         """``info["state_moves"]``'s row of each address, both halves of a word its word's."""
         moves, rows = self.info["state_moves"], {}
-        for kind in ("elements", "words", "cells"):
+        for kind in ("accesses", "cells", "words", "elements"):
             for a, row in moves.get(kind, {}).items():
                 rows |= dict.fromkeys((int(a), row.get("high", int(a))), row)
         return rows

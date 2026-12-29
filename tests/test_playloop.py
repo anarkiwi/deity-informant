@@ -127,7 +127,7 @@ def test_a_cursor_names_its_array(prefix):
     "cell, name",
     [
         (None, "array"),
-        (Cell(sets={0}), "array"),
+        (Cell(sets={0}), "latch"),
         (Cell(steps={1}, reads=True, regs={0xD401}), "pos"),
         (Cell(steps={-1}), "counter"),
         (Cell(flips={1}), "flag"),
@@ -528,7 +528,9 @@ def test_each_half_of_a_word_reaches_its_own_register(prefix, monkeypatch):
     arrays are called for them."""
     monkeypatch.setattr(T.W, "IO", (0xD400, 0xD800))
     seen, real = [], playloop.info
-    monkeypatch.setattr(playloop, "info", lambda cells, *a: seen.append(cells) or real(cells, *a))
+    monkeypatch.setattr(
+        playloop, "info", lambda cells, *a, **kw: seen.append(cells) or real(cells, *a, **kw)
+    )
     src = VOICES.replace("out:    LDA lo,X", "out:    LDY regs,X\n        LDA lo,X")
     src = src.replace("STA $C000,X", "STA $D402,Y").replace("STA $C003,X", "STA $D403,Y")
     src = src.replace("end:", "regs:   .byte 0,7,14\nend:")

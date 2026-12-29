@@ -19,21 +19,27 @@ from deity_informant.smc.variations import variants
 @pytest.mark.parametrize("case", list(variants(42)), ids=lambda case: case.name)
 def test_variations(case):
     report = exercise(case)
+    assert report["metrics"]["unclassified_globals"] == 0
     if case.name == "patch_object":
         assert report["smc"]["scalars"] == 1 and not report["smc"]["unlifted"]
         assert "wr" not in report["helpers"]
-        assert "object/unknown/latch/single/multi-address/write" in report["signatures"]
+        assert (
+            "object/unknown/computed_store+io_data+latch/single/multi-address/write"
+            in report["signatures"]
+        )
     elif case.name == "patch_scalar":
-        assert "scalar/unknown/unclassified/single/fixed/write" in report["signatures"]
+        assert "scalar/unknown/io_data/single/fixed/write" in report["signatures"]
     elif case.name == "gated_index":
         assert "object/unknown/flag/single/fixed/read+write" in report["signatures"]
     else:
         kind = case.name.removeprefix("roles_")
-        owner = {"region": "single", "block": "indirect-or-unused", "held": "single"}[kind]
-        assert (
-            f"{kind}/mixed/counter+flag+latch+sweep/{owner}/multi-address/read+write"
-            in report["signatures"]
+        owner = "shared" if kind == "region" else "single"
+        roles = (
+            "counter+flag+latch+sweep"
+            if kind == "region"
+            else "counter+flag+io_data_store_data+latch+predicate_store_data+sweep"
         )
+        assert f"{kind}/mixed/{roles}/{owner}/multi-address/read+write" in report["signatures"]
 
 
 @pytest.mark.usefixtures("prefix")
@@ -42,20 +48,23 @@ def test_variations(case):
 )
 def test_routing(case):
     report = exercise(case)
+    assert report["metrics"]["unclassified_globals"] == 0
     signatures = set(report["signatures"])
     if case.name.startswith("dispatch"):
         assert {
             "io/named",
             "modes/region/unknown/absy",
-            "runtime/unknown/unclassified/indirect-or-unused/no-sites/none",
+            "modes/region/unknown/abs+indy",
         } <= signatures
+        assert "RAM" not in report["layouts"][0]["storage"]
     elif case.name == "indexed_patch":
         assert {
             "modes/scalar/unknown/abs+absx",
-            "scalar/unknown/unclassified/shared/multi-address/read+write",
+            "scalar/unknown/io_data/shared/multi-address/read+write",
         } <= signatures
     else:
-        assert "scalar/scratch/unclassified/indirect-or-unused/fixed/read+write" in signatures
+        assert "scalar/unknown/indexed_store/single/fixed/write" in signatures
+        assert not any(s.startswith("scalar/scratch/") for s in signatures)
 
 
 @pytest.mark.usefixtures("prefix")

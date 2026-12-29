@@ -5431,7 +5431,7 @@ def test_scalar_names_follow_the_code_origin():
     """A scalar is named by its offset from the code span's origin, else the loaded image's,
     else its address."""
     mod = SimpleNamespace(mem=SimpleNamespace(code_span=(0x1000, 0x1100), loaded=(0x800, 0x2000)))
-    names = [printer.Module.var_name(mod, a) for a in (0x1023, 0x0900, 0x0040)]
+    names = [printer.Module.address_name(mod, a) for a in (0x1023, 0x0900, 0x0040)]
     assert names == ["S_23", "S_I100", "S_A0040"]
 
 

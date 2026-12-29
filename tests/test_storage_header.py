@@ -1,11 +1,13 @@
 """Physical arrays and their views in a start state's storage header."""
 
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from pycparser import CParser
 
-from deity_informant.cgen import header, regions
+from deity_informant.cgen import header, regions, uses
 
 
 @pytest.fixture(name="mem")
@@ -93,3 +95,44 @@ def test_searched_block_has_static_word_indexes(mem):
         assert index["kind"] == "index" and index["bytes"] == 4
         assert index["static"] and not index["mutable"]
         assert index["address"] is None and index["backing"] == name
+
+
+def test_writable_views_follow_backing(mem):
+    """A store via a region also changes the held span and its enclosing block."""
+
+    fn = CParser().parse("void test(void) { data[index[0]]++; }")
+    found = uses.of([fn], {})
+    writes = found.writable
+    assert "index" not in writes and "data" in writes
+    mod = SimpleNamespace(mem=mem, uses=found, dobjs={0x2014: ("data", 0, set())})
+    frozen = header.readonly(mod, {"CODE"}, set(), [0, 1])
+    assert "R1" in frozen and not {"C0", "R0"} & frozen
+    rows = {}
+    lines = header.storage_h(mem, {"CODE"}, set(), [0, 1], inventory=rows, frozen=frozen)
+    assert not rows["R1"]["mutable"] and rows["C0"]["mutable"]
+    assert all(
+        "const uint8_t R1[" in line
+        for line in lines
+        if line.split()[1] in {"CGEN_STORAGE", "CGEN_EXTERN"}
+    )
+    mem.blocks = [(0x2000, 0x2100)]
+    mem.blocks_used = {0}
+    assert "B0" not in header.readonly(mod, {"CODE"}, set(), [0, 1])
+    mod.uses.writable.clear()
+    assert "B0" in header.readonly(mod, {"CODE"}, set(), [0, 1])
+    assert "B0" not in header.readonly(mod, {"CODE"}, {"wr"}, [0, 1])
+
+
+def test_pointer_escapes_and_index_macros():
+    code = """
+    void test(void) {
+        const unsigned char *const readers[] = {fixed};
+        unsigned char *const writers[] = {mutable};
+        dest[CGEN_IX(offsets, 2, i)] = CGEN_IX(values, 0, i);
+        CGEN_IX(patches, 1, i) = fixed[0];
+        take(&escaped[i]);
+    }
+    """
+    writes = uses.of([CParser().parse(code)], {}).writable
+    assert {"dest", "patches", "mutable", "escaped"} <= writes
+    assert writes.isdisjoint({"fixed", "offsets", "values"})

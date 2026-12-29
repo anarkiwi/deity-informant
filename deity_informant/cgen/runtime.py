@@ -121,7 +121,7 @@ def _unheld(ram):
     ]
 
 
-def _unheld_wr(spans):
+def _unheld_wr(spans, has_ram):
     """``cgen_unheld_wr``: the write of ``v`` at ``a`` where no region holds it, exact as
     :func:`_unheld` reads it back or a trap (``OOB_TRAP``): a byte a store may write
     (``cgen_ram``) takes it; a constant byte of a held span ``spans`` or of the program, or
@@ -130,7 +130,8 @@ def _unheld_wr(spans):
     for j in spans:
         out += [f"if ({_inside(f'C{j}')}) {{", f"if (C{j}[a - C{j}_ORG] != v)"]
         out += [f"trap(0x{OOB_TRAP:04X});", "return;", "}"]
-    out += ["uint8_t *r = cgen_ram(a);", "if (r) {", "*r = v;", "return;", "}"]
+    if has_ram:
+        out += ["uint8_t *r = cgen_ram(a);", "if (r) {", "*r = v;", "return;", "}"]
     return out + ["if (cgen_unheld(a) != v)", f"trap(0x{OOB_TRAP:04X});", "}"]
 
 
@@ -145,7 +146,7 @@ def _rd(regions, vol, spans, var=False, below=False):
     out += sum(reversed(found) if below else found, [])
     if not arrays:
         return out + ["return cgen_unheld(a);", "}"]
-    tables = ["static uint8_t *const OOB_AT[] = {CGEN_ARRAYS};"] + [
+    tables = ["static const uint8_t *const OOB_AT[] = {CGEN_ARRAYS};"] + [
         f"static const uint16_t OOB_{k}[] = {{CGEN_ARRAYS_{k}}};" for k in ("ORG", "LEN")
     ]
     return (
@@ -184,8 +185,10 @@ def _unheld_h(
     prog &= ~held
     out, kinds = [], [("PROG", prog, held)]
     rest = ~prog & ~held
+    writable = rest & ram if ram is not None else None
+    has_ram = writable is not None and writable.any()
     if ram is not None:
-        kinds.append(("RAM", rest & ram, np.zeros_like(held)))
+        kinds.append(("RAM", writable, np.zeros_like(held)))
     for name, mask, join in kinds:
         runs = []
         for o, n in masks.runs(mask | join):
@@ -199,7 +202,7 @@ def _unheld_h(
             f"#define CGEN_{name}_LEN {hexes((n for _, n in runs), 0) or '0'}",
         ]
         if name == "RAM":
-            if storage is not None:
+            if storage is not None and runs:
                 storage["RAM"] = {
                     "kind": "runtime",
                     "address": 0,
@@ -214,7 +217,7 @@ def _unheld_h(
             data = b"".join(bytes(mem.image[o : o + n]) for o, n in runs)
             out += [
                 f"#define CGEN_RAM_AT {hexes(at[:-1], 0) or '0'}",
-                f"#define CGEN_RAM_N {max(len(data), 1)}",
+                f"#define CGEN_RAM_N {len(data)}",
                 f"#define CGEN_RAM_INIT {hexes(data) or '0'}",
             ]
             rest &= ~mask
@@ -223,7 +226,7 @@ def _unheld_h(
         f"#define CGEN_BG_{k} {hexes((e[i] for e in entries), 0)}"
         for i, k in enumerate(("ORG", "AT", "M"))
     ]
-    return out + [f"#define CGEN_BG_INIT {hexes(pool)}"]
+    return out + [f"#define CGEN_BG_INIT {hexes(pool)}"], has_ram
 
 
 def _wr(vol, var=False, ext=False, below=False):
@@ -284,8 +287,10 @@ def access_helpers(
         out += _var(cases, ext)
     if reads or writes:
         program = np.zeros(0x10000, dtype=bool) if program is None else program
-        h = _unheld_h(mem, used, cases if var else (), program, ram if writes else None, storage)
-        out += UNHELD + (RAM if writes else []) + _unheld(writes)
+        h, has_ram = _unheld_h(
+            mem, used, cases if var else (), program, ram if writes else None, storage
+        )
+        out += UNHELD + (RAM if has_ram else []) + _unheld(has_ram)
     if reads:
         out += _rd(regions, vol, spans, var, below)
     if "rd" in helpers:
@@ -296,7 +301,7 @@ def access_helpers(
         out += [OOB_RD]
         h += ["#ifndef CGEN_OOB_EXACT", "#define CGEN_OOB_EXACT 0", "#endif"]
     if writes:
-        out += _unheld_wr(spans) + _wr(vol, "cgen_var" in helpers, ext, below)
+        out += _unheld_wr(spans, has_ram) + _wr(vol, "cgen_var" in helpers, ext, below)
     if "oob_wr" in helpers:
         own = VAR_WR if var and "cgen_var" not in helpers else []
         out += [WEAK + "void oob_wr(uint16_t a, uint8_t v) {", *own, "wr(a, v);", "}"]
