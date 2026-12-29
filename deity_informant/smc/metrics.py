@@ -30,6 +30,13 @@ def recovery(report):
         coverage[kind + "_considered"] = len(rows)
         coverage[kind + "_recovered"] = count
         coverage[remaining] = len(rows) - count
+    coverage["unpaired_computed_words"] = sum(
+        row["recovered"] and row.get("computed", False) for row in decisions.get("words", ())
+    )
+    coverage["indexed_accesses_without_table_identity"] = sum(
+        row["recovered"] and row.get("kind") not in (None, "table")
+        for row in decisions.get("tables", ())
+    )
     if "position_reads" in decisions:
         reads = decisions["position_reads"]
         coverage["position_reads"] = len(reads)
