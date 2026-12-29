@@ -119,3 +119,18 @@ The result identifies the source checkpoint by digest.
   and displacement below one stride are candidates for a common record.
   Shared selectors and aliasing require separate evidence. Conflicts report
   changes between certified and joined access sets.
+
+## Shared storage decisions
+
+The production planner freezes carried updates before structuring C. It reuses
+the same transition records for reporting. Indexed stores belong to one
+component when they share a target byte or an original write PC, including
+transitive overlap. Each component selects a common supported interpretation
+with minimum aggregate preference rank when possible. Otherwise the views
+keep local roles. A local clear describes an indexed store, without claiming
+that every use of the underlying bytes is a clear.
+
+The checkpoint retains recurrence descriptions and final object names.
+Verification checks the selection against the store witnesses and resolves
+mutable views to backing bytes per layout. Targets outside a particular
+start state's emitted extent supply no evidence for that layout.
