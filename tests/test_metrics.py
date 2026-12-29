@@ -54,4 +54,5 @@ def test_physical_coverage():
         "io_sites": 2,
         "raw_io_sites": 1,
         "raw_region_uses": 1,
+        "raw_region_rejected_unmarked": 1,
     }

@@ -1,7 +1,7 @@
 """Bind residual region accesses to supported lvalues over the existing storage."""
 
 from collections import Counter, defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
 from pycparser import c_ast as c
 from wayward_eagle.c import query
@@ -23,35 +23,95 @@ def roles(updates):
     return {a: next(iter(r)) for a, r in found.items() if len(r) == 1}
 
 
-def _target(mod, base, sub, span, known, word):
-    """A fixed location or a single role across all certified data-slot targets."""
+@dataclass(frozen=True, slots=True)
+class View:
+    """A logical interpretation and its placement within a physical region."""
+
+    role: str
+    offset: int
+    indexed: bool
+    basis: str
+    witness: int | None = field(default=None, compare=False)
+
+
+def _parts(node):
+    """Normalize each typed memory expression to its bases, index and addressing mode."""
+    if isinstance(node, c.ArrayRef) and isinstance(node.name, c.ID):
+        return (node.name,), node.subscript, None
+    if isinstance(node, c.FuncCall) and isinstance(node.coord, cn.Prov):
+        mode = getattr(node.name, "name", None)
+        if mode in (lookaside.DATA, lookaside.NEXT) and node.coord.halves:
+            return node.coord.halves, node.args.exprs[1], mode
+    return None
+
+
+def _origins(bases):
+    for base in bases:
+        at = cn.prov(base)
+        if at.origin:
+            yield at.origin
+        yield from at.companions
+
+
+def _targets(parts, origin):
+    bases, sub, mode = parts
+    if mode != lookaside.DATA and isinstance(sub, c.Constant) and (value := literal(sub, 16)):
+        return set(range(origin + value[0], origin + value[0] + len(bases)))
+    targets = set()
+    for base in bases:
+        at = cn.prov(base)
+        if not at.origin:
+            return set()
+        for source in (at.origin, *at.companions):
+            if source.targets:
+                targets.update(source.targets)
+            elif source.interval[0] == source.interval[1]:
+                targets.add(source.interval[0])
+            else:
+                return set()
+    return targets
+
+
+def _operation_role(evidence):
+    """The operation's dataflow can disambiguate bytes shared across functions."""
+    return "_".join(sorted(set(evidence) - {""}))
+
+
+def _absolute(parts):
+    """An address is already relative to a relocatable region's own origin."""
+    bases, sub, mode = parts
+    return mode == lookaside.DATA or (
+        isinstance(sub, c.BinaryOp)
+        and sub.op == "-"
+        and isinstance(sub.right, c.ID)
+        and sub.right.name == bases[0].name + "_ORG"
+    )
+
+
+def _target(parts, span, known):
     origin, size = span
-    if isinstance(sub, c.Constant) and (value := literal(sub, 16)):
-        offset = value[0]
-        targets = {origin + offset}
-        if word:
-            targets.add(origin + offset + 1)
-        indexed = word
-    else:
-        at = base.coord
-        if word or not isinstance(at, cn.Prov) or not at.access[0] or at.also:
-            return None
-        pcs, write = at.access
-        targets = set()
-        for pc in pcs:
-            if pc is None or not (seen := mod.own_accesses(pc, write)):
-                return None
-            targets.update(seen)
-        indexed = True
-    first, last = min(targets), max(targets)
-    if first < origin or last >= origin + size:
-        return None
+    bases, sub, mode = parts
+    indexed = bool(mode) or not isinstance(sub, c.Constant)
+    targets = _targets(parts, origin)
+    if targets and (min(targets) < origin or max(targets) >= origin + size):
+        return "outside_region"
+    first = min(targets, default=origin)
     role = known.get(first)
-    if not role or any(known.get(a) != role for a in targets):
-        return None
-    if indexed and all(known.get(a) == role for a in range(origin, first)):
-        first = origin
-    return role, first - origin, indexed
+    if targets and role and all(known.get(a) == role for a in targets):
+        offset = first - origin
+        if indexed and (
+            _absolute(parts)
+            or any(o.interval[0] < first for o in _origins(bases))
+            or all(known.get(a) == role for a in range(origin, first))
+        ):
+            offset = 0
+        return View(role, offset, indexed, "storage", first)
+    local = _operation_role(o.role for o in _origins(bases))
+    if local:
+        return View(local, 0 if indexed else first - origin, indexed, "operation")
+    if not targets:
+        return "missing_targets"
+    return "mixed_roles" if any(a in known for a in targets) else "missing_role"
 
 
 def _index(sub, offset):
@@ -71,35 +131,33 @@ def _index(sub, offset):
     return c.BinaryOp("-", sub, cn.const(offset))
 
 
-def _apply(node, name, alias, word):
-    """Keep original subscript evaluation and access markers."""
-    if word:
-        low, high = cn.prov(node).halves
-        base = c.ID(name, low.coord)
-        result = cn.call(lookaside.NEXT, base, _index(node.args.exprs[1], alias["offset"]))
-        result.coord = replace(node.coord, halves=(base, c.ID(name, high.coord)))
-        return result
+def _apply(node, parts, name, alias, rewrite):
+    """Retain access markers and evaluation order through nested addresses."""
+    bases, sub, mode = parts
+    base = c.ID(name, bases[0].coord)
     if not alias["indexed"]:
-        base = c.ID(name)
-        at = cn.prov(node.name)
-        base.coord = replace(cn.prov(node), alias=True, access=at.access, also=at.also)
+        at = cn.prov(base)
+        base.coord = replace(
+            cn.prov(node),
+            alias=True,
+            access=at.access,
+            also=at.also,
+            origin=at.origin,
+            companions=at.companions,
+        )
         return base
-    return c.ArrayRef(
-        c.ID(name, node.name.coord), _index(node.subscript, alias["offset"]), node.coord
-    )
-
-
-def _parts(node):
-    if isinstance(node, c.ArrayRef):
-        return node.name, node.subscript, False
-    if (
-        isinstance(node, c.FuncCall)
-        and getattr(node.name, "name", None) == lookaside.NEXT
-        and isinstance(node.coord, cn.Prov)
-        and len(node.coord.halves) == 2
-    ):
-        return *node.args.exprs, True
-    return None
+    index = query.replaced(sub, rewrite)
+    if mode != lookaside.DATA:
+        if _absolute(parts):
+            index = c.BinaryOp("-", index.left, c.ID(name + "_ORG", index.right.coord), index.coord)
+        else:
+            index = _index(index, alias["offset"])
+    if mode:
+        result = cn.call(mode, base, index)
+        halves = (base, *(c.ID(name, high.coord) for high in bases[1:]))
+        result.coord = replace(node.coord, halves=halves)
+        return result
+    return c.ArrayRef(base, index, node.coord)
 
 
 def bind(mod, functions):
@@ -116,35 +174,36 @@ def bind(mod, functions):
 
     def rewrite(node):
         parts = _parts(node)
-        if not parts or not isinstance(parts[0], c.ID):
+        if not parts:
             return None
-        base, sub, word = parts
+        base = parts[0][0]
         region = base.name
         if region not in spans:
             return None
-        target = _target(mod, base, sub, spans[region], known, word)
-        if target is None:
+        target = _target(parts, spans[region], known)
+        if isinstance(target, str):
+            cn.prov(base).rejection = target
             return None
-        role, offset, indexed = target
         key = (region, target)
         if key not in names:
-            stem = role + ("_span" if indexed else "_cell")
+            stem = target.role + ("_span" if target.indexed else "_cell")
             while f"{stem}{counts[stem]}" in reserved:
                 counts[stem] += 1
             name = names[key] = f"{stem}{counts[stem]}"
             counts[stem] += 1
             mod.access_aliases[name] = {
                 "region": region,
-                "address": int(spans[region][0] + offset),
-                "offset": int(offset),
-                "role": role,
-                "indexed": indexed,
+                "address": int(spans[region][0] + target.offset),
+                "offset": int(target.offset),
+                "role": target.role,
+                "indexed": target.indexed,
+                "basis": target.basis,
+                "witness": None if target.witness is None else int(target.witness),
             }
         name = names[key]
-        result = _apply(node, name, mod.access_aliases[name], word)
-        if indexed and not word:
-            result.subscript = query.replaced(result.subscript, rewrite)
-        return result
+        if _absolute(parts):
+            mod.access_aliases[name]["absolute"] = True
+        return _apply(node, parts, name, mod.access_aliases[name], rewrite)
 
     for fn in functions:
         if isinstance(fn, c.FuncDef):
@@ -155,8 +214,12 @@ def definitions(aliases):
     """Scalar macros expand to lvalues. Spans share their region's element type."""
     for name, alias in aliases.items():
         base, offset = alias["region"], alias["offset"]
-        expr = f"{base} + {offset}" if alias["indexed"] else f"{base}[{offset}]"
+        expr = f"{base}[{offset}]"
+        if alias["indexed"]:
+            expr = f"{base} + {offset}" if offset else base
         yield f"#define {name} ({expr})"
+        if alias.get("absolute"):
+            yield f"#define {name}_ORG {base}_ORG"
 
 
 def verify(checkpoint, objects):
@@ -172,17 +235,28 @@ def verify(checkpoint, objects):
         name = use["name"]
         if name not in aliases or not aliases[name].items() <= use.items():
             raise ValueError("unplanned region alias")
+        if aliases[name].get("basis") == "operation":
+            role = _operation_role(o["role"] for o in use.get("origins", []))
+            if not role or role != aliases[name]["role"]:
+                raise ValueError("unsupported operation role")
         emitted.add(name)
     if emitted != aliases.keys():
         raise ValueError("unemitted region alias")
     for alias in aliases.values():
         region = objects.get(alias["region"])
         address = alias["address"]
+        witness = alias.get("witness", address)
         if (
             not region
             or region["kind"] != "region"
             or not 0 <= alias["offset"] < region["bytes"]
             or region["address"] + alias["offset"] != address
-            or known.get(address) != alias["role"]
         ):
             raise ValueError("invalid region alias")
+        if alias.get("absolute") and (alias["offset"] or not alias["indexed"]):
+            raise ValueError("invalid address origin")
+        if alias.get("basis") != "operation" and (
+            known.get(witness) != alias["role"]
+            or not address <= witness < region["address"] + region["bytes"]
+        ):
+            raise ValueError("invalid region role")

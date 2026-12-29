@@ -26,24 +26,51 @@ def collect():
         enabled.reset(token)
 
 
+def _origins(bases):
+    """The machine access identities of a scalar, element or word in byte order."""
+    for base in bases:
+        at = base.coord
+        if isinstance(at, cn.Prov):
+            for origin in (at.origin, *at.companions):
+                if origin is not None:
+                    yield {
+                        "pcs": [None if p is None else int(p) for p in origin.pcs],
+                        "write": origin.write,
+                        "slot": origin.slot,
+                        "role": origin.role,
+                        "interval": list(map(int, origin.interval)),
+                    }
+
+
 def _region_use(node, regions, aliases, bases):
-    """Recognize direct subscripts and scalar aliases in the emitted expression tree."""
-    index = None
+    """Count each base once, including helper arguments and unmarked references."""
     if isinstance(node, c_ast.ArrayRef) and isinstance(node.name, c_ast.ID):
-        bases.add(id(node.name))
-        name = node.name.name
-        if name not in regions and name not in aliases:
-            return None
-        if isinstance(node.subscript, c_ast.Constant) and (value := literal(node.subscript, 16)):
-            index = value[0]
-    elif id(node) in bases:
-        bases.remove(id(node))
+        bases[node.name] = (node.subscript, (node.name,))
+    elif isinstance(node, c_ast.FuncCall) and isinstance(node.coord, cn.Prov) and node.coord.halves:
+        arg = node.args.exprs[0]
+        if isinstance(arg, c_ast.ID) and arg.name == node.coord.halves[0].name:
+            bases[arg] = (None, node.coord.halves)
+    if not isinstance(node, c_ast.ID):
         return None
-    elif isinstance(node, c_ast.ID) and (node.name in aliases or node.name in regions):
-        name = node.name
+    sub, halves = bases.pop(node, (None, (node,)))
+    if node.name not in regions and node.name not in aliases:
+        return None
+    index = None
+    if isinstance(sub, c_ast.Constant) and (value := literal(sub, 16)):
+        index = value[0]
+    use = {
+        "name": node.name,
+        "raw": node.name in regions,
+        "index": index,
+        "origins": list(_origins(halves)),
+    }
+    if use["raw"]:
+        at = halves[0].coord
+        reason = at.rejection if isinstance(at, cn.Prov) else None
+        use["rejection"] = reason or "unmarked"
     else:
-        return None
-    return {"name": name, "raw": name in regions, "index": index, **aliases.get(name, {})}
+        use.update(aliases[node.name])
+    return use
 
 
 def _uses(parts, registers, regions, aliases):
@@ -53,7 +80,7 @@ def _uses(parts, registers, regions, aliases):
         fn = part.node
         if not isinstance(fn, c_ast.FuncDef):
             continue
-        bases = set()
+        bases = {}
         for node in cn.walk(fn.body):
             if isinstance(node, c_ast.ID):
                 owners[node.name].add(fn.decl.name)
@@ -216,6 +243,7 @@ def report(mod, text, made, info, program):
     owners, io, uses = _uses(text.parts, mod.hw_names, regions, mod.access_aliases)
     evidence = _evidence(info["state_moves"], program)
     signatures = {"io/" + x["form"] for x in io}
+    signatures.update("region/rejected/" + u["rejection"] for u in uses if u["raw"])
     scratch = [r - SCRATCH for r in mod.regfile if r >= SCRATCH]
     if scratch:
         signatures.add("ssa/scratch")

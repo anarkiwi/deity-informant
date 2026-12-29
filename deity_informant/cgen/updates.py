@@ -51,7 +51,12 @@ def _update(p, step):
     p = copy.deepcopy(p)
     at, was = _site(p), _site(read)
     if isinstance(at.coord, cn.Prov) and isinstance(was.coord, cn.Prov):
-        at.coord = replace(at.coord, also=(was.coord.access, *was.coord.also))
+        prior = (was.coord.origin,) if was.coord.origin is not None else ()
+        at.coord = replace(
+            at.coord,
+            also=(was.coord.access, *was.coord.also),
+            companions=prior + was.coord.companions,
+        )
     if cn.key(by) == cn.key(cn.const(1)):
         return c_ast.UnaryOp(op * 2, p)
     return c_ast.Assignment(op + "=", p, by)

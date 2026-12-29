@@ -14,7 +14,7 @@ from .study import RECOVERY
 from ..smc import playroutine, storage_cases
 from ..smc.exercise import exercise
 
-OBJECTIVES = {**RECOVERY, "raw_region_uses": "min", "unresolved": "min", "specific_updates": "max"}
+OBJECTIVES = {**RECOVERY, "unresolved": "min", "specific_updates": "max"}
 
 
 def measure(case, rules):

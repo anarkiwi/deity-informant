@@ -1406,6 +1406,19 @@ def _flow(f, op, row):
         _feeds(f, op.res[0], row)
 
 
+def operation_role(f, op):
+    """The role of one operation from its own SSA sources or sinks."""
+    row = defaultdict(set)
+    _flow(f, op, row)
+    return _role(row)
+
+
+def _role(row):
+    feeds = row["feeds"]
+    roles = feeds or row["inputs"]
+    return "_".join(sorted(roles)) + ("_store" if roles and not feeds else "")
+
+
 def access_roles(mod, *, dispatched=False):
     """Value sources and uses for certified writable bytes outside promoted state.
 
@@ -1449,9 +1462,9 @@ def access_roles(mod, *, dispatched=False):
 def _summarize(rows):
     out = {}
     for a, row in sorted(rows.items()):
-        if roles := row["feeds"] or row["inputs"]:
+        if role := _role(row):
             out[a] = {k: sorted(v) for k, v in row.items() if v}
-            out[a]["role"] = "_".join(sorted(roles)) + ("" if row["feeds"] else "_store")
+            out[a]["role"] = role
     return out
 
 

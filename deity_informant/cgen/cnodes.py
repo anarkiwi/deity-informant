@@ -5,7 +5,7 @@ provenance back as marker records in text order and, on request, ``#line`` direc
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pycparser import c_ast
 from pycparser.c_parser import Coord
@@ -26,6 +26,18 @@ LITERALS = re.compile(r"^(#define \w+) (0x[0-9A-F]+(?:, 0x[0-9A-F]+)+)$", re.M)
 HELD = re.compile(r"^#define \w+(?: |\s*\\\n\s*)CGEN_HELD$", re.M)
 #: Records whose construct ends with its node, the enclosing record resuming after it.
 WRAPPED = ("check", "arm")
+
+
+@dataclass(frozen=True, slots=True)
+class Origin:
+    """One SSA access before C rewrites, with an inclusive interval and certified targets."""
+
+    pcs: tuple
+    write: bool
+    interval: tuple[int, int]
+    targets: frozenset[int]
+    role: str
+    slot: str
 
 
 @dataclass(slots=True)
@@ -52,6 +64,9 @@ class Prov(Coord):
     row: tuple | None = None
     also: tuple = ()
     called: tuple | None = None
+    origin: Origin | None = None
+    companions: tuple[Origin, ...] = ()
+    rejection: str = ""
 
 
 def prov(node):
@@ -71,7 +86,11 @@ def marked(node, rec):
     out = type(node).__new__(type(node))
     for k in node.__slots__[:-1]:
         setattr(out, k, getattr(node, k))
-    out.coord = Prov("", 0, rec=rec, inner=rec_of(node))
+    at = node.coord
+    if isinstance(at, Prov) and (at.origin or at.halves):
+        out.coord = replace(at, rec=rec, inner=at.rec)
+    else:
+        out.coord = Prov("", 0, rec=rec, inner=rec_of(node))
     return out
 
 
