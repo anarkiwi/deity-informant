@@ -61,3 +61,43 @@ an emitted name.
 
 Missing origins, ambiguous links and missing emission markers are diagnostic
 results. Do not use them to justify storage promotion or access deletion.
+
+## Representation decisions
+
+Each entry in `views` records an anchor, the indexed store PCs and targets,
+the applicable rules, the selected rule and any fallback reason. State and
+field names describe the anchor. A common consumer must occur in the dataflow
+of every target. A clear or index-copy view describes the participating writes,
+without assigning that role to other uses of the backing. A held span may
+have no store reaching its own origin. Check the corresponding object's
+`mutable` flag before counting it as unidentified mutable state.
+
+Device decisions appear under `stages.plan[].device`. Fixed addresses must
+match the model exactly. For an indexed register the selector, sign and bias
+must reproduce the original address across the live selector domain and
+each target must be a member of the same group. The emitter checks the
+resulting C expression before using it. Raw addresses retain a reason.
+
+## Offline rule selection
+
+With development dependencies installed, run
+
+```sh
+python -m deity_informant.cgen.policy build/study build/checkpoints/*.plan.json
+```
+
+Use a fresh output directory. The study builds a clause of applicable rules
+for each indexed store and modeled device occurrence. Stoneburner-MLIR extracts a minimum cover by
+charging each shared implementation once. Its fact discovery tool uses
+structural predicates to distinguish the observed view decisions and retains
+ambiguous examples. These projections describe the checked decisions on
+the input programs and do not establish legality for new programs.
+Normal translation only constructs the choices for the current program.
+
+Stoneburner compares the minimum set and single-rule removal against the full
+set. `result.json` includes counterexample PCs per checkpoint digest and arm.
+An original site remains unresolved if any occurrence lacks an enabled rule.
+Empty clauses stay unresolved under every arm. This analysis measures
+availability of representations. It cannot rank alternate generated binaries
+or justify dropping rules solely because they are redundant on one corpus.
+Run the replay and performance comparisons separately on held-out programs.

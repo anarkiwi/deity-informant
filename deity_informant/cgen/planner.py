@@ -10,7 +10,7 @@ from pathlib import Path
 
 from stoneburner import decode, digest, encode
 
-from . import evidence, infojson, inventory
+from . import deviceplan, evidence, infojson, inventory
 from .func import is_write
 
 
@@ -27,12 +27,21 @@ def capture(*, explain_addresses=()):
         inventory.observer.reset(token)
 
 
+def _device(form):
+    if isinstance(form, deviceplan.Indexed):
+        return {"type": "Indexed", **form._asdict(), "register": form.register._asdict()}
+    if isinstance(form, deviceplan.Fixed):
+        return {"type": "Fixed", "register": form.register._asdict()}
+    return form
+
+
 def operations(mod, *, planned=False):
     """Record origins and effect kinds independent of transient SSA numbering."""
     return [
         {
             "function": f.name,
             "pc": op.pc,
+            "device": _device(mod.mains[f.name].device_plans.get(id(op))) if planned else None,
             "place": mod.mains[f.name].places.get(id(op), (None,))[0] if planned else None,
             "location": op.loc,
             "copies": mod.copies_of(f.name, op.pc),
@@ -139,6 +148,7 @@ def record(
                 {"state": layout["state"], "objects": list(_objects(layout))}
                 for layout in audit["layouts"]
             ],
+            "views": list(mod.view_plans.values()),
             "io": audit["io"],
             "operands": audit["smc"],
             "scratch": {"ssa": audit["ssa_scratch"], "frame": audit["frame_scratch"]},
