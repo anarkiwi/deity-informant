@@ -33,7 +33,7 @@ Dependencies point one way. Each library depends only on the libraries above it 
 | awhbitahl | What running proves | `trace` (observation), `provenance` (init's runs, start states, byte provenance), `memo`, `orbit`, `runfacts`, `certificate`, `components`, `segments`, `compose`, `facts` (the facts types, their union over the song set, footprint, song data), `synth`, run taint, `coverage` (maps, the coverage.py plugin and sidecars; coverage listings are presentation and live in the consumer, jennings-handler) | Static analysis over code; memory objects; C; any one machine's hardware |
 | darc-cyty | What the program's memory is | `extents` (tables, extents and their proofs, records, index families, overrun entries by kind), mirror decisions, external memory assertions and their contradictions; layout recovery (words, pointers, address tables) | Running code; static analysis over code beyond its use of cloudchaymber; storage choices in C; emitting C |
 | wayward-eagle | Making C readable without machine knowledge | `c` (load, rewrites, `reduce_function`, printer, `format_c`), `census`, the `wayward-census` budget adapter | Any 6502, machine or facts knowledge |
-| deity-informant | Turning facts and the memory model into C | `wholeprog` and `crates/` (IR, native lift, deopts), `cgen` (storage, regions and packing, structuring, printing, emitting mirrors, the harness), `devices` (the device-model type), `records`, `sleigh` (the SMC overlay), `smc` (the lifter's SMC scenario corpus) | Producing or merging facts; deciding extents, overruns or mirrors; static analysis cloudchaymber gives; re-exporting another library |
+| deity-informant | Turning facts and the memory model into C | `wholeprog` and `crates/` (IR, native lift, value analysis of the lifted program, deopts), `cgen` (storage, regions and packing, structuring, printing, emitting mirrors, the harness), `devices` (the device-model type), `records`, `sleigh` (the SMC overlay), `smc` (the lifter's SMC scenario corpus) | Producing or merging facts; deciding extents, overruns or mirrors; opcode facts or analyses of plain 6502 code; re-exporting another library |
 
 Beside the layers:
 
@@ -77,7 +77,7 @@ Ask in order and stop at the first yes:
    or observing a program as it runs free on that machine? Then vagrant-moses. SID files go to pypsid and tracker formats to pysidtracker; loading a container is composed in the consumer, on vagrant-moses' media.
 2. Does it say what an instruction is or does (tables, P-Code, ALU, bit rules), or interpret
    that semantics as a reference? Then cloudchaymber.
-3. Does it decide something about code without running it (control flow, decode walks, value
+3. Does it decide something about plain 6502 code without running it (control flow, decode walks, value
    sets, ranges, static need and stored bits, computed-jump targets, self-modification by value
    sets, frontier, unreachable sides)? Then cloudchaymber. Run facts may enter only as oracle
    inputs (`flow.memory`). The descent that drives these to present a listing is dejennings'
@@ -96,6 +96,10 @@ Ask in order and stop at the first yes:
 8. Is it a C rewrite or a C measure that needs no machine knowledge? Then wayward-eagle.
 9. Does it turn facts and the memory model into IR or C (storage, deopts, structuring,
    printing, emitting decided mirrors, replaying the lift)? Then deity-informant.
+   This includes interval and value-set analysis over di-lift's own program. Its instruction
+   variants, certified run facts, address sets and deopt paths determine which values can
+   reach each access. Opcode semantics and analyses that need only plain 6502 code and
+   memory oracles belong in cloudchaymber.
 10. Is it specific to a player family, a song set, a corpus, a gate or a budget? Then the
    consumer. A generic ratchet goes to virtuous-cycles.
 
@@ -103,7 +107,8 @@ Tie-breakers:
 
 - **Static or dynamic.** A result that depends on running the original program is
   awhbitahl's. A computation that only reads run facts as inputs goes to cloudchaymber if it
-  is over code, or darc-cyty if it is over memory objects.
+  is over plain code, deity-informant if it needs the lifted program, or darc-cyty if it
+  is over memory objects.
 - **Lowest sufficient layer.** A capability goes in the lowest layer that already has all its
   inputs. One that reads a higher layer's output, such as the lifted IR, is first restated on
   lower inputs and then moved. It never moves down by importing upward.
@@ -252,12 +257,13 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 | P-Code templates, roles, dependences, bit rules | `cloudchaymber` (`isa`, `flow.semantics`, `cloudchaymber-sem`) |
 | Reference interpreter, SLEIGH module | `cloudchaymber` (`vm`, `sleigh`) |
 | Control flow, control dependence, instruction bytes of executed code | `cloudchaymber.flow.graph` |
-| Index ranges, value sets, static SMC and computed-jump targets, frontier, unreachable sides | `cloudchaymber` (`ranges`, `vsa`, `frontier`) |
+| Plain 6502 index ranges, value sets, static SMC and computed-jump targets, frontier, unreachable sides | `cloudchaymber` (`ranges`, `vsa`, `frontier`) |
 | Native execution, assembler | `jennings` |
 | Disassembly: linear sweep, recursive descent, byte classes, banking, labels, cross references, text, ACME source and its round trip, the disassembling CLI | `dejennings` |
 | C64 memory map, chips, machine, volatile ranges | `vagrant-moses` (`memmap`, `bus`, `machine`) |
 | C64 device model, machine description, oracle, call and frame checks, SMC scenarios, the C64 layer of 6502 → C | `levytayshun` |
 | Observation (the observed facts type, host-driven runs, effective-address evidence) | `awhbitahl.trace` |
+| Intervals and value sets over the lifted program | `deity-informant` (`di-lift::vsa`) |
 | Free-running C64 observation: run states, stages, value search, last writers, copies, inputs, drives | `vagrant-moses` (`freerun`, `peripherals`, `copies`, `cuts`; the `freerun` extra) |
 | Init's runs, start states, byte provenance | `awhbitahl.provenance` |
 | Orbits, certificates, segments, composition | `awhbitahl` (`memo`, `orbit`, `certificate`, `segments`, `compose`) |

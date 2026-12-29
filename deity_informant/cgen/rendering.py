@@ -14,6 +14,7 @@ from cloudchaymber.isa import MODE_LEN, OPCODES
 from pycparser import c_ast
 
 from . import (
+    recurrences,
     accessplan,
     cnodes as cn,
     constructs,
@@ -281,7 +282,21 @@ def _text(p, mod, header):
     ram = True if ram is None else ram
     mem.displaced = displaced_arrays(mem, mod, fns)
     accessplan.bind(mod, fns)
-    fns, mod.prov["semantic"] = semantic.recover(fns, {name for _, name in p.entries})
+    if not mod.compact:
+        recurrences.recover(
+            fns,
+            {mod.var_name(a) for a in mod.state.scalars},
+            mod.access_aliases,
+            constants=mod.konsts.keys(),
+        )
+    pairs = {
+        (mod.var_name(a), mod.var_name(b))
+        for a, b in mod.mem.pairs.items()
+        if a in mod.state.scalars and b in mod.state.scalars
+    }
+    fns, mod.prov["semantic"] = semantic.recover(
+        fns, {name for _, name in p.entries}, pairs, mod.access_aliases
+    )
     used.update(
         x.name
         for fn in fns
@@ -376,7 +391,7 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     store.extend(accessplan.definitions(mod.access_aliases))
     store += overrun_h(mod.dobjs, mod.ext_len, mod.ext_end)
     store += mod.state_h(text.fields)
-    store += block_objects_h(mem, mod, mem.packs, extents)
+    store += block_objects_h(mem, mod, mem.packs, extents, k)
     store += rows_h(mem, mod)
     store += ([] if writes is None else io_h(writes)) + text.unheld
     for name, macro in (("CGEN_IX", IX), *lookaside.MACROS.items(), *semantic.MACROS.items()):
@@ -409,7 +424,9 @@ def _blocks_info(mod):
         }
         for b in sorted(mem.blocks_used)
     }
-    return {"blocks": blocks} | ({"block_objects": objects_info} if objects_info else {})
+    return {"blocks": blocks, "relocations": mod.relocations} | (
+        {"block_objects": objects_info} if objects_info else {}
+    )
 
 
 def _operands(cells, starts):
@@ -491,6 +508,21 @@ def _info(p, mod, cells):
             "smc_operands": _smc_operands(mod.state, cells, p.starts),
             "span": mod.state.counts(mod.cells & ~cells),
             "vars": {mod.var_ref(a): a for a in sorted(mod.state.at)},
+            "storage_policy": mod.storage_policy,
+            "external_exclusions": {
+                a: why for a, why in sorted(mod.external.items()) if a not in mod.state.at
+            },
+            "pointer_words": {
+                a: b
+                for a, b in sorted(mem.pairs.items())
+                if (a in mod.state.at and b in mod.state.at)
+                or (
+                    a in mod.external
+                    and b in mod.external
+                    and mem.owner[a] >= 0
+                    and mem.owner[a] == mem.owner[b]
+                )
+            },
             "opcodes": {
                 a: {
                     "values": v,
@@ -515,6 +547,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     *,
     placed=False,
     compact=False,
+    storage="isolated",
     layout=None,
 ):
     """``(c, h_text, info)`` of :class:`Program` ``p``: MLIR, structured and printed;
@@ -553,6 +586,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     top = mlir.parse(mlir.optimize(text, run, emit.procedures(funcs)))
     timed("mlir")
     mod = _module(p, top, memory, symbols, regfile, placed=placed, compact=compact, layout=layout)
+    mod.storage_policy = storage
     mod.access = access
     observer = inventory.observer.get()
     stages = {"mlir": observer.operations(mod)} if observer else None

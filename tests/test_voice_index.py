@@ -71,11 +71,16 @@ end:
 
 def test_word_reload_and_high_byte_consumer():
     """A rate word can feed an update through its high byte alone."""
-    word = {"word": [{"cell": 8}, {"cell": 9}]}
     rows = recover(
         {
             "words": {
-                1: {"role": "latch", "high": 2, "loads": True, "moves": [{"load": {"value": word}}]}
+                1: {
+                    "role": "latch",
+                    "high": 2,
+                    "loads": True,
+                    "reloads": ["copy"],
+                    "source": [8, 9],
+                }
             },
             "cells": {4: {"role": "accumulator", "rates": [1], "by": [2], "regs": [0xD400]}},
         }

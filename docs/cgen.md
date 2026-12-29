@@ -9,6 +9,11 @@ length and initial bytes). The `.c` names nothing by address or content, nor any
 leaves (*Init*), so two programs with the same code and different data, or the same program at
 another origin, give a byte-identical `.c`. Every path the static lift reaches is translated; one it cannot express calls `trap(k)`.
 
+`cgen.translate(image, entries, volatile, translation=cgen.Translation(states=states,
+proof=facts), output=cgen.Output(compact=True))` groups the inputs separately from
+target and file settings. Flat keywords remain available. Supplying a group and any of its
+fields separately raises `TypeError`.
+
 ## LLVM tools
 
 C generation requires the [native extension](native.md) from a wheel or checkout.
@@ -996,76 +1001,10 @@ of index and base, held when it was read (`playloop.elements`): `elements` has a
 kind for each array stored to so, by the address the index adds to. Two arrays the program reads
 as the halves of a word at one index have one row, with the `high` one's address.
 
-`moves` lists each move of a row with the condition a call makes it `when`
-(`deity_informant/cgen/conditions.py`):
-
-```json
-[{"seq": 1, "step": -1, "when": [[]]},
- {"seq": 7, "load": {"source": [4186], "streams": [], "value": {"cell": 4186}},
-  "when": [[[{"cell": 4185, "seq": 1}, "in", 128, 255]]]}]
-```
-
-This byte is stepped by every call, and loaded again where the step took it below zero.
-
-`seq` orders the moves of one call, of every row alike; moves no call makes both of may share
-one. A move is of the value the moves before it left. It is one of `set`, `step`, `flip` and
-`rate`, with its constant or sign, or `load`, with the `source` the value is computed from, the
-`streams` of the reads through a pointer among it and, where it can be said, the `value`. A move of
-a word that is of one of its bytes has `half`, `"low"` or `"high"`.
-`when` is a list of alternatives, one of which holds; an alternative is a list of terms, all of
-which do; `[[]]` is every call.
-
-| term | what holds |
-| --- | --- |
-| `[place, "in", low, high, ...]` | the byte is in one of the runs from `low` up to `high`, modulo 256: `129, 0` is 129 to 255 and 0 |
-| `[place, "&", mask, value]`, `[place, "!&", mask, value]` | the byte under `mask` is `value`, or is not |
-| `[place, how, place]` | the bytes compare, unsigned, as `how`, `==`, `!=`, `<` or `>=`, says |
-| `{"of": [address, ...]}`, null | something more that is not named, of the state and arrays at the addresses, or of none known |
-
-| place | the byte |
-| --- | --- |
-| `{"cell": a}` | at address `a`, as the call found it |
-| `{"cell": a, "seq": n}` | at address `a`, once every move of it with a `seq` of at most `n` is made |
-| `{"element": b}` | of the array at `b`, at the index of the element that moves |
-| `{"element": b, "at": a, "plus": k}` | of the array at `b`, at the byte at `a`, an address or a place, plus `k`, modulo 256 |
-| `{"byte": place, "add": k}` | at the place, plus `k`, modulo 256 |
-| `{"stream": [lo, hi], "from": [...], "at": a, "plus": k, "pc": p}` | the instruction at `p` reads through the pointer at `lo` and `hi`, whose bytes come from the state and arrays `from`, an address or a `cell` with its `seq`, at the position in the byte at `a` (null: none) plus `k`; `plus` null: at a position with no name |
-
-| value | what is loaded |
-| --- | --- |
-| `k` | a constant |
-| a place | the byte there |
-| `{"add": [v, w]}`, `sub`, `and`, `or`, `xor` | of two values, modulo 256, or 65536 with `"bits": 16` |
-| `{"shift": [v, k]}` | `v` shifted left by `k`, right by `-k` where that is below 0 |
-| `{"word": [v, w]}` | the word of the low byte `v` and the high byte `w` |
-| `{"low": v}`, `{"high": v}` | a byte of the word `v` |
-| `{"element": b, "at": v, "plus": k}` | the byte of the array at `b`, at any value `v` |
-| `{"either": [v, ...]}` | one of the values, by the way the call takes |
-| `{"turn": n, "carry": i, "from": [v, ...]}` | value `i` of those a loop inside the call, a turn of which starts at `seq` `n`, carries from one turn to the next, on the turn it is used or the last: one of the values `from` on the first |
-| `{"stream": ..., "at": v, "base": [v, w]}` | a `stream` place at any value, whose pointer has the low byte `v` and the high byte `w` where that is said |
-
-An `element` or a `stream` with a `seq` is read once the moves until then are made, where the call
-may store to it before; in a loop inside, on the turn it is read, those of the turns before all
-made.
-
-`loops` has what each loop inside a call carries, by the `seq` a turn of it starts at: a list, by
-`carry`, of `{"from": [v, ...], "next": [v, ...]}`, one of the values `from` on the first turn and,
-on every other, one of `next` as the turn before has them; null where that is not said.
-
-Every other byte is as the call found it. Under an alternative that ends with something unnamed
-the move may be made, under any other it is. A move under no alternative that may hold is not
-made. So making the moves in order, from the state a call found, gives the state it leaves,
-but for what is loaded and what is unnamed.
-
-The values a byte takes are those the flattened loop makes of it by choices, steps and flips. One
-a way passes over for a value before it, as where a sum is made before it is known to be wanted,
-is none of them: its move is the one that chooses it. Inside a loop left in the call none is.
-
-A condition is a BDD over the bits of these bytes, relative to the last block every way to it
-takes; what has no name is quantified out of it where it is written. One too large to follow is
-known by fewer of its places; one of more than sixteen alternatives keeps eight of those that are
-sure, the rest written by fewer of theirs. On another turn of a loop left in the call only what is fixed for
-the whole call is taken to hold.
+Each row summarizes the updates seen on all incoming paths. `operations` holds
+whole-value recurrences such as a masked stride or a shift. `reloads` identifies
+direct copies, table reads and streams. Unknown sources prevent inference of a
+uniform stride. The generated C records the execution order and conditions.
 
 It is empty where a call cannot be inlined, and leaves out a byte that a store at an index no
 loop fixes may reach. A load through a pointer that may be anything is taken to read no byte of
@@ -1154,7 +1093,7 @@ A cursor advances a read position. A counter advances a value. For a uniform
 increment, `stride` and `modulus` describe the advance and `orbit` gives the number
 of distinct residues under that advance alone. For example, `(position + 6) & 1023`
 has stride 6, modulus 1024 and orbit 512. A call may skip, repeat or replace an
-advance. The original moves retain the order and branch conditions.
+advance. The C retains the order and branch conditions.
 
 `operations` lists the distinct whole-value operations. A step includes its signed
 increment and modulus. Bit latches clear, set or toggle a mask. A shift register

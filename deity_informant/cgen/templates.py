@@ -1,24 +1,10 @@
-"""Derive structural families from guarded state transitions."""
+"""Derive structural families from state summaries."""
 
 from collections import defaultdict
 
 import networkx as nx
 
 from . import patterns
-
-
-def _references(tree):
-    """State operands, including guard inputs and indirect indices."""
-    if isinstance(tree, dict):
-        for key, value in tree.items():
-            if key in ("cell", "element", "at") and isinstance(value, int):
-                yield value
-            elif key in ("stream", "from", "source") and isinstance(value, list):
-                yield from (item for item in value if isinstance(item, int))
-            yield from _references(value)
-    elif isinstance(tree, list):
-        for child in tree:
-            yield from _references(child)
 
 
 def _components(rows):
@@ -29,7 +15,6 @@ def _components(rows):
     graph.add_nodes_from(rows)
     for a, row in rows.items():
         inputs = set(row.get("by", ())) | set(row.get("source", ()))
-        inputs.update(_references(row.get("moves", [])))
         for source in inputs:
             graph.add_edge(owners.get(source, source), a)
     for members in sorted(nx.strongly_connected_components(graph), key=min):
@@ -42,7 +27,7 @@ def _components(rows):
         }
 
 
-def _skeleton(moves, address, high):
+def _skeleton(row, address, high):
     """Keep operators, widths and operand equalities. Bind each literal separately."""
     bindings = []
     names = defaultdict(dict)
@@ -58,20 +43,16 @@ def _skeleton(moves, address, high):
         if not isinstance(node, int) or isinstance(node, bool) or key in ("bits", "half", "carry"):
             return node
         kind = {
-            "cell": "address",
-            "element": "address",
-            "at": "address",
-            "stream": "address",
+            "by": "address",
             "source": "address",
-            "pc": "instruction",
-            "seq": "order",
+            "high": "address",
         }.get(key)
         slot = len(bindings)
         bindings.append(node)
         identity = names[kind].setdefault(node, len(names[kind])) if kind else None
         return ("parameter", slot, identity)
 
-    return walk(moves, None), bindings
+    return walk(row, None), bindings
 
 
 def _generalize(shape, columns):
@@ -108,12 +89,11 @@ def discover(updates):
     groups = defaultdict(list)
     unresolved = []
     for a, row in sorted(rows.items()):
-        moves = row.get("moves")
-        if not moves or any("load" in m and "value" not in m["load"] for m in moves):
+        if not any(row.get(k) for k in ("steps", "rates", "sets", "flips", "operations")):
             unresolved.append(a)
             continue
         high = row.get("high")
-        shape, values = _skeleton(moves, a, high)
+        shape, values = _skeleton(row, a, high)
         form = recovered[a]
         groups[form.kind, 8 if high is None else 16, shape].append((a, values))
     families = []
@@ -121,14 +101,14 @@ def discover(updates):
         members, bindings = zip(*group)
         template = _generalize(shape, list(zip(*bindings, strict=True)))
         for a, values in group:
-            if instantiate(template, values) != rows[a]["moves"]:
+            if instantiate(template, values) != rows[a]:
                 raise ValueError("transition template lost evidence")
         families.append(
             {
                 "kind": kind,
                 "bits": width,
                 "members": list(members),
-                "moves": template,
+                "summary": template,
                 "bindings": list(bindings),
             }
         )

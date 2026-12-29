@@ -9,7 +9,7 @@ from collections import Counter
 from pycparser import c_ast
 from wayward_eagle.c import is_helper, query as cq, stmt as cs
 
-from . import cnodes as cn
+from . import cnodes as cn, exits
 
 
 def namer(hw):
@@ -117,6 +117,7 @@ def conditionals(fd, outer):
     types = dict(outer)
     types.update((n.name, n.type) for n in cq.walk(fd) if isinstance(n, c_ast.Decl))
     for body, i, st in cs.positions(fd.body.block_items):
+        exits.readable(st, types)
         if isinstance(st, c_ast.If) and cs.block(st.iffalse):
             body[i] = _choice(st, types)
 

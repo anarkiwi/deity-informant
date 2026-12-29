@@ -1,8 +1,9 @@
 """The values nothing observes, dropped over a module by MLIR (``cgen/unused.py``)."""
 
+import numpy as np
 import pytest
 
-from deity_informant.cgen import func, mlir, unused
+from deity_informant.cgen import func, mlir, printer, regions, unused
 
 HEAD = """module {
   func.func private @io_read(i16) -> i8
@@ -163,3 +164,49 @@ def test_a_call_without_effect_is_made_for_its_result_only(prefix):
     assert unused.uncall(list(funcs.values()), reads)
     assert calls(funcs["play"]) == ["spin", "writes", "idle", "io_write"]
     assert not unused.uncall(list(funcs.values()), reads)
+
+
+@pytest.mark.parametrize("predicate", ["eq", "ne"])
+def test_derived_result_flags(prefix, predicate):
+    """A flag is redundant only when every exit computes it from the same result column."""
+    body = """
+    func.func private @read(%cond: i1, %arg: i8) -> (i8, i8, i8) {
+      %z = arith.constant 0 : i8
+      %s = arith.constant 7 : i8
+      %port = arith.constant -11264 : i16
+      cf.cond_br %cond, ^yes, ^no
+    ^yes:
+      %a = call @io_read(%port) : (i16) -> i8
+      %zero = arith.cmpi eq, %a, %z : i8
+      %ext = arith.extui %zero : i1 to i8
+      %sign = arith.shrui %a, %s : i8
+      return %a, %ext, %sign : i8, i8, i8
+    ^no:
+      %other = arith.cmpi PRED, %arg, %z : i8
+      %extended = arith.extui %other : i1 to i8
+      %high = arith.shrui %arg, %s : i8
+      return %arg, %extended, %high : i8, i8, i8
+    }
+    func.func private @observe(i8, i8, i8)
+    func.func @play(%cond: i1, %x: i8) {
+      %b, %z, %n = call @read(%cond, %x) : (i1, i8) -> (i8,i8,i8)
+      call @observe(%b, %z, %n) : (i8,i8,i8) -> ()
+      return
+    }
+    """
+    mem = regions.Memory(bytes(65536), np.zeros(65536, dtype=bool), [], (0, 0))
+    mod = printer.Module(parsed(prefix, body.replace("PRED", predicate)), mem)
+    mod.prefix = prefix
+    mod.drop_unused()
+    read, play = mod.by_name["read"], mod.by_name["play"]
+    assert calls(read) == ["io_read"] and calls(play) == ["read", "observe"]
+    byte, zero, sign = play.blocks[-1].ops[-2].args
+    assert play.defining(sign, "arith.shrui").args[0] == byte
+    if predicate == "eq":
+        assert read.gives == [0]
+        test = play.defining(zero, "arith.extui").args[0]
+        assert play.defining(test, "arith.cmpi").args[0] == byte
+    else:
+        assert read.gives == [0, 1]
+        assert play.defs[zero] is play.defs[byte]
+    assert not mod.forward()

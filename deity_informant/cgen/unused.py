@@ -175,8 +175,51 @@ def _restore(op, kept):
     return tables
 
 
+def _flag(f, column, seen):
+    """A predicate computed from the same returned byte on every reachable exit."""
+    sources, forms = [], set()
+    for value in column:
+        if f.types[value] != "i8":
+            return None
+        if ext := f.defining(value, "arith.extui"):
+            op = f.defining(ext.args[0], "arith.cmpi")
+        else:
+            op = f.defining(value, "arith.shrui")
+        if not op:
+            return None
+        byte, constant = op.args
+        rhs = f.defining(constant, "arith.constant")
+        if f.types[byte] != "i8" or not rhs or not ext and f.const_of(constant) != 7:
+            return None
+        sources.append(byte)
+        forms.add((op.name, op.props, rhs.props))
+    source = seen.get(tuple(sources))
+    if source is None or len(forms) != 1:
+        return None
+    return source, *forms.pop()
+
+
+def _recompute(f, call, spec, constants, ops):
+    """Rebuild a returned predicate after its call without repeating the byte's producer."""
+    source, name, props, rhs = spec
+    operand = f.kop(constants, "arith.constant", [], "i8", None, props=rhs, prefix="%forward")
+    prefix = f"%flag{len(f.types)}_"
+    v = f.kop(
+        ops,
+        name,
+        [call.res[source], operand],
+        "i1" if name == "arith.cmpi" else "i8",
+        call.pc,
+        props=props,
+        prefix=prefix,
+    )
+    if name == "arith.cmpi":
+        return f.kop(ops, "arith.extui", [v], "i8", call.pc, prefix=prefix)
+    return v
+
+
 def _forwarded(f, through, columns):
-    """Results identical to an argument, constant or earlier result on every exit."""
+    """Results recoverable from arguments, constants or earlier results on every exit."""
     seen = {}
     for i, column in enumerate(columns):
         values = set(column)
@@ -188,6 +231,8 @@ def _forwarded(f, through, columns):
             props = {f.defs[x].props for x in values}
             if len(props) == 1:
                 yield i, "constant", props.pop()
+        elif flag := _flag(f, column, seen):
+            yield i, "flag", flag
         seen.setdefault(column, i)
 
 
@@ -196,13 +241,15 @@ def forward(funcs, through, columns):
     plans = {f.name: list(_forwarded(f, through[f.name], cols)) for f, cols in columns.items()}
     changed = False
     for f in funcs:
-        sub, constants = {}, {}
+        sub, constants, after = {}, {}, {}
         for o in f.walk():
             for i, kind, source in plans.get(_callee(o), ()):
                 v = o.res[i]
                 if not f.users.get(v):
                     continue
-                if kind == "constant":
+                if kind == "flag":
+                    sub[v] = _recompute(f, o, source, constants, after.setdefault(o, {}))
+                elif kind == "constant":
                     sub[v] = f.kop(
                         constants,
                         "arith.constant",
@@ -215,6 +262,9 @@ def forward(funcs, through, columns):
                 else:
                     sub[v] = (o.args if kind == "argument" else o.res)[source]
         if sub:
+            for call, ops in reversed(after.items()):
+                block, at = f.where[id(call)]
+                f.insert(block, list(ops.values()), at + 1)
             f.prepend(constants)
             f.substitute(sub)
             f.reindex()

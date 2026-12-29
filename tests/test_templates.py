@@ -1,13 +1,13 @@
-"""State families preserve typed moves, operand identity and guards."""
+"""State families preserve summary facts and operand identity."""
 
 from deity_informant.cgen import templates
 
 
-def _step(a, k, guard):
+def _step(_a, k, guard):
     return {
         "role": "counter",
         "steps": [k],
-        "moves": [{"seq": a, "step": k, "when": [[[{"cell": guard}, "!=", k]]]}],
+        "source": [guard],
     }
 
 
@@ -17,9 +17,8 @@ def test_guarded_parameters():
     own, other = result["families"][0], result["families"][1]
     assert own["members"] == [10, 20]
     assert other["members"] == [30]
-    assert own["moves"][0]["step"] != own["moves"][0]["when"][0][0][2]
     for a, values in zip(own["members"], own["bindings"], strict=True):
-        assert templates.instantiate(own["moves"], values) == cells[a]["moves"]
+        assert templates.instantiate(own["summary"], values) == cells[a]
     assert result["components"][0]["outputs"] == [30]
 
 
@@ -27,7 +26,7 @@ def test_words_and_unknowns():
     updates = {
         "words": {10: dict(_step(10, 2, 10), high=14)},
         "cells": {
-            20: {"role": "latch", "loads": True, "moves": [{"load": {"source": [14, 99]}}]},
+            20: {"role": "latch", "loads": True, "source": [14, 99]},
             30: {"role": "predicate"},
         },
     }

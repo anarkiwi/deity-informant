@@ -48,7 +48,7 @@ def test_scalar_sources(prefix):
     assert extra[4]["inputs"] == ["literal", "parameter"] and extra[4]["sets"] == [255]
     mod.calls_do[1] = playloop.Cell(steps={1})
     mod.frame.add(2)
-    info = playloop.info(mod.calls_do, {}, {}, extra=playloop.scalar_roles(mod))
+    info = playloop.info(mod.calls_do, {}, extra=playloop.scalar_roles(mod))
     assert info["cells"][1]["role"] == "counter" and 2 not in info["cells"]
 
 
@@ -118,12 +118,12 @@ def test_promoted_fields_aggregate_uses_without_overwriting_word_roles(prefix):
     }
     mod.state.structs = [([5, 15], [1, 2])]
     mod.elements_do = {}
-    info = playloop.info({}, {}, {}, fields=playloop.field_roles(mod))
+    info = playloop.info({}, {}, fields=playloop.field_roles(mod))
     rows = info["elements"]
     assert rows[6]["feeds"] == ["result", "store_data"]
     assert rows[7]["role"] == "computed_store"
     mod.elements_do = {(6, 7): playloop.Cell(word=(6, 7), steps={-1})}
     rows = playloop.field_roles(mod)
     assert not rows
-    info = playloop.info({}, mod.elements_do, {}, fields=rows)
+    info = playloop.info({}, mod.elements_do, fields=rows)
     assert info["elements"][6]["role"] == "counter"

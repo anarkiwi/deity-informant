@@ -23,7 +23,8 @@ def _byte(node):
     return node.expr if cn.cast_type(node) in ("uint8_t", "uint16_t") else node
 
 
-def _join(node):
+def join(node):
+    """Operands in low, high order for a byte join."""
     if isinstance(node, c.BinaryOp) and node.op == "|":
         for up, low in ((node.left, node.right), (node.right, node.left)):
             if not isinstance(up, c.BinaryOp) or not (high := lookaside.shifted(up, "<<")):
@@ -117,7 +118,7 @@ def _evidence(operand, at):
     }
 
 
-def _recover(fn, candidates, rows):
+def _recover(fn, candidates, rows, pairs):
     cfg, own = flow.build(fn.body), _locals(fn)
     held, defs, into, changed = _available(cfg, own)
     replacements = {}
@@ -133,12 +134,22 @@ def _recover(fn, candidates, rows):
         for node in cq.walk(st):
             if node not in candidates:
                 continue
-            low, high = _join(node)
+            low, high = join(node)
             a, b = _byte(low), _byte(high)
             lo, hi = origin(a, i), origin(b, i)
+            pair = (getattr(a, "name", None), getattr(b, "name", None))
+            scalar = (
+                isinstance(a, c.ID)
+                and isinstance(b, c.ID)
+                and pair in pairs
+                and not own.intersection(pair)
+            )
             reason = ""
             if candidates[node] > 1:
                 reason = "shared expression"
+            elif scalar:
+                if changed[i].intersection(pair):
+                    reason = "write at join"
             elif lo is None or hi is None:
                 reason = "missing array origin"
             elif lo.name.name == hi.name.name or cn.key(lo.subscript) != cn.key(hi.subscript):
@@ -150,26 +161,27 @@ def _recover(fn, candidates, rows):
                     "function": fn.decl.name,
                     "recovered": not reason,
                     "reason": reason,
-                    "low": lo.name.name if lo else None,
-                    "high": hi.name.name if hi else None,
-                    "index": text(lo.subscript) if not reason else None,
+                    "low": pair[0] if scalar else lo.name.name if lo else None,
+                    "high": pair[1] if scalar else hi.name.name if hi else None,
+                    "index": text(lo.subscript) if not scalar and not reason else None,
                     "evidence": {"low": _evidence(a, lo), "high": _evidence(b, hi)},
                 }
             )
             if not reason:
                 result = cn.call(JOIN, low, b if cn.cast_type(high) == "uint16_t" else high)
-                result.coord = replace(cn.prov(node), word_sources=(lo.name.name, hi.name.name))
+                sources = pair if scalar else (lo.name.name, hi.name.name)
+                result.coord = replace(cn.prov(node), word_sources=sources)
                 replacements[node] = result
     return cq.replaced(fn, replacements.get) if replacements else fn
 
 
-def recover(nodes):
+def recover(nodes, pairs=()):
     """Return rewritten functions and evidence for every fragmented join."""
     out, rows = [], []
     for fn in nodes:
         if isinstance(fn, c.FuncDef):
-            candidates = Counter(n for n in cq.walk(fn.body) if _join(n))
+            candidates = Counter(n for n in cq.walk(fn.body) if join(n))
             if candidates:
-                fn = _recover(fn, candidates, rows)
+                fn = _recover(fn, candidates, rows, pairs)
         out.append(fn)
     return out, rows

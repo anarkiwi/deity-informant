@@ -2,6 +2,7 @@
 
 import pytest
 
+from test_certified import translated, plays
 from test_cgen import fixture_prefix, pytestmark  # noqa: F401  pylint: disable=unused-import
 from deity_informant.smc.asm import assemble
 from deity_informant.smc.exercise import exercise
@@ -43,3 +44,38 @@ def test_fixed_byte_in_overlapping_views(origin):
         assert use["function"] == "play" and use["role"] == "accumulator"
         assert use["index"] is None and not use["indexed"]
         assert storage[use["region"]]["address"] + use["offset"] == target
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_external_storage(prefix, tmp_path, indexed):
+    """A second access by index prevents splitting a byte out of its region."""
+
+    src = f"""
+init:   LDA #5
+        STA $20
+        STA $0340
+        RTS
+play:   DEC $20
+        BNE keep
+        LDA #5
+        STA $20
+        INC $0340
+keep:   LDA $0340
+        STA $C000
+        {"LDX $20" if indexed else ""}
+        {"LDA $033f,X" if indexed else ""}
+        {"STA $C002" if indexed else ""}
+inn:    LDA #0
+        STA $C001
+        INC inn+1
+        RTS
+end:
+"""
+    labels, img, *outputs = translated(prefix, src, {})
+    c, _, info = outputs[0]
+    state = info["state"]
+    assert 0x20 in state["vars"].values()
+    assert (0x340 in state["vars"].values()) != indexed
+    if indexed:
+        assert state["external_exclusions"][0x340]
+    plays(tmp_path, img, labels, c, info, 16)

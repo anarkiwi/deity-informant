@@ -118,6 +118,7 @@ def readonly(mod, used, helpers, regions):
         if j is not None:
             roots[f"R{k}"] = roots[f"C{j}"]
     writes = mod.uses.writable.copy()
+    writes.update(f"B{b}" for b, j in mod.uses.objects if f"O{b}_{j}" in writes)
     for name, place, _ in mod.dobjs.values():
         if name in writes:
             writes.add(_array(place))
@@ -509,7 +510,7 @@ def placed_h(placed, objects):
     return [f"#define B{b}_ADDR 0x{at['addr']:04X}" for b, at in sorted(placed.items())] + out
 
 
-def block_objects_h(mem, mod, packs, extents):
+def block_objects_h(mem, mod, packs, extents, state=0):
     """The ``.h`` lines of the objects of the data blocks the ``.c`` reads
     (:meth:`printer.Module.block_objects`): each one's length, origin and place in its block, as
     one state lays it out (its extent in ``extents``) where ``packs`` does, else whole. Where
@@ -518,6 +519,14 @@ def block_objects_h(mem, mod, packs, extents):
     for key in sorted(k for k in mod.uses.objects if k[0] in mem.blocks_used):
         b, name = key[0], "O" + "_".join(map(str, key))
         lo, hi = _object_extent(mod, packs, extents, key)
+        if key in mod.bindings:
+            lo = mod.bindings[key][state]
+            out.append(f"#define {name}_LEN {hi - lo}")
+            kind = packing.WRITTEN if name in mod.uses.writable else packing.CONST
+            out.extend(
+                [f"#define {name}_ORG 0x{lo:04X}", packing.view(b, packs.get(b), name, lo, kind)]
+            )
+            continue
         out.append(f"#define {name}_LEN {hi - lo}")
         view = packing.view(b, packs.get(b), name, lo, packing.CONST)
         far += [f"#define {name}_ORG 0x{lo:04X}", view]
@@ -526,8 +535,8 @@ def block_objects_h(mem, mod, packs, extents):
             f"#define {name}_ORG 0",
             f"#define {name} (({packing.CONST} *)((uintptr_t){at} - 0x{lo:04X}))",
         ]
-    if not out:
-        return []
+    if not near:
+        return out
     return [*out, "#if UINTPTR_MAX == 0xFFFF", *near, "#else", *far, "#endif"]
 
 

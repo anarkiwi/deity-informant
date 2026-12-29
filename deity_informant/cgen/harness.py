@@ -430,6 +430,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
     proof=None,
     devices=None,
     progress=True,
+    storage="isolated",
 ):
     """Translate the address-space ``image``'s ``entries`` ``[(pc, name)]``, write ``out.c`` and
     ``out.h``, build them with the harness and replay ``calls`` ``[(name, a)]``: the
@@ -457,6 +458,7 @@ def translate_and_replay(  # pylint: disable=too-many-arguments,too-many-locals
         sensitive,
         loaded=loaded,
         header=out.with_suffix(".h").name,
+        storage=storage,
         states=states,
         prologue=init,
         proof=proof,

@@ -1,6 +1,7 @@
 """Host code costs and semantic coverage for a checked synthetic replay."""
 
 import ctypes
+import shutil
 import subprocess
 from collections import Counter
 
@@ -29,6 +30,10 @@ def recovery(report):
         coverage[kind + "_considered"] = len(rows)
         coverage[kind + "_recovered"] = count
         coverage[remaining] = len(rows) - count
+    if "position_reads" in decisions:
+        reads = decisions["position_reads"]
+        coverage["position_reads"] = len(reads)
+        coverage["cursor_steps"] = sum(row["recovered"] for row in reads)
     return {
         **coverage,
         "mutable_globals": layout["mutable_globals"],
@@ -54,17 +59,22 @@ def _object(src, *flags):
     return obj
 
 
+def executable_size(src):
+    """Executable bytes of the lift without the harness or instrumentation."""
+    with _object(src).open("rb") as stream:
+        return sum(
+            section["sh_size"]
+            for section in ELFFile(stream).iter_sections()
+            if section["sh_flags"] & SH_FLAGS.SHF_EXECINSTR
+        )
+
+
 def measure(result, image, entries, calls, volatile):
     """Measure executable sections before instrumentation and GCC block visits for
     the entire replay. Only the lift receives trace-pc instrumentation.
     """
     src = result.path
-    with _object(src).open("rb") as stream:
-        size = sum(
-            section["sh_size"]
-            for section in ELFFile(stream).iter_sections()
-            if section["sh_flags"] & SH_FLAGS.SHF_EXECINSTR
-        )
+    size = executable_size(src)
     counter = src.with_name("counter.c")
     counter.write_text(
         "#include <stdint.h>\n"
@@ -91,8 +101,9 @@ def measure(result, image, entries, calls, volatile):
     }
 
 
-def play_time(result, image, plays):
-    """Thread CPU time of one uninstrumented run after the checked init."""
+def timer_library(result):
+    """Build an uninstrumented play timer once per checked source."""
+
     src = result.path
     timer = src.with_name("timer.c")
     status = "play" in result.info["status"]
@@ -109,7 +120,20 @@ def play_time(result, image, plays):
         " return now() - start; }\n",
         encoding="ascii",
     )
-    lib = harness.build([src, timer], src.with_suffix(".so"))
+    return harness.build([src, timer], src.with_suffix(".so"))
+
+
+def play_time(result, image, plays, *, timer=None):
+    """Time a fresh instance so each repetition starts with the same static data."""
+    if timer is None:
+        lib = timer_library(result)
+    else:
+        path = harness.fresh(result.path.with_suffix(".so"))
+        try:
+            shutil.copyfile(timer._name, path)
+            lib = ctypes.CDLL(str(path))
+        finally:
+            path.unlink()
     ctypes.memmove((ctypes.c_uint8 * len(image)).in_dll(lib, "IO"), bytes(image), len(image))
     lib.init()
     lib.run.restype = ctypes.c_int64

@@ -203,7 +203,7 @@ def test_an_overrun_into_unchanging_code_reads_its_instruction_bytes(prefix, tmp
     labels, img, c, info = lifted(prefix, CODE)
     more = labels["more"]
     assert entries(info, labels["tab"]) == [[more, more + 1, "code"]]
-    assert re.search(r"io_write\(0xC010, table0\[cursor_cell0\]\)", T.body_of(c, "play"))
+    assert re.search(r"io_write\(0xC010, table0\[cursor_state0\]\)", T.body_of(c, "play"))
     assert headers(info, r"#define table0_LEN 5\b") and headers(info, r"table0_OVERRUN 0x03\b")
     assert not re.search(r"table0\[.+\] =", c)
     assert exact(tmp_path, img, labels, c, info)
@@ -219,7 +219,7 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert info["extents"]["counts"]["entries_variable"] == 1 and not info["unmirrored"]
     body = T.body_of(c, "play")
     m = re.search(r"\+\+(counter_state0);\n  (table\d+)\[3\] = \1;", body)
-    assert m and re.search(rf"io_write\(0xC002, {m[2]}\[cursor_cell0\]\)", body)
+    assert m and re.search(rf"io_write\(0xC002, {m[2]}\[cursor_state0\]\)", body)
     assert headers(info, rf"#define {m[2]}_ORG 0x{hi:04X}\b")
     assert headers(info, rf"#define {m[2]} \(\(uint8_t \*\)")
     [made] = info["extents"]["mirrors"]
@@ -281,7 +281,9 @@ def test_a_store_into_the_next_table_holds_it(prefix, tmp_path):
     object: the store is made plainly and the table's read sees it."""
     labels, img, c, info = lifted(prefix, STORE)
     arr = labels["arr"]
-    assert re.search(r"\n  latch0\[cursor_cell0\] = ", T.body_of(c, "play")) and "_END" not in c
+    assert (
+        re.search(r"\n  copy_latch0\[cursor_cell0\] = ", T.body_of(c, "play")) and "_END" not in c
+    )
     [o] = [o for o in info["extents"]["objects"] if o["start"] == arr]
     assert [t["start"] for t in o["tables"]] == [arr, labels["nxt"]]
     assert not harness.accepted(info)

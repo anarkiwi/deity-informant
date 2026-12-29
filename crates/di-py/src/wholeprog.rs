@@ -9,7 +9,7 @@ use di_pcode::{reg as R, Bus, Cpu, Halt, Lead, Opc, RETURN};
 use indicatif::{ProgressBar, ProgressStyle};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyDict, PyList};
+use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -1504,6 +1504,46 @@ pub fn reference_calls(
     })
 }
 
+#[derive(FromPyObject)]
+pub struct Runs {
+    ran: Option<Vec<u16>>,
+    ran_edges: Vec<(u16, u16)>,
+    unreachable: Vec<(u16, u16)>,
+    ran_accesses: Vec<(u16, bool, Vec<u16>)>,
+    ran_data: Vec<(u16, Vec<u16>)>,
+    ran_states: Vec<Vec<(u16, bool, Vec<u16>)>>,
+    ran_fetches: Vec<(u16, Vec<u8>)>,
+    guarded: Vec<u16>,
+    fields: Vec<(u16, u32)>,
+    unproven: Vec<u16>,
+    proving: Vec<u16>,
+}
+
+#[derive(FromPyObject)]
+pub struct Host<'py> {
+    bank: Option<Bound<'py, PyDict>>,
+    entry_sp: Option<u8>,
+    loaded: Option<(u32, u32)>,
+    free: Vec<(u16, Vec<u8>)>,
+    once: bool,
+    held: Vec<u16>,
+    hold: bool,
+    devices: Option<Lowered>,
+    holds: Vec<(u32, u32)>,
+    known: Vec<(u16, Vec<u8>)>,
+    driven: Option<Vec<(u16, Vec<u8>)>>,
+    started: bool,
+}
+
+#[derive(FromPyObject)]
+pub struct Options {
+    optimize: bool,
+    cycles: bool,
+    fold: bool,
+    sensitive: Option<Vec<u16>>,
+    checked: bool,
+}
+
 /// Lift ``entries`` of the program in ``image`` (the whole address space at entry): ``entries`` as
 /// ``[(pc, [(reg, values)])]``, ``volatile`` as ``[(lo, hi)]``, ``facts`` as a dict with
 /// ``starts``, ``edges``, ``writes``, ``page1`` and ``heights``; ``optimize=False`` keeps the emitted
@@ -1547,75 +1587,49 @@ pub fn reference_calls(
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 #[pyfunction]
-#[pyo3(signature = (image, entries, volatile=vec![], facts=None, optimize=true, cycles=false, bank=None, entry_sp=None, loaded=None, fold=false, sensitive=None, free=vec![], once=false, held=vec![], hold=false, devices=None, holds=vec![], checked=false, known=vec![], driven=None, started=false, ran=None, ran_edges=vec![], unreachable=vec![], ran_accesses=vec![], ran_data=vec![], ran_states=vec![], ran_fetches=vec![], guarded=vec![], fields=vec![], unproven=vec![], proving=vec![]))]
-#[allow(clippy::too_many_arguments)]
+#[pyo3(signature=(image,entries,volatile,facts,runs,host,options))]
 pub fn lift_program(
-    py: Python<'_>,
-    image: &[u8],
+    image: &Bound<'_, PyBytes>,
     entries: Vec<PyEntry>,
     volatile: Vec<(u32, u32)>,
     facts: Option<&Bound<'_, PyDict>>,
-    optimize: bool,
-    cycles: bool,
-    bank: Option<&Bound<'_, PyDict>>,
-    entry_sp: Option<u8>,
-    loaded: Option<(u32, u32)>,
-    fold: bool,
-    sensitive: Option<Vec<u16>>,
-    free: Vec<(u16, Vec<u8>)>,
-    once: bool,
-    held: Vec<u16>,
-    hold: bool,
-    devices: Option<Lowered>,
-    holds: Vec<(u32, u32)>,
-    checked: bool,
-    known: Vec<(u16, Vec<u8>)>,
-    driven: Option<Vec<(u16, Vec<u8>)>>,
-    started: bool,
-    ran: Option<Vec<u16>>,
-    ran_edges: Vec<(u16, u16)>,
-    unreachable: Vec<(u16, u16)>,
-    ran_accesses: Vec<(u16, bool, Vec<u16>)>,
-    ran_data: Vec<(u16, Vec<u16>)>,
-    ran_states: Vec<Vec<(u16, bool, Vec<u16>)>>,
-    ran_fetches: Vec<(u16, Vec<u8>)>,
-    guarded: Vec<u16>,
-    fields: Vec<(u16, u32)>,
-    unproven: Vec<u16>,
-    proving: Vec<u16>,
+    runs: Runs,
+    host: Host<'_>,
+    options: Options,
 ) -> PyResult<Program> {
-    let img = self::image(image)?;
+    let py = image.py();
+    let img = self::image(image.as_bytes())?;
     let es = self::entries(entries);
     let f = self::facts(facts)?;
-    let bank = bank_of(bank)?;
+    let bank = bank_of(host.bank.as_ref())?;
     let opts = Opts {
-        optimize,
-        cycles,
-        entry_sp,
-        sensitive,
-        loaded,
-        fold,
-        free,
-        held,
-        hold,
-        once,
-        devices: devices_of(devices)?,
-        holds,
-        checked,
-        known,
-        driven,
-        started,
-        ran,
-        ran_edges,
-        unreachable,
-        ran_accesses,
-        ran_data,
-        ran_states,
-        ran_fetches,
-        guarded,
-        fields,
-        unproven,
-        proving,
+        ran: runs.ran,
+        ran_edges: runs.ran_edges,
+        unreachable: runs.unreachable,
+        ran_accesses: runs.ran_accesses,
+        ran_data: runs.ran_data,
+        ran_states: runs.ran_states,
+        ran_fetches: runs.ran_fetches,
+        guarded: runs.guarded,
+        fields: runs.fields,
+        unproven: runs.unproven,
+        proving: runs.proving,
+        entry_sp: host.entry_sp,
+        loaded: host.loaded,
+        free: host.free,
+        once: host.once,
+        held: host.held,
+        hold: host.hold,
+        devices: devices_of(host.devices)?,
+        holds: host.holds,
+        known: host.known,
+        driven: host.driven,
+        started: host.started,
+        optimize: options.optimize,
+        cycles: options.cycles,
+        fold: options.fold,
+        sensitive: options.sensitive,
+        checked: options.checked,
     };
     Ok(Program::new(py.detach(|| {
         di_lift::lift_banked(&img, &es, &volatile, &f, opts, bank.as_ref())

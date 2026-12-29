@@ -28,6 +28,7 @@ from . import (
     viewplan,
     records,
     regions,
+    relocated,
     selection,
     rows as table_rows,
     unused,
@@ -165,7 +166,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: How many of each arithmetic idiom were read as one operation (:mod:`.arithmetic`).
         self.idioms = Counter()
         #: What a call of the one entry does to each state byte (:func:`playloop.steps`).
-        self.calls_do, self.elements_do, self.turns_do = {}, {}, {}
+        self.calls_do, self.elements_do = {}, {}
         self.prefix = ()
         #: The arrays that are words' halves, ``{low: high}`` (:meth:`word_arrays`).
         self.words = {}
@@ -195,6 +196,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.uses = uses.Uses()
         #: Per block array its objects (:meth:`block_objects`); per reader site its instructions.
         self.block_objs, self.object_pcs = {}, {}
+        self.relocations, self.bindings, self.displacements = [], {}, {}
         #: Per block object the loads reading it, ``[(function, op)]``.
         self.readers = defaultdict(list)
         #: Print each block object's reads as its ``Ob_j_AT(X, K)`` (``translate(placed=)``).
@@ -257,6 +259,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.bounded, self.cells, self.state = {}, None, Cells()
         #: The cell decisions of darc-cyty (:func:`darc_cyty.cells.cells`), or None.
         self.decided = None
+        self.external = {}
+        self.storage_policy = "isolated"
         #: The layout's named values (:class:`enums.Enums`), or None.
         self.enums = None
         #: Per opcode cell whose values the lift bounds, its values, ascending.
@@ -905,17 +909,15 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
         def view(low, table):
             if len(entries) == 1:
-                at = {n: (pc, self.access.pointer(pc)) for n, pc in table.pcs.items()}
                 found = playloop.analyse(
                     low,
                     entries[0],
                     table.reach,
                     self.prefix,
-                    at,
                     stores=table.stores,
                     fixed=table.fixed,
                 )
-                self.calls_do, self.elements_do, self.turns_do = found
+                self.calls_do, self.elements_do = found
 
         for f in self.funcs:
             arithmetic.hide(f)
@@ -1361,6 +1363,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 self.field_reasons[int(a)] = (
                     "unread" if a in st.unread else WHY[why[a]] or "field excluded"
                 )
+        for a in self.external.keys() - st.at.keys():
+            code = why[a] or (decided.why[a] if self.decided is None else self.decided.why[a])
+            if code:
+                self.external[a] = WHY[code]
+            elif a in st.unread:
+                self.external[a] = "unread"
         self.var_at = [a for a in sorted(st.at) if indirect[a]]
         made, gone, by = {}, set(st.unread), defaultdict(set)
         for f, o, one, v in found:
@@ -1445,13 +1453,45 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def objects(self):
         """The promotion candidates: the code cells and the other variable bytes of the code
         span (:attr:`cells`), and the data bytes outside it (not volatile, the stack page or a
-        table) an access reaches at a stride of at least 2 for each value of its index
+        table) written at a fixed address in certified code or reached at a stride of at least 2
+        for each value of its index
         (:meth:`records.Records.access`): records of objects;
         with the proven facts, those an instance's access reaches one per copy
         (:meth:`copy_bytes`)."""
         out, (lo, hi) = self.cells.copy(), self.mem.code_span
+        packed = (
+            {x for a, b in self.mem.pairs.items() if b == a + 1 for x in (a, b)}
+            if self.compact or self.storage_policy != "separate"
+            else set()
+        )
+        writable = (
+            {a for (_, store), at in self.proof.accesses.items() if store for a in at}
+            if self.proof is not None
+            else set()
+        )
+        port = self.below.port if self.below is not None else None
+        shared = selection.shared_storage(self, writable)
         for f in self.funcs:
-            for o, _, per in f.accesses():
+            for o, (start, end), per in f.accesses():
+                if start == end and not lo <= start < hi and start in writable:
+                    a = int(start)
+                    if 0x100 <= a < 0x200:
+                        self.external[a] = "stack"
+                    elif self.mem.vol[a]:
+                        self.external[a] = "volatile"
+                    elif port and a in (port.dir, port.data):
+                        self.external[a] = "bank port"
+                    elif self.below is not None and self.below.ram[a]:
+                        self.external[a] = "banked RAM"
+                    elif a in packed:
+                        self.external[a] = "contiguous pointer"
+                    elif self.mem.constant[a]:
+                        self.external[a] = "table"
+                    elif a in shared:
+                        self.external[a] = "shared storage"
+                    elif o.name != "func.call" and id(o) not in f.dropped:
+                        self.external[a] = "no independent storage"
+                        out[a] = True
                 if o.name == "func.call" or id(o) in f.dropped:
                     continue
                 if per:
@@ -1761,23 +1801,32 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if b not in self.block_objs:
             lo, hi = self.mem.blocks[b]
             extents, at, streams = [], {}, {}
-            for f in self.funcs if self.proof is not None else ():
-                for o, _, _ in f.accesses():
-                    runs = self.block(f, o) if o.name == "memref.load" else None
-                    if not runs or not self.arrayed(runs):
-                        continue
-                    if self.mem.block_of(runs[0][0], runs[-1][1] - 1) != b:
-                        continue
-                    got = [a for a in self.proven_set(f, o) or () if lo <= a < hi]
-                    key = (f.name, id(o))
-                    self.object_pcs[key] = self.copies_of(f.name, o.pc)
-                    at[key] = j = streams.setdefault(f.stream(o) or key, len(extents))
+            sites = [
+                (f, o)
+                for f in (self.funcs if self.proof is not None else ())
+                for o, _, _ in f.accesses()
+                if (runs := self.block(f, o))
+                and self.arrayed(runs)
+                and self.mem.block_of(runs[0][0], runs[-1][1] - 1) == b
+            ]
+            moved = relocated.plan(self, (lo, hi), sites)
+            for f, o in sites:
+                if is_write(o) and id(o) not in moved:
+                    continue
+                key = (f.name, id(o))
+                self.object_pcs[key] = self.copies_of(f.name, o.pc)
+                stream = moved[id(o)][0] if id(o) in moved else f.stream(o) or key
+                at[key] = j = streams.setdefault(stream, len(extents))
+                if id(o) in moved:
+                    self.bindings[b, j], self.displacements[id(o)] = moved[id(o)]
+                if not is_write(o):
                     self.readers[b, j].append((f, o))
-                    if j == len(extents):
-                        extents.append(None)
-                    if got:
-                        had = extents[j] or (got[0], got[-1] + 1)
-                        extents[j] = min(had[0], got[0]), max(had[1], got[-1] + 1)
+                if j == len(extents):
+                    extents.append(None)
+                got = [a for a in self.proven_set(f, o) or () if lo <= a < hi]
+                if got:
+                    had = extents[j] or (got[0], got[-1] + 1)
+                    extents[j] = min(had[0], got[0]), max(had[1], got[-1] + 1)
             extents = [e or (lo, lo) for e in extents]
             self.block_objs[b] = (extents, at)
         return self.block_objs[b]

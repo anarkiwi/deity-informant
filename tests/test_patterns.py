@@ -5,19 +5,20 @@ import pytest
 from deity_informant.cgen.patterns import recover
 
 
-def loaded(value, **attrs):
-    """A byte assigned an expression."""
-    return {"role": "latch", "loads": True, "moves": [{"load": {"value": value}}], **attrs}
-
-
 def test_strided_cursors_and_masked_words():
     """Stride counts updates even when a branch reloads or skips the cursor."""
-    word = {"word": [{"cell": 4}, {"cell": 9}]}
-    advance = {"add": [word, 6], "bits": 16}
     rows = recover(
         {
             "cells": {"1": {"role": "cursor", "reads": True, "steps": [-4], "sets": [0]}},
-            "words": {"4": loaded({"and": [advance, 1023], "bits": 16}, high=9, reads=True)},
+            "words": {
+                "4": {
+                    "role": "latch",
+                    "operations": [["step", 6, 1024]],
+                    "high": 9,
+                    "reads": True,
+                    "loads": True,
+                }
+            },
         }
     )
     assert (rows[1].stride, rows[1].modulus, rows[1].orbit) == (-4, 256, 64)
@@ -51,40 +52,25 @@ def test_rate_latch_and_modulators():
 
 
 @pytest.mark.parametrize(
-    "value,kind,update",
+    "op,kind",
     [
-        ({"and": [{"element": 3}, -65]}, "bit_latch", ("clear", 64)),
-        ({"or": [{"element": 3}, -128]}, "bit_latch", ("set_bits", 128)),
-        ({"xor": [{"element": 3}, 1]}, "bit_latch", ("toggle", 1)),
-        ({"shift": [{"element": 3}, -1]}, "shift_register", ("shift", -1)),
-        ({"sub": [0, {"element": 3}]}, "sign_flip", ("negate", 0)),
-        ({"add": [{"add": [{"element": 3}, 1]}, 2]}, "counter", ("step", 3, 256)),
+        ("clear", "bit_latch"),
+        ("set_bits", "bit_latch"),
+        ("toggle", "bit_latch"),
+        ("shift", "shift_register"),
+        ("negate", "sign_flip"),
     ],
 )
-def test_element_updates(value, kind, update):
-    row = recover({"elements": {3: loaded(value)}})[3]
-    assert row.kind == kind and row.operations == (update,)
+def test_element_updates(op, kind):
+    row = recover({"elements": {3: {"role": "latch", "loads": True, "operations": [[op, 1]]}}})[3]
+    assert row.kind == kind and row.operations == ((op, 1),)
 
 
 @pytest.mark.parametrize(
-    "value",
-    [
-        {"and": [{"add": [{"cell": 3}, 1]}, 5]},
-        {"add": [{"cell": 3, "seq": 4}, 1]},
-        {"sub": [{"cell": 2}, 1]},
-        {"or": [{"cell": 3}, {"cell": 2}]},
-        {"and": [{"cell": 3}, 7], "bits": 16},
-        {"either": [3, 4]},
-    ],
+    "attrs", [{"apart": True}, {"loads": True}, {"loads": True, "reloads": ["copy", "unknown"]}]
 )
-def test_incomplete_or_unrelated_updates_remain_latches(value):
-    row = recover({"cells": {3: loaded(value)}})[3]
-    assert row.kind == "latch" and not row.operations and row.orbit is None
-
-
-def test_unknown_update_prevents_uniform_stride():
-    row = loaded({"add": [{"cell": 1}, 1]}, reads=True)
-    row["moves"].append({"load": {}})
+def test_unknown_update_prevents_uniform_stride(attrs):
+    row = {"role": "latch", "reads": True, "steps": [1], **attrs}
     rows = recover(
         {
             "cells": {
@@ -99,33 +85,12 @@ def test_unknown_update_prevents_uniform_stride():
 
 
 def test_reloads_are_separate_from_the_cursor_stride():
-    rows = recover(
-        {
-            "cells": {
-                1: loaded({"stream": [4, 5]}),
-                2: loaded({"element": 16, "at": 1}),
-                3: loaded({"cell": 1}),
-                4: loaded({"element": 17, "at": 2}, role="cursor", steps=[2], reads=True, sets=[0]),
-            }
-        }
-    )
+    cells = {
+        a: {"role": "latch", "loads": True, "reloads": [kind]}
+        for a, kind in enumerate(("stream", "table", "copy", "table"), 1)
+    }
+    cells[4].update(role="cursor", steps=[2], reads=True, sets=[0])
+    rows = recover({"cells": cells})
     assert [rows[x].kind for x in (1, 2, 3)] == ["stream_latch", "table_latch", "copy_latch"]
     assert rows[4].reloads == ("constant", "table")
     assert rows[4].stride == 2 and rows[4].orbit == 128
-
-
-def test_word_halves_and_masked_identity_are_not_counted_as_advances():
-    partial = loaded({"add": [{"cell": 9}, 1]}, high=10)
-    partial["moves"][0]["half"] = "low"
-    rows = recover(
-        {
-            "cells": {
-                4: loaded({"and": [{"add": [{"cell": 4}, 16]}, 15]}),
-                5: loaded(17),
-                6: loaded({"cell": 7}, apart=True),
-            },
-            "words": {9: partial},
-        }
-    )
-    assert all(p.stride is None for p in rows.values())
-    assert rows[4].kind == "latch" and rows[5].reloads == ("constant",)

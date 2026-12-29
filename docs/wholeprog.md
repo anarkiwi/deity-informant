@@ -27,6 +27,13 @@ nothing but pushes reaches page 1 and none lands above the entry.
 
 The Rust core is `crates/di-lift`; `deity_informant._native` exposes it.
 
+Pass execution evidence as `runs=wholeprog.Runs(...)`, host memory and entry settings
+as `host=wholeprog.Host(...)` and code generation choices as `options=wholeprog.Options(...)`.
+For example, `wholeprog.lift(image, entries, host=wholeprog.Host(loaded=(lo, hi)),
+options=wholeprog.Options(cycles=True))` enables cycle counts. Arguments after `facts`
+are keyword-only. Flat keywords remain available. Supplying a group and any of its
+fields separately raises `TypeError`.
+
 ## Python
 
 ```python

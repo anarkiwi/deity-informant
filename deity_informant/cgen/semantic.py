@@ -4,7 +4,7 @@ from collections import defaultdict, deque
 
 from pycparser import c_ast as c
 
-from . import cnodes as cn, cursorviews, lookaside, wordviews
+from . import cnodes as cn, cursorsteps, cursorviews, lookaside, wordviews
 
 AT = "sequence_at"
 MACROS = {
@@ -116,11 +116,12 @@ def _reads(fn, body, tables):
         }
 
 
-def recover(nodes, entries):
+def recover(nodes, entries, pairs=(), aliases=None):
     """Keep decisions with the generated representation, independent of reporting."""
-    nodes, words = wordviews.recover(nodes)
+    nodes, words = wordviews.recover(nodes, pairs)
     nodes, cursors = cursorviews.recover(nodes)
     functions = {n.decl.name: n for n in nodes if isinstance(n, c.FuncDef)}
     tables = _tables(functions, entries)
     reads = [row for fn, body in functions.items() for row in _reads(fn, body, tables)]
-    return nodes, {"words": words, "cursors": cursors, "tables": reads}
+    steps = [row for body in functions.values() for row in cursorsteps.recover(body, AT, aliases)]
+    return nodes, {"words": words, "cursors": cursors, "tables": reads, "position_reads": steps}

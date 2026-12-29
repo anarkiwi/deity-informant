@@ -416,3 +416,38 @@ entry:  AND #7
         ]
         assert len(joins) == 2 and all(len(names) == 1 for names in joins), c
         assert joins[0].isdisjoint(joins[1]), c
+
+
+@pytest.mark.parametrize(
+    "operation,kind",
+    [
+        (
+            "CLC;LDA alo,X;ADC blo,X;STA alo,X;LDY bhi,X;BMI over;INC top,X;over: LDA ahi,X;ADC #0",
+            "add",
+        ),
+        ("LDY blo,X;STY $FB;CLC;LDA alo,X;ADC $FB;STA alo,X;LDA ahi,X;ADC $FB", "add"),
+        ("SEC;LDA alo,X;SBC blo,X;STA alo,X;LDA ahi,X;SBC #0", "sub"),
+        ("LDA blo,X;LSR A;LDA alo,X;ADC blo,X;STA alo,X;LDA ahi,X;ADC bhi,X", "add"),
+        ("LDA alo,X;EOR #$FF;CLC;ADC #1;STA alo,X;LDA ahi,X;EOR #$FF;ADC #0", "sub"),
+        ("LDA blo,X;EOR #$FF;SEC;ADC alo,X;STA alo,X;LDA bhi,X;EOR #$FF;ADC ahi,X", "sub"),
+        ("CLC;LDA alo,X;ADC blo,X;STA alo,X;BCC skip;INC ahi,X;skip: LDA ahi,X", "add"),
+    ],
+    ids=["branch", "repeated", "borrow", "carry-in", "negate", "complement", "carry-branch"],
+)
+def test_split_word_forms(prefix, tmp_path, operation, kind):
+    """The stored halves share a word operation over both carry outcomes."""
+    body = "\n        ".join(operation.split(";"))
+    src = f"""
+entry:  AND #7
+        TAX
+        {body}
+        STA ahi,X
+        STA $C001
+        LDA alo,X
+        STA $C000
+        RTS
+top:    .byte 1,2,3,4,5,6,7,8
+""" + WORDS
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), n=3))
+    assert idioms(info, **{kind: 1}), c
+    assert shifts(c, ">>").count(8) == 1, c

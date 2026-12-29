@@ -13,7 +13,7 @@ from . import playloop
 class Pattern:
     """A state update and its uses. Addresses refer to the low byte of a word.
 
-    A stride is per update, subject to the conditions and reloads in the moves.
+    A stride is per update, subject to branches and reloads.
     A modulus describes the update's arithmetic. Outputs are SID register families
     reached by the value. Consumers use the value in a variable step.
     """
@@ -40,84 +40,20 @@ def _step(k, modulus):
     return "step", (k + half) % modulus - half, modulus
 
 
-def _update(value, own, bits):
-    """The constant operation on the incoming value, including low-bit wrap."""
-    if not isinstance(value, dict) or value.get("bits", 8) != bits:
-        return None
-    op = next((k for k in ("add", "sub", "and", "or", "xor", "shift") if k in value), None)
-    if not op or len(value[op]) != 2:
-        return None
-    x, k = value[op]
-    if op == "sub" and x == 0 and k == own:
-        return "negate", 0
-    if not isinstance(k, int):
-        return None
-    size = 1 << bits
-    if op == "and" and x != own:
-        modulus = (k % size) + 1
-        inner = _update(x, own, bits)
-        if inner and inner[0] == "step" and modulus > 1 and not modulus & (modulus - 1):
-            return _step(inner[1], min(inner[2], modulus))
-    if op in ("add", "sub"):
-        if x != own:
-            inner = _update(x, own, bits)
-            if not inner or inner[0] != "step" or inner[2] != size:
-                return None
-            offset = inner[1]
-        else:
-            offset = 0
-        return _step(offset + (k if op == "add" else -k), size)
-    if x != own:
-        return None
-    if op == "and":
-        return "clear", ~k % size
-    if op == "shift":
-        return op, k
-    return ("set_bits" if op == "or" else "toggle"), k % size
-
-
-def _reload(value, own):
-    """A direct replacement from a known source, independent of its index calculation."""
-    if isinstance(value, int):
-        return "constant"
-    if not isinstance(value, dict):
-        return None
-    if "stream" in value:
-        return "stream"
-    if "element" in value and "at" in value:
-        return "table"
-    if value.keys() == {"cell"} and "cell" in own and value != own:
-        return "copy"
-    if "word" in own and value.keys() == {"word"} and len(value["word"]) == 2:
-        halves = {_reload(v, x) for v, x in zip(value["word"], own["word"])}
-        if len(halves) == 1:
-            return halves.pop()
-    return None
-
-
-def _operations(row, own, bits):
-    """Separate whole-value updates from reloads, preserving changes of stride."""
-    reloads = {"constant"} if row.get("sets") else set()
-    if row.get("apart"):
-        return (), tuple(reloads)
+def _operations(row, bits):
+    """Require a complete summary before inferring a uniform stride."""
+    reloads = set(row.get("reloads", ()))
+    if (
+        row.get("apart")
+        or "unknown" in reloads
+        or (row.get("loads") and not (reloads or row.get("operations")))
+    ):
+        return (), ()
+    if row.get("sets"):
+        reloads.add("constant")
     ops = {_step(k, 1 << bits) for k in row.get("steps", ())}
     ops.update(("toggle", k) for k in row.get("flips", ()))
-    if row.get("loads"):
-        loads = [m for m in row.get("moves", ()) if "load" in m]
-        if not loads:
-            return (), ()
-        for m in loads:
-            value = m["load"].get("value")
-            if "half" in m:
-                return (), ()
-            if source := _reload(value, own):
-                reloads.add(source)
-            elif update := _update(value, own, bits):
-                if update[:2] == ("step", 0):
-                    return (), ()
-                ops.add(update)
-            else:
-                return (), ()
+    ops.update(map(tuple, row.get("operations", ())))
     return tuple(sorted(ops)), tuple(sorted(reloads))
 
 
@@ -164,11 +100,9 @@ def recover(moves):
             for source in row.get("by", ()):
                 consumers[source].add(a)
     found = {}
-    for a, (group, row) in rows.items():
-        key = "element" if group == "elements" else "cell"
+    for a, (_, row) in rows.items():
         high = row.get("high")
-        own = {key: a} if high is None else {"word": [{key: a}, {key: high}]}
-        ops, reloads = _operations(row, own, 8 if high is None else 16)
+        ops, reloads = _operations(row, 8 if high is None else 16)
         stride = modulus = None
         if len(ops) == 1 and ops[0][0] == "step" and not row.get("rates"):
             _, stride, modulus = ops[0]

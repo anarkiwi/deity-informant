@@ -14,6 +14,7 @@ from wayward_eagle.c.reduce import fallthrough
 
 from ..underlay import Unmapped
 from . import cnodes as cn, deviceplan, deviceviews, playloop, recompute, regions, selection, ssa
+from .exits import predicates as exit_predicates, simplify as simplify_exits
 from .exprs import (
     BINOP,
     CMP,
@@ -715,8 +716,20 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         cn.prov(node).sited = True
         return node
 
+    def relocated_ref(self, o, b):
+        """Index an init-bound block object by its original byte index."""
+        j = self.mod.object_of(b, self.f, o)
+        if id(o) not in self.mod.displacements:
+            return None
+        delta = self.mod.displacements[id(o)]
+        idx = self.byte_index(o, self.f.base_index(o)[1])
+        sub = cn.binop("+", cn.const(delta), idx.node) if delta else idx.node
+        return E(cn.index(cn.ident(f"O{b}_{j}"), sub), 0, 255, False, True, idx.refs)
+
     def block_ref(self, o, b):
         """The element ``Bb[...]`` of block array ``b`` access ``o`` addresses."""
+        if ref := self.relocated_ref(o, b):
+            return ref
         a = self.addr(self.f.address(o))
         return E(element(f"B{b}", a.node), 0, 255, False, True, a.refs)
 
@@ -800,6 +813,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if how[0] in ("region", "held"):
             return self.mem_ref(o, how[-1], how[0] == "held")
         if how[0] == "barray":
+            if ref := self.relocated_ref(o, how[1]):
+                return ref
             bi = self.f.base_index(o)
             if bi is not None:
                 at, idx = bi[0], self.byte_index(o, bi[1])
@@ -1804,9 +1819,12 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         )
         if self.f.gives:
             result_pieces(got, self.mod.ret_type(self.f))
+        exit_predicates(got)
         self.prov["pieces"] = [
             x.decl.name for x in got if x.decl.name != self.name and not is_helper(x)
         ]
+        for fd in got:
+            simplify_exits(fd)
         self.prov["gotos"] = goto_edges(got)
         left = Counter(map(tuple, self.prov["gotos"]))
         for e in structured:

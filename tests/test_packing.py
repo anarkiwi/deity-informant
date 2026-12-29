@@ -296,7 +296,7 @@ def test_an_object_reads_the_same_byte_with_its_origin_folded(runs):
     mem = types.SimpleNamespace(blocks=[block], blocks_used={0})
     spans = [(0x2000, 0x2010), (0x2040, 0x2080)]
     mod = types.SimpleNamespace(
-        uses=types.SimpleNamespace(objects={key}), block_objects=lambda b: (spans, {})
+        bindings={}, uses=types.SimpleNamespace(objects={key}), block_objects=lambda b: (spans, {})
     )
     packs = {} if runs is None else {0: runs}
     text = header.block_objects_h(mem, mod, packs, {("obj", *key): (0x2040, 0x2080)})
