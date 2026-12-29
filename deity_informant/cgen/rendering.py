@@ -21,6 +21,7 @@ from . import (
     cost,
     deviceviews,
     emit,
+    fixedviews,
     folds,
     frame,
     inventory,
@@ -299,10 +300,11 @@ def _text(p, mod, header):
     ram = True if ram is None else ram
     mem.displaced = displaced_arrays(mem, mod, fns)
     accessplan.bind(mod, fns)
+    scalars = {mod.var_name(a) for a in mod.state.scalars}
     if not mod.compact:
         recurrences.recover(
             fns,
-            {mod.var_name(a) for a in mod.state.scalars},
+            scalars,
             mod.access_aliases,
             constants=mod.konsts.keys(),
         )
@@ -311,8 +313,19 @@ def _text(p, mod, header):
         for a, b in mod.mem.pairs.items()
         if a in mod.state.scalars and b in mod.state.scalars
     }
+    spans = {f"C{j}": span for j, span in enumerate(mem.held)}
+    spans.update({f"R{k}": (org, org + n) for k, (org, n) in enumerate(mem.regions)})
+    spans.update(
+        {name: spans[a["region"]] for name, a in mod.access_aliases.items() if a.get("absolute")}
+    )
     fns, mod.prov["semantic"] = semantic.recover(
-        fns, {name for _, name in p.entries}, pairs, mod.access_aliases
+        fns,
+        {name for _, name in p.entries},
+        pairs,
+        mod.access_aliases,
+        scalars=scalars,
+        result_types=mod.result_types,
+        lanes=fixedviews.bind(fns, mod.konsts, spans),
     )
     used.update(
         x.name

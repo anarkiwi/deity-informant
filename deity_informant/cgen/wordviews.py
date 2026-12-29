@@ -7,7 +7,7 @@ from functools import cache
 from pycparser import c_ast as c
 from wayward_eagle.c import flow, query as cq, text
 
-from . import cnodes as cn, lookaside
+from . import cnodes as cn, fixedviews, indexproof, lookaside, returnpairs
 
 JOIN = "word_join"
 
@@ -41,8 +41,11 @@ class _Origin:
     subscript: c.Node
     coord: object
     row: str | None = None
+    lane: fixedviews.Lane | None = None
 
     def matches(self, high, held):
+        if self.lane or high.lane:
+            return bool(self.lane and high.lane and self.lane.matches(high.lane))
         if self.row != high.row or (self.row and not held):
             return False
         if self.name != high.name:
@@ -54,10 +57,13 @@ class _Origin:
         )
 
 
-def _source(expr, own):
+def _source(expr, own, lanes):
     """An element or row field indexed only by local scalar values."""
     at = _byte(expr)
-    if lookaside.element(at):
+    if at in lanes:
+        lane = lanes[at]
+        origin = _Origin(lane.name, lane.index, at.args.exprs[0].coord, lane=lane)
+    elif lookaside.element(at):
         origin = _Origin(at.name.name, at.subscript, at.name.coord)
     elif isinstance(at, c.StructRef) and at.type == "->" and isinstance(at.name, c.FuncCall):
         call = at.name
@@ -86,17 +92,47 @@ class _Parameter:
     position: int
 
 
+@dataclass(frozen=True)
+class _Field:
+    array: str
+    position: int
+    offset: int
+
+
+def _field(at, origin, vertex):
+    """An array load indexed by a surviving byte argument plus a constant."""
+    deps = cq.reads(at.subscript)
+    if len(deps) != 1 or at.row or at.lane:
+        return None
+    index = cn.ident(next(iter(deps)))
+    param = origin(index, vertex)
+    key, offset = lookaside._offset(at.subscript)
+    if isinstance(param, _Parameter) and key == cn.key(index) and 0 <= offset <= 65535 - 255:
+        return _Field(at.name, param.position, offset)
+    return None
+
+
 def _dependencies(at):
     return cq.reads(at.subscript) if isinstance(at, _Origin) else set()
 
 
-def _available(cfg, own, parameters):
+def _available(cfg, own, parameters, scalars, lanes):
     """Must-reaching byte definitions, killed by writing the byte or its index.
 
     Copies acquire their source's index dependencies once its definition reaches
     them on every path. The original read may have been overwritten in memory.
     """
     changed = [cq.writes(st) if st is not None else set() for st in cfg.nodes]
+    barriers = set()
+    if scalars:
+        reads = {lookaside.DATA, lookaside.READ, lookaside.NEXT, lookaside.ROW}
+        barriers = {
+            i
+            for i in cfg.order
+            if cfg.nodes[i] is not None
+            and any(cq.callee(call) not in reads for call in cq.calls(cfg.nodes[i]))
+        }
+    indexes = own | scalars
     held = {
         len(cfg.nodes) + i: (p.name, _Parameter(i))
         for i, p in enumerate(parameters)
@@ -111,8 +147,9 @@ def _available(cfg, own, parameters):
             continue
         if isinstance(_byte(expr), c.ID):
             pending[i] = name, _byte(expr).name
-        elif (at := _source(expr, own)) and name not in cq.reads(at.subscript):
-            held[i] = name, at
+        elif at := _source(expr, own if i in barriers else indexes, lanes):
+            if not changed[i] & cq.reads(at.subscript):
+                held[i] = name, at
     while True:
         defs, stop = defaultdict(int), defaultdict(int)
         gen = [0] * len(cfg.nodes)
@@ -126,6 +163,12 @@ def _available(cfg, own, parameters):
         for i, names in enumerate(changed):
             for name in names:
                 kill[i] |= stop[name]
+        if barriers:
+            affected = 0
+            for name in scalars & stop.keys():
+                affected |= stop[name]
+            for i in barriers:
+                kill[i] |= affected
         into, _ = flow.solve(cfg, gen, kill, universe=sum(gen))
         additions = {}
         for i, (name, source) in pending.items():
@@ -152,11 +195,14 @@ def _evidence(operand, at):
     }
 
 
-def _analyse(fn):
+def _analyse(fn, scalars=frozenset(), lanes=None, returned=None):
     cfg = flow.build(fn.body)
-    _, own_decls = cn.local_decls(fn)
+    names, own_decls = cn.local_decls(fn)
+    scalars = scalars - names.keys()
+    lanes = lanes or {}
     own = {d.name for d in own_decls if cn.is_byte(d.type) or cq.spelled(d.type, "uint16_t")}
-    held, defs, into, changed = _available(cfg, own, flow.parameters(fn))
+    indices = indexproof.Indices(cfg, own)
+    held, defs, into, changed = _available(cfg, own, flow.parameters(fn), scalars, lanes)
     calls = defaultdict(list)
     for i in cfg.order:
         if (st := cfg.nodes[i]) is not None:
@@ -166,11 +212,29 @@ def _analyse(fn):
     def origin(x, vertex):
         if isinstance(x, c.ID):
             return held.get((into[vertex] & defs[x.name]).bit_length() - 1)
-        return _source(x, own)
+        return _source(x, own, lanes)
 
     def operands(low, high, vertex, pairs):
         x, y = _byte(low), _byte(high)
-        return x, y, origin(x, vertex), origin(y, vertex), _scalar_pair(x, y, pairs, own)
+        lo, hi = origin(x, vertex), origin(y, vertex)
+        source = _scalar_pair(x, y, pairs, own)
+        if isinstance(x, c.ID) and isinstance(y, c.ID):
+            if returned:
+                source = returned.get((fn.decl.name, vertex, x.name, y.name), source)
+            if (
+                isinstance(lo, _Origin)
+                and isinstance(hi, _Origin)
+                and lo.name == hi.name
+                and not lo.row
+                and indices.adjacent(vertex, lo.subscript, hi.subscript)
+            ):
+                if not changed[vertex] & cq.reads(lo.subscript):
+                    source = lo.name, hi.name
+        if isinstance(lo, _Origin) and isinstance(hi, _Parameter):
+            lo = _field(lo, origin, vertex) or lo
+        elif isinstance(hi, _Origin) and isinstance(lo, _Parameter):
+            hi = _field(hi, origin, vertex) or hi
+        return x, y, lo, hi, source
 
     return cfg, changed, operands, calls
 
@@ -183,23 +247,58 @@ def _scalar_pair(x, y, pairs, own):
     return None
 
 
-def _arguments(analysis, callee, a, b, pairs):
+def _mixed(fn, field, other, args, changed, operands, vertex, pairs, reverse):
+    """Compare a helper's field with the caller's held byte at the actual index."""
+    index, value = args[field.position], args[other]
+    if not isinstance(index, c.ID) or not isinstance(value, c.ID):
+        return None
+    _, decls = cn.local_decls(fn)
+    if not any(d.name == index.name and cn.is_byte(d.type) for d in decls):
+        return None
+    _, _, at, _, _ = operands(value, value, vertex, pairs)
+    if (
+        not isinstance(at, _Origin)
+        or at.row
+        or at.lane
+        or {index.name, value.name} & changed[vertex]
+    ):
+        return None
+    base, delta = lookaside._offset(at.subscript)
+    if base != cn.key(index):
+        return None
+    names = field.array, at.name
+    if field.array == at.name:
+        if delta != field.offset + (-1 if reverse else 1):
+            return None
+    elif delta != field.offset:
+        return None
+    return names[::-1] if reverse else names
+
+
+def _arguments(fn, analysis, callee, a, b, pairs):
     """Origins at each reachable call, keeping the two argument positions correlated."""
     _, changed, operands, calls = analysis
     for i, args in calls[callee]:
-        if max(a, b) >= len(args):
+        if any((k.position if isinstance(k, _Field) else k) >= len(args) for k in (a, b)):
             yield None
             return
+        if isinstance(a, _Field) or isinstance(b, _Field):
+            reverse = isinstance(b, _Field)
+            field, other = (b, a) if reverse else (a, b)
+            yield _mixed(fn, field, other, args, changed, operands, i, pairs, reverse)
+            continue
         x, y, lo, hi, scalar = operands(args[a], args[b], i, pairs)
         if changed[i] & (cq.reads(x) | cq.reads(y) | _dependencies(lo) | _dependencies(hi)):
             yield None
+        elif scalar:
+            yield scalar
         elif isinstance(lo, _Parameter) and isinstance(hi, _Parameter):
             yield lo, hi
         elif isinstance(lo, _Origin) and isinstance(hi, _Origin):
             held = isinstance(x, c.ID) and isinstance(y, c.ID)
             yield (lo.name, hi.name) if lo.matches(hi, held) else None
         else:
-            yield scalar
+            yield None
 
 
 def _pair_sources(nodes, entries, analyse, pairs):
@@ -232,7 +331,7 @@ def _pair_sources(nodes, entries, analyse, pairs):
             if a == b or callee not in helpers or not callers[callee]:
                 return None
             for fn in callers[callee]:
-                for pair in _arguments(analyse(fn), callee, a, b, pairs):
+                for pair in _arguments(fn, analyse(fn), callee, a, b, pairs):
                     if pair is None:
                         return None
                     if isinstance(pair[0], _Parameter):
@@ -259,6 +358,10 @@ def _recover(fn, candidates, rows, pairs, analyse, resolve):
             a, b, lo, hi, sources = operands(low, high, i, pairs)
             if isinstance(lo, _Parameter) and isinstance(hi, _Parameter):
                 sources = resolve(fn.decl.name, lo.position, hi.position)
+            elif isinstance(lo, _Field):
+                sources = resolve(fn.decl.name, lo, hi.position)
+            elif isinstance(hi, _Field):
+                sources = resolve(fn.decl.name, lo.position, hi)
             lo, hi = (at if isinstance(at, _Origin) else None for at in (lo, hi))
             reason = ""
             if candidates[node] > 1:
@@ -290,6 +393,8 @@ def _recover(fn, candidates, rows, pairs, analyse, resolve):
                 }
             )
             if recovered:
+                if not computed and lo and hi and lo.lane and hi.lane:
+                    lo.lane.paired = hi.lane.paired = True
                 result = cn.call(JOIN, low, b if cn.cast_type(high) == "uint16_t" else high)
                 sources = None if computed else sources or (lo.name, hi.name)
                 result.coord = replace(cn.prov(node), word_sources=sources)
@@ -297,10 +402,20 @@ def _recover(fn, candidates, rows, pairs, analyse, resolve):
     return cq.replaced(fn, replacements.get) if replacements else fn
 
 
-def recover(nodes, pairs=(), entries=()):
+def recover(nodes, pairs=(), entries=(), *, scalars=(), lanes=None, result_types=None):
     """Return rewritten functions and evidence for every fragmented join."""
     out, rows = [], []
-    analyse = cache(_analyse)
+    returned = {}
+    stable = set(scalars)
+    for fn in nodes:
+        if stable and isinstance(fn, c.FuncDef):
+            stable.difference_update(cq.addressed(fn.body))
+
+    @cache
+    def analyse(fn):
+        return _analyse(fn, stable, lanes, returned)
+
+    returned.update(returnpairs.recover(nodes, analyse, result_types))
     resolve = _pair_sources(nodes, entries, analyse, pairs)
     for fn in nodes:
         if isinstance(fn, c.FuncDef):

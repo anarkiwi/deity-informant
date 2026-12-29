@@ -257,6 +257,22 @@ source. Entry points, escaped functions and conflicting callers cannot supply
 this proof. A forwarded pair records the source names and keeps the helper's
 operands without copying a caller's index into the helper.
 
+When one byte loads inside a helper, its index must trace to the caller's
+actual byte argument. The other byte must use that same index in a parallel
+array or at the adjacent position. An unaliased scalar index remains usable
+until a write or a call with unknown effects. For cast indices, a reaching
+assignment must rule out the residue where the second subscript wraps.
+
+A returned record can carry two bytes if every return agrees on the same
+ordered sources. Copies must select both fields of one invocation. The pair
+survives a branch or loop only when every incoming path establishes it.
+
+Fixed word bases can name columns of a table. Each read must stay within
+its backing storage, using certified targets where available. The columns
+must use the same byte index and have disjoint address ranges or opposite
+address parity. A paired word plus a fixed displacement retains both the
+source pair and the displacement in its identity.
+
 The planner propagates base identities through reaching definitions, copies
 and helper arguments to a fixed point. For an additive read it must identify
 one base operand unambiguously. A known table yields `sequence_at`. A known

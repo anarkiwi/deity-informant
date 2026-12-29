@@ -45,6 +45,14 @@ def _source(fn, expr):
         return None, None
     if isinstance(expr.coord, cn.Prov) and expr.coord.word_sources:
         return None, expr.coord.word_sources
+    if isinstance(expr, c.BinaryOp) and expr.op == "+":
+        for term, offset in ((expr.left, expr.right), (expr.right, expr.left)):
+            if (
+                isinstance(term.coord, cn.Prov)
+                and term.coord.word_sources
+                and _base_kind(offset) == "fixed"
+            ):
+                return None, (*term.coord.word_sources, text(offset))
     if kind := _base_kind(expr):
         return None, _Base(kind, fn, expr)
     if isinstance(expr, c.ID):
@@ -146,7 +154,7 @@ def _tables(functions, entries):
     return values
 
 
-def _reads(fn, body, tables):
+def _reads(fn, body, tables, lanes):
     for call in cn.walk(body.body):
         if not isinstance(call, c.FuncCall) or not isinstance(call.name, c.ID):
             continue
@@ -170,6 +178,8 @@ def _reads(fn, body, tables):
         if isinstance(source, _Base):
             kind = source.kind
             source = (source.owner, text(source.value))
+        if source and lanes and call in lanes and lanes[call].paired:
+            kind, source = "table", lanes[call].name
         if source and len(bases) == 2:
             i = matches[0]
             call.name.name = AT if kind == "table" else INDEXED
@@ -184,12 +194,14 @@ def _reads(fn, body, tables):
         }
 
 
-def recover(nodes, entries, pairs=(), aliases=None):
+def recover(nodes, entries, pairs=(), aliases=None, *, scalars=(), lanes=None, result_types=None):
     """Keep decisions with the generated representation, independent of reporting."""
-    nodes, words = wordviews.recover(nodes, pairs, entries)
+    nodes, words = wordviews.recover(
+        nodes, pairs, entries, scalars=scalars, lanes=lanes, result_types=result_types
+    )
     nodes, cursors = cursorviews.recover(nodes)
     functions = {n.decl.name: n for n in nodes if isinstance(n, c.FuncDef)}
     tables = _tables(functions, entries)
-    reads = [row for fn, body in functions.items() for row in _reads(fn, body, tables)]
+    reads = [row for fn, body in functions.items() for row in _reads(fn, body, tables, lanes)]
     steps = [row for body in functions.values() for row in cursorsteps.recover(body, AT, aliases)]
     return nodes, {"words": words, "cursors": cursors, "tables": reads, "position_reads": steps}

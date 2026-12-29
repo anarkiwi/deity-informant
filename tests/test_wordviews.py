@@ -162,3 +162,19 @@ def test_row_fields(between, high, matched):
         assert (row["low"], row["high"]) == ("row0.f00", "row0.f01")
         assert row["evidence"]["high"]["pcs"] == [11]
         assert text(out).count("row0(i)") == 2
+
+
+@pytest.mark.parametrize(
+    "between,known", [("", True), ("++pos;", False), ("edit();", False), ("edit(&pos);", False)]
+)
+def test_stable_scalar_index(between, known):
+    fn = CParser().parse(TYPES + f"""
+    int step(void) {{
+        uint8_t lo = lows[pos];
+        {between}
+        uint8_t hi = highs[pos];
+        {JOIN}
+    }}""").ext[-1]
+    (result,), (row,) = wordviews.recover([fn], scalars={"pos"})
+    assert row["recovered"] == known
+    assert ("word_join(lo, hi)" in text(result)) == known
