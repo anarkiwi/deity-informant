@@ -144,3 +144,35 @@ def test_named_sequence(samples, tmp_path):
     view = json.loads((root / "summary.json").read_text())
     assert view["nominations"] == ["sequence-0"]
     assert view["regressions"]["sequence-1"] == {"add": ["identical"]}
+
+
+@pytest.mark.usefixtures("prefix")
+def test_automatic_study(tmp_path):
+    directory = tmp_path / "timer"
+    experiment.main(["capture", "timer", str(directory)])
+    row = next(dataset.rows([directory]))
+    path = tmp_path / "data.jsonl"
+    path.write_text(json.dumps(row) + "\n")
+    root = tmp_path / "study"
+    study.main([str(path), str(root), "--budget", "300", "--group-depth", "3", "--explain"])
+    report = json.loads((root / "search.json").read_text())
+    assert report["status"] == "matched" and report["probes"]
+    assert json.loads((root / "summary.json").read_text())["recommended"] == ["candidate"]
+    explore = tmp_path / "explore"
+    study.main(
+        [
+            str(path),
+            str(explore),
+            "--budget",
+            "30",
+            "--group-depth",
+            "1",
+            "--explore",
+            "2",
+            "--replay",
+        ]
+    )
+    alternatives = json.loads((explore / "search.json").read_text())["proposals"]
+    assert len(alternatives) == 2 and not alternatives[0]
+    measurements = json.loads((explore / "measurements.jsonl").read_text())["arms"]
+    assert "proposal-0" in measurements and "proposal-1" in measurements
