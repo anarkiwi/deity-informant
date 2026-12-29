@@ -1704,7 +1704,9 @@ def test_scratch_is_local_across_calls(prefix, tmp_path, src):
     """A temporary crosses calls in SSA while the persistent counter stays in memory."""
     labels, img, _, (c, h, info) = both(prefix, src)
     aliases = {a["address"]: name for name, a in info["access_aliases"].items()}
-    assert labels["tmp"] not in aliases and aliases[labels["cnt"]] in c
+    names = {addr: name for name, addr in info["state"]["vars"].items()}
+    assert labels["tmp"] not in aliases.keys() | names.keys()
+    assert aliases[labels["cnt"]] in c
     assert f'#define {aliases[labels["cnt"]]} ' in h
     plays(tmp_path, img, labels, c, info, 9)
 
@@ -2443,7 +2445,7 @@ def test_an_objects_index_wraps_where_the_runs_wrap_it(prefix, tmp_path, first):
     an index the runs take has wrapped."""
     labels, img, c, info = objects_of(STEPPED.replace("first", first), prefix)
     assert "data_at(O" in c
-    assert bool(re.search(r"\(uint8_t\)\(cursor_cell0 \+ 1\)\)", c)) == (first == "$FF")
+    assert bool(re.search(r"\(uint8_t\)\(cursor_state0 \+ 1\)\)", c)) == (first == "$FF")
     plays(tmp_path, img, labels, c, info, 12)
 
 
@@ -2485,7 +2487,8 @@ def test_cells_indexed_from_far_below_them_are_not_in_zero_page(prefix, tmp_path
         rf"#define {name} \(\(uint8_t \*\)\((R\d+)", " ".join(h.replace("\\\n", " ").split())
     )[1]
     held = re.findall(r'section\("\.data"\)\)\) uint8_t (\w+)\[', h)
-    assert set(held) == {cells} and len(info["regions"]) == 2
+    assert set(held) == {cells} and len(info["regions"]) == 1
+    assert labels["cnt"] in info["state"]["vars"].values()
 
 
 @pytest.mark.parametrize(
@@ -2538,7 +2541,7 @@ def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
     labels, img, (c0, _, _), (c, _, info) = both(prefix, BETWEEN)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"\brdC\d+\(", plain)
-    assert re.search(r"io_write\(0xC010, table0\[cursor_cell0\]\);", proven)
+    assert re.search(r"io_write\(0xC010, table0\[cursor_state0\]\);", proven)
     assert not re.search(r"\bC\d+[\[,]", proven)
     for h in info["headers"].values():
         assert f"#define table0_ORG 0x{labels['tab']:04X}" in h
@@ -2846,13 +2849,15 @@ end:
 
 def test_a_pointer_is_read_as_one_word(prefix, tmp_path):
     """Either output reads a pointer's adjacent bytes as one word."""
-    labels, img, (c, _, info), (small, _, meta) = translated(prefix, WORDPTR, {}, {"compact": True})
+    labels, img, (c, _, info), (small, _, meta) = translated(
+        prefix, WORDPTR, {"storage": "separate"}, {"compact": True}
+    )
     plays(tmp_path, img, labels, c, info, 6)
     (tmp_path / "small").mkdir()
     plays(tmp_path / "small", img, labels, small, meta, 6)
-    assert "word_at(" in small and "word_at(" in c
-    for found in (info, meta):
-        assert all(h.count("#define word_at(") == 2 for h in found["headers"].values())
+    assert "word_at(" in small and "word_join(" in c
+    assert info["state"]["pointer_words"] == meta["state"]["pointer_words"] == {0xFB: 0xFC}
+    assert all(h.count("#define word_at(") == 2 for h in meta["headers"].values())
 
 
 def test_strided_load_without_pc_uses_all_call_offsets(prefix, tmp_path, monkeypatch):

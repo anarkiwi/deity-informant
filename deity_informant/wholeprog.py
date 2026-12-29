@@ -6,14 +6,21 @@ varnodes ``[space, offset, size]``; ``Program.call`` executes it.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, fields, replace
+
 import numpy as np
 from awhbitahl.trace import Facts
 from tqdm import tqdm
 
 from . import _native
+from .devices import Model
 
 __all__ = [
     "REGS",
+    "Host",
+    "Runs",
+    "Options",
     "check",
     "entry_spec",
     "lift",
@@ -56,41 +63,119 @@ BACKEND = "jit"
 """The default ``Program.backend`` of :func:`lift`: ``"jit"`` or ``"interp"``."""
 
 
+@dataclass(frozen=True, kw_only=True)
+class Runs:
+    """Execution evidence, including the coverage of folded copies."""
+
+    ran: Iterable[int] | None = None
+    ran_edges: Iterable[tuple[int, int]] = ()
+    unreachable: Iterable[tuple[int, int]] = ()
+    ran_accesses: Iterable[tuple[int, bool, Iterable[int]]] = ()
+    ran_data: Iterable[tuple[int, Iterable[int]]] = ()
+    ran_states: Iterable[Iterable[tuple[int, bool, Iterable[int]]]] = ()
+    ran_fetches: Mapping[int, Iterable[int]] | None = None
+    guarded: Iterable[int] = ()
+    fields: Iterable[tuple[int, int]] = ()
+    unproven: Iterable[int] = ()
+    proving: Iterable[int] = ()
+
+    def lower(self):
+        """Canonical integer and site order for the native solver."""
+        return replace(
+            self,
+            ran=None if self.ran is None else sorted(map(int, self.ran)),
+            ran_edges=sorted(_ranges(self.ran_edges)),
+            unreachable=sorted(_ranges(self.unreachable)),
+            ran_accesses=_values(self.ran_accesses),
+            ran_data=_values(self.ran_data),
+            ran_states=[_values(state) for state in self.ran_states],
+            ran_fetches=_values(self.ran_fetches),
+            guarded=sorted(set(map(int, self.guarded))),
+            fields=sorted(_ranges(self.fields)),
+            unproven=sorted(map(int, self.unproven)),
+            proving=sorted(map(int, self.proving)),
+        )
+
+
+def _values(rows):
+    """Lower address/value pairs and access-site triples in stable numeric order."""
+    if isinstance(rows, Mapping):
+        rows = rows.items()
+    return sorted(
+        (int(a), *map(bool, flags), sorted(map(int, values)))
+        for a, *flags, values in (() if rows is None else rows)
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Host:
+    """Memory map, calling convention and initialization evidence."""
+
+    bank: dict | None = None
+    entry_sp: int | None = None
+    loaded: tuple[int, int] | None = None
+    free: Mapping[int, Iterable[int]] | None = None
+    once: bool = False
+    held: Iterable[int] = ()
+    hold: bool = False
+    devices: Model | None = None
+    holds: Iterable[tuple[int, int]] = ()
+    known: Mapping[int, Iterable[int]] | None = None
+    driven: Mapping[int, Iterable[int]] | None = None
+    started: bool = False
+
+    def lower(self, volatile):
+        """Keep the per-start order of free bytes and lower the device model."""
+        return replace(
+            self,
+            free=sorted((int(a), list(map(int, v))) for a, v in (self.free or {}).items()),
+            held=sorted(set(self.held)),
+            devices=None if self.devices is None else self.devices.lower(volatile),
+            holds=sorted(_ranges(self.holds)),
+            known=_values(self.known),
+            driven=None if self.driven is None else _values(self.driven),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Options:
+    """Code generation and execution choices."""
+
+    optimize: bool = True
+    cycles: bool = False
+    fold: bool = False
+    sensitive: Iterable[int] | None = None
+    checked: bool = False
+    backend: str | None = None
+
+
+def grouped(groups, options):
+    """Bind flat keyword arguments for existing callers, rejecting ambiguous overrides."""
+    for cls, value in groups:
+        keys = {f.name for f in fields(cls)} & options.keys()
+        if value is not None:
+            if not isinstance(value, cls) or keys:
+                raise TypeError(
+                    f"expected one {cls.__name__} without separate fields {sorted(keys)}"
+                )
+            yield value
+        else:
+            yield cls(**{k: options.pop(k) for k in keys})
+    if options:
+        raise TypeError(f"unexpected keyword argument {min(options)!r}")
+
+
 def lift(
     image,
     entries,
     volatile=(),
     facts=None,
-    optimize=True,
-    cycles=False,
-    bank=None,
-    backend=None,
-    entry_sp=None,
-    loaded=None,
-    fold=False,
-    sensitive=None,
-    free=None,
-    once=False,
-    held=(),
-    hold=False,
-    devices=None,
-    holds=(),
-    checked=False,
-    known=None,
-    driven=None,
-    started=False,
-    ran=None,
-    ran_edges=(),
-    unreachable=(),
-    ran_accesses=(),
-    ran_data=(),
-    ran_states=(),
-    ran_fetches=None,
-    guarded=(),
-    fields=(),
-    unproven=(),
-    proving=(),
-):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    *,
+    runs: Runs | None = None,
+    host: Host | None = None,
+    options: Options | None = None,
+    **legacy,
+):
     """Lift ``entries`` of the program in ``image`` (the memory each entry starts from);
     ``cycles=True`` counts cycles and stamps volatile accesses with them; ``bank`` is a bank
     map (e.g. ``smc.machines.banked_map()``) memory is seen through; ``backend`` (default
@@ -139,52 +224,21 @@ def lift(
     (darc-cyty's): copies whose cells lie in different fields are not folded (*Instances*);
     ``unproven`` the instructions left out of ``ran`` that are taken to have run where a class of
     copies pairs them with one of ``proving``."""
-    n = _native_or_raise()
-    prog = n.lift_program(
+    runs, host, options = grouped(((Runs, runs), (Host, host), (Options, options)), legacy)
+    if options.sensitive is not None:
+        options = replace(options, sensitive=sorted(set(options.sensitive)))
+    ranges = _ranges(volatile)
+    prog = _native_or_raise().lift_program(
         bytes(image),
         [entry_spec(e) for e in entries],
-        _ranges(volatile),
+        ranges,
         _facts(facts),
-        optimize,
-        cycles,
-        bank,
-        entry_sp,
-        loaded,
-        fold=fold,
-        sensitive=None if sensitive is None else sorted(set(sensitive)),
-        free=sorted((int(a), [int(x) for x in v]) for a, v in (free or {}).items()),
-        once=once,
-        held=sorted(set(held)),
-        hold=hold,
-        devices=None if devices is None else devices.lower(_ranges(volatile)),
-        holds=sorted((int(a), int(b)) for a, b in holds),
-        checked=checked,
-        known=sorted((int(a), sorted(int(x) for x in v)) for a, v in (known or {}).items()),
-        driven=(
-            None
-            if driven is None
-            else sorted((int(a), sorted(int(x) for x in v)) for a, v in driven.items())
-        ),
-        started=started,
-        ran=None if ran is None else sorted(int(a) for a in ran),
-        ran_edges=sorted((int(a), int(b)) for a, b in ran_edges),
-        unreachable=sorted((int(a), int(b)) for a, b in unreachable),
-        ran_accesses=_sites(ran_accesses),
-        ran_data=sorted((int(pc), sorted(map(int, at))) for pc, at in ran_data),
-        ran_states=[_sites(state) for state in ran_states],
-        ran_fetches=sorted((int(a), sorted(map(int, v))) for a, v in (ran_fetches or {}).items()),
-        guarded=sorted({int(pc) for pc in guarded}),
-        fields=sorted((int(a), int(f)) for a, f in fields),
-        unproven=sorted(map(int, unproven)),
-        proving=sorted(map(int, proving)),
+        runs.lower(),
+        host.lower(ranges),
+        options,
     )
-    prog.backend = backend or BACKEND
+    prog.backend = options.backend or BACKEND
     return prog
-
-
-def _sites(ran):
-    """The access sites ``ran`` (``(pc, store, addresses)`` each) as the native lift takes them."""
-    return sorted((int(p), bool(s), sorted(map(int, at))) for p, s, at in ran)
 
 
 def lift_many(jobs, progress=True, optimize=True, cycles=False):

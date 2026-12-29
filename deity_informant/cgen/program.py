@@ -202,7 +202,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         raise ValueError("declared tables are placed by run facts: they need proof")
     image, entries = bytes(image), list(entries)
     played, state, other = entries, None, None
-    kw = {"entry_sp": emit.ENTRY_REGS[3], "loaded": loaded, "fold": True, "devices": devices}
+    host = wholeprog.Host(entry_sp=emit.ENTRY_REGS[3], loaded=loaded, devices=devices)
     if states:
         state = gather(image, list(states), volatile)
         image, other = _together(state)
@@ -219,7 +219,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         if found.port is None and found.ram.any():
             raise underlay.Unmapped("the program uses RAM below a device: its proof has to map it")
         # What a volatile address answers is by the port: any byte, not the device's alone.
-        kw["devices"] = None
+        host = replace(host, devices=None)
 
     spent = collections.Counter()
 
@@ -242,29 +242,33 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             [q for q, _ in played],
             volatile,
             facts=facts if paths is None else run_evidence(facts, given, paths),
-            sensitive=sensitive,
-            free=free,
-            hold=other is not None,
-            holds=holds,
-            started=other is not None,
-            known=None if other is None else orbit_values(given, free, image),
-            driven=None if other is None else {},
-            ran=None if paths is None else sorted(paths.executed - unproven),
-            ran_edges=() if paths is None else sorted(paths.edges),
-            unreachable=[k for k, _ in dead],
-            ran_accesses=(
-                ()
-                if paths is None
-                else sorted((*k, sorted(at)) for k, at in paths.accesses.items())
+            options=wholeprog.Options(fold=True, sensitive=sensitive),
+            host=replace(
+                host,
+                free=free,
+                hold=other is not None,
+                holds=holds,
+                started=other is not None,
+                known=None if other is None else orbit_values(given, free, image),
+                driven=None if other is None else {},
             ),
-            ran_data=() if paths is None else _pointed(paths),
-            ran_states=_state_accesses(given) if paths is not None and given.states else (),
-            ran_fetches=None if paths is None else paths.fetches,
-            guarded=guarded,
-            fields=fields,
-            unproven=() if paths is None else paths.executed & unproven,
-            proving=given.executed if unproven else (),
-            **kw,
+            runs=wholeprog.Runs(
+                ran=None if paths is None else sorted(paths.executed - unproven),
+                ran_edges=() if paths is None else sorted(paths.edges),
+                unreachable=[k for k, _ in dead],
+                ran_accesses=(
+                    ()
+                    if paths is None
+                    else sorted((*k, sorted(at)) for k, at in paths.accesses.items())
+                ),
+                ran_data=() if paths is None else _pointed(paths),
+                ran_states=_state_accesses(given) if paths is not None and given.states else (),
+                ran_fetches=None if paths is None else paths.fetches,
+                guarded=guarded,
+                fields=fields,
+                unproven=() if paths is None else paths.executed & unproven,
+                proving=given.executed if unproven else (),
+            ),
         )
 
     def layout_of(prog):

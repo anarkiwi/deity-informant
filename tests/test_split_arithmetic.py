@@ -64,7 +64,8 @@ def test_split_arithmetic(prefix, tmp_path, setup, op, early):
 
 def _binary(c):
     preamble = (
-        "typedef unsigned char uint8_t; typedef unsigned short uint16_t;"
+        "typedef signed char int8_t; typedef unsigned char uint8_t;"
+        "typedef unsigned short uint16_t;"
         "typedef unsigned int uint32_t;"
     )
     body = c_parser.CParser().parse(preamble + T.body_of(c, "entry")).ext[-1].body
@@ -313,3 +314,34 @@ end:
     for kind, sites in {"load": ("entry", "r0", "r1", "back"), "store": ("w0", "w1")}.items():
         at = re.findall(rf'memref\.{kind} [^\n]*%M\[[^\n]* loc\("(0x\w+)"', text)
         assert {int(x, 16) for x in at} == {labels[s] for s in sites}
+
+
+def test_three_byte_accumulator(prefix, tmp_path):
+    """One word supplies both low bytes and the carry entering the third byte."""
+    src = """
+entry:  AND #7
+        TAX
+        CLC
+        LDA leftlo,X
+        ADC rightlo,X
+        STA leftlo,X
+        LDA lefthi,X
+        ADC righthi,X
+        STA lefthi,X
+        LDA top,X
+        ADC rate,X
+        STA top,X
+        STA $C002
+        LDA leftlo,X
+        STA $C000
+        LDA lefthi,X
+        STA $C001
+        RTS
+top:    .byte 0,1,2,3,4,5,6,7
+rate:   .byte 255,1,2,3,4,5,6,7
+""" + TABLES
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), n=3))
+    assert info["idioms"]["add"] == 1, c
+    binary = _binary(c)
+    assert sum(node.op == "<<" for node in binary) == 2, c
+    assert sum(node.op == "<" for node in binary) == 1, c

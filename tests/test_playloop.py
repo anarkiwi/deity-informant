@@ -1,8 +1,5 @@
 """What one call does to each state byte, read from play as the body of an endless loop."""
 
-import json
-import types
-
 import pytest
 
 import test_cgen as T
@@ -156,10 +153,6 @@ def test_a_word_moved_both_ways_is_a_sweep(prefix, tmp_path, monkeypatch):
             "by": [labels["rate"]],
             "high": labels["hi"],
             "regs": [0xD402, 0xD403],
-            "moves": [
-                {"seq": 1, "rate": -1, "when": [[[{"cell": labels["way"]}, "in", 1, 255]]]},
-                {"seq": 2, "rate": 1, "when": [[[{"cell": labels["way"]}, "in", 0, 0]]]},
-            ],
         }
     }
     assert cells["way"]["role"] == "flag" and cells["way"]["flips"] == [1]
@@ -691,7 +684,7 @@ def test_an_element_an_index_picks_is_swept(prefix, tmp_path, monkeypatch):
     assert wide["regs"] == [0xD402, 0xD403] and wide["by"] == [labels["rate"]]
     last = found[labels["last"]]
     assert (last["role"], last["sets"]) == ("latch", [7])
-    assert last["moves"] and all(m["set"] == 7 and m["when"] for m in last["moves"])
+    assert last["sets"] == [7]
 
 
 def test_a_store_at_another_index_is_no_update(prefix, tmp_path):
@@ -750,18 +743,6 @@ def test_a_copy_read_as_text_is_as_one_imported(prefix, tmp_path, monkeypatch):
             assert moves(prefix, tmp_path, src)[1] == got
 
 
-def test_moves_are_written_in_one_order_however_they_were_found():
-    """What sets of places a load is of has no order: neither has it one of its own."""
-    paths = types.SimpleNamespace(spelled=lambda when: [when])
-    said = [json.dumps({"cell": a}) for a in (9, 7)]
-    made = {(1, "load", (frozenset(), frozenset((9, 7)), x), None): n for n, x in enumerate(said)}
-    made[1, "load", (frozenset(), frozenset((8,)), None), "low"] = 2
-    made[0, "set", 5, None] = 3
-    got = playloop._moves(paths, made)
-    assert got == playloop._moves(paths, dict(reversed(made.items())))
-    assert [m["when"] for m in got] == [[3], [1], [0], [2]]
-
-
 def test_store_with_a_gap_preserves_the_counter_in_it(prefix):
     """The indexed store alternates between the two bytes flanking a counter."""
     src = """
@@ -784,3 +765,51 @@ end:
         img, [(entry, "entry")], [T.W.IO], loaded=loaded, prefix=prefix, proof=proof
     )
     assert info["state_moves"]["cells"][labels["tick"]]["steps"] == [1]
+
+
+@pytest.mark.parametrize(
+    "change, operation",
+    [
+        ("ASL A", ("shift", 1)),
+        ("LSR A", ("shift", -1)),
+        ("CLC\n        ADC #3\n        AND #15", ("step", 3, 16)),
+    ],
+)
+def test_carried_operations(prefix, tmp_path, change, operation):
+    """The actual loop supplies an operation summary without reconstructing paths."""
+    src = f"""
+entry:  LDA phase
+        {change}
+        STA phase
+        STA $C000
+        RTS
+phase:  .byte $57
+end:
+"""
+    labels, report = moves(prefix, tmp_path, src)
+    assert report["cells"][labels["phase"]]["operations"] == [operation]
+
+
+def test_masked_reload(prefix, tmp_path):
+    """An externally reloaded byte can have the same bits cleared repeatedly."""
+    labels, report = moves(
+        prefix,
+        tmp_path,
+        """
+entry:  LDX phase
+        STX $C001
+        LDA $C002
+        BNE store
+        TXA
+        AND #$F0
+store:  STA phase
+        STA $C000
+        RTS
+phase:  .byte $57
+end:
+""",
+    )
+    row = report["cells"].get(labels["phase"])
+    assert row and "operations" in row, report
+    assert row["operations"] == [("clear", 15)]
+    assert row["reloads"] == ["unknown"]

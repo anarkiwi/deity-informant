@@ -107,18 +107,54 @@ Run the replay and performance comparisons separately on held-out programs.
 Run `python -m deity_informant.cgen.planner lift.plan.json --templates`.
 The result identifies the source checkpoint by digest.
 
-* State components are strongly connected sets of known value and guard
-  dependencies, with incoming and outgoing addresses. Missing moves and
-  loads without a known expression stay unresolved. Families group matching
-  typed update trees. Substitute the corresponding bindings with
-  `templates.instantiate` to recover each member's exact ordered moves.
-  Matching shapes can have different constants. Parameter positions remain
-  independent even if some observations give them equal values.
+* State components are strongly connected sets of value dependencies
+  from `by` and `source`, with incoming and outgoing addresses. Families
+  group matching update summaries. Substitute the bindings with
+  `templates.instantiate` to recover each member's summary. The generated
+  C supplies ordering and control flow.
 * Address templates represent certified slot targets as base plus index
   times stride with explicit missing index runs. Fields with equal support
   and displacement below one stride are candidates for a common record.
   Shared selectors and aliasing require separate evidence. Conflicts report
   changes between certified and joined access sets.
+
+## Choosing physical storage
+
+Use `cgen.Output(storage="isolated")` for the default layout. A writable byte
+outside the code span can become an independent scalar when all accesses
+resolve to that byte and it has no live neighbor. Adjacent pointer bytes
+keep a single word load. The `shared` policy keeps external fixed bytes in
+their original regions. The `separate` policy also considers neighbors for
+promotion, subject to the same address and alias checks. Compact output keeps
+contiguous pointer loads under all three policies.
+
+The binding stage supplies named lvalues over retained bytes. Inspect
+`info["access_aliases"]` for their physical offsets, `info["state"]["vars"]`
+for independent allocations and `info["state"]["external_exclusions"]` for
+the reasons bytes stay in a region.
+
+For a measured choice, use `deity_informant.cgen.storage_study.compare`.
+Give it a callback that runs `harness.translate_and_replay` with the requested
+`storage` policy and distinct output paths. Keep the sources until it returns.
+Use one init and a fixed number of `play(0)` calls with the harness entry status.
+
+```python
+def replay(storage):
+    return harness.translate_and_replay(
+        image, entries, volatile, calls, directory / storage,
+        init="init", states=states, proof=proof, loaded=loaded, storage=storage,
+    )
+
+study = storage_study.compare(replay, image, len(calls) - 1)
+output = cgen.Output(storage=study["selected"])
+```
+
+The study rejects replay differences. It measures executable section sizes
+and alternates the order of fresh timed instances. A policy must preserve
+recovery coverage, size and median paired runtime in both timing orders
+against shared storage. Among those policies the smallest code wins, with
+runtime breaking ties. The measurements apply to the host compiler, target
+and workload used for the study. Normal translation runs no benchmark.
 
 ## Shared storage decisions
 

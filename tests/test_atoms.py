@@ -70,7 +70,7 @@ end:
 
 def test_a_displacement_of_a_pointer_is_a_number(prefix, tmp_path):
     """The byte after the one a pointer is at is at ``1 +`` it, whatever is kept at address 1."""
-    c, h, _ = tune(prefix, tmp_path, NEXT_BYTE)
+    c, h, _ = tune(prefix, tmp_path, NEXT_BYTE, storage="shared")
     assert re.search(r"R0_ORG 0x0001", h) and "sequence_at(O0_0, word_at(cursor_span0, 0), 1)" in c
 
 

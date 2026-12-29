@@ -252,7 +252,9 @@ def test_a_view_is_in_the_array_holding_all_its_sites_read(prefix, tmp_path):
     view of the array holding both: both states replay exactly as the original."""
     labels, img, _, (c, _, info) = both(prefix, CODED)
     for h in info["headers"].values():
-        assert re.search(r"#define latch0_LEN 12\b", h) and re.search(r"#define C0_LEN 12\b", h)
+        assert re.search(r"#define copy_latch0_LEN 12\b", h) and re.search(
+            r"#define C0_LEN 12\b", h
+        )
     assert replays(tmp_path, img, labels, c, info)
 
 
@@ -307,7 +309,7 @@ def test_a_store_made_only_inside_its_array_forwards_nothing_to_a_reload(prefix,
     the array the original overwrote differs from then on."""
     labels, img, (c, _, info) = translated(prefix, RELOAD, short_dst)
     body = T.body_of(c, "play")
-    assert bounded(body, info, r"if \(.+? < (latch0_END)\) \{\s*latch0\[", 3)
+    assert bounded(body, info, r"if \(.+? < (copy_latch0_END)\) \{\s*copy_latch0\[", 3)
     assert "upto" not in c
     assert {o["pc"] for o in harness.accepted(info)} == {labels["wr"]}
     for got in attributed(tmp_path, img, labels, c, info):

@@ -10,6 +10,18 @@ from . import packing, patterns, playloop, viewplan
 enabled = ContextVar("representation_rules", default=None)
 
 
+def shared_storage(mod, writable):
+    """Retain contiguous live bytes together while allowing independent scalar views."""
+    if mod.storage_policy == "shared" or not writable:
+        return writable
+    if mod.storage_policy == "separate":
+        return set()
+    touched = {a for targets in mod.proof.accesses.values() for a in targets}
+    for lo, hi in mod.mem.written:
+        touched.update(range(lo, hi))
+    return {a for a in writable if a - 1 in touched or a + 1 in touched}
+
+
 def allowed(rule):
     """Development studies can remove constructors, never add unsupported ones."""
     rules = enabled.get()
@@ -19,7 +31,7 @@ def allowed(rule):
 def state(mod):
     """Freeze carried updates once for representation selection and reporting."""
     mod.transitions = playloop.info(
-        mod.calls_do, mod.elements_do, mod.turns_do, extra=mod.scalar_roles, fields=mod.field_roles
+        mod.calls_do, mod.elements_do, extra=mod.scalar_roles, fields=mod.field_roles
     )
     mod.recurrences = patterns.recover(mod.transitions) if allowed("recurrence") else {}
 

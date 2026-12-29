@@ -714,6 +714,8 @@ class _Words:
         self.before, self.changes, self.linked, self.ops = {}, {}, set(), {}
         self.site, self.halves, self.made, self.read, self.words = None, {}, {}, {}, set()
         self.forms = Forms(f)
+        self.stored_high = set()
+        self.stored = {o.args[0] for o in f.walk() if o.name == "memref.store"}
         self.count = 0
 
     def emit(self, kind, *args, ty="i16", props=""):
@@ -896,10 +898,16 @@ class _Words:
             got = self.pairs(high, low, lows)
             if got is None:
                 continue
+            # Keep a single producer for a stored accumulator's middle digit.
+            # Temporary low bytes can instead feed an independent high word.
+            if site.res[0] in self.stored and self.stored_high.intersection(lows):
+                continue
             placed = self.join(site, [h for h, *_ in got[0] if h], lows)
             if not placed and not self.compact and all(n > 0 for _, n in low.terms):
                 return False
             word = self.word(*got)
+            if site.res[0] in self.stored and self.stored.intersection(lows):
+                self.stored_high.add(site.res[0])
             done = [(site.res[0], self.byte(word, True))]
             self.place(done + [(v, self.byte(word, False)) for v in lows])
             return True

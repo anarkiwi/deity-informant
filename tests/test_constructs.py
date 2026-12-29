@@ -133,7 +133,8 @@ second: LDA tab,X
         STA $C001
         TXA
         AND #$03
-save:   STA cnt
+update: STA cnt
+save:   STA tab,X
         RTS
 cnt:    .byte 0
 tab:    .byte 7,1,3,6,9
@@ -147,16 +148,26 @@ end:
         assert r["addrs"] == list(range(labels["tab"] + offset, labels["tab"] + offset + 4))
         assert r["exact_runs"] == [[labels["tab"] + offset, labels["tab"] + offset + 3]]
         assert c.splitlines()[r["lines"][0] - 1][r["column"] - 1 :].startswith(r["c"] + "[")
-    for label, kind, addr in [
-        ("port", "io-write", 0xC000),
-        ("save", "table-write", labels["cnt"]),
+    (counter,) = [
+        r
+        for r in side["constructs"]
+        if r["construct"] == "variable" and r["addrs"] == [labels["cnt"]]
+    ]
+    assert counter["facts"] == [
+        {"kind": "access", "pc": labels["entry"], "store": False, "addr": labels["cnt"]},
+        {"kind": "access", "pc": labels["update"], "store": True, "addr": labels["cnt"]},
+    ]
+    for label, kind, lo, hi in [
+        ("port", "io-write", 0xC000, 0xC000),
+        ("save", "table-write", labels["tab"] + 1, labels["tab"] + 4),
     ]:
         (rec,) = [
             r for r in side["constructs"] if r["pcs"] == [labels[label]] and r["construct"] == kind
         ]
-        assert rec["exact_runs"] == [[addr, addr]]
+        assert rec["exact_runs"] == [[lo, hi]]
         assert rec["facts"] == [
             {"kind": "access", "pc": labels[label], "store": True, "addr": addr}
+            for addr in range(lo, hi + 1)
         ]
         assert c.splitlines()[rec["lines"][0] - 1][rec["column"] - 1 :].startswith(rec["c"])
 
