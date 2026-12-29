@@ -84,3 +84,56 @@ def test_protected_study(samples, tmp_path):
     assert result["spent"] >= 2
     assert result["nominations"] == ["candidate"]
     assert (root / "study.sqlite").stat().st_size
+
+
+@pytest.mark.usefixtures("prefix")
+def test_replay_study(tmp_path):
+    directory = tmp_path / "timer"
+    experiment.main(["capture", "timer", str(directory)])
+    row = next(dataset.rows([directory]))
+    path = tmp_path / "data.jsonl"
+    path.write_text(json.dumps(row) + "\n")
+    out = tmp_path / "report.json"
+    assert schedule.main([str(path), "--out", str(out), "--budget", "100", "--reduce"]) == 0
+    root = tmp_path / "study"
+    study.main([str(path), str(out), str(root), "--replay", "--sequence", "unknown-pass"])
+    arms = json.loads((root / "measurements.jsonl").read_text())["arms"]
+    assert arms["production"]["cpu_ns"] > 0
+    assert arms["production"]["plays"] == row["metrics"]["plays"]
+    assert arms["candidate"]["verified"] == 1
+    assert arms["candidate"]["block_visits"] == arms["production"]["block_visits"]
+    assert arms["sequence-0"]["verified"] == 0 and "error" in arms["sequence-0"]
+    assert "sequence-0" not in json.loads((root / "summary.json").read_text())["nominations"]
+
+
+def test_replay_protection(samples, tmp_path, prefix):
+    row = samples[1]
+    row["metrics"] = {"plays": 1}
+    report = schedule.search([row], 60)
+    stage = tmp_path / "add/0"
+
+    def replay(_row):
+        result = mlir.run(prefix, ["mlir-opt", *row["flags"]], (stage / "input.mlir").read_text())
+        return dict(
+            dict.fromkeys(study.RECOVERY, 0),
+            plays=1,
+            unclassified_fields=int("arith.addi" in result),
+        )
+
+    root = tmp_path / "study"
+    summary = study.compare([row], report, root, replay=replay, sequences=["cse"])
+    assert "candidate" in summary["nominations"]
+    assert "sequence-0" not in summary["nominations"]
+    row["metrics"]["plays"] = 2
+    with pytest.raises(ValueError, match="play count"):
+        study.compare([row], report, tmp_path / "drift", replay=replay)
+
+
+def test_named_sequence(samples, tmp_path):
+    path = tmp_path / "cases.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in samples))
+    root = tmp_path / "study"
+    study.main([str(path), str(root), "--sequence", "canonicalize,cse", "--sequence", "cse"])
+    view = json.loads((root / "summary.json").read_text())
+    assert view["nominations"] == ["sequence-0"]
+    assert view["regressions"]["sequence-1"] == {"add": ["identical"]}

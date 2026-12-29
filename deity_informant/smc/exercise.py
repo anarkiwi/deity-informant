@@ -23,7 +23,7 @@ def _register(addr):
     return None
 
 
-def exercise(case):
+def exercise(case, *, timed=False):
     """The inventory of a playroutine.Case after a matching init and every play."""
     image, labels = assemble(case.source, case.origin)
     init, play = labels["init"], labels["play"]
@@ -51,4 +51,6 @@ def exercise(case):
             raise AssertionError(f"{case.name} replay difference {result.attributed.differ[0]}")
         report = result.info["inventory"]
         report["metrics"] = metrics.measure(result, image, entries, calls, _VOLATILE)
+        if timed:
+            report["metrics"]["cpu_ns"] = metrics.play_time(result, image, case.plays)
         return report
