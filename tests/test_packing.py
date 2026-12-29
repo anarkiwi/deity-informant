@@ -281,7 +281,7 @@ def test_a_header_keeps_what_an_unchecked_pointer_reads(prefix, tmp_path):
     each of the object their certified addresses lie in; each state's header keeps every byte
     any of them reads at its place. Both states replay."""
     labels, img, c, info = C.objects_of(SAMPLED, prefix)
-    read = set(re.findall(r"\bdata_at\((O(\d+)_\d+),", c))
+    read = set(re.findall(r"\b(?:data_at|indexed_at)\((O(\d+)_\d+),", c))
     assert len(read) == 3 and not re.search(r"\bC0[\[,]", c)
     for h in info["headers"].values():
         assert all(f"#define {o} ((const uint8_t *)(B{b} + " in h for o, b in read)
