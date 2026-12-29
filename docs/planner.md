@@ -101,3 +101,21 @@ Empty clauses stay unresolved under every arm. This analysis measures
 availability of representations. It cannot rank alternate generated binaries
 or justify dropping rules solely because they are redundant on one corpus.
 Run the replay and performance comparisons separately on held-out programs.
+
+## Derive families from a saved lift
+
+Run `python -m deity_informant.cgen.planner lift.plan.json --templates`.
+The result identifies the source checkpoint by digest.
+
+* State components are strongly connected sets of known value and guard
+  dependencies, with incoming and outgoing addresses. Missing moves and
+  loads without a known expression stay unresolved. Families group matching
+  typed update trees. Substitute the corresponding bindings with
+  `templates.instantiate` to recover each member's exact ordered moves.
+  Matching shapes can have different constants. Parameter positions remain
+  independent even if some observations give them equal values.
+* Address templates represent certified slot targets as base plus index
+  times stride with explicit missing index runs. Fields with equal support
+  and displacement below one stride are candidates for a common record.
+  Shared selectors and aliasing require separate evidence. Conflicts report
+  changes between certified and joined access sets.
