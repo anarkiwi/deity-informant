@@ -282,3 +282,46 @@ def test_pair_through_forwarding_and_saved_arguments(args):
     expected = ("lo", "hi") if "[" in args else pair
     assert rows["tables"][0]["table"] == expected
     assert "sequence_at(bytes, word_join(saved, hi_arg), 1)" in text(nodes[2])
+
+
+@pytest.mark.parametrize(
+    "first,second,index,expected",
+    [
+        ("lo[x]", "hi[i]", "i", ("lo", "hi")),
+        ("tbl[2+x]", "tbl[3+i]", "i", ("tbl", "tbl")),
+        ("tbl[2+x]", "tbl[4+i]", "i", None),
+        ("lo[x]", "hi[i]", "j", None),
+        ("lo[x]", "hi[i]", "i+1", None),
+        ("lo[x]", "hi[i+1]", "i", None),
+        ("lo[x]", "hi[i]", "i++", None),
+    ],
+)
+def test_mixed_argument_and_local_load(first, second, index, expected):
+    nodes = CParser().parse(f"""
+    typedef unsigned char uint8_t;
+    typedef unsigned short uint16_t;
+    static int step(uint8_t x, uint8_t b) {{
+        uint8_t a = {first};
+        return data_at(buf, (((uint16_t)b << 8) | a) + 1);
+    }}
+    int play(uint8_t i,uint8_t j) {{
+        uint8_t v = {second};
+        return step({index},v);
+    }}
+    """).ext
+    _, rows = semantic.recover(nodes, {"play"})
+    assert rows["tables"][0]["table"] == expected
+
+
+def test_mixed_low_argument():
+    nodes = CParser().parse("""
+    typedef unsigned char uint8_t;
+    typedef unsigned short uint16_t;
+    static int step(uint8_t a, uint8_t x) {
+        uint8_t b = buf[x+1];
+        return data_at(obj, (((uint16_t)b << 8) | a) + 1);
+    }
+    int play(uint8_t i) { uint8_t v = buf[i]; return step(v,i); }
+    """).ext
+    _, rows = semantic.recover(nodes, {"play"})
+    assert rows["tables"][0]["table"] == ("buf", "buf")
