@@ -129,7 +129,8 @@ def _state(mod, plan, owners):
     addresses = []
     for name, cells in plan.arrays.items():
         yield name, "field", list(cells), plan.backing or name, len(addresses)
-        addresses.extend(cells)
+        if plan.backing:
+            addresses.extend(cells)
     if plan.backing:
         owners[plan.backing] = set().union(*(owners[name] for name in plan.arrays))
         yield plan.backing, "fields", addresses, plan.backing, 0

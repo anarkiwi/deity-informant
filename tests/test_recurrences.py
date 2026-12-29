@@ -79,7 +79,12 @@ def _rewrite(body, aliases=None):
 @pytest.mark.parametrize("expr", ["rate", "3", "((uint16_t)K << 8 | rate)"])
 def test_local(expr):
     result = _rewrite(LOOP.replace("+ rate", "- " + expr))
-    assert "for (" not in result and " * " in result and "count = 1" in result
+    assert "for (" not in result and " * " in result and "count = 1" not in result
+
+
+def test_counter_live_at_exit():
+    result = _rewrite(LOOP.replace("return word;", "return word + count;"))
+    assert "for (" not in result and "count = 1" in result
 
 
 def test_live_out():

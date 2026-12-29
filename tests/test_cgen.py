@@ -8816,8 +8816,9 @@ def test_forwarded_results_shrink_signatures(prefix):
     assert not mod.forward()
 
 
-def test_split_field_storage(prefix, tmp_path):
-    """All units share a single backing record, with per-field evidence and initial data."""
+@pytest.mark.parametrize("compact", [True, False])
+def test_split_field_storage(prefix, tmp_path, compact):
+    """Fields share their evidence and initial data across both physical layouts."""
     img, labels, loaded = assemble(STRIDED)
     img = bytearray(img)
     img[0x3000:0x3002] = bytes((13, 19))
@@ -8833,14 +8834,22 @@ def test_split_field_storage(prefix, tmp_path):
             prefix=prefix,
             split=True,
             placed=True,
+            compact=compact,
         )
     rows = info["inventory"]["layouts"][0]["storage"]
-    fields = rows["cgen_fields"]
-    assert fields["bytes"] == 9
-    assert set(fields["views"]) == {"V0_f00", "V0_f01", "V1_f00"}
+    names = {"V0_f00", "V0_f01", "V1_f00"}
     assert rows["V0_f01"]["addresses"] == [0x3001, 0x3008, 0x300F]
-    assert sorted(rows[n]["offset"] for n in fields["views"]) == [0, 3, 6]
-    assert "entry" in fields["functions"]
+    if compact:
+        assert "cgen_fields" not in rows
+        for name in names:
+            assert rows[name]["backing"] == name and rows[name]["offset"] == 0
+            assert rows[name]["bytes"] == 3
+    else:
+        fields = rows["cgen_fields"]
+        assert fields["bytes"] == 9
+        assert set(fields["views"]) == names
+        assert sorted(rows[n]["offset"] for n in names) == [0, 3, 6]
+        assert "entry" in fields["functions"]
     (tmp_path / "t.h").write_text(h)
     for name, code in files.items():
         (tmp_path / name).write_text(code)

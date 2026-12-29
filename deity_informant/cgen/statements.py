@@ -293,13 +293,15 @@ def prune_projections(items, result_types=None):
 def zeroed(items):
     """Initialize to zero, in place, each declaration of statement list ``items`` and those
     nested in it without an initializer whose variable may be read before it is set."""
+    pending = {}
     for i, st in enumerate(items):
-        if (
-            isinstance(st, c_ast.Decl)
-            and st.init is None
-            and not cs.assigned_first(items[i + 1 :], st.name)
-        ):
-            st.init = cn.const(0)
+        if isinstance(st, c_ast.Decl) and st.init is None:
+            pending[st.name] = st
+            continue
+        if pending:
+            for name in cs.unassigned(items[i:], pending):
+                pending[name].init = cn.const(0)
+            pending.clear()
         for sub in cs.children(st):
             zeroed(sub)
 

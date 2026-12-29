@@ -179,4 +179,6 @@ def emit(form: Fixed | Indexed | Raw, names, expression) -> E | None:
     previous = names.setdefault(reg.name, reg)
     if (previous.index is None) != (reg.index is None) or previous._replace(index=reg.index) != reg:
         raise ValueError(f"inconsistent definition of {reg.name}")
+    if reg.index is not None and hi > previous.addr:
+        names[reg.name] = reg._replace(index=(hi - reg.base) // reg.stride)
     return E(node, lo, hi, True, refs=refs)

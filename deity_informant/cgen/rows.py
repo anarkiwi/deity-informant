@@ -66,25 +66,29 @@ class Bytes:
     def _settle(self, term):
         """Find the values of the leaf of ``term`` and of all it is computed from, each again
         where one it is made of has more."""
-        made, readers, todo = {}, defaultdict(list), [term]
+        readers, todo = defaultdict(dict), [term]
         while todo:
             t = todo.pop()
             if t.leaf is None or t.key in self.known:
                 continue
-            self.known[t.key] = np.zeros(0x100, dtype=bool)
-            made[t.key] = sources = self._sources(t.func, t.leaf)
-            for s in sources:
-                if s.leaf is not None:
-                    readers[s.key].append(t.key)
-                    todo.append(s)
-        todo = dict.fromkeys(made)
-        while todo:
-            key, _ = todo.popitem()
-            have = self.known[key]
-            got = np.logical_or.reduce([have, *map(self._image, made[key])])
-            if (got != have).any():
-                self.known[key] = got
-                todo |= dict.fromkeys(readers[key])
+            have = self.known[t.key] = np.zeros(0x100, dtype=bool)
+            for source in self._sources(t.func, t.leaf):
+                if source.leaf is None:
+                    have |= source.table
+                else:
+                    readers[source.key].setdefault(source.value, set()).add(t.key)
+                    todo.append(source)
+        pending = dict.fromkeys(readers)
+        while pending:
+            key, _ = pending.popitem()
+            for value, targets in readers[key].items():
+                image = self._image(self.terms[key[0], value])
+                for target in targets:
+                    have = self.known[target]
+                    if (image & ~have).any():
+                        have |= image
+                        if target in readers:
+                            pending[target] = None
 
     def _image(self, term):
         """The values of ``term`` over those known of its leaf."""

@@ -134,6 +134,14 @@ class Recompute:
         sees ``cell`` as ``o`` does."""
         f = self.f
         home, k = f.where[id(o)]
+        remote = []
+        for b, i in self.points.get(o.res[0], ()) if uses is None else uses:
+            if b is not home:
+                remote.append((b, i))
+            elif i <= k or self._clobbers(home, k + 1, i, cell):
+                return False
+        if not remote:
+            return True
         dirty = {home.name: self._clobbers(home, k + 1, len(home.ops), cell)}
         work = [home]
         entry = {}
@@ -148,13 +156,9 @@ class Recompute:
                     blk = f.block_of[s]
                     dirty[s] = entry[s] or self._clobbers(blk, 0, len(blk.ops), cell)
                     work.append(blk)
-        for b, i in self.points.get(o.res[0], ()) if uses is None else uses:
-            if b is home:
-                if i <= k or self._clobbers(home, k + 1, i, cell):
-                    return False
-            elif entry.get(b.name, True) or self._clobbers(b, 0, i, cell):
-                return False
-        return True
+        return all(
+            not entry.get(b.name, True) and not self._clobbers(b, 0, i, cell) for b, i in remote
+        )
 
     def loads(self):
         """The values of the loads to recompute at each use."""

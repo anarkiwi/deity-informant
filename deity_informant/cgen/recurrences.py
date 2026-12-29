@@ -198,11 +198,12 @@ def _collapse(loop, scope):
         return None
     if not (result := _closed(expr, count, scope, changed | storage)):
         return None
+    final = [] if _dead(scope, test, count.name) else [cn.assign(count, cn.const(1))]
     if isinstance(word, c.Decl):
         word.init = result
     else:
         word.rvalue = result
-    return c.Compound([word, *body[:cut], cn.assign(count, cn.const(1)), *rest])
+    return c.Compound([word, *body[:cut], *final, *rest])
 
 
 def _arm(arm):

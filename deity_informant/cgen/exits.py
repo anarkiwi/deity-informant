@@ -235,7 +235,7 @@ def predicates(functions):
 
 
 def _countdown(st):
-    """A byte visiting the closed interval [0,n] in descending order."""
+    """Express a private byte trip count without unsigned wraparound."""
     if not (isinstance(st.init, c.DeclList) and len(st.init.decls) == 1):
         return
     var = st.init.decls[0]
@@ -261,12 +261,11 @@ def _countdown(st):
     if cn.key(step) != cn.key(cn.assign(target, cn.binop("-", target, cn.const(1)))):
         return
     if cs.labels(cs.block(st.stmt)) or any(
-        var.name in cq.writes(x) | cq.addressed(x) for x in [st.stmt, *earlier]
+        var.name in cq.reads(x) | cq.writes(x) | cq.addressed(x) for x in [st.stmt, *earlier]
     ):
         return
     var.init = test.right
-    st.cond = c.UnaryOp("p--", test.left, test.coord)
-    st.next = c.ExprList(earlier) if len(earlier) > 1 else next(iter(earlier), None)
+    st.cond = cn.binop("!=", test.left, cn.const(0))
 
 
 def readable(st, types):

@@ -22,7 +22,7 @@ def _indirect(interval, data, region=None):
     )
     load = mlir.Op("memref.load", ["%v"], ["%m", "%a"], "", [])
     sink = mlir.Op("func.return", [], ["%v"], "", [])
-    fn = SimpleNamespace(mod=mod, users={"%v": [sink]}, dropped=set())
+    fn = SimpleNamespace(mod=mod, users={"%v": [sink]}, dropped=set(), sinks={})
     return cfunc._origin(fn, load, (0,), interval, region)
 
 

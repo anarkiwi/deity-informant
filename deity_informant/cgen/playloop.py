@@ -313,8 +313,13 @@ class _Loop(mlir.Values):
         computed from, with no read or comparison between."""
         if v in self.making:
             return self.making[v]
-        self.making[v] = seen = {}
-        todo = [(v, -1)]
+        self.making[v] = self.demands((v,))
+        return self.making[v]
+
+    def demands(self, roots):
+        """Union of operand bits needed by any root. Each transfer distributes over bitwise OR."""
+        seen = {}
+        todo = [(v, -1) for v in roots]
         while todo:
             v, bits = todo.pop()
             bits &= (1 << (self.width(v) or 64)) - 1
@@ -523,6 +528,8 @@ def signed(k, forms):
 def steps(loop):
     """``{address: Cell}`` of the state bytes of the :class:`_Loop` ``loop``, each half of a
     word with the word's moves and the registers it reaches itself."""
+    if not loop.cells:
+        return {}
     out = {a: Cell(word=at if len(at) > 1 else ()) for a, at in loop.cells.items()}
     regs = {}
     for head, cell in out.items():
@@ -594,10 +601,12 @@ def _element_uses(loop, place, arrays):
         for k in at:
             fields.setdefault(k, []).append(cell)
     loads = {v: fields[k] for v, (terms, k) in place.items() if terms and k in fields}
-    for v in place:
-        for x in loop.makes(loop.defs[v].args[0]).keys() & loads.keys():
-            for cell in loads[x]:
-                cell.reads = True
+    if not loads:
+        return
+    addresses = loop.demands(loop.defs[v].args[0] for v in place)
+    for x in addresses.keys() & loads.keys():
+        for cell in loads[x]:
+            cell.reads = True
     for reg, made in loop.sounds():
         for x in made.keys() & loads.keys():
             for cell in loads[x]:
@@ -697,44 +706,65 @@ def _inputs(f, v, row):
             row["inputs"].add("computed")
 
 
+def _uses(f, x, feeds, regs):
+    """Record direct sinks and return the values carrying x further."""
+    todo = []
+    for o in dict.fromkeys(f.users.get(x, ())):
+        if id(o) in f.dropped:
+            continue
+        if o.name.startswith("arith."):
+            if o.name == "arith.select" and o.args[0] == x:
+                feeds.add("predicate")
+            else:
+                todo.extend(o.res)
+        elif o.name.startswith("cf."):
+            if o.name != "cf.br" and o.args[0] == x:
+                feeds.add("predicate")
+            todo.extend(f.forwarded_args(o, x))
+        elif o.name in ("memref.load", "memref.store"):
+            if o.args[-1] == x:
+                feeds.add("selector")
+            if o.name == "memref.store" and o.args[0] == x:
+                feeds.add("store_data")
+        elif o.name == "func.return":
+            feeds.add("result")
+        elif o.name == "func.call":
+            if o.prop("callee") not in ("@io_write", "@io_read"):
+                feeds.add("argument")
+            elif o.args[0] == x:
+                feeds.add("io_selector")
+            else:
+                feeds.add("io_data")
+                at = f.const_of(o.args[0])
+                if at is not None and at & 65535 in SID:
+                    regs.add(at & 65535)
+    return todo
+
+
 def _feeds(f, v, row):
-    """Follow a scalar load to uses through SSA arithmetic and control-flow edges."""
-    todo, seen = [v], set()
-    feeds = row["feeds"]
+    """Solve sink reachability on the unexplored SSA subgraph, including cycles."""
+    parents, todo = defaultdict(set), [v]
     while todo:
         x = todo.pop()
-        if x in seen:
+        if x in f.sinks:
             continue
-        seen.add(x)
-        for o in dict.fromkeys(f.users.get(x, ())):
-            if id(o) in f.dropped:
-                continue
-            if o.name.startswith("arith."):
-                if o.name == "arith.select" and o.args[0] == x:
-                    feeds.add("predicate")
-                else:
-                    todo.extend(o.res)
-            elif o.name.startswith("cf."):
-                if o.name != "cf.br" and o.args[0] == x:
-                    feeds.add("predicate")
-                todo.extend(f.forwarded_args(o, x))
-            elif o.name in ("memref.load", "memref.store"):
-                if o.args[-1] == x:
-                    feeds.add("selector")
-                if o.name == "memref.store" and o.args[0] == x:
-                    feeds.add("store_data")
-            elif o.name == "func.return":
-                feeds.add("result")
-            elif o.name == "func.call":
-                if o.prop("callee") not in ("@io_write", "@io_read"):
-                    feeds.add("argument")
-                elif o.args[0] == x:
-                    feeds.add("io_selector")
-                else:
-                    feeds.add("io_data")
-                    at = f.const_of(o.args[0])
-                    if at is not None and at & 65535 in SID:
-                        row["regs"].add(at & 65535)
+        f.sinks[x] = (set(), set())
+        for child in _uses(f, x, *f.sinks[x]):
+            parents[child].add(x)
+            todo.append(child)
+    pending = dict.fromkeys(parents)
+    while pending:
+        x, _ = pending.popitem()
+        feeds, regs = f.sinks[x]
+        for parent in parents[x]:
+            roles, addresses = f.sinks[parent]
+            if not (feeds <= roles and regs <= addresses):
+                roles.update(feeds)
+                addresses.update(regs)
+                if parent in parents:
+                    pending[parent] = None
+    row["feeds"].update(f.sinks[v][0])
+    row["regs"].update(f.sinks[v][1])
 
 
 def scalar_roles(mod):
