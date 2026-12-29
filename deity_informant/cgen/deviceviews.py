@@ -109,12 +109,16 @@ def definitions(views):
         return
     yield "#include <stddef.h>"
     for bank in sorted({v.bank for v in views}, key=lambda b: (b.base, b.size)):
+        guard = f"CGEN_DEVICE_{bank.name}_DEFINED"
+        yield f"#ifndef {guard}"
+        yield f"#define {guard}"
         yield "typedef union {"
         yield f"  volatile uint8_t bytes[{bank.size}];"
         if bank.fields:
             fields = ", ".join(f.lower() for f in bank.fields)
             yield f"  struct {{ volatile uint8_t {fields}; }} row[{bank.count}];"
         yield f"}} di_{bank.name};"
+        yield "#endif"
     for form in sorted(views, key=lambda v: v.name):
         member = "bytes" if form.view.basis == "bank" else "row[0]." + form.view.role.lower()
         yield (

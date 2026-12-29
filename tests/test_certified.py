@@ -1062,7 +1062,7 @@ def test_reads_of_separate_tables_are_objects_read_directly(prefix, tmp_path):
     indexed by the address less its origin in each state's header: no block reader and no part
     search. Both states replay."""
     labels, img, c, info = objects_of(SPLIT, prefix)
-    assert not re.search(r"\bB\d+r\(|cgen_ix", c) and c.count("data_at(O") == 2
+    assert not re.search(r"\bB\d+r\(|cgen_ix", c) and c.count("sequence_at(O") == 2
     objs = [o for b in info["block_objects"].values() for o in b["objects"]]
     t1, t2 = labels["t1"], labels["t2"]
     assert sorted(objs) == [(t1, t1 + 6), (t2, t2 + 6)]
@@ -1077,7 +1077,7 @@ def test_a_pointer_read_through_a_block_reads_its_object_by_a_typed_pointer(pref
     constant bytes in every state's header, no slice of the block array: the ``.c`` reads
     ``O0_0[...]`` and ``O0_1[...]``, never the block itself. Both states replay."""
     labels, img, c, info = objects_of(SPLIT, prefix)
-    names = sorted(set(re.findall(r"\bdata_at\((O\d+_\d+),", c)))
+    names = sorted(set(re.findall(r"\bsequence_at\((O\d+_\d+),", c)))
     assert len(names) == 2 and not re.search(r"\bB\d+[\[,]", c)
     for h in info["headers"].values():
         for n in names:
@@ -1092,7 +1092,7 @@ def test_placed_blocks_lie_where_their_objects_are_at_their_origins(prefix, tmp_
     builds placed."""
     _, _, _, (c0, _, _) = both(prefix, SPLIT)
     labels, img, _, (c, _, info) = both(prefix, SPLIT, placed=True)
-    reads = re.compile(r"\bdata_at\(O\d+_\d+,")
+    reads = re.compile(r"\bsequence_at\(O\d+_\d+,")
     assert len(re.findall(r"\bO\d+_\d+_AT\(", c)) == len(reads.findall(c0)) == 2
     assert not reads.search(c)
     for a, h in info["headers"].items():
@@ -1186,7 +1186,7 @@ def test_a_read_takes_a_16_bit_offset_whatever_its_reach(prefix, tmp_path):
     for src, frames in ((SPLIT, 12), (WIDE, 300)):
         labels, img, c, info = objects_of(src, prefix)
         body = T.body_of(c, "play")
-        assert "(uint8_t)((" not in body and ("data_at(" in body or "CGEN_IX(" in body)
+        assert "(uint8_t)((" not in body and ("sequence_at(" in body or "CGEN_IX(" in body)
         plays(tmp_path, img, labels, c, info, frames)
 
 
@@ -1238,7 +1238,7 @@ def test_a_narrow_read_inside_a_wide_object_takes_no_byte_index(prefix, tmp_path
     t1 = labels["t1"]
     got = sorted(o for b in info["block_objects"].values() for o in b["objects"])
     assert got[0] == (t1, t1 + 270) and len(got) == 2 and t1 < got[1][0] < got[1][1] < t1 + 270
-    assert "data_at(O0_0, " in c and "data_at(O0_1, " in c
+    assert "sequence_at(O0_0, " in c and "sequence_at(O0_1, " in c
     assert "(uint8_t)((" not in c
     plays(tmp_path, img, labels, c, info, 300)
 

@@ -185,3 +185,32 @@ Both pipeline and representation searches minimize `raw_region_uses`.
 The metric excludes declarations, static initializers and macro definitions.
 `info["unbounded"]` separately lists pointer instructions lacking an address
 set. All counts describe the certified workload.
+
+## Semantic recovery
+
+The checkpoint and the inventory expose the same `semantic` decisions. The
+planner reads the structured C after storage binding and before formatting.
+Each row identifies a function, records the available evidence and says
+whether the planner recovered the relationship. Rejected candidates include
+a reason. The scope is the generated program under its lift assumptions.
+
+| Candidates | Recovered C | Unresolved metric |
+| --- | --- | --- |
+| High-byte shifts joined with a low byte through at least one temporary | `word_join(lo, hi)` | `fragmented_words` |
+| Conditional expressions probing a byte with `data_at` | `cursor_next(object, base, candidate, sentinel, reset)` | `unresolved_cursors` |
+| Additive `data_at` addresses, including cursor probes | `sequence_at(object, base, position)` or a cursor with a known base | `unresolved_table_reads` |
+
+For each of `words`, `cursors` and `tables`, compare the `_considered` and
+`_recovered` counts alongside the unresolved metric. These counts describe
+syntax candidates. An unmatched shift can be arithmetic, and a conditional
+read can serve a purpose other than cursor movement. A cursor can have a
+known sentinel and an unknown source table, so the categories overlap.
+
+A word join requires both array reads to reach the join with the same
+unchanged index. Each read stays on its original path. The cursor accessor
+keeps the candidate expression's promotions and evaluates the reset only
+when the probe equals the sentinel. A sequence base must have a single
+source word table or pair of arrays across its definitions and incoming
+calls. The planner propagates those identities through copies and helper
+arguments to a fixed point. The emitted accesses retain the original
+object, dynamic address arithmetic and byte storage.

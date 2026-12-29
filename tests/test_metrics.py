@@ -40,11 +40,25 @@ def test_physical_coverage():
     }
     report = {
         "layouts": [layout],
+        "semantic": {
+            "words": [{"recovered": True}, {"recovered": False}],
+            "cursors": [{"recovered": False}],
+            "tables": [{"recovered": True}],
+        },
         "smc": {"unlifted": 3},
         "region_uses": [{"raw": True}, {"raw": False}],
         "io": [{"form": "group"}, {"form": "raw"}],
     }
     assert recovery(report) == {
+        "words_considered": 2,
+        "words_recovered": 1,
+        "fragmented_words": 1,
+        "cursors_considered": 1,
+        "cursors_recovered": 0,
+        "unresolved_cursors": 1,
+        "tables_considered": 1,
+        "tables_recovered": 1,
+        "unresolved_table_reads": 0,
         "mutable_globals": 2,
         "mutable_bytes": 4,
         "classified_bytes": 2,

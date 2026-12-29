@@ -165,6 +165,7 @@ def record(
             "aliases": mod.access_aliases,
             "region_uses": audit["region_uses"],
             "io": audit["io"],
+            "semantic": audit["semantic"],
             "operands": audit["smc"],
             "scratch": {"ssa": audit["ssa_scratch"], "frame": audit["frame_scratch"]},
             "variables": info["state"]["vars"],
