@@ -150,6 +150,8 @@ def substitute(stage, passes):
         index += 1
         result = mlir.invoke(prefix, argv, text)
         if index == target + 1:
+            if "--mem2reg" in expected and '"memref.alloca"(' in result:
+                raise RuntimeError("unpromoted cells cannot be lowered to C")
             observed["output"] = result
         return result
 

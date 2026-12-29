@@ -83,7 +83,7 @@ def test_protected_study(samples, tmp_path):
     result = json.loads((root / "summary.json").read_text())
     assert result["spent"] >= 2
     assert result["nominations"] == ["candidate"]
-    assert (root / "study.sqlite").stat().st_size
+    assert (root / "ledger.sqlite").stat().st_size
 
 
 @pytest.mark.usefixtures("prefix")
@@ -96,8 +96,15 @@ def test_replay_study(tmp_path):
     out = tmp_path / "report.json"
     assert schedule.main([str(path), "--out", str(out), "--budget", "100", "--reduce"]) == 0
     root = tmp_path / "study"
-    study.main([str(path), str(out), str(root), "--replay", "--sequence", "unknown-pass"])
+    study.main(
+        [str(path), str(out), str(root), "--replay", "--omit-groups", "--sequence", "unknown-pass"]
+    )
     arms = json.loads((root / "measurements.jsonl").read_text())["arms"]
+    result = json.loads((root / "result.json").read_text())
+    assert len(result["pipelines"]) == len(arms)
+    assert any("timer" in reason for reason in result["failures"].values())
+    assert "unpromoted cells" in arms["without-promote"]["error"]
+    assert arms["without-propagate"]["verified"] == 1
     assert arms["production"]["cpu_ns"] > 0
     assert arms["production"]["plays"] == row["metrics"]["plays"]
     assert arms["candidate"]["verified"] == 1

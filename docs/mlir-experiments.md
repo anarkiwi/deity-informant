@@ -48,12 +48,12 @@ Use `--reduce` for a faster first experiment. It preserves order and removes
 one invocation at a time until every remaining invocation has a training
 counterexample for its removal. The result can depend on deletion order.
 
-Stoneburner freezes the arms, snapshot digests, optimizer version and adapter
+The development dependency `stoneburner-mlir==0.1.0` freezes the arms, snapshot digests, optimizer version and adapter
 sources in a development plan before rerunning comparisons. Each program
 protects exact printed output and pass count independently. The batch includes
 rejected proposals and uses single omissions if search exhausted its budget.
 Use a fresh study directory for each run. Consult `summary.json` for nominations,
-`plan.json` for the sequences and `study.sqlite` for paired evidence.
+`pipelines.json` for distinct schedules, `result.json` for the Pareto frontier and failures and `ledger.sqlite` for paired evidence.
 
 A match only establishes agreement on these snapshots. Printed IR can hide
 internal optimizer state. Fewer passes need not reduce time. A production change
@@ -69,17 +69,18 @@ compare additional MLIR passes by name. The report argument is optional when
 proposing sequences directly.
 
 ```sh
-python -m deity_informant.cgen.study build/stages.jsonl build/schedule.json build/checked --replay
+python -m deity_informant.cgen.study build/stages.jsonl build/schedule.json build/checked --replay --omit-groups
 python -m deity_informant.cgen.study build/stages.jsonl build/alternatives --replay \
     --sequence canonicalize,mem2reg,inline,symbol-dce,sccp,cse \
     --sequence canonicalize,mem2reg,inline,symbol-dce,canonicalize,cse,sccp
 ```
 
+`--omit-groups` tests the main stage without each of promotion, inlining and symbol cleanup, simplification, and constant propagation with cleanup. The remaining groups keep production order. Equivalent schedules share the first label.
+
 Replay mode checks the proposal and explicit sequences. With an exhausted
 search and no explicit sequence it checks individual omissions. Production
 must reproduce the snapshot. Each alternative runs at the same stage with
-the same input and the same number of play calls. A failed replay loses the
-verification coordinate. Unavailable costs contribute no gain or loss.
+the same input and the same number of play calls. A failed replay excludes the whole challenger from nomination and records the failing case.
 A production failure or changed capture invalidates the comparison.
 
 The protected coordinates cover verification, unclassified globals and fields,

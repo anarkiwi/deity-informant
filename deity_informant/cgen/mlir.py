@@ -27,18 +27,13 @@ PRINT = (
     "--mlir-print-elementsattrs-with-hex-if-larger=-1",
 )
 #: The optimization pipeline: promote cells, inline the callees not marked ``no_inline``, fold.
-PIPELINE = (
-    "--canonicalize",
-    "--mem2reg",
-    "--inline",
-    "--symbol-dce",
-    "--canonicalize",
-    "--cse",
-    "--sccp",
-    "--canonicalize",
-    "--cse",
-    *PRINT,
-)
+GROUPS = {
+    "promote": ("--canonicalize", "--mem2reg"),
+    "inline": ("--inline", "--symbol-dce"),
+    "simplify": ("--canonicalize", "--cse"),
+    "propagate": ("--sccp", "--canonicalize", "--cse"),
+}
+PIPELINE = tuple(flag for group in GROUPS.values() for flag in group) + PRINT
 #: An operation's discardable attributes, past its properties.
 ATTRS = re.compile(r"\s*\{([^{}]*)\}")
 _CALLEE = re.compile(r"callee = @(\w+)(, no_inline)?(?=[,}])")
