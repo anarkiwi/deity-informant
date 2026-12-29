@@ -1,5 +1,7 @@
 # Machine code as C
 
+See [MLIR experiments](mlir-experiments.md) for capture, schedule search and paired validation.
+
 `deity_informant.cgen` translates the entry points of a 6502/6510 program to C99, structured
 with a `goto` exactly at each edge that has no structured form (*Structuring*): a `.c` holding only the code and a `.h` holding the data (each memory region's origin,
 length and initial bytes). The `.c` names nothing by address or content, nor any value init
@@ -553,7 +555,7 @@ header. This also requires that it is neither volatile nor live at the boundary.
 The code span is the hull of the constant bytes and of the reached instructions' bytes, each
 instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
 
-- A byte every access of which has one constant address is a **scalar**, `S_<offset>` (hex,
+- A byte every access of which has one constant address is a **scalar**. Its fallback name is `S_<offset>` (hex,
   from `CODE_ORG`; `S_I<offset>` from the loaded image's origin outside the code span). With
   run facts, a load or store through self-modified operand bytes, no index added, that takes
   one address on every certified run, and no other on a synthetic one, has that address

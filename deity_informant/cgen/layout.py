@@ -17,14 +17,16 @@ from pycparser.c_lexer import CLexer
 from . import cnodes as cn, enums, lookaside, playloop, printer, uses
 
 _ROLES = {*playloop.REGISTERS.values(), *playloop.KINDS.values(), "array", "table"}
-_ROLES |= {"row", "sweep", "counter", "flag", "cutoff", "freq", "pw"}
+_ROLES |= {"latch", "row", "sweep", "counter", "flag", "cutoff", "freq", "pw"}
 #: The names a translation, its header or its runtime may make themselves.
 RESERVED = re.compile(
     r"(?:.*_)?[A-Z][A-Z0-9]*(?:_.*)?|[a-z]{1,2}\d+|(?:rd|wr)[BC]\d+|B\d+r|cgen_.*|.*_[tx]"
-    rf"|(?:{'|'.join(sorted(_ROLES))})\d+(?:_lo|_hi)?|.*_(?:at|less)\d+(?:_lo|_hi)?"
+    rf"|(?:{'|'.join(sorted(_ROLES))})\d+(?:_lo|_hi)?"
+    r"|.*_(?:at|less|field|state|array)\d+(?:_lo|_hi)?"
 )
 #: The words of C23, the header's attributes and the runtime's functions and macros.
 WORDS = uses.HELPERS | lookaside.MACROS.keys() | {name for name, *_ in printer.RUNTIME_PROTOS}
+WORDS.add("machine_stack")
 WORDS |= set("alignas alignof bool constexpr false nullptr static_assert thread_local true".split())
 WORDS |= set("aligned asm leaf may_alias noinline noreturn section typeof unused weak".split())
 #: Why an array that starts in a table keeps its name where its runs read others' bytes.

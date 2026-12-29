@@ -47,6 +47,7 @@ from .header import (
     pointer_reads,
     rows_h,
     state_packs,
+    readonly,
     storage_h,
     unplaced,
 )
@@ -154,6 +155,7 @@ class _Text:
     unheld: list
     storage: dict
     fields: Fields
+    frozen: set
 
 
 def _held(p, b):
@@ -255,12 +257,22 @@ def _text(p, mod, header):
     used, helpers = set(mod.uses.symbols), set(mod.uses.helpers)
     var_spans, mapped = mod.var_spans()
     helpers |= ({"oob_rd"} if mod.uses.checked else set()) | ({"cgen_var"} if mapped else set())
+    if helpers & {"wr", "oob_wr"}:
+        mod.access_roles = playloop.access_roles(mod, dispatched=True)
     if helpers & {"oob_rd", "rd", "codechk"} and mem.held:
         used.add("CODE")
-    regions = sorted(
-        mod.uses.regions
-        | (set(range(len(mem.regions))) if helpers & {"oob_rd", "rd", "wr", "oob_wr"} else set())
-    )
+    ram = mod.stored()
+    regions = set(mod.uses.regions)
+    if helpers & {"rd", "oob_rd"}:
+        regions.update(range(len(mem.regions)))
+    elif helpers & {"wr", "oob_wr"}:
+        regions.update(
+            k
+            for k, (a, n) in enumerate(mem.regions)
+            if ram is None or ram[a : a + n].any() or mod.live[a : a + n].any()
+        )
+    regions = sorted(regions)
+    ram = True if ram is None else ram
     mem.displaced = displaced_arrays(mem, mod, fns)
     runtime, access = (mod.marks.add(("tag", f)) for f in ("runtime", "access"))
     c = [units.Part((runtime, PROLOGUE.format(header=header)), units.EVERY)]
@@ -278,8 +290,6 @@ def _text(p, mod, header):
     fields = Fields.plan(mod)
     for x in mod.state_c(fields):
         c.append(units.Part(_tagged(x, runtime), units.STATE if x.name else units.HEADER))
-    ram = mod.stored()
-    ram = True if ram is None else ram
     var_at = mod.var_lvalues()
     storage = {} if inventory.enabled.get() else None
     dispatch, unheld = access_helpers(
@@ -319,7 +329,17 @@ def _text(p, mod, header):
         )
         for x in fns
     ]
-    return _Text(c, used, helpers, regions, states, unheld, storage, fields)
+    return _Text(
+        c,
+        used,
+        helpers,
+        regions,
+        states,
+        unheld,
+        storage,
+        fields,
+        readonly(mod, used, helpers, regions) if p.proof is not None else set(),
+    )
 
 
 def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
@@ -332,12 +352,12 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     store = [] if named is None else named.header()
     store.extend(mod.result_decls())
     rows = copy.deepcopy(text.storage)
-    store += storage_h(mem, text.used, text.helpers, text.regions, at, rows)
+    store += storage_h(mem, text.used, text.helpers, text.regions, at, rows, frozen=text.frozen)
     if at is not None:
         objects = {key for key in mod.uses.objects if len(key) == 2 and key[0] in at}
         store += placed_h(at, objects)
     run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
-    written = mod.arrays | mod.mirrored
+    written = mod.uses.writable
     store += objects_h(mem, mod.dobjs, mem.packs, extents, run, written, mod.ext_len, rows)
     store += overrun_h(mod.dobjs, mod.ext_len, mod.ext_end)
     store += mod.state_h(text.fields)
@@ -409,7 +429,14 @@ def _info(p, mod, cells):
     self-modified instruction bytes are the mask ``cells``."""
     mem = mod.mem
     info = {
-        "state_moves": playloop.info(mod.calls_do, mod.elements_do, mod.turns_do),
+        "state_moves": playloop.info(
+            mod.calls_do,
+            mod.elements_do,
+            mod.turns_do,
+            extra=mod.scalar_roles,
+            fields=mod.field_roles,
+        )
+        | {"accesses": mod.access_roles},
         "arrays": {name: a for a, (name, _, _) in mod.dobjs.items() if name in mod.arrays},
         "objects": {
             name: {"address": a, "state": name in mod.arrays}
@@ -520,6 +547,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     mod.partition()
     timed("layout")
     mod.frame = shared.intersection(mod.state.scalars).difference(mod.var_at)
+    mod.plan_names()
     mod.structure()
     timed("structure")
     text = _text(p, mod, header)

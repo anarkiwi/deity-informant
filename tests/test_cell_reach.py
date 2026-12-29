@@ -157,7 +157,8 @@ def test_an_access_the_runs_keep_at_one_cell_is_that_cell(prefix, tmp_path):
     """The increment's address is any word to the lift and one patched immediate on every
     certified run: it is that cell's variable. Both states replay."""
     labels, img, c, info = lifted(prefix, patched_operand(["arg+1"]))
-    cell = f"S_{labels['arg'] + 1 - labels['play']:X}"
+    cell = "counter_state0"
+    assert info["state"]["vars"][cell] == labels["arg"] + 1
     assert f"++{cell};" in T.body_of(c, "play")
     assert f"io_write(0xC010, {cell});" in T.body_of(c, "play")
     C.plays(tmp_path, img, labels, c, info, 9)
@@ -168,7 +169,7 @@ def test_bytes_an_access_reaches_together_stay_bytes(prefix, tmp_path):
     its own, so both stay bytes of memory it indexes. Both states replay."""
     labels, img, c, info = lifted(prefix, patched_operand(["arg+1", "two+1"]))
     body = T.body_of(c, "play")
-    assert not re.search(r"io_write\(0xC01[01], S_", body)
+    assert not re.search(r"io_write\(0xC01[01], (?:S_|\w+_state)", body)
     C.plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -180,7 +181,7 @@ def test_an_io_call_touches_its_certified_addresses(prefix, tmp_path):
     labels, img, c, info = lifted(prefix, src)
     body = T.body_of(c, "play")
     assert not re.search(r"\b(rd|wr|io_read)\(", body)
-    assert re.search(r"io_write\(0xC010, S_[0-9A-F]+\);", body)
+    assert "io_write(0xC010, io_data_state0);" in body
     C.plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -189,7 +190,8 @@ def test_a_pointer_store_updates_the_promoted_immediate(prefix, tmp_path):
     on the calls reaching it, and both states replay."""
     src = device_pointer("buf:    .byte 0,0,0,0", "")
     labels, img, c, info = lifted(prefix, src)
-    cell = f"S_{labels['arg'] + 1 - labels['play']:X}"
+    cell = "io_data_state0"
+    assert info["state"]["vars"][cell] == labels["arg"] + 1
     body = T.body_of(c, "play")
     assert "wr(" in body
     assert f"io_write(0xC010, {cell});" in body
@@ -203,7 +205,7 @@ def test_a_throw_away_read_the_code_bounds_is_none(prefix, tmp_path):
     labels, img, c, info = lifted(prefix, PUSHED, (0xC0FF,))
     body = T.body_of(c, "play")
     assert "io_touch(" not in body and "rd(" not in body
-    assert re.search(r"io_write\(0xC010, S_[0-9A-F]+\);", body)
+    assert "io_write(0xC010, io_data_state0);" in body
     C.plays(tmp_path, img, labels, c, info, 9)
 
 

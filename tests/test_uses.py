@@ -16,7 +16,9 @@ def test_the_names_of_the_c_give_what_the_header_and_runtime_hold():
         c_ast.If(cn.ident("v3"), cn.call("trap", cn.const(0x12)), None),
     ]
     got = uses.of(nodes, {"table0": 6, "array1": ("held", 0)})
+    assert {"R3", "B1", "array1"} <= got.writable and "table0" not in got.writable
     assert got == uses.Uses(
+        writable=got.writable,
         regions={3, 6},
         checked={2},
         blocks={1, 2, 5},

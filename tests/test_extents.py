@@ -194,9 +194,9 @@ def test_every_store_of_the_runs_is_made(prefix, tmp_path):
     """The array a counter stores past its family's domain holds the entry it stores there: the
     store is plain, no site is a rule, and both states replay exactly as the original."""
     labels, img, _, (c, _, info) = both(prefix, STORES)
-    assert re.search(r"\n  array0\[.+\] = ", T.body_of(c, "play")) and "_END" not in c
+    assert re.search(r"\n  latch0\[.+\] = ", T.body_of(c, "play")) and "_END" not in c
     assert not info["overruns"] and info["extents"]["counts"]["entries_variable"] == 1
-    assert all(re.search(r"#define array0_LEN 4\b", h) for h in info["headers"].values())
+    assert all(re.search(r"#define latch0_LEN 4\b", h) for h in info["headers"].values())
     assert replays(tmp_path, img, labels, c, info)
 
 
@@ -208,7 +208,7 @@ def test_no_store_is_made_past_a_declared_array(prefix, tmp_path):
     labels, img, (c, _, info) = translated(prefix, STORES, short_dst)
     body = T.body_of(c, "play")
     assert bounded(body, info, OVER, 3, "_OVERRUN") and "upto" not in c
-    assert bounded(body, info, r"if \(.+? < (\w+_END\w*)\) \{\s*array\d+\[", 3)
+    assert bounded(body, info, r"if \(.+? < (latch0_END)\) \{\s*latch0\[", 3)
     sites = {o["pc"]: o for o in info["overruns"]}
     dst = labels["dst"]
     assert set(sites) == {labels["wr"]} and sites[labels["wr"]]["ok"] == [[dst, dst + 2]]
@@ -216,7 +216,7 @@ def test_no_store_is_made_past_a_declared_array(prefix, tmp_path):
     assert ext["counts"]["enforced"] == 2 and not ext["unenforced"]
     assert ext["counts"]["entries_variable"] == 1
     for h in info["headers"].values():
-        assert re.search(r"#define array\d+_LEN 3\b", h)
+        assert re.search(r"#define latch0_LEN 3\b", h)
         assert re.search(r"#define table\d+_LEN 4\b", h)
     for got in attributed(tmp_path, img, labels, c, info):
         assert got.hits == {labels["wr"]: 4} and explained(got)
@@ -239,7 +239,7 @@ def test_a_read_past_bytes_no_run_takes_reads_one_array(prefix, tmp_path):
     """An overrun entry past the program's end, with bytes between that nothing reads, is in the
     array of the table's entries, read plainly at its place: both states replay exactly."""
     labels, img, _, (c, _, info) = both(prefix, APART)
-    assert bounded(T.body_of(c, "play"), info, r"\b(table\d+)\[S_\w+\]", 3, "_OVERRUN")
+    assert bounded(T.body_of(c, "play"), info, r"\b(table0)\[cursor_state0\]", 3, "_OVERRUN")
     for h in info["headers"].values():
         assert re.search(r"#define table0_LEN 10\b", h)
         length = int(re.search(r"#define C0_LEN (\d+)", h)[1])
@@ -252,7 +252,7 @@ def test_a_view_is_in_the_array_holding_all_its_sites_read(prefix, tmp_path):
     view of the array holding both: both states replay exactly as the original."""
     labels, img, _, (c, _, info) = both(prefix, CODED)
     for h in info["headers"].values():
-        assert re.search(r"#define array0_LEN 12\b", h) and re.search(r"#define C0_LEN 12\b", h)
+        assert re.search(r"#define latch0_LEN 12\b", h) and re.search(r"#define C0_LEN 12\b", h)
     assert replays(tmp_path, img, labels, c, info)
 
 
@@ -307,7 +307,7 @@ def test_a_store_made_only_inside_its_array_forwards_nothing_to_a_reload(prefix,
     the array the original overwrote differs from then on."""
     labels, img, (c, _, info) = translated(prefix, RELOAD, short_dst)
     body = T.body_of(c, "play")
-    assert bounded(body, info, r"if \(.+? < (\w+_END\w*)\) \{\s*array\d+\[", 3)
+    assert bounded(body, info, r"if \(.+? < (latch0_END)\) \{\s*latch0\[", 3)
     assert "upto" not in c
     assert {o["pc"] for o in harness.accepted(info)} == {labels["wr"]}
     for got in attributed(tmp_path, img, labels, c, info):

@@ -131,6 +131,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 self.hw_index(o)
             found = self.mapped(o) and how[0] not in ("checked", "io", "var")
             self.places[id(o)] = self.mapped_target(o, how) if found else how
+            if self.places[id(o)][0] == "region" and o.name != "func.call":
+                self.mod.stack_view(self.f, o, how[1])
         s = Structurer(
             self.f.conds,
             self.f.quiet,
@@ -635,6 +637,11 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """The region element ``Rk[...]`` (with ``held`` the held constants' ``CODE[...]``)
         that access ``o`` addresses: the address modulo its width (16 bits, or 8 for a
         zero-page one), as the 6502 wraps it, less the origin."""
+        if id(o) in self.f.stack_indices:
+            sub = clean(self.ex(self.f.stack_indices[id(o)]), 8)
+            node = self.sited(o, "machine_stack")
+            cn.prov(node).access = (tuple(self.mod.copies_of(self.f.name, o.pc)), is_write(o))
+            return E(cn.index(node, sub.node), 0, 255, False, True, sub.refs)
         name = f"C{k}" if held else f"R{k}"
         c, rest = self.f.split(self.f.address(o))
         if rest in self.f.kptrs:

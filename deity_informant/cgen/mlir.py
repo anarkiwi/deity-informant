@@ -10,10 +10,12 @@ import functools
 import re
 import shutil
 import subprocess
+from contextvars import ContextVar
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+experiment = ContextVar("mlir_experiment", default=None)
 IMAGE = "di-mlir:llvm22-feedback"
 TOOLS = ("mlir-opt", "mlir-translate", "opt", "di-state")
 DOCKERFILE = (Path(__file__).resolve().parents[1] / "_llvm" / "mlir.Dockerfile").resolve()
@@ -67,6 +69,13 @@ def runner(build=False, local=True, *, tools=TOOLS):
 
 def run(prefix, argv, text):
     """The stdout of ``argv`` (under ``prefix``) fed ``text``."""
+    if argv[0] == "mlir-opt" and (hook := experiment.get()) is not None:
+        return hook(prefix, argv, text)
+    return invoke(prefix, argv, text)
+
+
+def invoke(prefix, argv, text):
+    """Invoke the tool directly, including from an experiment."""
     done = subprocess.run([*prefix, *argv], input=text, capture_output=True, text=True, check=False)
     if done.returncode:
         raise RuntimeError(f"{argv[0]}: {done.stderr[:4000]}")

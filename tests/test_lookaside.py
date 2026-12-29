@@ -209,7 +209,7 @@ end:
 def test_a_renamed_half_keeps_the_name_of_its_origin(prefix, tmp_path):
     """A half stored at an address less its array's origin names the one the ``.h`` defines."""
     labels, img, *_, (c, _, info) = both(prefix, TOPMOST)
-    assert "data_at(array0_lo, " in c and "data_at(array0_hi, " in c, c
+    assert "data_at(io_data_array0_lo, " in c and "data_at(io_data_array0_hi, " in c, c
     plays(tmp_path, img, labels, c, info, 40)
 
 

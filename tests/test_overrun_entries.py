@@ -218,7 +218,7 @@ def test_an_overrun_into_a_variable_mirrors_it_at_its_store(prefix, tmp_path):
     assert entries(info, hi) == [[tick, tick, "variable"], [tick + 1, tick + 1, "data"]]
     assert info["extents"]["counts"]["entries_variable"] == 1 and not info["unmirrored"]
     body = T.body_of(c, "play")
-    m = re.search(r"\+\+(S_\w+);\n  (table\d+)\[3\] = \1;", body)
+    m = re.search(r"\+\+(counter_state0);\n  (table\d+)\[3\] = \1;", body)
     assert m and re.search(rf"io_write\(0xC002, {m[2]}\[R\d+\[0\]\]\)", body)
     assert headers(info, rf"#define {m[2]}_ORG 0x{hi:04X}\b")
     assert headers(info, rf"#define {m[2]} \(\(uint8_t \*\)")
@@ -271,7 +271,7 @@ def test_an_overrun_into_a_self_modified_operand_mirrors_its_patch(prefix, tmp_p
     assert entries(info, labels["tab"]) == [[opnd, opnd, "code"], [opnd + 1, opnd + 1, "smc"]]
     assert info["extents"]["counts"]["entries_smc"] == 1 and not info["unmirrored"]
     body = T.body_of(c, "play")
-    assert re.search(r"(S_\w+) = v\d+;\n  table0\[4\] = \1;", body)
+    assert re.search(r"(computed_store_state0) = v\d+;\n  table0\[4\] = \1;", body)
     assert headers(info, r"#define table0 \(\(uint8_t \*\)")
     assert exact(tmp_path, img, labels, c, info)
 
@@ -281,7 +281,7 @@ def test_a_store_into_the_next_table_holds_it(prefix, tmp_path):
     object: the store is made plainly and the table's read sees it."""
     labels, img, c, info = lifted(prefix, STORE)
     arr = labels["arr"]
-    assert re.search(r"\n  array0\[R\d+\[0\]\] = ", T.body_of(c, "play")) and "_END" not in c
+    assert re.search(r"\n  latch0\[R\d+\[0\]\] = ", T.body_of(c, "play")) and "_END" not in c
     [o] = [o for o in info["extents"]["objects"] if o["start"] == arr]
     assert [t["start"] for t in o["tables"]] == [arr, labels["nxt"]]
     assert not harness.accepted(info)
@@ -389,7 +389,7 @@ def test_operand_state_in_blocks_needs_no_mirror_its_reads_never_see(prefix, tmp
     replay is exact."""
     labels, img, c, info = lifted(prefix, VOICES)
     assert not info["unmirrored"]
-    assert re.search(r"V\d+_f02\[v\d+\] = ", c)
+    assert re.search(r"accumulator_field1\[v\d+\] = ", c)
     assert re.search(r"table\d+\[v1\] & (\(uint8_t\))?v\d+\)", c)
     assert not re.search(r"table\d+\[[^]]+\] =", c)
     assert exact(tmp_path, img, labels, c, info)

@@ -75,6 +75,7 @@ def _block(mem, lo, hi):
 #: The type of an array the ``.c`` indexes from a place far below its start
 #: (:func:`displaced_arrays`): llvm-mos reduces that place to a byte where it has put the array
 #: in zero page, so the array names its section.
+CONST_DATA = '__attribute__((section(".rodata"))) const uint8_t'
 DATA = '__attribute__((section(".data"))) uint8_t'
 
 
@@ -105,7 +106,29 @@ def _block_size(block, runs):
     return block[1] - block[0] if runs is None else sum(z - a for a, z in runs)
 
 
-def storage_h(mem, used, helpers, regions, placed=None, inventory=None):
+def readonly(mod, used, helpers, regions):
+    """Arrays with no writable use through any view of the same allocation."""
+    mem = mod.mem
+    slices = held_slices(mem, used)
+    roots = {}
+    for name, (org, size) in _arrays(mem).items():
+        b = _block(mem, org, org + size)
+        roots[name] = f"B{b}" if b is not None else name
+    for k, j in enumerate(slices):
+        if j is not None:
+            roots[f"R{k}"] = roots[f"C{j}"]
+    writes = mod.uses.writable.copy()
+    for name, place, _ in mod.dobjs.values():
+        if name in writes:
+            writes.add(_array(place))
+    if helpers & {"wr", "oob_wr"}:
+        writes.update(f"R{k}" for k in regions)
+    writable = {roots.get(name, name) for name in writes}
+    immutable = (set(roots.values()) | {f"B{b}" for b in mem.blocks_used}) - writable
+    return immutable | {name for name, root in roots.items() if root in immutable}
+
+
+def storage_h(mem, used, helpers, regions, placed=None, inventory=None, *, frozen=()):
     """The ``.h``'s arrays, laid out by where the state puts its data: ``CGEN_STORAGE`` (the
     ``.c`` defines them by it) holds the held spans, the ``regions`` not inside one and the
     spans' data bits; a region inside a span is its slice; ``rd`` and ``wr`` find them by
@@ -128,7 +151,7 @@ def storage_h(mem, used, helpers, regions, placed=None, inventory=None):
             "bytes": int(size),
             "backing": backing or name,
             "offset": None if offset is None else int(offset),
-            "mutable": kind not in ("mask", "index"),
+            "mutable": kind not in ("mask", "index") and name not in frozen,
             "static": kind == "index",
         }
 
@@ -174,6 +197,15 @@ def storage_h(mem, used, helpers, regions, placed=None, inventory=None):
             defs.append(("const uint8_t", name, "", f"{name}_INIT"))
             if inventory is not None:
                 record(name, "mask", None, max(1, (_data_bits(mem, *mem.held[j]) + 7) // 8))
+    defs = [
+        (
+            typ if name not in frozen else CONST_DATA if typ == DATA else "const uint8_t",
+            name,
+            dim,
+            init,
+        )
+        for typ, name, dim, init in defs
+    ]
     out += _defined(defs, None if placed is None else {f"B{b}" for b in placed})
     whole = [f"R{k}" for k in regions if slices[k] is None]
     for name, arrays in (

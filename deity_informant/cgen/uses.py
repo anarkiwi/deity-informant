@@ -1,6 +1,7 @@
 """What the finished C names: the arrays, blocks and helpers the ``.h`` and the runtime hold."""
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 
 from pycparser import c_ast
@@ -28,6 +29,7 @@ class Uses:
     blocks: set = field(default_factory=set)
     readers: set = field(default_factory=set)
     written: set = field(default_factory=set)
+    writable: set = field(default_factory=set)
     objects: set = field(default_factory=set)
     helpers: set = field(default_factory=set)
     traps: set = field(default_factory=set)
@@ -65,11 +67,37 @@ class Uses:
 
 
 def of(nodes, views):
-    """The :class:`Uses` of ``nodes``."""
-    uses = Uses()
+    """Collect symbols and names that escape as pointers or are written.
+
+    Subtract read-only pointer uses from all references. Explicit stores
+    and address-taking keep the destination writable even when subscripted.
+    """
+    uses, refs = Uses(), Counter()
     for x in (x for node in nodes for x in cn.walk(node)):
         if isinstance(x, c_ast.ID):
             uses.name(x.name, views)
-        elif isinstance(x, c_ast.FuncCall) and getattr(x.name, "name", None) == "trap":
-            uses.traps.add(int(x.args.exprs[0].value, 0))
+            refs[x.name] += 1
+        elif isinstance(x, c_ast.ArrayRef) and isinstance(x.name, c_ast.ID):
+            refs[x.name.name] -= 1
+        elif isinstance(x, c_ast.FuncCall):
+            name = getattr(x.name, "name", None)
+            if name == "trap":
+                uses.traps.add(int(x.args.exprs[0].value, 0))
+            elif name == "CGEN_IX" and isinstance(x.args.exprs[0], c_ast.ID):
+                refs[x.args.exprs[0].name] -= 1
+        elif isinstance(x, c_ast.Decl) and isinstance(x.type, c_ast.ArrayDecl):
+            ptr = x.type.type
+            if isinstance(ptr, c_ast.PtrDecl) and "const" in ptr.type.quals and x.init:
+                refs.subtract(n.name for n in x.init.exprs if isinstance(n, c_ast.ID))
+        elif isinstance(x, c_ast.Assignment):
+            uses.writable.update(_targets(x.lvalue))
+        elif isinstance(x, c_ast.UnaryOp) and x.op in {"++", "--", "p++", "p--", "&"}:
+            uses.writable.update(_targets(x.expr))
+    uses.writable.update(+refs)
     return uses
+
+
+def _targets(value):
+    """The destination array, excluding arrays that compute its index."""
+    base = value.name if isinstance(value, c_ast.ArrayRef) else value
+    return (n.name for n in cn.walk(base) if isinstance(n, c_ast.ID))
