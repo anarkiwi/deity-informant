@@ -1458,7 +1458,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def array_kind(self, anchor):
         """Prefer the indexed update, including both halves of a word."""
         if anchor not in self.view_plans:
-            self.view_plans[anchor] = viewplan.choose(self, anchor)
+            self.view_plans[anchor] = selection.single(self, anchor)
         plan = self.view_plans[anchor]
         return plan["choices"][plan["rule"]]
 

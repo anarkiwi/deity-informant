@@ -134,3 +134,34 @@ The checkpoint retains recurrence descriptions and final object names.
 Verification checks the selection against the store witnesses and resolves
 mutable views to backing bytes per layout. Targets outside a particular
 start state's emitted extent supply no evidence for that layout.
+
+## Replay a policy search
+
+Install the development dependencies and build the native tools. Give each
+study a fresh output directory.
+
+```sh
+python -m deity_informant.cgen.replay_policy build/policy \
+  --checkpoints build/checkpoints/*.plan.json
+```
+
+Omit the checkpoint argument to use only generated programs. Saved checkpoints
+supply necessary coverage constraints. They do not count as new replays.
+The search minimizes enabled representation constructors over the observed
+vocabulary. Stoneburner-MLIR excludes each combination of disabled rules
+that leaves a required site uncovered. For a failed compile, replay or
+measurement it excludes only that complete assignment. The budget counts
+both kinds of attempts. Exhaustion without a plan exits unsuccessfully.
+
+The reference enables every constructor. Candidate translation runs under
+a scoped rule set. DI checks init and every play call, compares executable
+bytes, instrumented block visits and storage measurements, and rejects newly
+raw device sites, newly unresolved indexed stores and lost update roles.
+CPU times are diagnostic. The policy affects selection only and cannot
+override the evidence checks for a constructor.
+
+The tool freezes the selected rules and input digests in `development.json`
+before evaluating separate routing and transfer programs. `result.json`
+includes both measurements and losses per held-out case. A failed holdout
+remains a rejection. A successful run leaves the production default unchanged.
+Use fresh families for independent confirmation after tuning.
