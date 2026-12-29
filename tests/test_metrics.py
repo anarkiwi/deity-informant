@@ -53,12 +53,14 @@ def test_physical_coverage():
         "words_considered": 2,
         "words_recovered": 1,
         "fragmented_words": 1,
+        "unpaired_computed_words": 0,
         "cursors_considered": 1,
         "cursors_recovered": 0,
         "unresolved_cursors": 1,
         "tables_considered": 1,
         "tables_recovered": 1,
         "unresolved_table_reads": 0,
+        "indexed_accesses_without_table_identity": 0,
         "mutable_globals": 2,
         "mutable_bytes": 4,
         "classified_bytes": 2,
@@ -70,3 +72,29 @@ def test_physical_coverage():
         "raw_region_uses": 1,
         "raw_region_rejected_unmarked": 1,
     }
+
+
+def test_recovered_sites_without_paired_origins():
+    report = {
+        "layouts": [{"storage": {}, "mutable_globals": 0, "mutable_bytes": 0}],
+        "region_uses": [],
+        "smc": {"unlifted": 0},
+        "io": [],
+        "semantic": {
+            "words": [
+                {"recovered": True, "computed": False},
+                {"recovered": True, "computed": True},
+                {"recovered": False, "computed": False},
+            ],
+            "tables": [
+                {"recovered": True, "kind": kind}
+                for kind in ("table", "computed", "fixed", "displaced", "relocated", "page")
+            ]
+            + [{"recovered": False, "kind": None}],
+        },
+    }
+    counts = recovery(report)
+    assert counts["unpaired_computed_words"] == 1
+    assert counts["words_recovered"] == 2 and counts["fragmented_words"] == 1
+    assert counts["indexed_accesses_without_table_identity"] == 5
+    assert counts["tables_recovered"] == 6 and counts["unresolved_table_reads"] == 1

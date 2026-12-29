@@ -232,9 +232,9 @@ a reason. The scope is the generated program under its lift assumptions.
 
 | Candidates | Recovered C | Unresolved metric |
 | --- | --- | --- |
-| High-byte shifts joined with a low byte through at least one temporary | `word_join(lo, hi)` | `fragmented_words` |
+| High-byte shifts joined with a low byte using at least one identifier | `word_join(lo, hi)` | `fragmented_words` |
 | Conditional expressions probing a byte with `data_at` | `cursor_next(object, base, candidate, sentinel, reset)` | `unresolved_cursors` |
-| Additive `data_at` addresses, including cursor probes | `sequence_at(object, base, position)` or a cursor with a known base | `unresolved_table_reads` |
+| Additive `data_at` addresses, including cursor probes | `sequence_at`, `indexed_at` or a cursor with a known base | `unresolved_table_reads` |
 
 For each of `words`, `cursors` and `tables`, compare the `_considered` and
 `_recovered` counts alongside the unresolved metric. These counts describe
@@ -242,11 +242,26 @@ syntax candidates. An unmatched shift can be arithmetic, and a conditional
 read can serve a purpose other than cursor movement. A cursor can have a
 known sentinel and an unknown source table, so the categories overlap.
 
-A word join requires both array reads to reach the join with the same
-unchanged index. Each read stays on its original path. The cursor accessor
-keeps the candidate expression's promotions and evaluates the reset only
-when the probe equals the sentinel. A sequence base must have a single
-source word table or pair of arrays across its definitions and incoming
-calls. The planner propagates those identities through copies and helper
-arguments to a fixed point. The emitted accesses retain the original
-object, dynamic address arithmetic and byte storage.
+`word_join` combines the original operands. Each byte read stays on its
+original path. Pair evidence can come from known scalar pairs, two arrays
+at the same index, adjacent bytes of one array or distinct fields of one
+row. Held bytes must reach the join with their indices unchanged. When the
+expression itself establishes a computed word, the planner can emit the join
+without proving a pair. `pair_rejection` records why the pair check failed.
+
+The planner propagates base identities through reaching definitions, copies
+and helper arguments to a fixed point. For an additive read it must identify
+one base operand unambiguously. A known table yields `sequence_at`. A known
+base without table identity yields `indexed_at`. Both retain the original
+object, address arithmetic and byte storage. Cursor probes keep `cursor_next`
+regardless of base classification. The accessor preserves the candidate
+expression's promotions and evaluates the reset only on a sentinel match.
+
+Two diagnostic counts describe subsets of recovered sites. They exclude
+unresolved candidates and do not affect policy selection.
+
+* `unpaired_computed_words` counts recovered `words` rows with `computed`
+  set to true.
+* `indexed_accesses_without_table_identity` counts recovered `tables` rows
+  with an explicit `kind` of `computed`, `fixed`, `displaced`, `relocated`
+  or `page`, including cursor probes.
