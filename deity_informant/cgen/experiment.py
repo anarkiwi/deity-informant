@@ -139,6 +139,7 @@ def substitute(stage, passes):
     target = int(stage.name)
     expected = json.loads((stage / "flags.json").read_text())
     index = 0
+    observed = {}
 
     def run(prefix, argv, text):
         nonlocal index
@@ -147,10 +148,15 @@ def substitute(stage, passes):
                 raise ValueError("MLIR stage changed, capture again")
             argv = flags_for(passes, expected)
         index += 1
-        return mlir.invoke(prefix, argv, text)
+        result = mlir.invoke(prefix, argv, text)
+        if index == target + 1:
+            if "--mem2reg" in expected and '"memref.alloca"(' in result:
+                raise RuntimeError("unpromoted cells cannot be lowered to C")
+            observed["output"] = result
+        return result
 
     with _intercept(run):
-        yield
+        yield observed
     if index <= target:
         raise ValueError("translation did not reach recorded stage")
 

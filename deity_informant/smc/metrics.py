@@ -72,3 +72,28 @@ def measure(result, image, entries, calls, volatile):
         "text_bytes": size,
         "block_visits": ctypes.c_uint64.in_dll(lib, "block_visits").value,
     }
+
+
+def play_time(result, image, plays):
+    """Thread CPU time of one uninstrumented run after the checked init."""
+    src = result.path
+    timer = src.with_name("timer.c")
+    status = "play" in result.info["status"]
+    timer.write_text(
+        "#define _POSIX_C_SOURCE 200809L\n"
+        "#include <stdint.h>\n#include <time.h>\n"
+        "extern uint32_t logn;\n"
+        f"void play(uint8_t{', uint8_t' if status else ''});\n"
+        "static int64_t now(void) { struct timespec t;\n"
+        " clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);\n"
+        " return INT64_C(1000000000)*t.tv_sec + t.tv_nsec; }\n"
+        "int64_t run(unsigned n) { int64_t start = now();\n"
+        f" while (n--) {{ logn = 0; play(0{', 0' if status else ''}); }}\n"
+        " return now() - start; }\n",
+        encoding="ascii",
+    )
+    lib = harness.build([src, timer], src.with_suffix(".so"))
+    ctypes.memmove((ctypes.c_uint8 * len(image)).in_dll(lib, "IO"), bytes(image), len(image))
+    lib.init()
+    lib.run.restype = ctypes.c_int64
+    return lib.run(plays)
