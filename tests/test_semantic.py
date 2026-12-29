@@ -196,3 +196,89 @@ def test_page_address(page, width, known):
     (out,), rows = semantic.recover([fn], {"play"})
     assert rows["tables"][0]["recovered"] == known
     assert ("indexed_at(" in text(out)) == known
+
+
+def _helper_pair(*, before="", between="", after="", second="", exposed=False):
+    src = f"""
+    typedef unsigned char uint8_t;
+    typedef unsigned short uint16_t;
+    static uint8_t step(uint8_t low, uint8_t high, uint8_t pos) {{
+        {before}
+        uint16_t base = ((uint16_t)high << 8) | low;
+        return data_at(bytes, base + pos);
+    }}
+    uint8_t play(uint8_t i, uint8_t j) {{
+        uint8_t a = lo[i];
+        {between}
+        uint8_t b = hi[i];
+        {after}
+        return step(a, b, j);
+    }}
+    """
+    entries = {"play"}
+    if exposed:
+        entries.add("step")
+    if second:
+        src += f"uint8_t other(uint8_t j) {{ {second} }}"
+        entries.add("other")
+    result, rows = semantic.recover(CParser().parse(src).ext, entries)
+    (access,) = rows["tables"]
+    return text(result[2]), access
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"before": "if (pos) return step(low, high, pos - 1);"},
+        {"second": "uint8_t x = lo[j]; uint8_t y = hi[j]; return step(x, y, 0);"},
+    ],
+)
+def test_helper_byte_pair(options):
+    code, row = _helper_pair(**options)
+    assert row["table"] == ("lo", "hi") and row["recovered"]
+    assert "sequence_at(bytes, base, pos)" in code
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"second": "uint8_t x = lo[j]; uint8_t y = alt[j]; return step(x, y, 0);"},
+        {"second": "uint8_t x = lo[j]; uint8_t y = hi[j]; return step(y, x, 0);"},
+        {"second": "uint8_t x = lo[j]; uint8_t y = hi[j + 1]; return step(x, y, 0);"},
+        {"before": "if (pos) return step(high, low, pos - 1);"},
+        {"before": "if (pos) high = 0;"},
+        {"before": "touch(&low);"},
+        {"between": "++i;"},
+        {"after": "if (j) a++;"},
+        {"after": "touch(&b);"},
+        {"exposed": True},
+        {"after": "register_callback(step);"},
+        {"after": "if (j) return step(b, a, j);"},
+        {"after": "if (j) return step(a, a, j);"},
+    ],
+)
+def test_helper_byte_pair_requires_consensus(options):
+    code, row = _helper_pair(**options)
+    assert not row["recovered"] and row["table"] is None
+    assert "data_at(bytes, base + pos)" in code
+
+
+@pytest.mark.parametrize("args", ["lo[i], hi[i]", "low_cell, high_cell"])
+def test_pair_through_forwarding_and_saved_arguments(args):
+    src = f"""
+    typedef unsigned char uint8_t;
+    typedef unsigned short uint16_t;
+    static uint8_t get(uint8_t hi_arg, uint8_t lo_arg) {{
+        uint8_t saved = lo_arg;
+        lo_arg = 0;
+        return data_at(bytes, (((uint16_t)hi_arg << 8) | saved) + 1);
+    }}
+    static uint8_t forward(uint8_t a, uint8_t b) {{ return get(b, a); }}
+    uint8_t play(uint8_t i) {{ return forward({args}); }}
+    """
+    pair = ("low_cell", "high_cell")
+    nodes, rows = semantic.recover(CParser().parse(src).ext, {"play"}, {pair})
+    expected = ("lo", "hi") if "[" in args else pair
+    assert rows["tables"][0]["table"] == expected
+    assert "sequence_at(bytes, word_join(saved, hi_arg), 1)" in text(nodes[2])
