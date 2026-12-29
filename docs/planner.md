@@ -249,6 +249,14 @@ row. Held bytes must reach the join with their indices unchanged. When the
 expression itself establishes a computed word, the planner can emit the join
 without proving a pair. `pair_rejection` records why the pair check failed.
 
+For private helpers, the planner traces the two byte arguments together
+through copies and direct calls. Every reachable call must supply the same
+ordered sources. Each caller proves its own index relationship, so different
+calls can select different entries. Forwarding cycles need a concrete
+source. Entry points, escaped functions and conflicting callers cannot supply
+this proof. A forwarded pair records the source names and keeps the helper's
+operands without copying a caller's index into the helper.
+
 The planner propagates base identities through reaching definitions, copies
 and helper arguments to a fixed point. For an additive read it must identify
 one base operand unambiguously. A known table yields `sequence_at`. A known

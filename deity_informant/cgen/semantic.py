@@ -186,7 +186,7 @@ def _reads(fn, body, tables):
 
 def recover(nodes, entries, pairs=(), aliases=None):
     """Keep decisions with the generated representation, independent of reporting."""
-    nodes, words = wordviews.recover(nodes, pairs)
+    nodes, words = wordviews.recover(nodes, pairs, entries)
     nodes, cursors = cursorviews.recover(nodes)
     functions = {n.decl.name: n for n in nodes if isinstance(n, c.FuncDef)}
     tables = _tables(functions, entries)
