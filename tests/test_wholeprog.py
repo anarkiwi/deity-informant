@@ -816,3 +816,35 @@ def test_copies_whose_successors_share_an_address_in_one_only(shape, odd):
         assert prog.stats["instances"] == 1
     calls = [(at, a) for a in range(4)] * 6
     assert wholeprog.check(img, prog, calls, [W.IO], progress=False) is None
+
+
+def test_stack_retained_across_instance_calls():
+    """After folded copies, a pull can observe the previous invocation's push."""
+    src = _count_down(None).replace(
+        "        RTS",
+        """        TSX
+        DEX
+        TXS
+        PLA
+        STA $C009
+        INC $32
+        LDA $32
+        PHA
+        PLA
+        RTS""",
+    )
+    calls = [(0, 0)] * 3
+    img, labels = assemble(src)
+    pcs = [labels["entry"]]
+    observed = facts_for(img, pcs, calls)
+    prog = wholeprog.lift(
+        img,
+        pcs,
+        [W.IO],
+        trace.Facts(heights=observed.heights),
+        entry_sp=0xFD,
+        loaded=(0x1000, labels["end"]),
+        fold=True,
+    )
+    assert prog.stats["instances"] == 1 and prog.stats["stack_private"]
+    differential(img, prog, pcs, calls)

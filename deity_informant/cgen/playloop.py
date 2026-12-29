@@ -1328,7 +1328,7 @@ def _feeds(f, v, row):
         if x in seen:
             continue
         seen.add(x)
-        for o in f.users.get(x, ()):
+        for o in dict.fromkeys(f.users.get(x, ())):
             if id(o) in f.dropped:
                 continue
             if o.name.startswith("arith."):
@@ -1339,12 +1339,7 @@ def _feeds(f, v, row):
             elif o.name.startswith("cf."):
                 if o.name != "cf.br" and o.args[0] == x:
                     feeds.add("predicate")
-                todo.extend(
-                    arg
-                    for succ, indices, _ in o.edges()
-                    for (arg, _), i in zip(f.block_of[succ].args, indices)
-                    if o.args[i] == x
-                )
+                todo.extend(f.forwarded_args(o, x))
             elif o.name in ("memref.load", "memref.store"):
                 if o.args[-1] == x:
                     feeds.add("selector")

@@ -783,7 +783,7 @@ impl Ctx<'_> {
         if let Ok(i) = self.fetches.binary_search_by_key(&pc, |e| e.0) {
             let ops = &self.fetches[i].1;
             if !ops.is_empty() {
-                return ops.clone();
+                return self.possible(pc, ops.iter().copied());
             }
         }
         let held = self.img[pc as usize];
@@ -791,11 +791,14 @@ impl Ctx<'_> {
         if self.cells.contains(pc as usize) || !self.steps.may(pc, held) {
             v.extend(self.values.get(&pc).into_iter().flatten());
         }
-        let ran: Vec<u8> = (v.iter().copied())
-            .filter(|&op| self.steps.may(pc, op))
-            .collect();
+        self.possible(pc, v.iter().copied())
+    }
+    /// A fetched byte can be another state's operand. Keep the candidates compatible
+    /// with the recorded transfers and accesses, falling back to all on disagreement.
+    fn possible(&self, pc: u16, ops: impl Iterator<Item = u8> + Clone) -> Vec<u8> {
+        let ran: Vec<u8> = ops.clone().filter(|&op| self.steps.may(pc, op)).collect();
         match ran.is_empty() {
-            true => v.into_iter().collect(),
+            true => ops.collect(),
             false => ran,
         }
     }

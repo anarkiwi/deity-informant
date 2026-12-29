@@ -294,8 +294,7 @@ impl Plan {
         while let Some(k) = work.pop() {
             let (pc, H::Known(h), _) = k else { continue };
             let cur = w[&k].clone();
-            for (v, a) in g.vars[&pc].iter().zip(&self.nodes[&k].arms) {
-                let (push, pull) = stack_bytes(v.op, &a.ctl);
+            let mut transfer = |succ: &[Key], (push, pull): (i32, i32)| {
                 let mut next = cur.clone();
                 for i in (-h - pull..-h).filter(|i| (0..0x100).contains(i)) {
                     if !cur.contains(i as usize) {
@@ -305,7 +304,7 @@ impl Plan {
                 for i in (-h..-h + push).filter(|i| (0..0x100).contains(i)) {
                     next.insert(i as usize);
                 }
-                for s in a.succ.iter().filter(|s| self.nodes.contains_key(s)) {
+                for s in succ {
                     let changed = match w.get_mut(s) {
                         None => {
                             w.insert(*s, next.clone());
@@ -321,6 +320,13 @@ impl Plan {
                         work.push(*s);
                     }
                 }
+            };
+            if let Some(node) = self.nodes.get(&k) {
+                for (v, a) in g.vars[&pc].iter().zip(&node.arms) {
+                    transfer(&a.succ, stack_bytes(v.op, &a.ctl));
+                }
+            } else if let Some(call) = self.insts.get(&k) {
+                transfer(&call.exits, (0, 0));
             }
         }
         out
@@ -341,7 +347,7 @@ impl Plan {
                 .filter_map(|k| idx.get(k).copied())
                 .collect()
         };
-        let roots: Vec<usize> = self.roots().map(|k| idx[&k]).collect();
+        let roots: Vec<usize> = self.roots().filter_map(|k| idx.get(&k).copied()).collect();
         let mut rank = vec![usize::MAX; keys.len()];
         let mut post = Vec::with_capacity(keys.len());
         let mut stack: Vec<(usize, Vec<usize>)> = roots.iter().map(|&r| (r, succ(r))).collect();
@@ -428,12 +434,9 @@ impl Plan {
             }
         }
     }
-    /// The entry nodes, one per entry configuration (none when the entry is a copy's call).
+    /// The entry keys, one per entry configuration, including calls of instance functions.
     pub fn roots(&self) -> impl Iterator<Item = Key> + '_ {
-        self.entry
-            .iter()
-            .map(|&c| (self.pc, H::Known(0), c))
-            .filter(|k| self.nodes.contains_key(k))
+        self.entry.iter().map(|&c| (self.pc, H::Known(0), c))
     }
     /// Functions `CALL`ed with their entry configuration, once per call site and node, then
     /// the tail calls.

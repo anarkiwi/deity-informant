@@ -214,6 +214,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
     def index(self):
         super().index()
         self.contexts, self.preds, self.kmemo = {}, None, {}
+        self.edge_args, self.latches = {}, {}
         self.globals, self.flags, self.addr_edges = set(), set(), set()
         for o in self.walk():
             if o.name == "memref.get_global" and o.prop("name") == "@G":
@@ -923,6 +924,16 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             return vals if len(vals) <= POINTS else None
         return None
 
+    def forwarded_args(self, op, value):
+        """Block arguments reached by each distinct operand of a branch."""
+        if op not in self.edge_args:
+            passing = {}
+            for succ, indices, _ in op.edges():
+                for (arg, _), i in zip(self.block_of[succ].args, indices):
+                    passing.setdefault(op.args[i], set()).add(arg)
+            self.edge_args[op] = passing
+        return self.edge_args[op].get(value, ())
+
     def iv_joined(self, v):
         """The interval of a block argument: the hull of what flows into it, where a value
         carried around a loop that stays within its entering interval keeps it."""
@@ -932,8 +943,13 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             return self.param_iv(v, full)
         self.ivs[v] = full
         home = self.arg_block[v].name
-        back = [s for s in srcs if self.dominates(home, s[0].parent.name)]
-        fwd = [s for s in srcs if s not in back]
+        if home not in self.latches:
+            preds = {term.parent.name for term, _, _ in srcs}
+            self.latches[home] = {b for b in preds if self.dominates(home, b)}
+        latches = self.latches[home]
+        back, fwd = [], []
+        for edge in srcs:
+            (back if edge[0].parent.name in latches else fwd).append(edge)
         ivs = [self.iv(o.args[i]) for o, i, _ in fwd]
         first = (min(lo for lo, _ in ivs), max(hi for _, hi in ivs)) if ivs else full
         if not back:
@@ -1016,6 +1032,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             if o.name == "cf.switch" and k:
                 ends[k] += 1
                 o.props = _segments(o.props, "case_operand_segments", ends[1:])
+        self.edge_args.pop(o, None)
         o.args.insert(at, val)
         o.types = (tuple(o.types[0][:at]) + ("i8",) + tuple(o.types[0][at:]), o.types[1])
         for srcs in self.arg_src.values():

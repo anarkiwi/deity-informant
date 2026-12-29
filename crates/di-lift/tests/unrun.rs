@@ -212,3 +212,33 @@ fn copies_fold_over_the_sides_they_never_take() {
     assert_eq!(incs, Some(&vec![0x1014, 0x1024, 0x1034]));
     assert!(unrun(&p).is_empty());
 }
+
+#[test]
+fn patched_opcodes_must_match_the_recorded_transfers() {
+    let img = image(&[
+        (0x0ffd, &[0x8d, 1, 0x10, 0xea, 0xea, 0x60, 0x60]),
+        (0x2000, &[0x40]),
+        (0xfffe, &[0, 0x20]),
+    ]);
+    let variants = |targets: &[u16]| {
+        let mut edges = vec![(0x0ffd, 0x1000), (0x1000, 0x1001)];
+        edges.extend(targets.iter().map(|&t| (0x1001, t)));
+        let opts = Opts {
+            free: vec![(0x1000, vec![0xea, 0x18]), (0x1001, vec![0xea, 0])],
+            ran: Some(vec![0x0ffd, 0x1000, 0x1001, 0x1002, 0x1003, 0x2000]),
+            ran_edges: edges,
+            ran_accesses: vec![(0x0ffd, true, vec![0x1001])],
+            ran_fetches: vec![(0x1001, vec![0, 0xea])],
+            ..Opts::default()
+        };
+        lift_with(&img, &entries(&[0x0ffd]), &[], &Facts::default(), opts)
+            .opcodes
+            .into_iter()
+            .find(|e| e.0 == 0x1001)
+            .unwrap()
+            .1
+    };
+    assert_eq!(variants(&[0x1002]), [0xea]);
+    assert_eq!(variants(&[0x1002, 0x2000]), [0, 0xea]);
+    assert_eq!(variants(&[0x2000]), [0]);
+}

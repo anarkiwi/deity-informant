@@ -38,7 +38,7 @@ from .cfunc import CFunc, element
 from .exprs import CTYPE, compare, enum_names, lit, named
 from .func import Found, Func, held_runs, indexed_base, is_write, site_pc
 from .mlir import WIDTH
-from .promotion import expressible, patched_kept, read_in_c, spacing
+from .promotion import expressible, one_place, patched_kept, read_in_c, spacing
 from .statements import fold, signed_words
 from .structure import new_ids
 
@@ -1157,7 +1157,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return [(0, 0xFFFF)], UNKNOWN
         return runs, INDEXED if kind in ("span", "array", "copies") else POINTER
 
-    def mapped(self, f, o, runs, kind):
+    def mapped(self, f, o, runs, kind, patched):
         """Code cells that access ``o`` can reach through the indirect reader or writer.
         A pointer hull, unknown address or access to patched code needs lookup when
         all the cells it can hit lie within the code span. Return None otherwise."""
@@ -1173,6 +1173,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
             return None
         if kind == INDEXED and is_write(o) and self.operands[hit].any() and self.certified(f, o):
             return hit
+        if patched is not None and patched[hit].any():
+            return hit
         if o.name == "func.call":
             return None
         if hull or kind == UNKNOWN:
@@ -1182,7 +1184,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         operands = hit[self.operands[hit]]
         if operands.size and (kind == POINTER or (self.decided.why[operands] == POINTER).any()):
             return hit
-        return hit if (self.insn & self.decided.mask())[hit].any() else None
+        return None
 
     def field_load(self, f, o, lo, hi):
         """Dynamic index into an existing field for a byte-indexed load whose certified
@@ -1290,6 +1292,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         if self.decided is None and self.extents is not None and self.extents.objects is not None:
             self.decided = decide_cells(self.extents, self.objects())
         held = self.objects() if self.decided is None else self.decided.mask()
+        patched = None if self.decided is None else self.insn & held
         taken = self.path_cells()
         extra = self.operands & ~held
         if self.decided is not None:
@@ -1320,9 +1323,9 @@ class Module:  # pylint: disable=too-many-instance-attributes
                     runs, kind = self.touched(f, o, lo, hi, per)
                 else:
                     runs, kind = [(a, a) for a in step[0]], INDEXED
-                if o.name == "memref.load":
+                if not is_write(o):
                     masks.mask(runs, True, out=seen)
-                mapped = self.mapped(f, o, runs, kind)
+                mapped = self.mapped(f, o, runs, kind, patched)
                 if mapped is not None:
                     indirect[mapped] = True
                     f.aware.add(id(o))
@@ -1344,6 +1347,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 scalars=sorted([*decided.scalars, *scalars]),
                 structs=[*decided.structs, *structs],
             )
+        if self.decided is not None:
+            found = list(self.direct_accesses(decided, found, seen, indirect, patched))
         st = expressible(decided, found, why)
         while gone := self.offset_fields(st, found, left) - set(np.flatnonzero(taken).tolist()):
             why[list(gone)] = INDEXED
@@ -1388,6 +1393,21 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 by[f"V{s}_f{d:02X}"].add((f.name, arg))
         if self.records.numbers:
             self.numbered(by)
+
+    def direct_accesses(self, decided, found, seen, indirect, patched):
+        """Route mixed accesses to promoted instruction bytes through their address lookup."""
+        for entry in found:
+            f, o, one, v = entry
+            if len(one) > 1 and self.insn[one].any() and not one_place(decided, one, v):
+                targets = set(one)
+                hit = self.mapped(f, o, held_runs(sorted(targets)), INDEXED, patched)
+                if hit is not None and targets <= decided.at.keys() and targets.issubset(hit):
+                    indirect[hit] = True
+                    f.aware.add(id(o))
+                    if o.name == "memref.load":
+                        seen[hit] = True
+                    continue
+            yield entry
 
     def offset_fields(self, st, found, left):
         """The addresses of the fields of ``st`` whose records' offset serves more accesses of
