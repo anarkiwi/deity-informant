@@ -48,7 +48,7 @@ Use `--reduce` for a faster first experiment. It preserves order and removes
 one invocation at a time until every remaining invocation has a training
 counterexample for its removal. The result can depend on deletion order.
 
-The development dependency `stoneburner-mlir==0.1.0` freezes the arms, snapshot digests, optimizer version and adapter
+The development dependency `stoneburner-mlir==0.3.0` freezes the arms, snapshot digests, optimizer version and adapter
 sources in a development plan before rerunning comparisons. Each program
 protects exact printed output and pass count independently. The batch includes
 rejected proposals and uses single omissions if search exhausted its budget.

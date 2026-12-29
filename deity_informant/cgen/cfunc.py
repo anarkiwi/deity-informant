@@ -13,7 +13,7 @@ from wayward_eagle.c import is_helper, prototypes, reduce_function, stmt as cs
 from wayward_eagle.c.reduce import fallthrough
 
 from ..underlay import Unmapped
-from . import cnodes as cn, recompute, records, regions, ssa
+from . import cnodes as cn, deviceplan, recompute, regions, ssa
 from .exprs import (
     BINOP,
     CMP,
@@ -101,7 +101,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         self.names, self.nvar, self.inline, self.memf, self.types = {}, 0, set(), {}, {}
         self.recompute = None
         #: Per access how it reaches memory (:meth:`decide`).
-        self.places = {}
+        self.places, self.device_plans = {}, {}
         #: The steps of positions printed as assignments (:meth:`stepped`).
         self.steps = set()
         #: Each SSA value's congruence class representative (:class:`ssa.Coalescer`).
@@ -128,7 +128,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         for o, iv, per in kept:
             how = self.decide(o, iv, per)
             if how[0] == "io" and o.name == "func.call":
-                self.hw_index(o)
+                form = self.device_plans[id(o)] = deviceplan.choose(self.f, o)
+                if isinstance(form, deviceplan.Indexed):
+                    self.f.io_indices[id(o)] = form
             found = self.mapped(o) and how[0] not in ("checked", "io", "var")
             self.places[id(o)] = self.mapped_target(o, how) if found else how
             if self.places[id(o)][0] == "region" and o.name != "func.call":
@@ -471,45 +473,14 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         return binary("+", self.based(c, rest), self.ex(rest), 16)
 
     def hw_constant(self, address):
-        """Named register node for a fixed I/O address, or None."""
-        if self.mod.names is None or (reg := self.mod.names(address)) is None:
-            return None
-        self.mod.hw_names[reg.name] = reg
-        if reg.index is None:
-            return cn.ident(reg.name)
-        return cn.call(reg.name, lit(reg.index, 8).node)
-
-    def hw_index(self, o):
-        """Use a proven group selector as the address input to SSA and emission."""
-        names, a = self.mod.names, o.args[0]
-        if names is None or self.f.width(a) < 16:
-            return
-        c, rest = self.f.split(a)
-        if rest is None or (reg := names(c)) is None or reg.index is None:
-            return
-        addrs = self.mod.io_set(self.f, o) or self.f.addresses(a)
-        if not addrs or any((r := names(x)) is None or r.name != reg.name for x in addrs):
-            return
-        if index := records.register_index(self.f, o, rest, reg.stride):
-            self.f.io_indices[id(o)] = (*index, reg, min(addrs), max(addrs))
+        """The fixed device arm of a mixed memory and I/O store."""
+        form = deviceplan.fixed(self.mod.names, address)
+        result = deviceplan.emit(form, self.mod.hw_names, self.ex)
+        return None if result is None else result.node
 
     def hw_addr(self, o):
-        """Name a fixed register or a group selected by a proven item index."""
-        if id(o) not in self.f.io_indices:
-            c, rest = self.f.split(o.args[0])
-            if rest is None and self.f.width(o.args[0]) >= 16:
-                node = self.hw_constant(c)
-                if node is not None:
-                    return E(node, c, c, True)
-            return None
-        w, sign, bias, reg, lo, hi = self.f.io_indices[id(o)]
-        by, bias = self.ex(w), bias + reg.index
-        if sign < 0:
-            by = binary("-", lit(bias, 16), by, 16)
-        elif bias:
-            by = binary("+" if bias > 0 else "-", by, lit(abs(bias), 16), 16)
-        self.mod.hw_names[reg.name] = reg
-        return E(cn.call(reg.name, by.node), lo, hi, True, refs=by.refs)
+        """Emit the device address chosen before counting SSA uses."""
+        return deviceplan.emit(self.device_plans[id(o)], self.mod.hw_names, self.ex)
 
     def placed_read(self, o, bi, idx, name):
         """``name_AT(X, K)`` of block object read ``o`` (``bi`` its base and index, ``idx``

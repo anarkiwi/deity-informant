@@ -25,6 +25,7 @@ from . import (
     marks,
     mlir,
     playloop,
+    viewplan,
     records,
     regions,
     rows as table_rows,
@@ -239,6 +240,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.field_reasons, self.signed_words = {}, []
         self.field_names = {}
         self.scalar_names, self.element_cells = {}, {}
+        self.view_plans, self.view_stores = {}, defaultdict(list)
         self.scalar_roles, self.field_roles, self.access_roles = {}, {}, {}
         #: The bytes of memory at each start state; the address a layout names a table at.
         self.starts, self.locate = np.frombuffer(bytes(mem.image), np.uint8)[None], lambda a: None
@@ -527,10 +529,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """Where views of base ``c`` start (:func:`view_anchor`) in the regions holding the
         addresses the runs give store ``o`` of function ``f``."""
         at = {a for q in self.copies_of(f.name, o.pc) for a in self.own_accesses(q, True)}
+        anchors = set()
         for a in at:
             k = self.mem.owner[a]
             if k >= 0 and (anchor := view_anchor(c, *self.mem.regions[k])) is not None:
                 self.store_anchors[anchor].add(a)
+                anchors.add(anchor)
+        for anchor in anchors:
+            self.view_stores[anchor].append(viewplan.store(f, o, c))
 
     def contradicted(self):
         """The instructions whose index a run takes outside the code's range."""
@@ -1450,18 +1456,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     def array_kind(self, anchor):
         """Prefer the indexed update, including both halves of a word."""
-        cell = self.element_cells.get(anchor, self.calls_do.get(anchor))
-        if cell:
-            return playloop.kind(cell)
-        if anchor in self.field_roles:
-            return self.field_roles[anchor]["role"] + "_field"
-        if anchor in self.access_roles:
-            return self.access_roles[anchor]["role"] + "_array"
-        targets = self.store_anchors.get(anchor, ())
-        roles = {self.access_roles.get(a, {}).get("role") for a in targets}
-        if len(roles) == 1 and None not in roles:
-            return roles.pop() + "_array"
-        return "array"
+        if anchor not in self.view_plans:
+            self.view_plans[anchor] = viewplan.choose(self, anchor)
+        plan = self.view_plans[anchor]
+        return plan["choices"][plan["rule"]]
 
     def plan_names(self):
         """Name certified state from the same role evidence used by the inventory."""
