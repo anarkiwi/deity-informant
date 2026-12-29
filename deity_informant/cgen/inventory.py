@@ -8,7 +8,7 @@ from cloudchaymber.isa import OPCODES
 from pycparser import c_ast
 from wayward_eagle.c.ints import literal
 
-from . import cnodes as cn
+from . import cnodes as cn, deviceviews
 from .emit import SCRATCH
 from .program import code_facts
 
@@ -107,6 +107,8 @@ def _uses(parts, registers, regions, aliases):
                 if group
                 else ("named" if isinstance(addr, c_ast.ID) and addr.name in registers else "raw")
             )
+            if group and isinstance(view := registers[group], deviceviews.DeviceView):
+                form = view.view.basis
             io.append(
                 {
                     "function": fn.decl.name,

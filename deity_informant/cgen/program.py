@@ -20,7 +20,7 @@ from darc_cyty import extents as table_extents
 from darc_cyty.cells import cells as decide_cells
 
 from .. import underlay, wholeprog
-from . import emit, traps as trapinfo
+from . import deviceviews, emit, traps as trapinfo
 from .regions import code_bytes
 
 _JMP, _JSR = 0x4C, 0x20
@@ -125,6 +125,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
     live: tuple = ()
     #: How the program uses RAM below its devices (:class:`.underlay.Below`), None: it does not.
     below: object = None
+    banks: tuple = ()
 
     def unbounded(self):
         """``[(pc, "no set")]`` of the pointer accesses (``reach``) no address set bounds."""
@@ -339,6 +340,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         p.unrun = unrun_code(p)
         p.data = _without(p.data, p.unrun)
     p.stores = {"entries": trapinfo.stores(prog)}
+    p.banks = deviceviews.banks(devices)
     p.names = None if devices is None else devices.names
     return p, prog.stats
 

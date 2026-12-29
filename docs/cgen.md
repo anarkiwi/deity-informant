@@ -403,14 +403,23 @@ covers, an access's cycle within its instruction and any DMA stalls (`Model.elap
 static lift takes the lowered model (`Model.lower`, [wholeprog](wholeprog.md),
 *Devices*) with time unknown.
 
-A model's `names(addr)` names the register at an address (`devices.Named`), a mirror unnamed.
-An I/O access whose constant is a named register prints by its name where every address it
-takes (the lift's address set, else the values of the one byte its offset is computed from,
-through constant tables and bytes holding one value) is that register or another item of its
-group: `io_write(TONE_MODE_VOL, v)`, `io_write(TONE_V_CTRL(1), v)`, and with the rest of its
-address `io_write(TONE_V_AD(0) + v2, v)`. An offset the code does not bound, as one read from a
-song, keeps the address. The `.c` defines each name it prints
-(`#define TONE_V_AD(k) (0xC905 + 7 * (k))`).
+The device model supplies register names through `names(addr)`. The printer uses
+`TONE_MODE_VOL` for a fixed register and `TONE_V_CTRL(voice)` for a voice number.
+When the routine already carries a byte displacement such as 0, 7 or 14,
+`TONE_V_CTRL_AT(offset)` keeps that displacement. An access spanning several
+fields uses `TONE_REG(offset)`. The wider `TONE_BUS_REG(offset)` preserves
+addresses across mirrors. Accesses without a supported view keep their address.
+
+The planner combines address analysis with recorded targets and chooses the
+narrowest bank covering them. A field view requires every target to select the
+same field. The generated C uses `offsetof` on a volatile byte and record
+layout to express the origin without allocating storage. The full dynamic
+address still reaches `io_read` or `io_write`, preserving bus effects.
+
+For additional chips, pass `model.with_banks(primary, size, extras)` as the
+device model, with the canonical base, bank size in bytes and extra base
+addresses from the input. Each extra bank overrides mirrors in its range
+and has independent device state.
 
 ## Structuring
 

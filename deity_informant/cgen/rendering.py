@@ -18,6 +18,7 @@ from . import (
     cnodes as cn,
     constructs,
     cost,
+    deviceviews,
     emit,
     folds,
     frame,
@@ -70,8 +71,11 @@ __attribute__((noreturn, leaf)) void trap(uint16_t k);
 def _hw_defines(named):
     """The ``#define`` of each register name of ``named`` (``devices.Named`` by name): a
     group's as a macro of its item."""
-    out = []
+    views = [v for v in named.values() if isinstance(v, deviceviews.DeviceView)]
+    out = list(deviceviews.definitions(views))
     for name, r in sorted(named.items()):
+        if isinstance(r, deviceviews.DeviceView):
+            continue
         if r.index is None:
             out.append(f"#define {name} 0x{r.base:04X}")
         else:
@@ -204,7 +208,7 @@ def _module(p, top, memory, symbols, regfile, *, placed, compact, layout):
         mod.paths = code_facts(p)
         mod.path_accesses = mod.paths.accesses
     mod.extents = p.extents
-    mod.names = p.names
+    mod.names, mod.banks = p.names, p.banks
     mod.live = masks.mask(p.live)
     mod.insn, mod.fixed = insn, mem.code
     if p.fixed is not None:
@@ -433,6 +437,9 @@ def _info(p, mod, cells):
     mem = mod.mem
     info = {
         "access_aliases": mod.access_aliases,
+        "device_views": {
+            n: v for n, v in mod.hw_names.items() if isinstance(v, deviceviews.DeviceView)
+        },
         "state_moves": mod.transitions | {"accesses": mod.access_roles},
         "arrays": {name: a for a, (name, _, _) in mod.dobjs.items() if name in mod.arrays},
         "objects": {

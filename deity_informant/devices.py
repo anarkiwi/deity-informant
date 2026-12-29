@@ -7,7 +7,7 @@ does not describe answers any byte. A set holds every value the hardware may ans
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import Callable, NamedTuple, Optional
 
@@ -138,6 +138,53 @@ class Named(NamedTuple):
         return self.base + self.stride * (self.index or 0)
 
 
+class _BankState:
+    """Read a bank's state at the addresses its original callbacks use."""
+
+    def __init__(self, state, translate):
+        self.state, self.translate = state, translate
+        self.model = state.model
+
+    def held(self, addr):
+        return self.state.held(self.translate(addr))
+
+    def last(self, addr):
+        return self.state.last(self.translate(addr))
+
+    def since(self, addr, at):
+        return self.state.since(self.translate(addr), at)
+
+    def read(self, addr, at=None):
+        return self.state.read(self.translate(addr), at)
+
+    def recur(self, addr):
+        return self.state.recur(self.translate(addr))
+
+
+def _bank_reg(model, source, addresses):
+    """Rebase dependencies while callbacks retain the primary bank's address space."""
+    reg = model.regs[source]
+    if reg.derive is None and reg.recur is None:
+        return reg
+
+    def translate(addr):
+        canonical = model.canon(addr)
+        return addresses.get(canonical, canonical)
+
+    def derive(state, at):
+        return reg.derive(_BankState(state, translate), at)
+
+    def recur(state, _addr):
+        return reg.recur(_BankState(state, translate), source)
+
+    return replace(
+        reg,
+        ctrl=translate(reg.ctrl) if reg.ctrl is not None else None,
+        derive=derive if reg.derive else None,
+        recur=recur if reg.recur else None,
+    )
+
+
 @dataclass(frozen=True)
 class Model:
     """A machine's devices: ``regs`` by canonical address, ``mirrors`` ``[(lo, hi, size)]``
@@ -150,8 +197,63 @@ class Model:
     elapsed: Callable = field(default=lambda n: (n, n))
     names: Callable | None = None
 
+    #: Explicit copies (primary, size, extra), in device declaration order.
+    extra_banks: tuple[tuple[int, int, int], ...] = ()
+
+    def with_banks(self, primary, size, extras):
+        """Copy a canonical register bank to independent bases in declaration order.
+
+        Explicit addresses take precedence over mirrors. The primary keeps its names
+        and additional banks number the first name component from two.
+        """
+        banks = tuple((primary, size, extra) for extra in extras)
+        if not banks:
+            return self
+        if size <= 0 or primary < 0 or primary + size > 0x10000:
+            raise ValueError("invalid primary bank")
+        source = range(primary, primary + size)
+        if any(self.canon(a) != a for a in source):
+            raise ValueError("primary bank contains a mirror")
+        occupied = set(self.regs).union(source)
+        for _, width, start in self.extra_banks:
+            occupied.update(range(start, start + width))
+        first = 2 + sum(p == primary for p, _, _ in self.extra_banks)
+        regs, names = self.regs.copy(), {}
+        regs.update((a, _bank_reg(self, a, {})) for a in source if a in self.regs)
+        for number, (_, _, extra) in enumerate(banks, first):
+            if extra < 0 or extra + size > 0x10000:
+                raise ValueError("invalid extra bank")
+            addresses = {a: extra + a - primary for a in source}
+            if not occupied.isdisjoint(addresses.values()):
+                raise ValueError("overlapping device banks")
+            occupied.update(addresses.values())
+            for a, target in addresses.items():
+                if a in self.regs:
+                    regs[target] = _bank_reg(self, a, addresses)
+                if self.names:
+                    member = self.names(a)
+                    names[target] = None
+                    if member is not None and member.addr == a:
+                        head, sep, tail = member.name.partition("_")
+                        names[target] = member._replace(
+                            name=f"{head}{number}{sep}{tail}", base=member.base + extra - primary
+                        )
+
+        def named(addr):
+            return names[addr] if addr in names else self.names(addr)
+
+        return replace(
+            self,
+            regs=regs,
+            names=named if self.names else None,
+            extra_banks=self.extra_banks + banks,
+        )
+
     def canon(self, addr):
         """The canonical address of ``addr``."""
+        for _, width, extra in self.extra_banks:
+            if extra <= addr < extra + width:
+                return addr
         for lo, hi, size in self.mirrors:
             if lo <= addr < hi:
                 return lo + (addr - lo) % size
