@@ -17,7 +17,20 @@ def recovery(report):
         row for name, row in layout["storage"].items() if row["mutable"] and name == row["backing"]
     ]
     rejected = Counter(u.get("rejection", "unmarked") for u in report["region_uses"] if u["raw"])
+    decisions = report.get("semantic", {})
+    coverage = {}
+    for kind, remaining in (
+        ("words", "fragmented_words"),
+        ("cursors", "unresolved_cursors"),
+        ("tables", "unresolved_table_reads"),
+    ):
+        rows = decisions.get(kind, ())
+        count = sum(row["recovered"] for row in rows)
+        coverage[kind + "_considered"] = len(rows)
+        coverage[kind + "_recovered"] = count
+        coverage[remaining] = len(rows) - count
     return {
+        **coverage,
         "mutable_globals": layout["mutable_globals"],
         "mutable_bytes": layout["mutable_bytes"],
         "unclassified_globals": sum(not r["roles"] for r in physical),

@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from pycparser.c_lexer import CLexer
 
-from . import lookaside, patterns, uses
+from . import cursorviews, lookaside, patterns, semantic, uses, wordviews
 
 __all__ = ["Array", "Constant", "Lift", "Move", "Word"]
 
@@ -196,14 +196,24 @@ class Lift:
 
     def _bytes(self, text):
         out, last, rows = [], 0, self.info.get("rows", {})
-        for start, end, name, args in _calls(text, lookaside.MACROS.keys() | rows.keys()):
+        for start, end, name, args in _calls(
+            text, lookaside.MACROS.keys() | semantic.MACROS.keys() | rows.keys()
+        ):
             rest = [self._bytes(x) for x in args[name not in rows :]]
             if name in rows or name == lookaside.ROW:
                 part = FIELD.match(text, end)
                 k, end = int(part[1], 16), part.end()
                 k += rows[name]["offset"] if name in rows else 0
                 rest = [f"{k} + ({x})" if k else x for x in rest]
-            if name in rows:
+            if name == wordviews.JOIN:
+                made = wordviews.spelled(self._bytes(args[0]), *rest)
+            elif name == cursorviews.NEXT:
+                made = cursorviews.spelled(args[0], *rest)
+            elif name == semantic.AT:
+                made = lookaside.spelled(
+                    lookaside.DATA, args[0], None, f"({rest[0]}) + ({rest[1]})"
+                )
+            elif name in rows:
                 made = f"{rows[name]['array']}[{rest[0]}]"
             else:
                 own = self.words.get(args[0], args[:1] * 2)

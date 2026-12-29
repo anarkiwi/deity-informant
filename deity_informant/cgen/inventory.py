@@ -244,7 +244,13 @@ def report(mod, text, made, info, program):
     }
     owners, io, uses = _uses(text.parts, mod.hw_names, regions, mod.access_aliases)
     evidence = _evidence(info["state_moves"], program)
+    semantic = info.get("provenance", {}).get("semantic", {})
     signatures = {"io/" + x["form"] for x in io}
+    signatures.update(
+        f"semantic/{kind}/" + ("recovered" if row["recovered"] else row["reason"])
+        for kind, rows in semantic.items()
+        for row in rows
+    )
     signatures.update("region/rejected/" + u["rejection"] for u in uses if u["raw"])
     scratch = [r - SCRATCH for r in mod.regfile if r >= SCRATCH]
     if scratch:
@@ -280,6 +286,7 @@ def report(mod, text, made, info, program):
         "frame_scratch": sorted(mod.frame),
         "io": io,
         "region_uses": uses,
+        "semantic": semantic,
         "smc": smc,
         "helpers": sorted(text.helpers),
         "signatures": sorted(signatures),

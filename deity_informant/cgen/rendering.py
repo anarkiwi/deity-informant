@@ -28,6 +28,7 @@ from . import (
     packing,
     playloop,
     printer,
+    semantic,
     traps as trapinfo,
     units,
 )
@@ -280,6 +281,13 @@ def _text(p, mod, header):
     ram = True if ram is None else ram
     mem.displaced = displaced_arrays(mem, mod, fns)
     accessplan.bind(mod, fns)
+    fns, mod.prov["semantic"] = semantic.recover(fns, {name for _, name in p.entries})
+    used.update(
+        x.name
+        for fn in fns
+        for x in cn.walk(fn)
+        if isinstance(x, c_ast.ID) and x.name in semantic.MACROS
+    )
     runtime, access = (mod.marks.add(("tag", f)) for f in ("runtime", "access"))
     c = [units.Part((runtime, PROLOGUE.format(header=header)), units.EVERY)]
     if mod.hw_names:
@@ -371,7 +379,7 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     store += block_objects_h(mem, mod, mem.packs, extents)
     store += rows_h(mem, mod)
     store += ([] if writes is None else io_h(writes)) + text.unheld
-    for name, macro in (("CGEN_IX", IX), *lookaside.MACROS.items()):
+    for name, macro in (("CGEN_IX", IX), *lookaside.MACROS.items(), *semantic.MACROS.items()):
         store += macro.splitlines() if name in text.used else []
     h = header_text(mem, text.used, traps, mod.konsts, store + extern, set(text.regions))
     return cn.format_h(h if named is None else named.value(h)), at, rows

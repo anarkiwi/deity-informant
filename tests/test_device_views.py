@@ -110,3 +110,14 @@ end:
     assert harness.replay(
         T.compiled(tmp_path, c, h), image, {"entry": labels["entry"]}, calls, volatile
     ) == len(calls)
+
+
+def test_combined_units_share_bank_type(tmp_path):
+    field = _choose([BASE + 2, BASE + 5])
+    bank = _choose([BASE, BASE + 1])
+    parts = ["#include <stdint.h>"]
+    for form in (field, bank):
+        parts.extend(dv.definitions([form]))
+    parts.append("uint16_t access_both(void) { return SYN_GATE_AT(3) - SYN_REG(1); }")
+    lib = T.compiled(tmp_path, "\n".join(parts), "")
+    assert lib.access_both() == 4

@@ -90,11 +90,8 @@ class Updates:
 
     def given(self, st):
         """``(variable, value)`` a statement gives a byte variable, or None."""
-        if isinstance(st, c_ast.Decl) and st.name in self.bytes and st.init is not None:
-            return st.name, st.init
-        if isinstance(st, c_ast.Assignment) and st.op == "=" and isinstance(st.lvalue, c_ast.ID):
-            return (st.lvalue.name, st.rvalue) if st.lvalue.name in self.bytes else None
-        return None
+        name, value = cn.definition(st)
+        return (name, value) if value is not None and name in self.bytes else None
 
     def items(self, items):
         """Statements ``items`` with each step of a place one update."""

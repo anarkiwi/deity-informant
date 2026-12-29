@@ -61,6 +61,7 @@ class Prov(Coord):
     sited: bool = False
     alias: bool = False
     halves: tuple = ()
+    word_sources: tuple[str, str] | None = None
     row: tuple | None = None
     also: tuple = ()
     called: tuple | None = None
@@ -188,6 +189,15 @@ def binop(op, a, b):
 def index(base, sub):
     """``base[sub]``."""
     return c_ast.ArrayRef(ident(base) if isinstance(base, str) else base, sub)
+
+
+def definition(st):
+    """The variable and initializer or assigned expression, if any."""
+    if isinstance(st, c_ast.Decl):
+        return st.name, st.init
+    if isinstance(st, c_ast.Assignment) and st.op == "=" and isinstance(st.lvalue, c_ast.ID):
+        return st.lvalue.name, st.rvalue
+    return None, None
 
 
 def assign(lvalue, rvalue, pure=False):

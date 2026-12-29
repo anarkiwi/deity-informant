@@ -246,7 +246,7 @@ def test_a_pointer_names_what_it_leads_to(prefix):
     assert info1["layout"][0]["points"] == ["notes"] and "why" not in info1["layout"][0]
     both = [Table(0xFB, 2, "ptr", points="notes"), Table(0xFD, 2, "other", points="notes")]
     _, _, (c, _, _) = translated(prefix, POINTER, lambda _: {"layout": both})
-    assert "data_at(notes, " in c and "data_at(notes_2, " in c
+    assert "data_at(notes, " in c and "sequence_at(notes_2, " in c
 
 
 #: Each of three voices reads its note through its own patched operand, then steps to the next.
@@ -293,7 +293,7 @@ def test_each_voices_patched_pointer_names_one_pattern(prefix, tmp_path):
 
     labels, img, (c, h, _), (c1, h1, info) = translated(prefix, VOICES, {}, laid(voices))
     renamed(c + h, c1 + h1)
-    assert "data_at(notes, word(note_ptr, v1)" in c1 and "uint8_t voice_step[3]" in h1
+    assert "sequence_at(notes, word(note_ptr, v1)" in c1 and "uint8_t voice_step[3]" in h1
     assert [r["points"] for r in info["layout"]] == [["notes"], ["notes"], []]
     plays(tmp_path, img, labels, c1, info, 5)
 
@@ -358,7 +358,8 @@ def test_a_malformed_layout_is_refused(rows, why):
 @pytest.mark.parametrize(
     "name",
     "R0 C0 rdC0 B0 B0r B0_IX O0_1 V0_f00 S_1F S_I2 K_3 G_1C W_A00D7 MEM_K12 CODE_ORG CGEN_IX v1 rv0"
-    " f2 table3 array0 pos1 freq_lo0 sweep0 acc0_lo word data_at rd io_read trap x_ORG x_END_2"
+    " f2 table3 array0 pos1 freq_lo0 sweep0 acc0_lo word data_at sequence_at"
+    " cursor_next word_join rd io_read trap x_ORG x_END_2"
     " x_at2 x_less3_lo x_x uint8_t section".split(),
 )
 def test_the_translations_own_names_are_reserved(name):

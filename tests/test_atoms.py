@@ -71,7 +71,7 @@ end:
 def test_a_displacement_of_a_pointer_is_a_number(prefix, tmp_path):
     """The byte after the one a pointer is at is at ``1 +`` it, whatever is kept at address 1."""
     c, h, _ = tune(prefix, tmp_path, NEXT_BYTE)
-    assert re.search(r"R0_ORG 0x0001", h) and "data_at(O0_0, 1 + word_at(cursor_span0, 0))" in c
+    assert re.search(r"R0_ORG 0x0001", h) and "sequence_at(O0_0, word_at(cursor_span0, 0), 1)" in c
 
 
 #: A program's byte tested by shifts, $40 a rest and $20 a tie, where another's sign lets it.
@@ -384,7 +384,7 @@ def test_bytes_at_constants_from_a_pointer_are_fields(prefix, tmp_path, last, ro
     c, h, _ = tune(prefix, tmp_path, src)
     fields = re.findall(r"row_at\(O0_0, v\d+\)->f(\w\w)", c)
     assert fields == (["00", "03", "05"] if row else []) and ("struct O0_0_row" in h) == row
-    assert row or re.search(r"data_at\(O0_0, 3 \+ v\d+\)", c)
+    assert row or re.search(r"sequence_at\(O0_0, v\d+, 3\)", c)
 
 
 #: Three voices' counters: one ends below zero and one at zero, a number is added to a byte the

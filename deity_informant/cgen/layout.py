@@ -14,7 +14,7 @@ from itertools import chain, count
 from pycparser import c_ast
 from pycparser.c_lexer import CLexer
 
-from . import cnodes as cn, enums, lookaside, playloop, printer, uses
+from . import cnodes as cn, enums, lookaside, playloop, printer, semantic, uses
 
 _ROLES = {*playloop.REGISTERS.values(), *playloop.KINDS.values(), "array", "table"}
 _ROLES |= {"latch", "row", "sweep", "counter", "flag", "cutoff", "freq", "pw"}
@@ -25,7 +25,12 @@ RESERVED = re.compile(
     r"|.*_(?:at|less|field|state|array)\d+(?:_lo|_hi)?"
 )
 #: The words of C23, the header's attributes and the runtime's functions and macros.
-WORDS = uses.HELPERS | lookaside.MACROS.keys() | {name for name, *_ in printer.RUNTIME_PROTOS}
+WORDS = (
+    uses.HELPERS
+    | lookaside.MACROS.keys()
+    | semantic.MACROS.keys()
+    | {name for name, *_ in printer.RUNTIME_PROTOS}
+)
 WORDS.add("machine_stack")
 WORDS |= set("alignas alignof bool constexpr false nullptr static_assert thread_local true".split())
 WORDS |= set("aligned asm leaf may_alias noinline noreturn section typeof unused weak".split())
