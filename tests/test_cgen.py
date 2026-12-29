@@ -5469,7 +5469,7 @@ OPERAND_PTR = r"rdC\d+\(S_\w+ \| \(\(uint16_t\)S_\w+ << 8\), "
 #: A direct access of the span at an operand init leaves constant, named by the ``.h``.
 #: A byte variable: a cell init sets, promoted or in its region.
 BYTE = r"S_\w+|R\d+\[\w+\]"
-OPERAND_K = r"\bdata_at\([CR]\d+, W_\w+ \+ "
+OPERAND_K = r"\bindexed_at\([CR]\d+, W_\w+, "
 
 
 @pytest.mark.parametrize("src", ["RUNREL", "RELOCATE"])
@@ -5501,7 +5501,7 @@ def test_carry_chain_identity():
 def test_carry_chain_is_one_16_bit_add(prefix, tmp_path):
     """An `ADC` whose carry only feeds the `ADC` of the byte above prints as one 16-bit add."""
     c, _, _ = check(prefix, tmp_path, ADD16, entry_calls(range(0, 16, 3), 40))
-    assert "<< 8" in c and not re.search(r"\(v\d+ < v\d+\)", c)
+    assert "word_join(" in c and not re.search(r"\(v\d+ < v\d+\)", c)
 
 
 def probed(src):
@@ -7202,7 +7202,7 @@ def test_operands_set_from_one_word_are_constants(  # pylint: disable=too-many-a
         assert ops <= set(info["fixed"]) and not ops & set(info["provenance"]["cells"])
         body = body_of(c, "play")
         assert not re.search(r"rdC|\brd\(|\bS_", body)
-        direct = re.findall(r"\bdata_at\(C0, W_\w+ \+ v1\)", body)
+        direct = re.findall(r"\bindexed_at\(C0, W_\w+, v1\)", body)
         assert pairs is None or len(direct) == pairs
 
 

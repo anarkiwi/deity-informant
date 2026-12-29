@@ -2014,7 +2014,7 @@ def test_a_read_at_a_patched_base_reads_at_the_patched_word(prefix, tmp_path):
     labels, img, (c0, _, _), (c, _, info) = both(prefix, PATCHED)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"\bW_\w+ \+ R0\[0\]", plain) and "table0" not in plain
-    assert re.search(r"\bW_\w+ \+ cursor_cell0", proven) and "table0" not in proven
+    assert re.search(r"\bindexed_at\(\w+, W_\w+, cursor_cell0\)", proven) and "table0" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -2444,7 +2444,7 @@ def test_an_objects_index_wraps_where_the_runs_wrap_it(prefix, tmp_path, first):
     """A byte one past another indexes an object as a byte, printed reduced to one only where
     an index the runs take has wrapped."""
     labels, img, c, info = objects_of(STEPPED.replace("first", first), prefix)
-    assert "data_at(O" in c
+    assert "indexed_at(O" in c
     assert bool(re.search(r"\(uint8_t\)\(cursor_state0 \+ 1\)\)", c)) == (first == "$FF")
     plays(tmp_path, img, labels, c, info, 12)
 
@@ -2674,7 +2674,7 @@ def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp
     name is no object of the code's. Both states replay."""
     labels, img, _, (c, _, info) = both(prefix, PATCHED_STORE)
     proven = T.body_of(c, "play")
-    store = re.search(r"\bdata_at\((\w+), W_\w+ \+ v\d+\) = ", proven)
+    store = re.search(r"\bindexed_at\((\w+), W_\w+, v\d+\) = ", proven)
     assert store and info["access_aliases"][store[1]]["absolute"]
     assert "array" not in proven
     plays(tmp_path, img, labels, c, info, 9)

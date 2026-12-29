@@ -4,7 +4,7 @@ import pytest
 from pycparser import CParser, c_ast as c
 from wayward_eagle.c import text
 
-from deity_informant.cgen import cnodes as cn, wordviews
+from deity_informant.cgen import cnodes as cn, rows as rowviews, wordviews
 
 TYPES = "typedef unsigned short uint16_t; typedef unsigned char uint8_t;"
 JOIN = "return ((uint16_t)hi << 8) | lo;"
@@ -100,3 +100,65 @@ def test_a_shared_expression_requires_consistent_reaching_definitions():
     (out,), rows = wordviews.recover([fn])
     assert len(rows) == 2 and not any(row["recovered"] for row in rows)
     assert "word_join" not in text(out)
+
+
+def test_adjacent_held_bytes_keep_load_order():
+    code, (row,) = _recover("""
+        uint8_t hi = lows[i + 1];
+        lows[i + 1] = 0;
+        uint8_t lo = lows[i];
+        """ + JOIN)
+    assert row["recovered"] and row["low"] == row["high"] == "lows"
+    assert row["evidence"]["high"]["index"] == "i + 1"
+    assert code.count("lows[") == 3 and "word_join(lo, hi)" in code
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "uint8_t lo = lows[i+1], hi = lows[i];",
+        "uint8_t lo = lows[i], hi = lows[i+2];",
+        "uint8_t lo = lows[i], hi = lows[(uint8_t)(i+1)];",
+        "uint8_t lo = lows[i]; ++i; uint8_t hi = lows[i+1];",
+        "uint8_t lo = lows[i]; if (j) lo = 0; uint8_t hi = lows[i+1];",
+    ],
+)
+def test_unproved_adjacent_bytes(before):
+    code, (row,) = _recover(before + JOIN)
+    assert not row["recovered"] and "word_join" not in code
+
+
+@pytest.mark.parametrize(
+    "between, high, matched",
+    [
+        ("", "table1[i]", True),
+        ("if (j) ++i;", "table1[i]", False),
+        ("", "table0[i]", False),
+        ("", "table1[j]", False),
+        ("", "table2[i]", False),
+        ("", "other[i]", False),
+    ],
+)
+def test_row_fields(between, high, matched):
+    fn = CParser().parse(TYPES + f"""
+        uint16_t step(uint8_t i, uint8_t j) {{
+            uint8_t lo = table0[i];
+            {between}
+            uint8_t hi = {high};
+            {JOIN}
+        }}""").ext[-1]
+    for n in cn.walk(fn):
+        if isinstance(n, c.ArrayRef) and n.name.name.startswith("table"):
+            number = int(n.name.name[-1])
+            cn.prov(n.name).row = (number & ~1, number % 2)
+            cn.prov(n.name).access = ((10 + number,), False)
+    nodes, _, _ = rowviews.access(
+        [fn], {0: 2, 2: 2}, {f"table{i}": i for i in range(3)}, lambda *_: True
+    )
+    (out,), (row,) = wordviews.recover(nodes)
+    assert row["recovered"] == matched
+    assert ("word_join(lo, hi)" in text(out)) == matched
+    if matched:
+        assert (row["low"], row["high"]) == ("row0.f00", "row0.f01")
+        assert row["evidence"]["high"]["pcs"] == [11]
+        assert text(out).count("row0(i)") == 2

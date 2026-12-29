@@ -1,26 +1,56 @@
 """Relate byte accesses to their word tables across local copies and helper calls."""
 
 from collections import defaultdict, deque
+from dataclasses import dataclass
 
 from pycparser import c_ast as c
+from wayward_eagle.c import flow, query, text
 
 from . import cnodes as cn, cursorsteps, cursorviews, lookaside, wordviews
 
 AT = "sequence_at"
+INDEXED = "indexed_at"
 MACROS = {
     **wordviews.MACROS,
     **cursorviews.MACROS,
-    AT: "#define sequence_at(o, base, pos) (o[(uint16_t)((base) + (pos) - o##_ORG)])",
+    **{
+        name: f"#define {name}(o, base, pos) (o[(uint16_t)((base) + (pos) - o##_ORG)])"
+        for name in (AT, INDEXED)
+    },
 }
 
 
+@dataclass(frozen=True)
+class _Base:
+    """A word producer, identified by definition site for dynamic expressions."""
+
+    kind: str
+    owner: str
+    value: c.Node
+
+
+def _base_kind(expr):
+    """An address may include displacements from a named word or relocated origin."""
+    if isinstance(expr.coord, cn.Prov) and expr.coord.word_kind:
+        return expr.coord.word_kind
+    if isinstance(expr, c.BinaryOp) and expr.op == "+":
+        for term in (expr.left, expr.right):
+            if _base_kind(term) in ("fixed", "relocated", "displaced"):
+                return "displaced"
+    return None
+
+
 def _source(fn, expr):
-    if isinstance(expr, c.ID):
-        return fn, expr.name
-    if not isinstance(expr, c.FuncCall):
+    if expr is None:
         return None, None
     if isinstance(expr.coord, cn.Prov) and expr.coord.word_sources:
         return None, expr.coord.word_sources
+    if kind := _base_kind(expr):
+        return None, _Base(kind, fn, expr)
+    if isinstance(expr, c.ID):
+        return fn, expr
+    if not isinstance(expr, c.FuncCall):
+        return None, None
     if getattr(expr.name, "name", None) in (
         lookaside.READ,
         lookaside.NEXT,
@@ -31,31 +61,64 @@ def _source(fn, expr):
     return None, None
 
 
+def _reaching(body, parameters):
+    """Incoming sources at each use of an unaliased automatic word."""
+    fn = body.decl.name
+    _, own_decls = cn.local_decls(body)
+    own = {
+        d.name
+        for d in own_decls
+        if query.spelled(d.type, "uint16_t") or query.spelled(d.type, "int")
+    }
+    if not own:
+        return
+    cfg = flow.build(body.body)
+    defs = defaultdict(int)
+    sources = []
+    gen = [0] * len(cfg.nodes)
+    writes = [set() for _ in gen]
+    for i in cfg.order:
+        st = cfg.nodes[i]
+        target, value = cn.definition(st)
+        if i == cfg.entry:
+            writes[i] = own
+        elif st is not None:
+            writes[i] = (query.writes(st) | {target}) & own
+        for name in writes[i]:
+            if i == cfg.entry and name in parameters:
+                src = fn, name
+            else:
+                src = _source(fn, value if name == target else None)
+            bit = 1 << len(sources)
+            defs[name] |= bit
+            gen[i] |= bit
+            sources.append(src)
+    kill = [sum(defs[v] for v in changed) for changed in writes]
+    into, _ = flow.solve(cfg, gen, kill)
+    for i in cfg.order:
+        if cfg.nodes[i] is None:
+            continue
+        for node in query.walk(cfg.nodes[i]):
+            if isinstance(node, c.ID) and node.name in own:
+                if node.name in writes[i]:
+                    yield (None, None), (fn, node)
+                else:
+                    for bit in flow.bits(into[i] & defs[node.name]):
+                        yield sources[bit], (fn, node)
+
+
 def _links(functions, entries):
-    """Edges from possible values to the local variables receiving them."""
-    params = {}
+    """Edges from reaching definitions to uses and from actuals to formals."""
+    params = {fn: [p.name for p in flow.parameters(body)] for fn, body in functions.items()}
     for fn, body in functions.items():
-        args = body.decl.type.args
-        params[fn] = [p.name for p in args.params if isinstance(p, c.Decl)] if args else []
         if fn in entries:
             for name in params[fn]:
                 yield (None, None), (fn, name)
-    for fn, body in functions.items():
-        for x in cn.walk(body.body):
-            target, value = cn.definition(x)
-            if value is not None:
-                yield _source(fn, value), (fn, target)
-            elif isinstance(x, c.Assignment) and isinstance(x.lvalue, c.ID):
-                yield (None, None), (fn, x.lvalue.name)
-            elif (
-                isinstance(x, c.UnaryOp)
-                and x.op in ("&", "++", "--", "p++", "p--")
-                and isinstance(x.expr, c.ID)
-            ):
-                yield (None, None), (fn, x.expr.name)
-            elif isinstance(x, c.FuncCall) and x.args and isinstance(x.name, c.ID):
-                for name, arg in zip(params.get(x.name.name, ()), x.args.exprs):
-                    yield _source(fn, arg), (x.name.name, name)
+        yield from _reaching(body, params[fn])
+        for call in query.calls(body.body):
+            callee = query.callee(call)
+            for name, arg in zip(params.get(callee, ()), query.arguments(call)):
+                yield _source(fn, arg), (callee, name)
 
 
 def _tables(functions, entries):
@@ -103,14 +166,19 @@ def _reads(fn, body, tables):
         ]
         matches = [i for i, v in enumerate(sources) if v]
         source = sources[matches[0]] if len(matches) == 1 else None
+        kind = "table" if source else None
+        if isinstance(source, _Base):
+            kind = source.kind
+            source = (source.owner, text(source.value))
         if source and len(bases) == 2:
             i = matches[0]
-            call.name.name = AT
+            call.name.name = AT if kind == "table" else INDEXED
             args[1:] = [bases[i], bases[1 - i]]
         yield {
             "function": fn,
             "object": args[0].name,
             "table": source,
+            "kind": kind,
             "recovered": bool(source),
             "reason": "unique" if source else "ambiguous" if matches else "unknown",
         }

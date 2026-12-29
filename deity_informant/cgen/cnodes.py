@@ -5,11 +5,12 @@ provenance back as marker records in text order and, on request, ``#line`` direc
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 
 from pycparser import c_ast
 from pycparser.c_parser import Coord
-from wayward_eagle.c import Generator, format_c
+from wayward_eagle.c import Generator, format_c, query
 from wayward_eagle.c.printer import STYLE
 
 #: Bits of each integer type the printer spells.
@@ -62,6 +63,7 @@ class Prov(Coord):
     alias: bool = False
     halves: tuple = ()
     word_sources: tuple[str, str] | None = None
+    word_kind: str = ""
     row: tuple | None = None
     also: tuple = ()
     called: tuple | None = None
@@ -88,7 +90,7 @@ def marked(node, rec):
     for k in node.__slots__[:-1]:
         setattr(out, k, getattr(node, k))
     at = node.coord
-    if isinstance(at, Prov) and (at.origin or at.halves):
+    if isinstance(at, Prov) and (at.origin or at.halves or at.word_sources or at.word_kind):
         out.coord = replace(at, rec=rec, inner=at.rec)
     else:
         out.coord = Prov("", 0, rec=rec, inner=rec_of(node))
@@ -168,6 +170,22 @@ def cast_type(node):
         return None
     names = node.to_type.type.type.names
     return names[0] if len(names) == 1 and names[0] in BITS else None
+
+
+def local_decls(fn):
+    """All declared names and the unaliased, nonvolatile automatic declarations."""
+    decls = [d for d in query.walk(fn) if isinstance(d, c_ast.Decl)]
+    names = Counter(d.name for d in decls)
+    addressed = query.addressed(fn.body)
+    own = [
+        d
+        for d in decls
+        if names[d.name] == 1
+        and d.name not in addressed
+        and not d.storage
+        and "volatile" not in d.quals
+    ]
+    return names, own
 
 
 def is_byte(t):
