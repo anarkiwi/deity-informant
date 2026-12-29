@@ -3,10 +3,10 @@
 import argparse
 import hashlib
 import json
-from collections import deque
+from itertools import islice
 from pathlib import Path
 
-from tqdm import tqdm
+from stoneburner_mlir import Corpus, Rejected
 
 from . import mlir, experiment
 
@@ -44,106 +44,88 @@ def samples(rows, holdout):
     return train, test, flags.pop()
 
 
-def _shorten(witnesses, passes, evaluate):
-    """Breadth first over distinct vectors of output IR on the active examples."""
-    target = tuple(r["baseline"]["sha256"] for r in witnesses)
-    queue, seen = deque([()]), set()
-    while queue:
-        trial = queue.popleft()
-        state = tuple(evaluate(row, trial) for row in witnesses)
-        if state == target:
-            return trial
-        if state in seen or None in state:
-            continue
-        seen.add(state)
-        if len(trial) + 1 < len(passes):
-            queue.extend((*trial, flag) for flag in dict.fromkeys(passes))
-    return passes
-
-
-def _reduce(train, passes, differs, evidence):
-    """Remove one invocation at a time until every remaining step has a witness."""
-    while passes:
-        for index in range(len(passes)):
-            trial = passes[:index] + passes[index + 1 :]
-            mismatch = next((row for row in train if differs(row, trial)), None)
-            if mismatch is None:
-                passes = trial
-                break
-            evidence.append({"passes": trial, "case": mismatch["case_id"]})
-        else:
-            break
-    return passes
-
-
-class _Budget(Exception):
-    """The requested optimizer execution budget is spent."""
-
-
-def search(rows, budget, holdout=(), *, reduce=False):
-    """Refine a schedule on counterexamples, then run the frozen choice on holdouts."""
+def corpus(rows, budget, holdout=()):
+    """Bind the optimizer and immutable stage snapshots to the generic search."""
     train, test, flags = samples(rows, set(holdout))
     passes = tuple(x for x in flags if x not in (*mlir.PRINT, experiment.ALLOW))
     prefix = mlir.runner(tools=("mlir-opt",))
     if prefix is None:
         raise RuntimeError("mlir-opt unavailable")
-    evidence, rejected = [], []
-    with tqdm(total=budget, unit="optimization") as progress:
+    units = {r["case_id"]: r for r in train + test}
+    inputs = {name: snapshot(row, "input") for name, row in units.items()}
 
-        memo = {}
-        hits = 0
-
-        def evaluate(row, trial):
-            nonlocal hits
-            name = row["case_id"]
-            if (name, trial) in memo:
-                hits += 1
-                return memo[name, trial]
-            if progress.n >= budget:
-                raise _Budget()
-            args = experiment.flags_for(trial, flags)
-            try:
-                result = _digest(mlir.invoke(prefix, args, snapshot(row, "input")))
-            except RuntimeError as error:
-                rejected.append({"case": name, "passes": trial, "error": str(error)})
-                result = None
-            progress.update()
-            memo[name, trial] = result
-            return result
-
-        def differs(row, trial):
-            return evaluate(row, trial) != row["baseline"]["sha256"]
-
-        witnesses = [train[0]]
-        report = {"production": passes, "counterexamples": evidence, "invalid": rejected}
+    def evaluate(name, trial):
         try:
-            for row in train + test:
-                snapshot(row, "baseline")
-                if differs(row, passes):
-                    raise ValueError(f"production pipeline drift for {row['case_id']}")
-            if reduce:
-                trial = _reduce(train, passes, differs, evidence)
-            else:
-                while True:
-                    trial = _shorten(witnesses, passes, evaluate)
-                    mismatch = next((r for r in train if differs(r, trial)), None)
-                    if not mismatch:
-                        break
-                    evidence.append({"passes": trial, "case": mismatch["case_id"]})
-                    witnesses.append(mismatch)
-            report["candidate"] = trial
-            report["failed_holdout"] = [r["case_id"] for r in test if differs(r, trial)]
-            report["status"] = "rejected" if report["failed_holdout"] else "matched"
-        except _Budget:
-            report["status"] = "budget_exhausted"
-        report.update(
-            method="deletion" if reduce else "ordering",
-            executions=progress.n,
-            cache_hits=hits,
-            witnesses=[r["case_id"] for r in witnesses],
-            training=[r["case_id"] for r in train],
-            holdout=[r["case_id"] for r in test],
-        )
+            result = mlir.invoke(prefix, experiment.flags_for(trial, flags), inputs[name])
+        except RuntimeError as error:
+            raise Rejected(str(error)) from error
+        if trial == passes and result != snapshot(units[name], "baseline"):
+            raise ValueError(f"production pipeline drift for {name}")
+        return _digest(result)
+
+    return Corpus(
+        passes,
+        [r["case_id"] for r in train],
+        evaluate,
+        budget,
+        holdout=[r["case_id"] for r in test],
+    )
+
+
+def search(rows, budget, holdout=(), *, reduce=False, group_depth=None, explain=False):
+    """Use individual passes or whole optimization groups as graph edges."""
+    problem = corpus(rows, budget, holdout)
+    groups = None
+    if group_depth is not None:
+        if problem.reference + mlir.PRINT != mlir.PIPELINE:
+            raise ValueError("group search requires the main optimization stage")
+        groups = mlir.GROUPS
+    report = problem.search(reduce=reduce, groups=groups, depth=group_depth, explain=explain)
+    report["method"] = "deletion" if reduce else "groups" if groups else "ordering"
+    return report
+
+
+def explore(rows, budget, holdout, depth, limit):
+    """Freeze distinct grouped outcomes for semantic evaluation, including changed IR."""
+    problem = corpus(rows, budget, holdout)
+    if problem.reference + mlir.PRINT != mlir.PIPELINE:
+        raise ValueError("group search requires the main optimization stage")
+    if limit < 1:
+        raise ValueError("expected a positive pipeline limit")
+    proposals = problem.proposals(groups=mlir.GROUPS, depth=depth)
+    return {
+        "method": "exploration",
+        "production": problem.reference,
+        "training": problem.training,
+        "holdout": problem.holdout,
+        "counterexamples": [],
+        "proposals": list(islice(proposals, limit)),
+    }
+
+
+def options(parser):
+    """Common controls for discovery and checked evaluation."""
+    parser.add_argument("--reduce", action="store_true", help="find a deletion-minimal subsequence")
+    parser.add_argument(
+        "--group-depth", type=int, help="search up to this many optimization groups"
+    )
+    parser.add_argument("--explain", action="store_true", help="probe removals and adjacent swaps")
+    parser.add_argument(
+        "--holdout", action="append", default=[], help="case ID reserved for validation"
+    )
+
+
+def discover(rows, args):
+    """Freeze the proposal before optional replay."""
+    report = search(
+        rows,
+        args.budget,
+        args.holdout,
+        reduce=args.reduce,
+        group_depth=args.group_depth,
+        explain=args.explain,
+    )
+    report["stage"] = args.stage
     return report
 
 
@@ -151,18 +133,14 @@ def main(argv=None):
     """Search one stage of a dataset JSONL file."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path)
-    parser.add_argument("--reduce", action="store_true", help="find a deletion-minimal subsequence")
+    options(parser)
     parser.add_argument("--stage", type=int, default=0)
     parser.add_argument("--budget", type=int, required=True, help="maximum mlir-opt executions")
-    parser.add_argument(
-        "--holdout", action="append", default=[], help="case ID reserved for validation"
-    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     with args.dataset.open() as stream:
         rows = [r for r in map(json.loads, stream) if r["stage"] == args.stage]
-    report = search(rows, args.budget, args.holdout, reduce=args.reduce)
-    report["stage"] = args.stage
+    report = discover(rows, args)
     args.out.write_text(json.dumps(report, indent=2))
     print(report["status"], *report.get("candidate", ()))
     return int(report["status"] != "matched")

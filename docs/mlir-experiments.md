@@ -101,3 +101,48 @@ translation, raises `AssertionError` on any mismatch and returns the integer
 metrics from `smc.metrics.measure`. Additional JSON diagnostics are retained.
 The adapter handles stage substitution. Include the play count in the capture
 metrics and keep the driver in a source file so the plan records its digest.
+
+## Automated discovery with Stoneburner MLIR
+
+Run discovery, dependency checks and validation in one command. This example
+searches up to three optimization groups, freezes a proposal and checks its
+generated program. The production compiler stays unchanged.
+
+```sh
+python -m deity_informant.cgen.study build/stages.jsonl build/group-study \
+    --budget 500 --group-depth 3 --holdout pointer --explain --replay
+```
+
+`search.json` records training witnesses, failed holdouts, optimizer calls
+and the proposal. Each probe removes an individual pass or swaps adjacent
+passes. The reported case is the first training input whose output changes.
+A null case means that probe preserved the training observations. Interactions
+can change the result when several removals are combined. Budget exhaustion
+can leave optional probes incomplete.
+
+Use `--reduce` instead of `--group-depth` for deletion minimization. Without
+either option the search works at individual pass granularity. Count optimizer
+calls separately from full checked replays. A proposal that missed an exact
+holdout match is still eligible for the semantic study. Reserve fresh inputs
+for final confirmation.
+
+To search for improved recovery, allow different IR outcomes. The following
+command replays up to eight distinct training outcomes, including the empty
+sequence if available.
+
+```sh
+python -m deity_informant.cgen.study build/stages.jsonl build/explore \
+    --budget 500 --group-depth 3 --holdout pointer --explore 8 --replay
+```
+
+In exploration mode pass count is diagnostic so longer pipelines can qualify.
+The study compares measured outcomes on all cases. Inspect the recommended
+frontier, failures and per-case regressions before adopting any proposal.
+Use a new directory if the inputs, evaluator or toolchain change.
+
+The [shared discovery engine](https://github.com/anarkiwi/stoneburner-mlir/blob/main/docs/corpus.md)
+owns the state graph, witness refinement, proposal generation and probes.
+The adapter supplies the capture identities, group definitions, optimizer
+and semantic evaluator. For a private driver, call `schedule.search` or
+`schedule.explore` and pass its report to `study.compare` with your replay
+callback. Preserve the search report alongside the study output.

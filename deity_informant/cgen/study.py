@@ -3,12 +3,10 @@
 import argparse
 import inspect
 import json
-import subprocess
 from pathlib import Path
 
 from stoneburner import provenance
 from stoneburner_mlir import Rejected, Study, pipeline
-from tqdm import tqdm
 
 from . import experiment, mlir, schedule
 from ..smc.exercise import exercise
@@ -59,6 +57,8 @@ def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False)
     for index, item in enumerate([] if replay else report["counterexamples"]):
         if list(item["passes"]) not in arms.values():
             arms[f"trial-{index}"] = list(item["passes"])
+    for index, proposal in enumerate(report.get("proposals", ())):
+        arms[f"proposal-{index}"] = list(proposal)
     if omit_groups:
         if tuple(production) + mlir.PRINT != mlir.PIPELINE:
             raise ValueError("group omissions require the main optimization stage")
@@ -66,7 +66,7 @@ def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False)
             arms[f"without-{omitted}"] = [
                 flag for name, group in mlir.GROUPS.items() if name != omitted for flag in group
             ]
-    elif "candidate" not in arms and not sequences:
+    elif "candidate" not in arms and not sequences and "proposals" not in report:
         for index in range(len(production)):
             trial = production[:index] + production[index + 1 :]
             if trial not in arms.values():
@@ -82,7 +82,11 @@ def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False)
     if prefix is None:
         raise RuntimeError("mlir-opt unavailable")
     metrics = {"passes": "min", **(RECOVERY if replay else {"identical": "max"})}
+    if replay and report.get("method") == "exploration":
+        metrics = RECOVERY
     units = {r["case_id"]: r for r in train + test}
+    inputs = {name: schedule.snapshot(row, "input") for name, row in units.items()}
+    baselines = {name: schedule.snapshot(row, "baseline") for name, row in units.items()}
     sources = {
         Path(mod) for mod in (__file__, experiment.__file__, mlir.__file__, schedule.__file__)
     }
@@ -111,59 +115,41 @@ def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False)
         context,
         max(1, len(labels) - 1),
     )
-    records = {name: {} for name in units}
-    regressions = {}
 
-    def evaluate(text):
+    def evaluate(text, name, _case):
         arm = labels[text]
         passes = arms[arm]
-        count = len(passes)
-        if arm.startswith("sequence-"):
-            passes = ["--pass-pipeline=" + text]
-        results = {}
-        if arm != "production":
-            regressions[arm] = {}
-        for name, row in tqdm(units.items(), unit="case", desc=arm):
-            source = schedule.snapshot(row, "input")
-            baseline = schedule.snapshot(row, "baseline")
-            try:
-                if replay:
-                    output, values = _checked(row, passes, replay)
-                else:
-                    output = mlir.invoke(prefix, experiment.flags_for(passes, flags), source)
-                    values = {}
-            except (
-                AssertionError,
-                RuntimeError,
-                subprocess.SubprocessError,
-                TimeoutError,
-            ) as error:
-                if arm == "production":
-                    raise
-                records[name][arm] = {"verified": 0, "passes": count, "error": str(error)}
-                raise Rejected(f"{name}: {error}") from error
-            values.update(passes=count, identical=int(output == baseline))
-            if arm == "production" and not values["identical"]:
-                raise ValueError(f"production pipeline drift for {name}")
-            records[name][arm] = values
-            results[name] = {key: {"output": values[key]} for key in metrics}
-            losses = [
-                key
-                for key, direction in metrics.items()
-                if (values[key] - records[name]["production"][key])
-                * (1 if direction == "min" else -1)
-                > 0
-            ]
-            if losses:
-                regressions[arm][name] = losses
-        return results
+        row = units[name]
+        source, baseline = inputs[name], baselines[name]
+        args = ["--pass-pipeline=" + text] if arm.startswith("sequence-") else passes
+        try:
+            if replay:
+                output, values = _checked(row, args, replay)
+            else:
+                output = mlir.invoke(prefix, experiment.flags_for(args, flags), source)
+                values = {}
+        except (AssertionError, RuntimeError) as error:
+            raise Rejected(str(error)) from error
+        if arm == "production" and output != baseline:
+            raise ValueError(f"production pipeline drift for {name}")
+        return dict(values, passes=len(passes), identical=int(output == baseline))
 
-    root.mkdir(parents=True, exist_ok=False)
     reference = steps.pop("production")
-    view = study.run(root, reference, steps.values(), evaluate)
+    view = study.run_cases(root, reference, steps.values(), evaluate)
     with (root / "measurements.jsonl").open("w") as stream:
-        for name, measurements in records.items():
+        for name in units:
+            measurements = {}
+            for text, results in view["measurements"].items():
+                if name in results:
+                    values = results[name]["output"]
+                    measurements[labels[text]] = (
+                        dict(values, verified=0) if "error" in values else values
+                    )
             print(json.dumps({"case": name, "arms": measurements}), file=stream)
+    regressions = {
+        labels[text]: {name: losses["output"] for name, losses in cases.items()}
+        for text, cases in view["regressions"].items()
+    }
     summary = {
         "spent": view["spent"],
         "nominations": [labels[view["pipelines"][key]] for key in view["nominations"]],
@@ -193,11 +179,37 @@ def main(argv=None):
     parser.add_argument(
         "--omit-groups", action="store_true", help="omit each optimization group in turn"
     )
+    schedule.options(parser)
+    parser.add_argument("--budget", type=int, help="discover candidates before comparison")
+    parser.add_argument(
+        "--explore", type=int, help="replay up to this many distinct grouped outcomes"
+    )
     args = parser.parse_args(argv)
+    if args.report and args.budget is not None:
+        parser.error("use either a saved report or a discovery budget")
     report = json.loads(args.report.read_text()) if args.report else {"stage": args.stage}
     with args.dataset.open() as stream:
         rows = [r for r in map(json.loads, stream) if r["stage"] == report["stage"]]
-    if not args.report:
+    if args.explore is not None:
+        if (
+            args.budget is None
+            or args.group_depth is None
+            or not args.replay
+            or args.reduce
+            or args.explain
+        ):
+            parser.error("use --budget --group-depth --replay without --reduce or --explain")
+        report = schedule.explore(rows, args.budget, args.holdout, args.group_depth, args.explore)
+        report["stage"] = args.stage
+        if not report["proposals"]:
+            parser.error("no distinct proposals within budget")
+    elif args.budget is not None:
+        report = schedule.discover(rows, args)
+        if "candidate" not in report:
+            args.output.mkdir(parents=True, exist_ok=False)
+            (args.output / "search.json").write_text(json.dumps(report, indent=2))
+            parser.error(report["status"])
+    elif not args.report:
         if not args.sequence and not args.omit_groups:
             parser.error("provide a report, --sequence or --omit-groups")
         train, _, flags = schedule.samples(rows, set())
@@ -207,18 +219,17 @@ def main(argv=None):
             counterexamples=[],
             production=[x for x in flags if x not in (*mlir.PRINT, experiment.ALLOW)],
         )
-    print(
-        json.dumps(
-            compare(
-                rows,
-                report,
-                args.output,
-                replay=synthetic if args.replay else None,
-                sequences=args.sequence,
-                omit_groups=args.omit_groups,
-            )
-        )
+    result = compare(
+        rows,
+        report,
+        args.output,
+        replay=synthetic if args.replay else None,
+        sequences=args.sequence,
+        omit_groups=args.omit_groups,
     )
+    if args.budget is not None:
+        (args.output / "search.json").write_text(json.dumps(report, indent=2))
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":
