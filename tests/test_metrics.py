@@ -41,6 +41,7 @@ def test_physical_coverage():
     report = {
         "layouts": [layout],
         "smc": {"unlifted": 3},
+        "region_uses": [{"raw": True}, {"raw": False}],
         "io": [{"form": "group"}, {"form": "raw"}],
     }
     assert recovery(report) == {
@@ -52,4 +53,5 @@ def test_physical_coverage():
         "unlifted_smc_operands": 3,
         "io_sites": 2,
         "raw_io_sites": 1,
+        "raw_region_uses": 1,
     }

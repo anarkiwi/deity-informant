@@ -139,6 +139,7 @@ def fused_mod(view_pcs, dobjs, ends, taken=None):
             "whole_views": set(),
             "view_pcs": view_pcs,
             "view_ends": ends,
+            "access_aliases": {},
             "view_operands": {},
             "row_names": {},
             "dobjs": dobjs,

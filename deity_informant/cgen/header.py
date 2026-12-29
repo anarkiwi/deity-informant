@@ -397,6 +397,7 @@ def state_packs(mem, mod, text, acc):
     a site no run of the state takes names at one address (:func:`_fixed`), to that byte. The
     rows the ``.c`` reads are each one view, from their first byte to the last of any field."""
     names, packs, extents = packing.named(text), {}, {}
+    names.update(row["region"] for row in mod.access_aliases.values())
     arrays = [(x, o, n) for x, (o, n) in _arrays(mem).items()]
     for b in sorted(mem.blocks_used):
         lo, hi = mem.blocks[b]

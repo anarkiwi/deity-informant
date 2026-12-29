@@ -141,7 +141,7 @@ def bounded(body, info, pattern, n, suffix=""):
 
 #: A plain read of a table, the view's name its group: with ``bounded``'s suffix
 #: ``_OVERRUN``, the first of its overrun entries.
-OVER = r"\b(table\d+)\[R\d+\[0\]\]"
+OVER = r"\b(table\d+)\[cursor_cell0\]"
 
 
 def attributed(tmp_path, img, labels, c, info):

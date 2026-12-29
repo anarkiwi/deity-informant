@@ -118,7 +118,10 @@ def _operand_pcs(image, executed, addr):
 
 def _variables(info, image, paths, cells, spans, at):
     out = []
-    for name, addr in sorted(info["state"]["vars"].items(), key=lambda e: e[1]):
+    aliases = {
+        name: a["address"] for name, a in info.get("access_aliases", {}).items() if not a["indexed"]
+    }
+    for name, addr in sorted((info["state"]["vars"] | aliases).items(), key=lambda e: e[1]):
         lines = at.get(name.split("[")[0], [])
         facts = [dict(f) for f in _fact_accesses(paths, addr)]
         if facts:
@@ -242,7 +245,8 @@ def records(c_text, info, image, paths):
 _ACCESS = re.compile(
     _IGNORED + r"""|\b(?P<name>(?:io_write|row\d+)(?=\s*\()|\w+(?=\s*\[))"""
     r"""|\bword(?:_set)?\s*\(\s*(?P<word>\w+)"""
-    r"""|\b(?:(?:data|row)_at|(?P<two>word_at))\s*\(\s*(?P<array>\w+)""",
+    r"""|\b(?:(?:data|row)_at|(?P<two>word_at))\s*\(\s*(?P<array>\w+)"""
+    r"""|\b(?P<scalar>[a-zA-Z_]\w*)""",
     re.DOTALL,
 )
 
@@ -263,7 +267,11 @@ def _aligned(c_text, accesses):
     for fn, _, start, end in _definitions(c_text):
         for token in _ACCESS.finditer(c_text, start, end):
             word, array = token["word"], token["array"]
-            names = (word + "_lo", word + "_hi") if word else (token["name"] or array,)
+            names = (
+                (word + "_lo", word + "_hi")
+                if word
+                else (token["name"] or array or token["scalar"],)
+            )
             for name in names * (1 + bool(token["two"])):
                 if (key := (fn, name)) in positions:
                     line = bisect_right(starts, token.start())

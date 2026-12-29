@@ -112,6 +112,9 @@ class Lift:
         named = {n: a.address for n, a in self.arrays.items() if a.state}
         named |= {w: named[pair.lo] for w, pair in self.words.items() if pair.lo in named}
         named |= {x: int(a) for x, a in self.info["state"]["vars"].items()}
+        named.update(
+            (name, row["address"]) for name, row in self.info.get("access_aliases", {}).items()
+        )
         return named
 
     @cached_property
@@ -143,6 +146,9 @@ class Lift:
         for name, a in self.info["state"]["vars"].items():
             if int(a) == address and "[" not in name:
                 return name, 0
+        for name, row in self.info.get("access_aliases", {}).items():
+            if not row["indexed"] and row["address"] == address:
+                return name, 0
         starts = [(a.address, n) for n, a in self.arrays.items() if a.address <= address]
         at, name = max(starts, default=(0, ""))
         return name, address - at
@@ -170,6 +176,8 @@ class Lift:
             return "state" if self.arrays[name].state else "table"
         if name in self.words:
             return "word"
+        if name in self.info.get("access_aliases", {}):
+            return "state" if self.info["access_aliases"][name]["indexed"] else "variable"
         if name in self.info["state"]["vars"]:
             return "variable"
         if name in self.info["provenance"]["functions"]:

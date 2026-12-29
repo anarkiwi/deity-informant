@@ -46,6 +46,7 @@ def test_discontiguous_fields():
     program = SimpleNamespace(proof=paths)
     info = {"state_moves": moves, "state": {"smc_operands": {"unlifted": 1}}}
     mod.hw_names = {}
+    mod.access_aliases = {}
     text = SimpleNamespace(parts=[], helpers=set(), fields=Fields.plan(mod))
     rows = {
         "B": {
