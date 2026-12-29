@@ -542,13 +542,21 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     timed("mlir")
     mod = _module(p, top, memory, symbols, regfile, placed=placed, compact=compact, layout=layout)
     mod.access = access
+    observer = inventory.observer.get()
+    stages = {"mlir": observer.operations(mod)} if observer else None
     mod.combine(run)
+    if stages is not None:
+        stages["llvm"] = observer.operations(mod)
     mod.prune()
     mod.partition()
+    if stages is not None:
+        stages["partition"] = observer.operations(mod)
     timed("layout")
     mod.frame = shared.intersection(mod.state.scalars).difference(mod.var_at)
     mod.plan_names()
     mod.structure()
+    if stages is not None:
+        stages["plan"] = observer.operations(mod, planned=True)
     timed("structure")
     text = _text(p, mod, header)
     named = None if layout is None else Names(layout, mod, text.parts)
@@ -617,6 +625,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         info["placed"] = {a: at for a, (_, at, _) in made.items()}
     if inventory.enabled.get():
         info["inventory"] = inventory.report(mod, text, made, info, p)
+    if stages is not None:
+        observer.record(p, mod, stages, accesses, info, files if split else c_text)
     if named is not None:
         info = named.info(info)
     return (files if split else c_text), next(iter(headers.values())), info

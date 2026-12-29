@@ -11,6 +11,7 @@ from . import cnodes as cn
 from .emit import SCRATCH
 from .program import code_facts
 
+observer = ContextVar("planner_observer", default=None)
 enabled = ContextVar("storage_inventory", default=False)
 
 
