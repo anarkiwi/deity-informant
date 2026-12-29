@@ -3,7 +3,7 @@
 import pytest
 from pycparser import CParser
 from wayward_eagle.c import text
-from deity_informant.cgen import reader, semantic
+from deity_informant.cgen import cnodes as cn, exprs, reader, semantic
 
 
 def plan(statements):
@@ -68,3 +68,131 @@ def test_fragmented_base():
     result, rows = semantic.recover(CParser().parse(src).ext, {"play"})
     assert rows["tables"][0]["table"] == ("lo", "hi")
     assert "sequence_at(bytes, base, i)" in text(result[-1])
+
+
+def test_sources_at_each_use():
+    _, rows = plan("""
+        int p = 0;
+        use(data_at(bytes, p+i));
+        p = word(first, i);
+        use(data_at(bytes, p+i));
+        int saved = p;
+        p = word(second, i);
+        use(data_at(bytes, p+i));
+        step(saved, i);
+        saved = 0;
+    """)
+    assert [row["table"] for row in rows] == ["first", None, "first", "second"]
+
+
+@pytest.mark.parametrize(
+    "assign, expected",
+    [
+        ("if (i) p = word(song,i); else p = word(song,0);", "song"),
+        ("if (i) p = word(song,i);", None),
+        ("if (i) p = word(song,i); else p = word(other,i);", None),
+        ("p = word(song,i); while (i--) { step(p,i); p = 0; }", None),
+        ("p = word(song,i); if (i) { int p = 0; step(p,i); }", None),
+        ("p = word(song,i); if (i) p++;", None),
+        ("p = word(song,i); if (i) touch(&p);", None),
+        ("p = word(song,i); if (i) use((p = 0, p));", None),
+    ],
+)
+def test_sources_on_all_paths(assign, expected):
+    _, (row,) = plan("int p = 0;" + assign + "step(p,i);")
+    assert row["table"] == expected
+
+
+def test_loop_carried_recursive_forwarding():
+    src, (row,) = plan("""
+        int p = word(song, i);
+        while (i > 1) {
+            int next = p;
+            p = next;
+            i--;
+        }
+        step(p, i);
+        p = word(other, i);
+    """)
+    assert row["table"] == "song"
+    assert "sequence_at(bytes, p, i)" in src
+
+
+@pytest.mark.parametrize("decl", ["volatile int", "static int", "unsigned char"])
+def test_untracked_storage(decl):
+    _, (row,) = plan(f"{decl} p = word(song,i); step(p,i);")
+    assert not row["recovered"]
+
+
+def test_uninitialized_path():
+    _, (row,) = plan("int p; if (i) p = word(song, i); step(p,i);")
+    assert not row["recovered"]
+
+
+@pytest.mark.parametrize(
+    "low_width, high_width, joined", [(8, 8, True), (16, 8, False), (8, 16, False)]
+)
+def test_computed_address_requires_disjoint_bytes(low_width, high_width, joined):
+    fn = (
+        CParser()
+        .parse("int play(int a, int b, int i) { int p = 0; return data_at(buf, p+i); }")
+        .ext[0]
+    )
+    up = exprs.binary("<<", exprs.var("b", high_width), exprs.lit(8, 8), 16)
+    word = exprs.binary("|", up, exprs.var("a", low_width), 16)
+    fn.body.block_items[0].init = cn.marked(word.node, 0)
+    (result,), rows = semantic.recover([fn], {"play"})
+    assert len(rows["words"]) == 1
+    row = rows["words"][0]
+    (access,) = rows["tables"]
+    assert row["computed"] == row["recovered"] == access["recovered"] == joined
+    assert row["pair_rejection"] == "missing array origin"
+    if joined:
+        assert access["kind"] == "computed"
+        assert "word_join(a, b)" in text(result)
+        assert "indexed_at(buf, p, i)" in text(result)
+    else:
+        assert "data_at(buf, p + i)" in text(result)
+
+
+def test_relocated_store_keeps_offset():
+    fn = CParser().parse("void play(int i) { data_at(o, (base + 3) + i) = 7; }").ext[0]
+    address = fn.body.block_items[0].lvalue.args.exprs[1]
+    cn.prov(address.left).word_kind = "relocated"
+    (result,), rows = semantic.recover([fn], {"play"})
+    assert rows["tables"][0]["kind"] == "relocated"
+    assert "indexed_at(o, base + 3, i) = 7" in text(result)
+    expanded = reader.Lift(text(result), {"words": {}}).bytewise
+    assert "o_ORG" in expanded and "base + 3" in expanded and "] = 7" in expanded
+
+
+def test_spelling_is_not_address_evidence():
+    _, rows = plan("step(W_0,i);")
+    assert not rows[0]["recovered"]
+
+
+@pytest.mark.parametrize("value", ["base + i", "i + base", "(base + i) + 4"])
+def test_displaced_base_across_a_call(value):
+    src = f"""
+    int step(int p, int i) {{ return data_at(bytes, p + i); }}
+    void play(int i) {{ int p = {value}; step(p, i); }}
+    """
+    nodes = CParser().parse(src).ext
+    for node in cn.walk(nodes[1]):
+        if getattr(node, "name", None) == "base":
+            cn.prov(node).word_kind = "fixed"
+    result, rows = semantic.recover(nodes, {"play"})
+    assert rows["tables"][0]["kind"] == "displaced"
+    assert "indexed_at(bytes, p, i)" in text(result[0])
+
+
+@pytest.mark.parametrize(
+    "page,width,known", [(0x1000, 8, True), (0x1001, 8, False), (0x1000, 16, False)]
+)
+def test_page_address(page, width, known):
+    fn = CParser().parse("int play(int i) { return data_at(o, base+i); }").ext[0]
+    addr = fn.body.block_items[0].expr.args.exprs[1]
+    addr.left = exprs.binary("|", exprs.var("lo", width), exprs.lit(page, 16), 16).node
+    (out,), rows = semantic.recover([fn], {"play"})
+    assert rows["tables"][0]["recovered"] == known
+    assert ("indexed_at(" in text(out)) == known

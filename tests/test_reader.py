@@ -96,9 +96,16 @@ def test_the_bytewise_form_is_the_same_program(lifts, tmp_path):
         T.play(out, text, h, img, labels, T.entry_calls([0], 40))
 
 
-def test_a_lift_with_no_words_reads_as_it_is(lifts):
-    _, lift, _ = lifts[SWEEP]
+def test_a_lift_with_no_words_reads_as_it_is():
+    lift = reader.Lift("x = a[i] + 1;", {"words": {}})
     assert lift.bytewise == lift.c and not lift.words
+
+
+def test_scalar_word_expands_without_a_word_table(lifts):
+    _, lift, _ = lifts[SWEEP]
+    assert not lift.words and "word_join(sweep_state0, sweep_state1)" in lift.c
+    assert "(((uint16_t)(sweep_state1) << 8) | (sweep_state0))" in lift.bytewise
+    assert "word_join(" not in lift.bytewise
 
 
 def test_accessors_are_found_by_token():

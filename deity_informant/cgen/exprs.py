@@ -170,7 +170,20 @@ def binary(sym, a, b, width):
         else:
             a = cast(a, "uint16_t", 16)
         uns = True
-    return E(cn.binop(sym, a.node, b.node), rng[0], rng[1], uns, **join(a, b))
+    node = cn.binop(sym, a.node, b.node)
+    if sym == "|" and width == 16:
+        for up, low in ((a, b), (b, a)):
+            if not (0 <= up.lo <= up.hi <= 65535 and 0 <= low.lo <= low.hi <= 255):
+                continue
+            if is_lit(up) and up.lo and up.lo % 256 == 0:
+                cn.prov(node).word_kind = "page"
+            elif (
+                isinstance(up.node, c_ast.BinaryOp)
+                and up.node.op == "<<"
+                and cn.key(up.node.right) == cn.key(cn.const(8))
+            ):
+                cn.prov(node).word_kind = "computed"
+    return E(node, rng[0], rng[1], uns, **join(a, b))
 
 
 def compare(sym, a, b):

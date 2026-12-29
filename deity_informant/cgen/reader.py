@@ -209,7 +209,7 @@ class Lift:
                 made = wordviews.spelled(self._bytes(args[0]), *rest)
             elif name == cursorviews.NEXT:
                 made = cursorviews.spelled(args[0], *rest)
-            elif name == semantic.AT:
+            elif name in (semantic.AT, semantic.INDEXED):
                 made = lookaside.spelled(
                     lookaside.DATA, args[0], None, f"({rest[0]}) + ({rest[1]})"
                 )

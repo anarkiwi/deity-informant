@@ -1,7 +1,7 @@
-"""Join bytes already read from matching entries without moving their loads."""
+"""Recover paired loads and range-proven byte compositions in evaluation order."""
 
 from collections import Counter, defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from pycparser import c_ast as c
 from wayward_eagle.c import flow, query as cq, text
@@ -34,31 +34,49 @@ def join(node):
     return None
 
 
-def _locals(fn):
-    """Own unaliased integer names, excluding shadowed declarations."""
-    decls = [d for d in cq.walk(fn) if isinstance(d, c.Decl)]
-    counts = Counter(d.name for d in decls)
-    return {
-        d.name
-        for d in decls
-        if counts[d.name] == 1
-        and not d.storage
-        and "volatile" not in d.quals
-        and (cn.is_byte(d.type) or cq.spelled(d.type, "uint16_t"))
-    } - cq.addressed(fn.body)
+@dataclass(frozen=True)
+class _Origin:
+    name: str
+    subscript: c.Node
+    coord: object
+    row: str | None = None
+
+    def matches(self, high, held):
+        if self.row != high.row or (self.row and not held):
+            return False
+        if self.name != high.name:
+            return cn.key(self.subscript) == cn.key(high.subscript)
+        return (
+            held
+            and not self.row
+            and lookaside._follows((self.name, self.subscript), (high.name, high.subscript))
+        )
 
 
 def _source(expr, own):
-    """An element whose index depends only on local scalar values."""
+    """An element or row field indexed only by local scalar values."""
     at = _byte(expr)
-    if lookaside.element(at) and cq.reads(at.subscript) <= own:
-        if not any(
-            isinstance(x, (c.ArrayRef, c.StructRef))
-            or isinstance(x, c.UnaryOp)
-            and x.op in {"*", "&", *cq.INC_DEC}
-            for x in cq.walk(at.subscript)
-        ):
-            return at
+    if lookaside.element(at):
+        origin = _Origin(at.name.name, at.subscript, at.name.coord)
+    elif isinstance(at, c.StructRef) and at.type == "->" and isinstance(at.name, c.FuncCall):
+        call = at.name
+        if not isinstance(call.coord, cn.Prov) or len(call.coord.halves) != 1:
+            return None
+        row = call.name.name
+        if row == lookaside.ROW:
+            row = call.args.exprs[0].name
+        origin = _Origin(
+            f"{row}.{at.field.name}", call.args.exprs[-1], call.coord.halves[0].coord, row
+        )
+    else:
+        return None
+    if cq.reads(origin.subscript) <= own and not any(
+        isinstance(x, (c.ArrayRef, c.StructRef, c.FuncCall, c.Assignment))
+        or isinstance(x, c.UnaryOp)
+        and x.op in {"*", "&", *cq.INC_DEC}
+        for x in cq.walk(origin.subscript)
+    ):
+        return origin
     return None
 
 
@@ -107,7 +125,7 @@ def _available(cfg, own):
 
 
 def _evidence(operand, at):
-    coord = at.name.coord if at is not None else None
+    coord = at.coord if at is not None else None
     pcs = ()
     if isinstance(coord, cn.Prov):
         pcs = coord.origin.pcs if coord.origin else coord.access[0]
@@ -119,7 +137,9 @@ def _evidence(operand, at):
 
 
 def _recover(fn, candidates, rows, pairs):
-    cfg, own = flow.build(fn.body), _locals(fn)
+    cfg = flow.build(fn.body)
+    _, own_decls = cn.local_decls(fn)
+    own = {d.name for d in own_decls if cn.is_byte(d.type) or cq.spelled(d.type, "uint16_t")}
     held, defs, into, changed = _available(cfg, own)
     replacements = {}
 
@@ -152,24 +172,30 @@ def _recover(fn, candidates, rows, pairs):
                     reason = "write at join"
             elif lo is None or hi is None:
                 reason = "missing array origin"
-            elif lo.name.name == hi.name.name or cn.key(lo.subscript) != cn.key(hi.subscript):
+            elif not lo.matches(hi, isinstance(a, c.ID) and isinstance(b, c.ID)):
                 reason = "different entries"
             elif changed[i] & (cq.reads(node) | cq.reads(lo.subscript)):
                 reason = "write at join"
+            computed = bool(
+                reason and isinstance(node.coord, cn.Prov) and node.coord.word_kind == "computed"
+            )
+            recovered = computed or not reason
             rows.append(
                 {
                     "function": fn.decl.name,
-                    "recovered": not reason,
-                    "reason": reason,
-                    "low": pair[0] if scalar else lo.name.name if lo else None,
-                    "high": pair[1] if scalar else hi.name.name if hi else None,
-                    "index": text(lo.subscript) if not scalar and not reason else None,
+                    "recovered": recovered,
+                    "reason": "" if recovered else reason,
+                    "pair_rejection": reason,
+                    "low": pair[0] if scalar else lo.name if lo else None,
+                    "high": pair[1] if scalar else hi.name if hi else None,
+                    "index": text(lo.subscript) if not (scalar or reason) else None,
+                    "computed": computed,
                     "evidence": {"low": _evidence(a, lo), "high": _evidence(b, hi)},
                 }
             )
-            if not reason:
+            if recovered:
                 result = cn.call(JOIN, low, b if cn.cast_type(high) == "uint16_t" else high)
-                sources = pair if scalar else (lo.name.name, hi.name.name)
+                sources = None if computed else pair if scalar else (lo.name, hi.name)
                 result.coord = replace(cn.prov(node), word_sources=sources)
                 replacements[node] = result
     return cq.replaced(fn, replacements.get) if replacements else fn

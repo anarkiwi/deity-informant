@@ -452,6 +452,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         if sym is None:
             return lit(c, 16)
         node = cn.binop("+", cn.ident(sym), lit(off, 16).node) if off else cn.ident(sym)
+        cn.prov(node).word_kind = "relocated"
         return E(node, c, c, True)
 
     def based(self, c, rest):
@@ -950,7 +951,9 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             node = self.check("codechk", o, cn.call("codechk", a.node, v.node), self.trap_after(o))
             return E(node, 0, 1, **join(a, v))
         if name == "arith.ori" and w == 16 and (k := self.konst_pair(o)) is not None:
-            return named(k, hi=0xFFFF, uns=True)
+            word = named(k, hi=0xFFFF, uns=True)
+            cn.prov(word.node).word_kind = "fixed"
+            return word
         args = [self.ex(a, (o, i)) for i, a in enumerate(o.args)]
         if name in BINOP:
             sym = BINOP[name]

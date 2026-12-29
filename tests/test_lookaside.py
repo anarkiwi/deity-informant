@@ -152,7 +152,7 @@ end:
         prefix=prefix,
     )
     body = T.body_of(c, "entry")
-    assert body.count("<< 8") + body.count("word_at(") == reads, body
+    assert body.count("<< 8") + body.count("word_at(") + body.count("word_join(") == reads, body
 
 
 @pytest.mark.parametrize(

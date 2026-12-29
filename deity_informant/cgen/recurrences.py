@@ -24,17 +24,7 @@ class _Scope:
 
     @classmethod
     def of(cls, fn, scalars, aliases, constants):
-        decls = [d for d in cq.walk(fn) if isinstance(d, c.Decl)]
-        names = Counter(d.name for d in decls)
-        addressed = cq.addressed(fn.body)
-        own = [
-            d
-            for d in decls
-            if names[d.name] == 1
-            and d.name not in addressed
-            and not d.storage
-            and "volatile" not in d.quals
-        ]
+        names, own = cn.local_decls(fn)
         return cls(
             {d.name for d in own if cn.is_byte(d.type)},
             {d.name for d in own if cq.spelled(d.type, "uint16_t")},
