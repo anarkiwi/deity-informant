@@ -120,7 +120,7 @@ def test_a_cursor_names_its_array(prefix):
         prefix=prefix,
         proof=runfacts.certify([bytes(img)], labels["entry"], [T.W.IO]),
     )
-    assert info["arrays"] == {"pos0": labels["pos"]} and "pos0[v1] = " in c
+    assert info["arrays"] == {"pos0": labels["pos"]} and "pos0[v1] =" in c
 
 
 @pytest.mark.parametrize(

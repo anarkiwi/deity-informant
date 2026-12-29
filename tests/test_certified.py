@@ -2157,7 +2157,11 @@ def test_a_header_keeps_the_operands_its_code_fetches(prefix, tmp_path):
     labels, img, c, info = objects_of(OPERANDS, prefix)
     for h in info["headers"].values():
         k = re.search(rf"#define R(\d+)_ORG 0x{labels['ph'] + 1:04X}", h).group(1)
-        assert f"R{k}[0]" in c and re.search(rf"#define R{k} \(B\d+ \+ ", h)
+        assert re.search(rf"#define R{k} \(B\d+ \+ ", h)
+        assert any(
+            name in c and view["region"] == f"R{k}" and view["offset"] == 0
+            for name, view in info["access_aliases"].items()
+        )
     plays(tmp_path, img, labels, c, info, 7)
 
 
@@ -2667,7 +2671,8 @@ def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp
     name is no object of the code's. Both states replay."""
     labels, img, _, (c, _, info) = both(prefix, PATCHED_STORE)
     proven = T.body_of(c, "play")
-    assert re.search(r"\bdata_at\(R\d+, W_\w+ \+ v\d+\) = ", proven)
+    store = re.search(r"\bdata_at\((\w+), W_\w+ \+ v\d+\) = ", proven)
+    assert store and info["access_aliases"][store[1]]["absolute"]
     assert "array" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 

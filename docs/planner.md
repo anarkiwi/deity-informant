@@ -168,15 +168,20 @@ Use fresh families for independent confirmation after tuning.
 
 ## Region references
 
-The planner retains physical regions for overlapping views. After expression
-reduction, a fixed byte can use a scalar lvalue when its role is unambiguous.
-A word needs agreement across both bytes. A dynamic subscript needs matching
-data accesses for every contributing instruction and a common role across
-their certified targets. These views share the original bytes.
+Logical views share the same physical bytes, including overlapping views. Each
+certified region operation carries its instruction copies, read or write
+direction, address interval, bus slot and SSA role through C reduction. A word
+keeps both byte origins. An update keeps both the store and the read.
 
-Inspect `aliases` for the region, offset, absolute address and role of each
-view. The inventory walks the resulting function trees to collect `region_uses`,
-including bare region arguments to helpers. Filter on `raw` to find unresolved
-references. Replay minimizes their count as `raw_region_uses`. The count
-excludes storage declarations and macro definitions. A zero count describes
-the emitted functions for the certified workload.
+The planner first looks for one storage role across the targets. When bytes have
+multiple interpretations, the operation's own SSA sources and uses can justify
+a separate view for each role. Absolute addresses retain the region origin so
+relocation and 16-bit indexing are unchanged.
+
+Inspect `aliases` for the backing region, offset, address, role and evidence
+basis. `region_uses` records the origins independently from the emitted function
+trees. Filter on `raw` and group by `rejection` to diagnose unresolved accesses.
+Both pipeline and representation searches minimize `raw_region_uses`.
+The metric excludes declarations, static initializers and macro definitions.
+`info["unbounded"]` separately lists pointer instructions lacking an address
+set. All counts describe the certified workload.

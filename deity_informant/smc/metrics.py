@@ -2,6 +2,7 @@
 
 import ctypes
 import subprocess
+from collections import Counter
 
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
@@ -15,6 +16,7 @@ def recovery(report):
     physical = [
         row for name, row in layout["storage"].items() if row["mutable"] and name == row["backing"]
     ]
+    rejected = Counter(u.get("rejection", "unmarked") for u in report["region_uses"] if u["raw"])
     return {
         "mutable_globals": layout["mutable_globals"],
         "mutable_bytes": layout["mutable_bytes"],
@@ -26,7 +28,8 @@ def recovery(report):
             len(set().union(*r.get("role_addresses", {}).values())) for r in physical
         ),
         "unlifted_smc_operands": report["smc"]["unlifted"],
-        "raw_region_uses": sum(x["raw"] for x in report["region_uses"]),
+        "raw_region_uses": rejected.total(),
+        **{f"raw_region_rejected_{reason}": n for reason, n in rejected.items()},
         "io_sites": len(report["io"]),
         "raw_io_sites": sum(x["form"] == "raw" for x in report["io"]),
     }

@@ -18,6 +18,7 @@ RECOVERY = {
     "unclassified_fields": "min",
     "unlifted_smc_operands": "min",
     "raw_io_sites": "min",
+    "raw_region_uses": "min",
     "mutable_bytes": "min",
     "classified_bytes": "max",
     "mutable_globals": "min",
