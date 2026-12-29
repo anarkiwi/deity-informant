@@ -224,6 +224,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.live = np.zeros(0x10000, dtype=bool)
         #: Per base address of state data the code indexes from, ``(name, region, pcs)``.
         self.dobjs = {}
+        self.access_aliases = {}
         #: Per array the ``.c`` indexes from its origin, the sites reading it so; the arrays
         #: it names otherwise, whose every byte a state holds.
         self.view_pcs, self.whole_views = {}, set()

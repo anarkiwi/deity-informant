@@ -14,6 +14,7 @@ from cloudchaymber.isa import MODE_LEN, OPCODES
 from pycparser import c_ast
 
 from . import (
+    accessplan,
     cnodes as cn,
     constructs,
     cost,
@@ -274,6 +275,7 @@ def _text(p, mod, header):
     regions = sorted(regions)
     ram = True if ram is None else ram
     mem.displaced = displaced_arrays(mem, mod, fns)
+    accessplan.bind(mod, fns)
     runtime, access = (mod.marks.add(("tag", f)) for f in ("runtime", "access"))
     c = [units.Part((runtime, PROLOGUE.format(header=header)), units.EVERY)]
     if mod.hw_names:
@@ -359,6 +361,7 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     run = p.proof.states[k] if p.proof is not None and len(p.proof.states) > k else None
     written = mod.uses.writable
     store += objects_h(mem, mod.dobjs, mem.packs, extents, run, written, mod.ext_len, rows)
+    store.extend(accessplan.definitions(mod.access_aliases))
     store += overrun_h(mod.dobjs, mod.ext_len, mod.ext_end)
     store += mod.state_h(text.fields)
     store += block_objects_h(mem, mod, mem.packs, extents)
@@ -429,6 +432,7 @@ def _info(p, mod, cells):
     self-modified instruction bytes are the mask ``cells``."""
     mem = mod.mem
     info = {
+        "access_aliases": mod.access_aliases,
         "state_moves": mod.transitions | {"accesses": mod.access_roles},
         "arrays": {name: a for a, (name, _, _) in mod.dobjs.items() if name in mod.arrays},
         "objects": {

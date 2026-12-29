@@ -165,3 +165,18 @@ before evaluating separate routing and transfer programs. `result.json`
 includes both measurements and losses per held-out case. A failed holdout
 remains a rejection. A successful run leaves the production default unchanged.
 Use fresh families for independent confirmation after tuning.
+
+## Region references
+
+The planner retains physical regions for overlapping views. After expression
+reduction, a fixed byte can use a scalar lvalue when its role is unambiguous.
+A word needs agreement across both bytes. A dynamic subscript needs matching
+data accesses for every contributing instruction and a common role across
+their certified targets. These views share the original bytes.
+
+Inspect `aliases` for the region, offset, absolute address and role of each
+view. The inventory walks the resulting function trees to collect `region_uses`,
+including bare region arguments to helpers. Filter on `raw` to find unresolved
+references. Replay minimizes their count as `raw_region_uses`. The count
+excludes storage declarations and macro definitions. A zero count describes
+the emitted functions for the certified workload.

@@ -6,6 +6,7 @@ from contextvars import ContextVar
 
 from cloudchaymber.isa import OPCODES
 from pycparser import c_ast
+from wayward_eagle.c.ints import literal
 
 from . import cnodes as cn
 from .emit import SCRATCH
@@ -25,16 +26,41 @@ def collect():
         enabled.reset(token)
 
 
-def _uses(parts, registers):
+def _region_use(node, regions, aliases, bases):
+    """Recognize direct subscripts and scalar aliases in the emitted expression tree."""
+    index = None
+    if isinstance(node, c_ast.ArrayRef) and isinstance(node.name, c_ast.ID):
+        bases.add(id(node.name))
+        name = node.name.name
+        if name not in regions and name not in aliases:
+            return None
+        if isinstance(node.subscript, c_ast.Constant) and (value := literal(node.subscript, 16)):
+            index = value[0]
+    elif id(node) in bases:
+        bases.remove(id(node))
+        return None
+    elif isinstance(node, c_ast.ID) and (node.name in aliases or node.name in regions):
+        name = node.name
+    else:
+        return None
+    return {"name": name, "raw": name in regions, "index": index, **aliases.get(name, {})}
+
+
+def _uses(parts, registers, regions, aliases):
     owners = defaultdict(set)
-    io = []
+    io, uses = [], []
     for part in parts:
         fn = part.node
         if not isinstance(fn, c_ast.FuncDef):
             continue
+        bases = set()
         for node in cn.walk(fn.body):
             if isinstance(node, c_ast.ID):
                 owners[node.name].add(fn.decl.name)
+                if node.name in aliases:
+                    owners[aliases[node.name]["region"]].add(fn.decl.name)
+            if use := _region_use(node, regions, aliases, bases):
+                uses.append({"function": fn.decl.name, **use})
             if not isinstance(node, c_ast.FuncCall) or node.name.name not in (
                 "io_write",
                 "io_read",
@@ -62,7 +88,7 @@ def _uses(parts, registers):
                     "group": group,
                 }
             )
-    return owners, io
+    return owners, io, uses
 
 
 def _state(mod, plan, owners):
@@ -181,7 +207,13 @@ def _layout(rows, owners, evidence):
 
 def report(mod, text, made, info, program):
     """Per layout physical allocations, views, and program-wide access evidence."""
-    owners, io = _uses(text.parts, mod.hw_names)
+    regions = {
+        name
+        for _, _, rows in made.values()
+        for name, row in rows.items()
+        if row["kind"] == "region"
+    }
+    owners, io, uses = _uses(text.parts, mod.hw_names, regions, mod.access_aliases)
     evidence = _evidence(info["state_moves"], program)
     signatures = {"io/" + x["form"] for x in io}
     scratch = [r - SCRATCH for r in mod.regfile if r >= SCRATCH]
@@ -217,6 +249,7 @@ def report(mod, text, made, info, program):
         "ssa_scratch": scratch,
         "frame_scratch": sorted(mod.frame),
         "io": io,
+        "region_uses": uses,
         "smc": smc,
         "helpers": sorted(text.helpers),
         "signatures": sorted(signatures),

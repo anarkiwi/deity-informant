@@ -1699,17 +1699,13 @@ end:
 """
 
 
-def _held(text, header, a):
-    """Whether C ``text`` with ``header`` accesses byte ``a`` in region ``R0``."""
-    org = int(re.search(r"#define R0_ORG 0x([0-9A-F]+)", header).group(1), 16)
-    return f"R0[{a - org}]" in text or f"R0[0x{a - org:X}]" in text
-
-
 @pytest.mark.parametrize("src", [CALLED, SCRATCH, LOCAL], ids=["crosses", "inlined", "local"])
 def test_scratch_is_local_across_calls(prefix, tmp_path, src):
     """A temporary crosses calls in SSA while the persistent counter stays in memory."""
     labels, img, _, (c, h, info) = both(prefix, src)
-    assert not _held(c, h, labels["tmp"]) and _held(c, h, labels["cnt"])
+    aliases = {a["address"]: name for name, a in info["access_aliases"].items()}
+    assert labels["tmp"] not in aliases and aliases[labels["cnt"]] in c
+    assert f'#define {aliases[labels["cnt"]]} ' in h
     plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -1813,9 +1809,9 @@ def test_a_byte_holding_one_value_stays_a_byte(prefix, tmp_path):
     labels, img, (c0, _, _), (c, _, info) = both(prefix, CONSTANT)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert "0x55" in plain and "R0[0]" in plain
-    assert "0x55" not in proven and "table0[" in proven and "R0[0] != 0" in proven
+    assert "0x55" not in proven and "table0[" in proven and "latch_cell0 != 0" in proven
     assert unrun_traps(info) == [(labels["other"], labels["play"] + 3)]
-    assert "R0[1] = v1 + 1;" in proven
+    assert "cursor_cell0 = v1 + 1;" in proven
     plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -2016,7 +2012,7 @@ def test_a_read_at_a_patched_base_reads_at_the_patched_word(prefix, tmp_path):
     labels, img, (c0, _, _), (c, _, info) = both(prefix, PATCHED)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"\bW_\w+ \+ R0\[0\]", plain) and "table0" not in plain
-    assert re.search(r"\bW_\w+ \+ R0\[0\]", proven) and "table0" not in proven
+    assert re.search(r"\bW_\w+ \+ cursor_cell0", proven) and "table0" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 
 
@@ -2443,7 +2439,7 @@ def test_an_objects_index_wraps_where_the_runs_wrap_it(prefix, tmp_path, first):
     an index the runs take has wrapped."""
     labels, img, c, info = objects_of(STEPPED.replace("first", first), prefix)
     assert "data_at(O" in c
-    assert bool(re.search(r"\(uint8_t\)\(R0\[0\] \+ 1\)\)", c)) == (first == "$FF")
+    assert bool(re.search(r"\(uint8_t\)\(cursor_cell0 \+ 1\)\)", c)) == (first == "$FF")
     plays(tmp_path, img, labels, c, info, 12)
 
 
@@ -2538,7 +2534,7 @@ def test_a_table_among_the_code_is_its_own_object(prefix, tmp_path):
     labels, img, (c0, _, _), (c, _, info) = both(prefix, BETWEEN)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"\brdC\d+\(", plain)
-    assert re.search(r"io_write\(0xC010, table0\[R\d+\[0\]\]\);", proven)
+    assert re.search(r"io_write\(0xC010, table0\[cursor_cell0\]\);", proven)
     assert not re.search(r"\bC\d+[\[,]", proven)
     for h in info["headers"].values():
         assert f"#define table0_ORG 0x{labels['tab']:04X}" in h

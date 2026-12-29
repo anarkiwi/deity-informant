@@ -10,7 +10,16 @@ from pathlib import Path
 
 from stoneburner import decode, digest, encode
 
-from . import address_templates, deviceplan, evidence, infojson, inventory, selection, templates
+from . import (
+    accessplan,
+    address_templates,
+    deviceplan,
+    evidence,
+    infojson,
+    inventory,
+    selection,
+    templates,
+)
 from .func import is_write
 
 
@@ -153,6 +162,8 @@ def record(
                 for a, plan in mod.view_plans.items()
             ],
             "recurrences": mod.recurrences,
+            "aliases": mod.access_aliases,
+            "region_uses": audit["region_uses"],
             "io": audit["io"],
             "operands": audit["smc"],
             "scratch": {"ssa": audit["ssa_scratch"], "frame": audit["frame_scratch"]},
@@ -187,6 +198,7 @@ def verify(checkpoint):
                 raise ValueError(f"missing physical backing for {name}")
             if row["mutable"] and not root["mutable"]:
                 raise ValueError(f"writable view of immutable backing for {name}")
+        accessplan.verify(checkpoint, objects)
         selection.emitted(objects, checkpoint.get("views", ()))
     if (
         digest(encode({k: v for k, v in checkpoint.items() if k != "digest"}))

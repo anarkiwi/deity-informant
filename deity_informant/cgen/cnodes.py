@@ -47,6 +47,7 @@ class Prov(Coord):
     inner: int | None = None
     access: tuple = ((), False)
     sited: bool = False
+    alias: bool = False
     halves: tuple = ()
     row: tuple | None = None
     also: tuple = ()
@@ -450,6 +451,8 @@ class Printer(Generator):
 
     def visit_ID(self, n):  # pylint: disable=invalid-name
         """An identifier, noted in :attr:`unsited` where no access records it."""
+        if isinstance(n.coord, Prov) and n.coord.alias:
+            self._access(n)
         if not (isinstance(n.coord, Prov) and n.coord.sited):
             self.unsited.add(n.name)
         return super().visit_ID(n)

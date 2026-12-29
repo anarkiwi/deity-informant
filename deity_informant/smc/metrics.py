@@ -26,6 +26,7 @@ def recovery(report):
             len(set().union(*r.get("role_addresses", {}).values())) for r in physical
         ),
         "unlifted_smc_operands": report["smc"]["unlifted"],
+        "raw_region_uses": sum(x["raw"] for x in report["region_uses"]),
         "io_sites": len(report["io"]),
         "raw_io_sites": sum(x["form"] == "raw" for x in report["io"]),
     }

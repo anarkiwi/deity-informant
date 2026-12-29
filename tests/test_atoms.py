@@ -71,7 +71,7 @@ end:
 def test_a_displacement_of_a_pointer_is_a_number(prefix, tmp_path):
     """The byte after the one a pointer is at is at ``1 +`` it, whatever is kept at address 1."""
     c, h, _ = tune(prefix, tmp_path, NEXT_BYTE)
-    assert re.search(r"R0_ORG 0x0001", h) and "data_at(O0_0, 1 + word_at(R1, 0))" in c
+    assert re.search(r"R0_ORG 0x0001", h) and "data_at(O0_0, 1 + word_at(cursor_span0, 0))" in c
 
 
 #: A program's byte tested by shifts, $40 a rest and $20 a tie, where another's sign lets it.
@@ -483,8 +483,8 @@ def test_a_loops_test_reads_the_byte_it_tests(  # pylint: disable=too-many-argum
     src = PASSES.format(body, f"${number:02X}", again, f"${first:02X}")
     c, _, _ = tune(prefix, tmp_path, src, calls=8)
     by = 1 if step == "INC" else -1
-    held = re.search(r"uint8_t (v\d+) = R0\[0\];\s*R0\[0\] = \1 [+-] 1;", c)
-    update = re.search(r"uint8_t (v\d+) = (?:--|\+\+)R0\[0\];", c)
+    held = re.search(r"uint8_t (v\d+) = latch_cell0;\s*latch_cell0 = \1 [+-] 1;", c)
+    update = re.search(r"uint8_t (v\d+) = (?:--|\+\+)latch_cell0;", c)
     assert bool(held) != bool(update), c
     [(op, k)] = re.findall(rf"if \({(held or update)[1]} (==|<=|>) (\w+)\)", c)
     end = {"BNE": operator.eq, "BCS": operator.lt, "BCC": operator.ge}[again]
