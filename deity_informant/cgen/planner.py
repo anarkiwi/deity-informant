@@ -10,7 +10,7 @@ from pathlib import Path
 
 from stoneburner import decode, digest, encode
 
-from . import deviceplan, evidence, infojson, inventory
+from . import address_templates, deviceplan, evidence, infojson, inventory, templates
 from .func import is_write
 
 
@@ -220,6 +220,16 @@ def explain(checkpoint, *, pc=None, address=None, name=None):
         }
 
 
+def derive(checkpoint):
+    """Recover candidate state and address families from a frozen checkpoint."""
+    verify(checkpoint)
+    return {
+        "checkpoint": checkpoint["digest"],
+        "state": templates.discover(checkpoint["updates"]),
+        "addresses": address_templates.discover(checkpoint["facts"]),
+    }
+
+
 def main(argv=None):
     """Verify and query a JSON checkpoint."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -227,8 +237,12 @@ def main(argv=None):
     parser.add_argument("--pc", type=lambda s: int(s, 0))
     parser.add_argument("--address", type=lambda s: int(s, 0))
     parser.add_argument("--name")
+    parser.add_argument("--templates", action="store_true")
     args = parser.parse_args(argv)
     data = decode(args.checkpoint.read_bytes())
+    if args.templates:
+        print(json.dumps(derive(data), sort_keys=True))
+        return
     for row in explain(data, pc=args.pc, address=args.address, name=args.name):
         print(json.dumps(row, sort_keys=True))
 
