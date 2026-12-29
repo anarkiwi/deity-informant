@@ -1977,7 +1977,8 @@ def test_an_indexed_operand_the_facts_bases_name_is_an_array_of_its_own(prefix, 
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"R0\[1 \+ v\d+\]", plain) and re.search(r"R0\[2 \+ v\d+\]", plain)
     assert not re.search(r"R0\[\d \+ v", proven)
-    for n, at in (("latch0", labels["cnt"]), ("flag0", labels["flag"])):
+    assert "counter0[v1] + 1" in proven and "& 3" in proven
+    for n, at in (("counter0", labels["cnt"]), ("flag0", labels["flag"])):
         assert re.search(rf"\b{n}\[v1\] = v\d+;", proven)
         for h in info["headers"].values():
             assert f"#define {n}_ORG 0x{at:04X}" in h

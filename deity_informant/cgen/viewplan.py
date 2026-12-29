@@ -30,6 +30,13 @@ def store(f, op, base):
 def candidates(mod, anchor):
     """Collect state, field, common consumer and indexed write evidence."""
     cell = mod.element_cells.get(anchor, mod.calls_do.get(anchor))
+    if (
+        cell
+        and anchor in mod.recurrences
+        and mod.recurrences[anchor].kind != cell.role
+        and playloop.kind(cell) == playloop.KINDS.get(cell.role, cell.role)
+    ):
+        yield "recurrence", mod.recurrences[anchor].kind
     if cell:
         yield "state", playloop.kind(cell)
     if anchor in mod.field_roles:

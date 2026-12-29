@@ -10,7 +10,7 @@ from pathlib import Path
 
 from stoneburner import decode, digest, encode
 
-from . import address_templates, deviceplan, evidence, infojson, inventory, templates
+from . import address_templates, deviceplan, evidence, infojson, inventory, selection, templates
 from .func import is_write
 
 
@@ -148,7 +148,11 @@ def record(
                 {"state": layout["state"], "objects": list(_objects(layout))}
                 for layout in audit["layouts"]
             ],
-            "views": list(mod.view_plans.values()),
+            "views": [
+                plan | {"object": mod.dobjs[a][0] if a in mod.dobjs else None}
+                for a, plan in mod.view_plans.items()
+            ],
+            "recurrences": mod.recurrences,
             "io": audit["io"],
             "operands": audit["smc"],
             "scratch": {"ssa": audit["ssa_scratch"], "frame": audit["frame_scratch"]},
@@ -183,6 +187,7 @@ def verify(checkpoint):
                 raise ValueError(f"missing physical backing for {name}")
             if row["mutable"] and not root["mutable"]:
                 raise ValueError(f"writable view of immutable backing for {name}")
+        selection.emitted(objects, checkpoint.get("views", ()))
     if (
         digest(encode({k: v for k, v in checkpoint.items() if k != "digest"}))
         != checkpoint["digest"]

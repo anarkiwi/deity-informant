@@ -28,6 +28,7 @@ from . import (
     viewplan,
     records,
     regions,
+    selection,
     rows as table_rows,
     unused,
     updates,
@@ -1466,9 +1467,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.scalar_roles = playloop.scalar_roles(self)
         self.field_roles = playloop.field_roles(self)
         self.access_roles = playloop.access_roles(self)
+        selection.state(self)
         if self.proof is None:
             return
         self.element_cells = {a: cell for pair, cell in self.elements_do.items() for a in pair}
+        self.view_bases()
+        self.view_plans = selection.select(self)
+        selection.verify(self.view_plans)
         counts = Counter()
 
         def allocate(kind, suffix):
@@ -1482,15 +1487,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if a in self.opcodes:
                 self.scalar_names[a] = allocate("opcode", "state")
                 continue
-            cell = self.calls_do.get(a)
-            role = cell.role if cell else self.scalar_roles.get(a, {}).get("role")
+            role = selection.role(self, a)
             if role:
                 self.scalar_names[a] = allocate(role, "state")
         for i, (bases, offsets) in enumerate(self.state.structs):
             for offset in offsets:
                 a = (int(bases[0]) + offset) & 65535
-                cell = self.element_cells.get(a, self.calls_do.get(a))
-                role = cell.role if cell else self.field_roles.get(a, {}).get("role")
+                role = selection.role(self, a, field=True)
                 key = f"V{i}_f{offset:02X}"
                 if role and key not in self.field_names:
                     self.field_names[key] = allocate(role, "field")

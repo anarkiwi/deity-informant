@@ -429,14 +429,7 @@ def _info(p, mod, cells):
     self-modified instruction bytes are the mask ``cells``."""
     mem = mod.mem
     info = {
-        "state_moves": playloop.info(
-            mod.calls_do,
-            mod.elements_do,
-            mod.turns_do,
-            extra=mod.scalar_roles,
-            fields=mod.field_roles,
-        )
-        | {"accesses": mod.access_roles},
+        "state_moves": mod.transitions | {"accesses": mod.access_roles},
         "arrays": {name: a for a, (name, _, _) in mod.dobjs.items() if name in mod.arrays},
         "objects": {
             name: {"address": a, "state": name in mod.arrays}
