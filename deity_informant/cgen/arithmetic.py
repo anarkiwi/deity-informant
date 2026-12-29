@@ -224,7 +224,7 @@ def _signed16(k):
     return (k + 0x8000 & 0xFFFF) - 0x8000
 
 
-def _pairs(f, high, low, computed, halved=lambda h, l: False):
+def _pairs(f, high, low, computed, halved=lambda h, l: False, *, masked=False):
     """The bytes of the word :class:`Sum` ``256 * high + low`` as ``(high, low, sign)`` words
     (either byte None) and its constant, or None where nothing shows they belong together:
     each high byte needs a low one of its sign, one read beside it where only one is there
@@ -234,6 +234,8 @@ def _pairs(f, high, low, computed, halved=lambda h, l: False):
     def score(h, l):
         if h[1] != l[1] or is_truth(f, l[0]):
             return None
+        if masked and (mask := f.defining(l[0], "arith.andi")):
+            l = mask.args[0], l[1]
         if _adjacent(f, l[0], h[0]) or halved(h[0], l[0]):
             return 3
         if _paired(f, h[0], l[0]):
@@ -681,6 +683,29 @@ def _signed(f):
     return done
 
 
+def _narrow_sum(f, flag):
+    """A carry at a power of two below 256, with both addends proven below it."""
+    if ext := f.defining(flag, "arith.extui"):
+        flag = ext.args[0]
+    cmp = f.defining(flag, "arith.cmpi")
+    if not cmp or cmp.int_prop("predicate") not in (8, 9):
+        return None
+    total, bound = cmp.args
+    k = f.const_of(bound)
+    if k is None or f.types[total] != "i8":
+        return None
+    radix = k + (cmp.int_prop("predicate") == 8)
+    add = f.defining(total, "arith.addi")
+    if not add or not 1 < radix < 256 or radix & (radix - 1):
+        return None
+    if any(f.iv(v)[1] >= radix for v in add.args):
+        return None
+    for use in f.users[total]:
+        if use.name == "arith.andi" and f.const_of(use.args[1]) == radix - 1:
+            return add, use.res[0], radix.bit_length() - 1
+    return None
+
+
 class _Words:
     """The word operations of one function and where they replace its byte values."""
 
@@ -878,7 +903,44 @@ class _Words:
             done = [(site.res[0], self.byte(word, True))]
             self.place(done + [(v, self.byte(word, False)) for v in lows])
             return True
-        return False
+        return self.narrow(site, high, bits)
+
+    def narrow(self, site, high, bits):
+        """Join a masked low digit and the byte receiving its carry, including SID cutoff."""
+        f = self.f
+        if self.compact or len(bits) != 1 or bits[0][1] or f.types[site.res[0]] != "i8":
+            return False
+        digits = _narrow_sum(f, bits[0][0])
+        if not digits:
+            return False
+        add, bottom, shift = digits
+        high = self.split(high)
+        if high.k or len(high.terms) != 2 or any(n != 1 for _, n in high.terms):
+            return False
+        low = Sum(tuple((v, 1) for v in add.args), 0)
+        pairs = _pairs(f, high, low, True, masked=True)
+        if not pairs:
+            return False
+        upper = [h for h, _, _ in pairs[0]]
+        if bottom in self.linked or not f.after(add, site) or not _hoist(f, add, site, upper):
+            return False
+        self.site = add
+        width = self.const(shift)
+        parts = [
+            self.emit("ori", self.emit("shli", self.wide(h), width), self.wide(l))
+            for h, l, _ in pairs[0]
+        ]
+        total = self.emit("addi", *parts)
+        lo = self.emit("andi", total, self.const((1 << shift) - 1))
+        hi = self.emit("shrui", total, width)
+        self.place(
+            [
+                (bottom, self.emit("trunci", lo, ty="i8")),
+                (site.res[0], self.emit("trunci", hi, ty="i8")),
+            ]
+        )
+        self.counts["add"] += 1
+        return True
 
     def join(self, site, values, lows):
         """Take ``site`` as where the next word is computed, or the first of the values

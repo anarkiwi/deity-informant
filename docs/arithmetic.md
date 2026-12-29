@@ -16,6 +16,13 @@ unchanged wherever the proof below does not hold, and `info["idioms"]` counts wh
 A word counts once however many of its bytes and tests read it. `compact` output keeps the
 bytes of everything but a chained addition, whose own carry is then a comparison of words.
 
+For a low digit of width `n` below eight, the comparison with `2^n` is a carry
+when both addends are in `[0, 2^n)`. Their sum then fits in a byte and crosses the
+boundary at most once. If the low result is masked to those bits, the lift can
+add the two packed values, keep the masked result and shift the sum right by
+`n` for the high byte. SID cutoff uses `n = 3`. Other users of the unmasked
+sum still see the full byte. The operation counts as one `add`.
+
 ## Words through LLVM
 
 LLVM's memory passes run on the lift's bytes: they forward what is stored and what a branch

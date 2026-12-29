@@ -14,6 +14,14 @@ def spacing(els, unit):
     return gap if gap > 0 and unit and not gap % unit else None
 
 
+def one_place(cells, addresses, index):
+    """Whether one scalar or one field can express the whole access."""
+    if len(set(addresses)) == 1:
+        return True
+    place = cells.field_of(addresses)
+    return place is not None and (index is None or spacing(place[2], index[3]) is not None)
+
+
 def expressible(decided, found, why):
     """darc-cyty's cells ``decided`` less those the lift cannot reach as variables: a byte some
     other access touches (``why``), or one an access of ``found`` (``(func, op, addresses,
@@ -23,8 +31,7 @@ def expressible(decided, found, why):
     st = decided
     while True:
         for _, _, one, v in found:
-            place = None if len(set(one)) == 1 else st.field_of(one)
-            if len(set(one)) == 1 or place and (v is None or spacing(place[2], v[3])):
+            if one_place(st, one, v):
                 continue
             if any(a in st.at for a in one):
                 bad.update(one)

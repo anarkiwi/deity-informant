@@ -977,3 +977,30 @@ define i8 @play(ptr %p, i8 %a, i8 %b) {
 """
     out = llvmopt._state(ir, {}, {}, (), prefix, memory="dse,early-cse<memssa>")
     assert "store i8 %a" not in out and "store i8 %b" in out and "ret i8 %a" in out
+
+
+def test_multiway_entry_keeps_direct_edges(prefix):
+    """A three-way cycle keeps its own branches while a binary cycle gets a head."""
+    multiway = """define i8 @multi(i8 %x) {
+  switch i8 %x, label %a [
+    i8 1, label %b
+    i8 2, label %c
+  ]
+a:
+  %p = phi i8 [ 1, %0 ], [ %r, %c ]
+  br label %b
+b:
+  %q = phi i8 [ 2, %0 ], [ %p, %a ]
+  br label %c
+c:
+  %r = phi i8 [ 3, %0 ], [ %q, %b ]
+  %t = icmp eq i8 %r, %x
+  br i1 %t, label %a, label %out
+out:
+  ret i8 %r
+}
+"""
+    assert llvmopt.headed(multiway, ["no-such-tool"]) is multiway
+    out = llvmopt.headed(ENTWINED + multiway, prefix)
+    assert llvmopt.entwined(out) == {"multi"}
+    assert "poison" not in out[out.index("define i8 @multi") :]

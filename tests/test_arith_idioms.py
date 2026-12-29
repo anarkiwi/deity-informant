@@ -3,6 +3,7 @@
 import re
 
 import pytest
+from wayward_eagle.c import query
 
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
@@ -378,3 +379,40 @@ end:
     body = T.body_of(c, "entry")
     assert "__" not in body
     assert ("rate" in body or "+" in body) == bool(left), body
+
+
+@pytest.mark.parametrize("masked", [True, False])
+def test_cutoff_sum(prefix, tmp_path, masked):
+    """Only bounded low digits carry exactly once at eight."""
+    src = f"""
+entry:  AND #7
+        TAX
+        LDA alo,X
+        {"AND #7" if masked else ""}
+        STA $40
+        LDA blo,X
+        AND #7
+        CLC
+        ADC $40
+        PHA
+        AND #7
+        STA alo,X
+        PLA
+        CMP #8
+        LDA ahi,X
+        ADC bhi,X
+        STA ahi,X
+        RTS
+""" + WORDS
+    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    assert idioms(info, add=int(masked)), c
+    if masked:
+        body = T.body_of(c, "entry")
+        assert body.count("<< 3") == 2 and body.count(">> 3") == 1, c
+        joins = [
+            {base.name for _, base, _ in query.subscripts(node)}
+            for node in _binary(c)
+            if node.op == "|"
+        ]
+        assert len(joins) == 2 and all(len(names) == 1 for names in joins), c
+        assert joins[0].isdisjoint(joins[1]), c

@@ -954,9 +954,8 @@ def hide(text):
     return text + "".join(decls)
 
 
-def _tangled(graph, entry):
-    """Whether a cycle of ``graph``, or of what a cycle holds past its one head, is entered at
-    several nodes; ``entry`` is entered from outside."""
+def _entries(graph, entry):
+    """Entry counts of irreducible components, including those nested inside loops."""
     todo = [(graph, {entry})]
     while todo:
         g, outer = todo.pop()
@@ -965,13 +964,12 @@ def _tangled(graph, entry):
                 continue
             heads = {b for b in part if b in outer or any(a not in part for a in g.pred[b])}
             if len(heads) > 1:
-                return True
+                yield len(heads)
             inner = part - heads
             todo.append((g.subgraph(inner), {b for a in heads for b in g.succ[a]} & inner))
-    return False
 
 
-def entwined(text):
+def entwined(text, *, binary=False):
     """The functions of LLVM IR ``text`` with a cycle entered at several blocks."""
     out = set()
     for fn in re.split(r"(?m)^(?=define )", text)[1:]:
@@ -981,14 +979,19 @@ def entwined(text):
             if label := _LABEL.match(line):
                 at = label[1]
             graph.add_edges_from((at, b) for b in _TARGET.findall(line))
-        if _tangled(graph, ""):
+        entries = set(_entries(graph, ""))
+        if entries and (not binary or entries == {2}):
             out.add(_DEFINED.match(fn)[1])
     return out
 
 
 def headed(text, prefix):
-    """LLVM IR ``text`` after :data:`HEADS`, run over the functions that need it alone."""
-    names = entwined(text)
+    """Give cycles a single head when one predicate can select the entry.
+
+    A multiway hub forwards every entry's phis through a chain of guards, filling
+    inactive columns with poison. Keep the direct edges for the C structurer instead.
+    """
+    names = entwined(text, binary=True)
     if not names:
         return text
 
