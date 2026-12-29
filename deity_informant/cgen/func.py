@@ -214,7 +214,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
     def index(self):
         super().index()
         self.contexts, self.preds, self.kmemo = {}, None, {}
-        self.edge_args, self.latches = {}, {}
+        self.edge_args, self.latches, self.sinks = {}, {}, {}
         self.globals, self.flags, self.addr_edges = set(), set(), set()
         for o in self.walk():
             if o.name == "memref.get_global" and o.prop("name") == "@G":

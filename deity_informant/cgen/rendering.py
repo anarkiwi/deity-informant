@@ -70,7 +70,21 @@ __attribute__((noreturn, leaf)) void trap(uint16_t k);
 """
 
 
-def _hw_defines(named):
+def _register_offsets(named, indices):
+    """Share a byte offset table across indexed device fields of the same stride.
+
+    The highest member recorded by deviceplan includes both fixed and indexed uses.
+    Power-of-two strides need only a shift.
+    """
+    tables = {}
+    for name in indices:
+        reg = named.get(name)
+        if reg and reg.stride & (reg.stride - 1) and reg.addr - reg.base < 256:
+            tables[reg.stride] = max(tables.get(reg.stride, 0), reg.index)
+    return tables
+
+
+def _hw_defines(named, offsets=None):
     """The ``#define`` of each register name of ``named`` (``devices.Named`` by name): a
     group's as a macro of its item."""
     views = [v for v in named.values() if isinstance(v, deviceviews.DeviceView)]
@@ -81,7 +95,10 @@ def _hw_defines(named):
         if r.index is None:
             out.append(f"#define {name} 0x{r.base:04X}")
         else:
-            out.append(f"#define {name}(k) (0x{r.base:04X} + {r.stride} * (k))")
+            term = f"{r.stride} * (k)"
+            if offsets and r.index <= offsets.get(r.stride, -1):
+                term = f"cgen_stride_{r.stride}[k]"
+            out.append(f"#define {name}(k) (0x{r.base:04X} + {term})")
     return "\n".join(out)
 
 
@@ -306,7 +323,17 @@ def _text(p, mod, header):
     runtime, access = (mod.marks.add(("tag", f)) for f in ("runtime", "access"))
     c = [units.Part((runtime, PROLOGUE.format(header=header)), units.EVERY)]
     if mod.hw_names:
-        c.append(units.Part((runtime, _hw_defines(mod.hw_names)), units.EVERY))
+        offsets = {}
+        if mod.compact:
+            indices = {o.register.name for f in mod.funcs for o in f.io_indices.values()}
+            offsets = _register_offsets(mod.hw_names, indices)
+        c.append(units.Part((runtime, _hw_defines(mod.hw_names, offsets)), units.EVERY))
+        for stride, last in sorted(offsets.items()):
+            values = c_ast.InitList([cn.const(i * stride) for i in range(last + 1)])
+            table = cn.decl(
+                f"cgen_stride_{stride}", "const uint8_t", values, dim=cn.const(last + 1)
+            )
+            c.append(units.Part(_tagged(table, runtime), units.STATE))
     states = []
     if p.proof is not None and not helpers & packing.FINDERS:
         read = pointer_reads(p)
@@ -316,7 +343,7 @@ def _text(p, mod, header):
     for b in sorted(mem.blocks_used & mem.searched) if states else ():
         c.append(units.Part((runtime, packing.IX.format(b=b)), units.EVERY))
     c.append(units.Part((runtime, "CGEN_STORAGE"), units.STATE))
-    fields = Fields.plan(mod)
+    fields = Fields.plan(mod, compact=mod.compact)
     for x in mod.state_c(fields):
         c.append(units.Part(_tagged(x, runtime), units.STATE if x.name else units.HEADER))
     var_at = mod.var_lvalues()

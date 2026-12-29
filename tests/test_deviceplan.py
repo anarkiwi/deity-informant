@@ -64,7 +64,7 @@ def _indexed(targets):
             }) : () -> ()"""),
         None,
     )
-    fn.mod = SimpleNamespace(names=_names, io_set=lambda *_: targets)
+    fn.mod = SimpleNamespace(names=_names, io_set=lambda *_: targets, compact=False)
     fn.ivs["%voice"] = (0, 2)
     return fn, fn.blocks[0].ops[-2]
 
@@ -117,9 +117,14 @@ def test_wrong_register_family():
 
 
 @pytest.mark.parametrize(
-    "offsets,expected", [("14,7,0", "SID_V_SR(2 - a)"), ("0,1,7", "0xD406 + ")]
+    "offsets,compact,expected",
+    [
+        ("14,7,0", False, "SID_V_SR(2 - a)"),
+        ("14,7,0", True, "0xD406 + "),
+        ("0,1,7", False, "0xD406 + "),
+    ],
 )
-def test_replay_device_order(prefix, tmp_path, offsets, expected):
+def test_replay_device_order(prefix, tmp_path, offsets, compact, expected):
     """A guarded table selects one voice family or crosses into frequency registers."""
     source = f"""
 entry:  CMP #3
@@ -143,6 +148,7 @@ end:
         prefix=prefix,
         header="t.h",
         devices=Model({}, names=_names),
+        compact=compact,
     )
     calls = T.entry_calls([0, 1, 2, 3])
     assert harness.replay(

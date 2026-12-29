@@ -601,11 +601,12 @@ instruction as long as the opcodes lifted at it make it (`Program.opcodes`).
   copy index (or a table of the copies it reaches), a loop by the element number the layout
   adds as a block argument beside the index (stepped as the index steps), a constant address
   by its copy.
-  With several fields, the state unit defines one `struct cgen_fields` containing
+  By default, with several fields the state unit defines one `struct cgen_fields` containing
   a byte array per field. Each array has its own name, initializer and element
   count. Header macros expose the arrays as lvalues in every translation unit.
   This lets generated code share a base address and index each array by one byte.
-  A lone array keeps its standalone definition. The storage inventory records
+  A lone array keeps its standalone definition. In compact mode every field has
+  its own allocation and starts at offset zero. The storage inventory records
   original addresses on each field and its byte offset within the allocation.
   `unclassified_fields` counts fields without roles even if another field
   in the same record has a known role.
@@ -1648,10 +1649,12 @@ of combined views in `shared_views`. For field candidates that stay in memory
 or go unread, `field_reasons` maps the byte address to the exclusion reason.
 
 Use `compact=True` with `translate` or `render` for byte-oriented targets.
-It preserves byte arithmetic and
-independent view bases, and divides no offset: the bytes one it would divide indexes stay arrays. A pointer read from two adjacent bytes is one
-word (`word_at`), which the compiler adds to whole. This choice is independent of splitting
-the generated source into translation units.
+It keeps independent array bases and byte offsets. For indexed device registers,
+an existing byte offset table can supply the address directly. Where the selector
+is a member number and the offsets fit in a byte, registers sharing a non-power-of-two
+stride share an offset table. For example, three voices spaced seven bytes apart use
+`{0, 7, 14}`. Adjacent pointer bytes form one word (`word_at`), so the compiler
+can add the offset to the whole pointer. These choices also apply to split builds.
 
 ### Pointer reuse
 

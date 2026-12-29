@@ -5,7 +5,7 @@ from pycparser import CParser, c_ast
 from wayward_eagle.c import stmt as cs
 
 from deity_informant.cgen import cnodes as cn, exits
-from deity_informant.cgen.statements import conditionals, goto_edges
+from deity_informant.cgen.statements import conditionals, goto_edges, zeroed
 
 
 def _function(src):
@@ -147,7 +147,7 @@ def test_unsigned_boundary_and_countdown():
       void play(void) {
         uint8_t x=read();
         if (x!=0 && (int8_t)x>=0) { update(x); }
-        for(uint8_t i=3; i<4; i=i-1) { tick(i); }
+        for(uint8_t i=3; i<4; i=i-1) { tick(); }
         for(uint8_t j=3; j<4; j=j-1) { ++j; }
         for(uint8_t k=3; k<5; k=k-1) { tick(k); }
       }
@@ -155,7 +155,7 @@ def test_unsigned_boundary_and_countdown():
     conditionals(fd, {})
     _, branch, loop, modified, other = fd.body.block_items
     assert branch.cond.op == ">" and cn.cast_type(branch.cond.left) == "int8_t"
-    assert loop.init.decls[0].init.value == "4" and loop.cond.op == "p--" and loop.next is None
+    assert loop.init.decls[0].init.value == "4" and loop.cond.op == "!=" and loop.next is not None
     assert modified.next is not None and other.next is not None
 
 
@@ -169,7 +169,8 @@ def test_countdown_keeps_parallel_step_order():
     """)
     conditionals(fd, {})
     loop, modified, escaped = fd.body.block_items
-    assert loop.next.lvalue.name == "x" and loop.cond.op == "p--"
+    assert [step.lvalue.name for step in loop.next.exprs] == ["x", "i"]
+    assert loop.cond.op == "<"
     assert modified.cond.op == escaped.cond.op == "<"
 
 
@@ -193,3 +194,20 @@ def test_forwarded_signals_and_constant_exit():
     test, first, second, end = entry.body.block_items
     assert test.cond.name.name == "step" and first.name.name == "resume"
     assert second.name.name == "stop" and isinstance(end, c_ast.Return)
+
+
+def test_locals_at_control_flow_joins():
+    """Only reads lacking an assignment on some path need an initializer."""
+    fd = _function("""
+        void play(void) {
+            uint8_t x, y;
+            if (ready()) { x = 3; y = 5; } else { y = 7; }
+            uint8_t z;
+            if (x) { z = y; }
+            tick(z);
+        }
+    """)
+    zeroed(fd.body.block_items)
+    x, y, _, z, *_ = fd.body.block_items
+    assert x.init.value == z.init.value == "0"
+    assert y.init is None

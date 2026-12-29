@@ -354,6 +354,9 @@ def register_index(f, o, rest, step):
         if f.const_of(k) == step and f.iv_at(w, block)[1] * step < 256:
             return w, 1, 0
         return None
+    # A byte-offset table avoids a software stride multiply on compact targets.
+    if f.mod.compact:
+        return None
     if v in f.ktabs:
         w, domain = f.kparam, f.kvals
         offsets = f.ktabs[v][domain]

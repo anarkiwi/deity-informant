@@ -95,13 +95,17 @@ end:
 """
 
 
-def test_a_voices_registers_and_fields_go_by_its_number(prefix, tmp_path):
+@pytest.mark.parametrize("compact", [True, False])
+def test_a_voices_registers_and_fields_go_by_its_number(prefix, tmp_path, compact):
     """The registers of a voice take its number and name the fields it picks."""
     img, labels, loaded = T.assemble(VOICES)
     vol = [(synthdev.TONE, synthdev.TONE + 0x100)]
     entries = [(labels["entry"], "entry")]
     kw = {"loaded": loaded, "header": "t.h", "prefix": prefix, "devices": synthdev.MODEL}
-    c, h, info = T.cgen.translate(img, entries, vol, **kw)
+    c, h, info = T.cgen.translate(img, entries, vol, compact=compact, **kw)
+    if compact:
+        assert "const uint8_t cgen_stride_7[3] = {0, 7, 0xE};" in c
+        assert c.count("cgen_stride_7[k]") == 2
     assert re.search(r"io_write\(TONE_V_CTRL\((v\d+)\), .*\);\n +io_write\(TONE_V_AD\(\1\)", c), c
     assert "tone_v_state0_f00[v1] = " in c and "V0_f00" not in c
     [row] = info["provenance"]["indices"]

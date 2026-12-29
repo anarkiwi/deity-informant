@@ -12,22 +12,18 @@ class Fields:
     """Arrays in declaration order, each mapped to original machine addresses."""
 
     arrays: dict
+    backing: str | None
 
     @classmethod
-    def plan(cls, mod):
+    def plan(cls, mod, *, compact=False):
         """Collect disjoint fields after cell promotion and semantic naming."""
-        return cls(
-            {
-                mod.field_name(i, offset): tuple((int(a) + offset) & 0xFFFF for a in bases)
-                for i, (bases, fields) in enumerate(mod.state.structs)
-                for offset in fields
-            }
-        )
-
-    @property
-    def backing(self):
-        """A common base for the arrays, or a standalone single array."""
-        return "cgen_fields" if len(self.arrays) > 1 else None
+        arrays = {
+            mod.field_name(i, offset): tuple((int(a) + offset) & 0xFFFF for a in bases)
+            for i, (bases, fields) in enumerate(mod.state.structs)
+            for offset in fields
+        }
+        # Independent bases let an 8-bit target index each array directly.
+        return cls(arrays, None if compact or len(arrays) <= 1 else "cgen_fields")
 
     def definition(self):
         """The aggregate definition in the state translation unit."""

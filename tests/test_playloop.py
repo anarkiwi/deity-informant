@@ -6,7 +6,7 @@ import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from awhbitahl import runfacts
 from deity_informant import cgen
-from deity_informant.cgen import llvmopt, playloop
+from deity_informant.cgen import llvmopt, mlir, playloop
 from deity_informant.cgen.playloop import Cell, kind
 
 pytestmark = T.pytestmark
@@ -813,3 +813,20 @@ end:
     assert row and "operations" in row, report
     assert row["operations"] == [("clear", 15)]
     assert row["reloads"] == ["unknown"]
+
+
+def test_shared_address_demands():
+    """Two address masks overlap on the same load, which terminates the backward slice."""
+    fn = mlir.parse(""""func.func"() <{function_type = (!llvm.ptr) -> (), sym_name = "play"}> ({
+        ^bb0(%p: !llvm.ptr):
+        %v = "llvm.load"(%p) : (!llvm.ptr) -> i8
+        %a = "arith.constant"() <{value = 7 : i8}> : () -> i8
+        %b = "arith.constant"() <{value = 12 : i8}> : () -> i8
+        %x = "arith.andi"(%v, %a) : (i8, i8) -> i8
+        %y = "arith.andi"(%v, %b) : (i8, i8) -> i8
+        "func.return"() : () -> ()
+        }) : () -> ()""")
+    loop = playloop._Loop(fn.regions[0])
+    made = loop.demands(["%x", "%y"])
+    assert made["%v"] == 15 and "%p" not in made
+    assert loop.makes("%x")["%v"] == 7
