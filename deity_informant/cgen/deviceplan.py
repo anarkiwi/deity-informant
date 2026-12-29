@@ -11,7 +11,7 @@ import numpy as np
 from pycparser import c_ast
 
 from ..devices import Named
-from . import cnodes as cn, records
+from . import cnodes as cn, deviceviews, records
 from .exprs import E, binary, clean, lit
 from .func import Unknown
 
@@ -94,19 +94,27 @@ def verify(f, op, form: Indexed, targets):
     return bool(live.any() and np.all(~live | (actual == expected)))
 
 
-def choose(f, op) -> Fixed | Indexed | Raw:
-    """Select a fixed register, an affine group member, or the original address."""
+def choose(f, op) -> Fixed | Indexed | deviceviews.DeviceView | Raw:
+    """Prefer verified register indices, then keep the original byte addressing."""
     address, mod = op.args[0], f.mod
     if mod.names is None or f.width(address) != 16:
         return Raw("missing device model or address width")
     base, rest = f.split(address)
     start = fixed(mod.names, base)
     if rest is None:
-        return start
+        form, targets = start, [base]
+    else:
+        targets = mod.io_set(f, op) or f.addresses(address)
+        form = _indexed(f, op, start, rest, targets)
+    if isinstance(form, Raw) and getattr(mod, "banks", ()):
+        return deviceviews.choose(f, op, targets) or form
+    return form
+
+
+def _indexed(f, op, start, rest, targets):
     if not isinstance(start, Fixed) or start.register.index is None:
         return Raw("not a group base")
     reg = start.register
-    targets = mod.io_set(f, op) or f.addresses(address)
     if not targets:
         return Raw("unknown targets")
     candidate = records.register_index(f, op, rest, reg.stride)

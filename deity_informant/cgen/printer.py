@@ -181,6 +181,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         #: The register named at an address (``devices.Model.names``), or None, and the
         #: names the ``.c`` prints (``devices.Named`` by name).
         self.names, self.hw_names = None, {}
+        self.banks = ()
         #: ``reduce_function``'s ``outer``: the file-scope declarators (:meth:`file_scope`).
         self.outer = None
         self.shared = set()

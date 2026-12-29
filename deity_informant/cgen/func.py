@@ -804,6 +804,9 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             r = self.iv_joined(v)
         elif o.name == "memref.load" and (k := self.named(o)) is not None and self.exact(o):
             r = (k, k)
+        elif o.name == "memref.load" and isinstance(self.promoted.get(id(o), (None,))[-1], str):
+            # A record number carries no address for a physical byte-value hull.
+            r = full
         elif o.name == "memref.load" and w == 8:
             a = self.address(o)
             pts = self.points(a)
@@ -1029,6 +1032,10 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             return None
         return c, d.args[0]
 
+    def physical_load(self, o):
+        """Whether a load still indexes machine memory, before state promotion and numbering."""
+        return o.name == "memref.load" and o.args[-2] in self.globals and id(o) not in self.promoted
+
     def evaluate(self, v, env, memo, known=False):  # pylint: disable=too-many-branches
         """The values of ``v`` (an array or scalar) for the block arguments ``env``; with
         ``known`` a byte load reads the bytes holding one value whenever this function runs
@@ -1038,7 +1045,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         if v in memo:
             return memo[v]
         d = self.defs.get(v)
-        if known and d is not None and d.name == "memref.load" and d.args[-2] in self.globals:
+        if known and d is not None and self.physical_load(d):
             a = np.asarray(self.evaluate(self.address(d), env, memo, known), dtype=np.int64)
             got = [self.mod.known(self.name, int(x) & 0xFFFF) for x in a.ravel()]
             if None in got:
@@ -1283,7 +1290,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         else None: no access of memory."""
         if o.name == "memref.load" and o.args[0] == self.symbols:
             return self.mod.symbols[self.const_of(o.args[1])][1]
-        if o.name != "memref.load" or o.args[-2] not in self.globals:
+        if not self.physical_load(o):
             return None
         if id(o) not in self.knowns:
             lo, hi = self.iv0(self.address(o))

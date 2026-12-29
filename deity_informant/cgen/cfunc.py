@@ -13,7 +13,7 @@ from wayward_eagle.c import is_helper, prototypes, reduce_function, stmt as cs
 from wayward_eagle.c.reduce import fallthrough
 
 from ..underlay import Unmapped
-from . import cnodes as cn, deviceplan, playloop, recompute, regions, selection, ssa
+from . import cnodes as cn, deviceplan, deviceviews, playloop, recompute, regions, selection, ssa
 from .exprs import (
     BINOP,
     CMP,
@@ -534,7 +534,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def hw_addr(self, o):
         """Emit the device address chosen before counting SSA uses."""
-        return deviceplan.emit(self.device_plans[id(o)], self.mod.hw_names, self.ex)
+        form = self.device_plans[id(o)]
+        if isinstance(form, deviceviews.DeviceView):
+            return deviceviews.emit(form, self.mod.hw_names, self.addr(o.args[0]))
+        return deviceplan.emit(form, self.mod.hw_names, self.ex)
 
     def placed_read(self, o, bi, idx, name):
         """``name_AT(X, K)`` of block object read ``o`` (``bi`` its base and index, ``idx``

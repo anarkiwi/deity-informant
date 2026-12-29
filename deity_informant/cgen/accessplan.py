@@ -114,7 +114,8 @@ def _target(parts, span, known):
     return "mixed_roles" if any(a in known for a in targets) else "missing_role"
 
 
-def _index(sub, offset):
+def relative(sub, offset, *, modular=False):
+    """The byte index of an expression relative to a view origin."""
     if not offset:
         return sub
     if isinstance(sub, c.Constant):
@@ -122,6 +123,11 @@ def _index(sub, offset):
     if isinstance(sub, c.BinaryOp) and sub.op == "+":
         if cn.key(sub.left) == cn.key(cn.const(offset)):
             return sub.right
+        if modular and isinstance(sub.left, c.Constant) and (value := literal(sub.left, 16)):
+            delta = value[0] - offset
+            if not delta:
+                return sub.right
+            return c.BinaryOp("+" if delta > 0 else "-", sub.right, cn.const(abs(delta), True))
         if (
             isinstance(sub.left, c.BinaryOp)
             and sub.left.op == "+"
@@ -151,7 +157,7 @@ def _apply(node, parts, name, alias, rewrite):
         if _absolute(parts):
             index = c.BinaryOp("-", index.left, c.ID(name + "_ORG", index.right.coord), index.coord)
         else:
-            index = _index(index, alias["offset"])
+            index = relative(index, alias["offset"])
     if mode:
         result = cn.call(mode, base, index)
         halves = (base, *(c.ID(name, high.coord) for high in bases[1:]))
