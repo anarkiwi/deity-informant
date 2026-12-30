@@ -1,11 +1,20 @@
 # deity-informant
 
-A whole-program NMOS 6510 lifter. It translates machine code to native code
-and executable MLIR, then compiles MLIR to C99 with `deity-informant-emitc`.
-The [stack guide](docs/stack.md) covers the CPU, analysis, evidence and memory
-providers, Jennings replay and DI's Ghidra SLEIGH overlay.
+Deity Informant (DI) is a stack for analyzing and translating machine code.
+CPU providers describe instructions in a [shared intermediate representation](https://github.com/anarkiwi/deity-informant-ir)
+so different architectures can use the same graph and dataflow algorithms.
 
-## Install
+| CPU | Provider | Stack support |
+|---|---|---|
+| NMOS 6502 and 6510 | [deity-informant-6502](https://github.com/anarkiwi/deity-informant-6502) | Instruction effects, reference execution, whole-program lifting, replay and C99 generation |
+| Z80 subset | [deity-informant-z80](https://github.com/anarkiwi/deity-informant-z80) | Instruction effects, ordered memory and port accesses, IR snapshots and [register liveness analysis](https://github.com/anarkiwi/deity-informant-z80/blob/main/tests/test_pipeline.py) |
+
+This repository provides the **NMOS 6502/6510 whole-program lifter**. It produces
+native code and executable MLIR. The standalone [EmitC compiler](https://github.com/anarkiwi/deity-informant-emitc)
+translates that MLIR to C99. See the [stack guide](docs/stack.md#cpu-support)
+for the scope of each provider.
+
+## Install the NMOS lifter
 
 ```bash
 pip install deity-informant                  # from PyPI

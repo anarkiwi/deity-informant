@@ -107,7 +107,7 @@ reads of those two bytes are volatile.
 ## Python
 
 ```python
-from deity_informant_6502._native import Cpu
+from deity_informant_6502.provider import Cpu
 from deity_informant_6502.isa import lift
 
 rec = lift(mem, pc)
