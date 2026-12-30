@@ -277,20 +277,21 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         if given is None or tables == table_extents.NONE:
             return None, None
         funcs, _ = _ranked([prog])
-        code = ranges.index_ranges(
-            ranges.of_lift(
-                image,
-                prog.starts,
-                prog.code,
-                prog.jumps,
-                {**prog.sets, **prog.opcodes},
-                funcs,
-                [q for q, _ in played],
-                volatile,
-                # The generated C enters every entry with the decimal flag clear.
-                decimal=False,
-            )
+        query = ranges.of_lift(
+            image,
+            prog.starts,
+            prog.code,
+            prog.jumps,
+            {**prog.sets, **prog.opcodes},
+            funcs,
+            [q for q, _ in played],
+            volatile,
+            # The generated C enters every entry with the decimal flag clear.
+            decimal=False,
         )
+        if observe is not None:
+            observe("ranges", query)
+        code = ranges.index_ranges(query)
         # The opcodes of code the start states differ in, which no store of the runs patches.
         ran, spans = underlay.memory(given, found, volatile)
         ran = replace(ran, fetches={**prog.opcodes, **(given.fetches or {})})
@@ -298,8 +299,21 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         got = (
             table_extents.layout(*args) if tables is None else table_extents.declared(*args, tables)
         )
+        if observe is not None:
+            observe(
+                "layout",
+                {
+                    "indices": code,
+                    "evidence": ran,
+                    "spans": spans,
+                    "layout": got.json(),
+                    "overruns": list(got.overruns()),
+                    "of_site": got.of_site,
+                },
+            )
         return got, code
 
+    observe = wholeprog._observer.get()
     unproven = frozenset()
     prog = timed("native", entries_lift, given)
     layout, code = timed("tables", layout_of, prog)
@@ -317,6 +331,19 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         state.states[:, list(ran)] = list(ran.values())
         image, other = _together(state)
         free, holds = other.values(), _held(other)
+    if observe is not None:
+        observe(
+            "refinement",
+            {
+                "synthetic": synthetic if given is not None else None,
+                "joined": paths is not given,
+                "unproven": unproven,
+                "dead": dead,
+                "guarded": guarded,
+                "fields": fields,
+                "adjusted": ran,
+            },
+        )
     if paths is not given or guarded or fields or ran:
         prog = timed("native", entries_lift, paths, dead, guarded, fields)
     funcs, _ = _ranked([prog])

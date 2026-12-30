@@ -84,7 +84,7 @@ pub struct Var {
 }
 
 /// The discovered program.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Graph {
     /// Variants per instruction start (more than one only at opcode cells).
     pub vars: FxHashMap<u16, Vec<Var>>,

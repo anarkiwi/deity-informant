@@ -1862,3 +1862,49 @@ fn pulled_status_decides_decimal_mode() {
         }
     }
 }
+
+#[test]
+fn discovery_preserves_opcode_variants_and_retry_order() {
+    for (src, pc) in [
+        (progs::TOGGLE, progs::TOGGLE_ENTRY),
+        (progs::TSXPROG, progs::TSXPROG_ENTRY),
+    ] {
+        let img = image(src);
+        let es = entries(&[pc]);
+        let f = facts(&img, &[(pc, 0); 6], 1_000_000);
+        let mut rows = Vec::new();
+        let captured = di_lift::lift_observed(
+            &img,
+            &es,
+            &[(IO.0 as u32, IO.1 as u32)],
+            &f,
+            Opts::default(),
+            None,
+            Some(&mut rows),
+        );
+        let plain = di_lift::lift_with(
+            &img,
+            &es,
+            &[(IO.0 as u32, IO.1 as u32)],
+            &f,
+            Opts::default(),
+        );
+        assert_eq!(captured.to_string(), plain.to_string());
+        let last = rows.last().unwrap();
+        assert_eq!(last.reason, "accepted");
+        if src == progs::TOGGLE {
+            let g = &last.graph;
+            assert!(g.cells.contains(0x1013));
+            let mut ops: Vec<_> = g.vars[&0x1013].iter().map(|v| v.op).collect();
+            ops.sort_unstable();
+            assert_eq!(ops, [0x69, 0xe9]);
+        } else {
+            assert_eq!(
+                rows.iter()
+                    .map(|r| (r.matched, r.reason))
+                    .collect::<Vec<_>>(),
+                [(true, "stack"), (false, "accepted")]
+            );
+        }
+    }
+}

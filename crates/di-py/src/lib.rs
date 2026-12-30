@@ -1,5 +1,6 @@
 //! `deity_informant._native`: the di-pcode IR and reference interpreter for Python.
 
+mod discovery;
 mod records;
 mod wholeprog;
 
@@ -207,7 +208,7 @@ fn phase_times() -> Vec<(&'static str, f64, u32)> {
     di_lift::prof::take()
 }
 
-/// ``[(lo, hi)]`` of the byte pairs the instructions at ``starts`` of the 64 KiB ``image`` read
+/// ``[(lo, hi)]`` of the byte pairs the instructions at ``starts`` in the full memory ``image`` read
 /// as one address, but those of page 1 (``di_lift::analysis::pointer_pairs``).
 #[pyfunction]
 fn pointer_pairs(image: &[u8], starts: Vec<u16>) -> PyResult<Vec<(u16, u16)>> {

@@ -507,6 +507,7 @@ fn entries(e: Vec<PyEntry>) -> Vec<Entry> {
 #[pyclass(module = "deity_informant._native", frozen)]
 pub struct Program {
     prog: Arc<LProgram>,
+    discovery: Vec<di_lift::Discovery>,
     exec: Arc<Exec>,
     state: std::sync::Mutex<(bool, HashMap<u16, u64>)>,
     interp: AtomicBool,
@@ -517,6 +518,7 @@ impl Program {
         let exec = Arc::new(Exec::new(&p));
         Program {
             prog: Arc::new(p),
+            discovery: Vec::new(),
             exec,
             state: Default::default(),
             interp: AtomicBool::new(false),
@@ -609,6 +611,12 @@ pub(crate) fn with_mem<R>(
 
 #[pymethods]
 impl Program {
+    /// Discovery attempts in order, empty unless requested at lift time.
+    #[getter]
+    fn discovery<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        crate::discovery::records(py, &self.discovery)
+    }
+
     /// Functions: ``{"pc", "entry", "blocks": [{"pc", "ops"}], "tables", "whys", "exits"}``;
     /// an op is ``[name, out, ins, aux, pc]``, varnodes ``[space, offset, size]``; ``aux`` is
     /// the target block, table, callee, ``CALLOTHER`` name,
@@ -1586,8 +1594,10 @@ pub struct Options {
 /// ``bank`` is a bank map: ``dir``/``data`` port
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
+/// ``capture=True`` stores pre-layout graphs in ``Program.discovery`` for parity tests.
 #[pyfunction]
-#[pyo3(signature=(image,entries,volatile,facts,runs,host,options))]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature=(image,entries,volatile,facts,runs,host,options,*,capture=false))]
 pub fn lift_program(
     image: &Bound<'_, PyBytes>,
     entries: Vec<PyEntry>,
@@ -1596,6 +1606,7 @@ pub fn lift_program(
     runs: Runs,
     host: Host<'_>,
     options: Options,
+    capture: bool,
 ) -> PyResult<Program> {
     let py = image.py();
     let img = self::image(image.as_bytes())?;
@@ -1631,9 +1642,20 @@ pub fn lift_program(
         sensitive: options.sensitive,
         checked: options.checked,
     };
-    Ok(Program::new(py.detach(|| {
-        di_lift::lift_banked(&img, &es, &volatile, &f, opts, bank.as_ref())
-    })))
+    let mut records = Vec::new();
+    let mut program = Program::new(py.detach(|| {
+        di_lift::lift_observed(
+            &img,
+            &es,
+            &volatile,
+            &f,
+            opts,
+            bank.as_ref(),
+            capture.then_some(&mut records),
+        )
+    }));
+    program.discovery = records;
+    Ok(program)
 }
 
 /// A lowered device model: per canonical register `(canon, latch, ones, live, ctrl, cmask,
