@@ -195,13 +195,18 @@ def _evidence(operand, at):
     }
 
 
-def _analyse(fn, scalars=frozenset(), lanes=None, returned=None):
+def _local_indices(fn, cfg):
+    names, decls = cn.local_decls(fn)
+    own = {d.name for d in decls if cn.is_byte(d.type) or cq.spelled(d.type, "uint16_t")}
+    return names, indexproof.Indices(cfg, own)
+
+
+def _analyse(fn, scalars=frozenset(), lanes=None, returned=None, local_indices=_local_indices):
     cfg = flow.build(fn.body)
-    names, own_decls = cn.local_decls(fn)
+    names, indices = local_indices(fn, cfg)
     scalars = scalars - names.keys()
     lanes = lanes or {}
-    own = {d.name for d in own_decls if cn.is_byte(d.type) or cq.spelled(d.type, "uint16_t")}
-    indices = indexproof.Indices(cfg, own)
+    own = indices.own
     held, defs, into, changed = _available(cfg, own, flow.parameters(fn), scalars, lanes)
     calls = defaultdict(list)
     for i in cfg.order:
@@ -345,8 +350,68 @@ def _pair_sources(nodes, entries, analyse, pairs):
     return resolve
 
 
-def _recover(fn, candidates, rows, pairs, analyse, resolve):
+def _arithmetic(expr):
+    """An operation on the byte value itself, excluding arithmetic in an address."""
+    return (isinstance(expr, c.BinaryOp) and expr.op in {"+", "-", "*", "/", "%", "<<", ">>"}) or (
+        isinstance(expr, c.UnaryOp) and expr.op == "-"
+    )
+
+
+def _producer(indices, vertex, value):
+    """Follow only copies whose defining statement reaches every incoming edge."""
+    while isinstance(value, c.ID):
+        vertex, value = indices.source(vertex, value.name)
+        value = _byte(value)
+    return vertex, value
+
+
+def _feedback(indices, changed, vertex, node, low, high):
+    """A back edge writes both halves of an arithmetic result of this join."""
+    cfg = indices.cfg
+    todo, seen = list(cfg.pred[vertex]), set()
+    while todo:
+        i = todo.pop()
+        if i in seen:
+            continue
+        seen.add(i)
+        if not changed[i].intersection((low, high)):
+            todo.extend(cfg.pred[i])
+            continue
+        name, value = cn.definition(cfg.nodes[i])
+        if name not in (low, high) or value is None:
+            continue
+        other = high if name == low else low
+        j, previous = indices.source(i, other)
+        if previous is None or other in changed[i]:
+            continue
+        left, right = ((i, value), (j, previous)) if name == low else ((j, previous), (i, value))
+        upper = lookaside.shifted(_byte(right[1]), ">>")
+        if upper is None:
+            continue
+        source, op = _producer(indices, left[0], _byte(left[1]))
+        if not _arithmetic(op) or _producer(indices, right[0], _byte(upper)) != (source, op):
+            continue
+        if any(_producer(indices, source, _byte(x))[1] is node for _, x in op.children()):
+            return True
+    return False
+
+
+def _composition(indices, changed, vertex, node, a, b, same):
+    if changed[vertex] & cq.reads(node):
+        return "unknown"
+    local = isinstance(a, c.ID) and isinstance(b, c.ID) and {a.name, b.name} <= indices.own
+    if local and (a.name == b.name or same):
+        return "repeated"
+    if any(_arithmetic(_producer(indices, vertex, x)[1]) for x in (a, b)):
+        return "arithmetic"
+    if local and _feedback(indices, changed, vertex, node, a.name, b.name):
+        return "arithmetic"
+    return "unknown"
+
+
+def _recover(fn, candidates, rows, pairs, analyse, resolve, local_indices):
     cfg, changed, operands, _ = analyse(fn)
+    _, indices = local_indices(fn, cfg)
     replacements = {}
     for i, st in enumerate(cfg.nodes):
         if st is None:
@@ -356,6 +421,7 @@ def _recover(fn, candidates, rows, pairs, analyse, resolve):
                 continue
             low, high = join(node)
             a, b, lo, hi, sources = operands(low, high, i, pairs)
+            same = lo is not None and lo is hi
             if isinstance(lo, _Parameter) and isinstance(hi, _Parameter):
                 sources = resolve(fn.decl.name, lo.position, hi.position)
             elif isinstance(lo, _Field):
@@ -379,6 +445,9 @@ def _recover(fn, candidates, rows, pairs, analyse, resolve):
                 reason and isinstance(node.coord, cn.Prov) and node.coord.word_kind == "computed"
             )
             recovered = computed or not reason
+            composition = "paired" if recovered else None
+            if computed:
+                composition = _composition(indices, changed, i, node, a, b, same)
             rows.append(
                 {
                     "function": fn.decl.name,
@@ -389,6 +458,7 @@ def _recover(fn, candidates, rows, pairs, analyse, resolve):
                     "high": sources[1] if sources else hi.name if hi else None,
                     "index": text(lo.subscript) if not (sources or reason) else None,
                     "computed": computed,
+                    "composition": composition,
                     "evidence": {"low": _evidence(a, lo), "high": _evidence(b, hi)},
                 }
             )
@@ -411,9 +481,11 @@ def recover(nodes, pairs=(), entries=(), *, scalars=(), lanes=None, result_types
         if stable and isinstance(fn, c.FuncDef):
             stable.difference_update(cq.addressed(fn.body))
 
+    local_indices = cache(_local_indices)
+
     @cache
     def analyse(fn):
-        return _analyse(fn, stable, lanes, returned)
+        return _analyse(fn, stable, lanes, returned, local_indices)
 
     returned.update(returnpairs.recover(nodes, analyse, result_types))
     resolve = _pair_sources(nodes, entries, analyse, pairs)
@@ -421,6 +493,6 @@ def recover(nodes, pairs=(), entries=(), *, scalars=(), lanes=None, result_types
         if isinstance(fn, c.FuncDef):
             candidates = Counter(n for n in cq.walk(fn.body) if join(n))
             if candidates:
-                fn = _recover(fn, candidates, rows, pairs, analyse, resolve)
+                fn = _recover(fn, candidates, rows, pairs, analyse, resolve, local_indices)
         out.append(fn)
     return out, rows

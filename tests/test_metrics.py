@@ -54,6 +54,12 @@ def test_physical_coverage():
         "words_recovered": 1,
         "fragmented_words": 1,
         "unpaired_computed_words": 0,
+        "arithmetic_words": 0,
+        "repeated_byte_words": 0,
+        "unclassified_computed_words": 0,
+        "logical_state_arrays": 0,
+        "mutable_indexed_accesses": 0,
+        "indexed_accesses_without_storage_identity": 0,
         "cursors_considered": 1,
         "cursors_recovered": 0,
         "unresolved_cursors": 1,
@@ -98,3 +104,19 @@ def test_recovered_sites_without_paired_origins():
     assert counts["words_recovered"] == 2 and counts["fragmented_words"] == 1
     assert counts["indexed_accesses_without_table_identity"] == 5
     assert counts["tables_recovered"] == 6 and counts["unresolved_table_reads"] == 1
+    assert counts["unclassified_computed_words"] == 1
+    decisions = report["semantic"]
+    decisions["words"].extend(
+        {"recovered": True, "computed": True, "composition": kind}
+        for kind in ("repeated", "arithmetic")
+    )
+    for region in ("R", "R", "S"):
+        decisions["tables"].append(
+            {"recovered": True, "kind": "fixed", "storage": {"region": region, "offset": 2}}
+        )
+    counts = recovery(report)
+    assert counts["unpaired_computed_words"] == 3
+    assert counts["repeated_byte_words"] == counts["arithmetic_words"] == 1
+    assert counts["logical_state_arrays"] == 2 and counts["mutable_indexed_accesses"] == 3
+    assert counts["indexed_accesses_without_table_identity"] == 8
+    assert counts["indexed_accesses_without_storage_identity"] == 5

@@ -1,11 +1,11 @@
 """Split byte tables addressed through fixed words within existing storage."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pycparser import c_ast as c
 from wayward_eagle.c import flow, query
 
-from . import cnodes as cn, indexproof, lookaside
+from . import cnodes as cn, indexproof, lookaside, stateviews
 
 
 @dataclass
@@ -13,35 +13,44 @@ class Lane:
     """One byte column and its inclusive address bounds at a read."""
 
     name: str
-    index: c.ID
+    index: c.Node
     base: int
     bounds: tuple
     even: bool
     paired: bool = False
+    targets: frozenset = frozenset()
 
     def matches(self, high):
         """Two disjoint ranges, or even and odd bytes of interleaved entries."""
-        if self.index.name != high.index.name or self.base == high.base:
+        if indexproof.key(self.index) != indexproof.key(high.index) or self.base == high.base:
             return False
         return (
             self.bounds[1] < high.bounds[0]
             or high.bounds[1] < self.bounds[0]
+            or bool(self.targets and high.targets and self.targets.isdisjoint(high.targets))
             or (self.even and high.even and (self.base - high.base) % 2 == 1)
         )
 
 
-def _bounds(obj, base, span):
-    """Intersect the byte index range with every certified access to the object."""
-    coord = obj.coord
-    low, high = base, base + 255
-    if isinstance(coord, cn.Prov) and coord.origin:
-        origins = (coord.origin, *coord.companions)
-        if any(o.write for o in origins):
+def _lane(candidate, span, limits, even):
+    obj, base, index = candidate
+    value, label = base
+    lo, hi = limits
+    low, high = value + lo, value + hi
+    targets = frozenset()
+    if evidence := stateviews.origins(obj):
+        if any(o.write for o in evidence):
             return None
-        low = min(min(o.targets) if o.targets else o.interval[0] for o in origins)
-        high = max(max(o.targets) if o.targets else o.interval[1] for o in origins)
-    if base <= low <= high <= min(65535, base + 255) and span[0] <= low and high < span[1]:
-        return low, high
+        if all(o.targets for o in evidence):
+            targets = frozenset().union(*(o.targets for o in evidence))
+            if min(targets) < low or max(targets) > high:
+                return None
+            low, high = min(targets), max(targets)
+        else:
+            low = max(low, min(o.interval[0] for o in evidence))
+            high = min(high, max(o.interval[1] for o in evidence))
+    if max(value, span[0]) <= low <= high < min(65536, span[1]):
+        return Lane(f"{obj.name}[{label}]", index, value, (low, high), even, targets=targets)
     return None
 
 
@@ -56,18 +65,16 @@ def _candidate(call, constants, spans):
     for base, index in ((address.left, address.right), (address.right, address.left)):
         if (
             isinstance(base, c.ID)
-            and isinstance(index, c.ID)
             and isinstance(base.coord, cn.Prov)
             and base.coord.word_kind == "fixed"
             and base.name in constants
+            and query.reads(index)
         ):
-            value = constants[base.name]
-            if bounds := _bounds(obj, value, spans[obj.name]):
-                return Lane(f"{obj.name}[{base.name}]", index, value, bounds, False)
+            return obj, (constants[base.name], base.name), index
     return None
 
 
-def _inline(node, lanes):
+def _inline(node, lanes, aliases, spans):
     if (
         not isinstance(node, c.BinaryOp)
         or node.op != "|"
@@ -76,37 +83,53 @@ def _inline(node, lanes):
     ):
         return
     for up, low in ((node.left, node.right), (node.right, node.left)):
-        if low not in lanes or not (high := lookaside.shifted(up, "<<")):
+        if not (high := lookaside.shifted(up, "<<")):
             continue
         high = high.expr if cn.cast_type(high) == "uint16_t" else high
-        if high in lanes and lanes[low].matches(lanes[high]):
+        if low in lanes and high in lanes and lanes[low].matches(lanes[high]):
             lo, hi = lanes[low], lanes[high]
             lo.paired = hi.paired = True
-            node.coord.word_sources = lo.name, hi.name
+            node.coord = replace(node.coord, word_sources=(lo.name, hi.name))
+        elif pair := stateviews.pointer(low, high, aliases, spans):
+            node.coord = replace(node.coord, word_sources=pair)
 
 
-def bind(nodes, constants, spans):
+def bind(nodes, constants, spans, aliases=None, scalars=(), roles=None):
     """Identify indexed bytes with bounded, non-overlapping storage at word uses."""
-    lanes = {}
+    lanes, candidates = {}, []
+    aliases = aliases or {}
     for fn in nodes:
         if not isinstance(fn, c.FuncDef):
             continue
-        candidates = {
-            x: lane for x in query.calls(fn.body) if (lane := _candidate(x, constants, spans))
-        }
-        if not candidates:
-            continue
-        _, decls = cn.local_decls(fn)
-        own = {d.name for d in decls if cn.is_byte(d.type)}
-        cfg = flow.build(fn.body)
-        indices = indexproof.Indices(cfg, own)
-        for i in cfg.order:
-            if (st := cfg.nodes[i]) is None:
-                continue
-            for call in query.calls(st):
-                if (lane := candidates.get(call)) and lane.index.name in own:
-                    lane.even = bool(indices.zero_bits(i, lane.index.name) & 1)
-                    lanes[call] = lane
+        sites = {x: site for x in query.calls(fn.body) if (site := _candidate(x, constants, spans))}
+        if sites:
+            candidates.extend(sites.values())
+            names, decls = cn.local_decls(fn)
+            own = {d.name for d in decls if cn.is_byte(d.type)}
+            globals_ = set(scalars) - names.keys() - query.addressed(fn.body)
+            cfg = flow.build(fn.body)
+            indices = indexproof.Indices(cfg, own)
+            for i in cfg.order:
+                if (st := cfg.nodes[i]) is None:
+                    continue
+                for call in query.calls(st):
+                    if call not in sites:
+                        continue
+                    obj, _, index = sites[call]
+                    limits = indices.bounds(i, index)
+                    if isinstance(index, c.ID) and index.name in globals_:
+                        limits = (0, 255)
+                    if limits and (
+                        lane := _lane(sites[call], spans[obj.name], limits, indices.even(i, index))
+                    ):
+                        lanes[call] = lane
         for node in query.walk(fn.body):
-            _inline(node, lanes)
-    return lanes
+            if (
+                roles
+                and isinstance(node, c.BinaryOp)
+                and (sources := stateviews.positioned(node, roles))
+            ):
+                node.coord = replace(cn.prov(node), word_sources=sources)
+            else:
+                _inline(node, lanes, aliases, spans)
+    return lanes, stateviews.arrays(candidates, aliases, spans)

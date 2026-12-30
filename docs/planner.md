@@ -269,23 +269,51 @@ survives a branch or loop only when every incoming path establishes it.
 
 Fixed word bases can name columns of a table. Each read must stay within
 its backing storage, using certified targets where available. The columns
-must use the same byte index and have disjoint address ranges or opposite
-address parity. A paired word plus a fixed displacement retains both the
-source pair and the displacement in its identity.
+must share an index. Disjoint ranges, disjoint certified target sets or
+opposite address parity establish separate columns. Index bounds cover
+both supported C integer widths. Offset normalization preserves casts and
+their wrap points. Held storage carries the same access evidence as RAM.
+
+An inline pointer join can span relative and absolute views. Both slots
+must identify the same instruction sites and adjacent singleton addresses
+in one backing allocation. Its source names use offsets in that allocation.
+
+Fixed operands that address the same mutable array share a storage
+descriptor across aliases and functions. DI groups accesses by backing
+allocation and fixed base. Certified data reads and writes must cover a
+contiguous range of at least two bytes within one byte index's reach.
+An address claimed by another fixed base disqualifies both groups.
+The descriptor records the backing region, byte offset, first index and
+length of the certified footprint.
+
+A paired word plus a fixed displacement retains both the source pair and
+the displacement in its identity. A sum of two word reads can identify
+a table and a position when both halves of one word are held and the
+play loop advances the other pair as a cursor. Their order in the
+addition does not affect the recorded identity.
 
 The planner propagates base identities through reaching definitions, copies
 and helper arguments to a fixed point. For an additive read it must identify
-one base operand unambiguously. A known table yields `sequence_at`. A known
-base without table identity yields `indexed_at`. Both retain the original
+one base operand unambiguously. A known table yields `sequence_at`. A proven
+mutable array yields `state_at`. Other known bases yield `indexed_at`.
+All three retain the original
 object, address arithmetic and byte storage. Cursor probes keep `cursor_next`
 regardless of base classification. The accessor preserves the candidate
 expression's promotions and evaluates the reset only on a sentinel match.
 
-Two diagnostic counts describe subsets of recovered sites. They exclude
+Diagnostic counts describe subsets of recovered sites. They exclude
 unresolved candidates and do not affect policy selection.
 
 * `unpaired_computed_words` counts recovered `words` rows with `computed`
-  set to true.
+  set to true. These split into `repeated_byte_words` (one value used
+  twice), `arithmetic_words` (an arithmetic byte producer or split
+  arithmetic feedback into the join) and `unclassified_computed_words`.
+  Arithmetic in a subscript alone does not qualify. Proven storage
+  pairs take precedence and have `composition` set to `paired`.
 * `indexed_accesses_without_table_identity` counts recovered `tables` rows
   with an explicit `kind` of `computed`, `fixed`, `displaced`, `relocated`
   or `page`, including cursor probes.
+* `mutable_indexed_accesses` counts sites in that second group with
+  a storage descriptor. `logical_state_arrays` counts distinct backing
+  regions and offsets among those sites. The remaining sites contribute
+  to `indexed_accesses_without_storage_identity`.

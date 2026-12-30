@@ -10,12 +10,13 @@ from . import cnodes as cn, cursorsteps, cursorviews, lookaside, wordviews
 
 AT = "sequence_at"
 INDEXED = "indexed_at"
+STATE = "state_at"
 MACROS = {
     **wordviews.MACROS,
     **cursorviews.MACROS,
     **{
         name: f"#define {name}(o, base, pos) (o[(uint16_t)((base) + (pos) - o##_ORG)])"
-        for name in (AT, INDEXED)
+        for name in (AT, INDEXED, STATE)
     },
 }
 
@@ -154,7 +155,7 @@ def _tables(functions, entries):
     return values
 
 
-def _reads(fn, body, tables, lanes):
+def _reads(fn, body, tables, lanes, arrays):
     for call in cn.walk(body.body):
         if not isinstance(call, c.FuncCall) or not isinstance(call.name, c.ID):
             continue
@@ -180,13 +181,15 @@ def _reads(fn, body, tables, lanes):
             source = (source.owner, text(source.value))
         if source and lanes and call in lanes and lanes[call].paired:
             kind, source = "table", lanes[call].name
+        storage = arrays.get(args[0]) if kind == "fixed" else None
         if source and len(bases) == 2:
             i = matches[0]
-            call.name.name = AT if kind == "table" else INDEXED
+            call.name.name = STATE if storage else AT if kind == "table" else INDEXED
             args[1:] = [bases[i], bases[1 - i]]
         yield {
             "function": fn,
             "object": args[0].name,
+            **({"storage": storage} if storage else {}),
             "table": source,
             "kind": kind,
             "recovered": bool(source),
@@ -194,7 +197,17 @@ def _reads(fn, body, tables, lanes):
         }
 
 
-def recover(nodes, entries, pairs=(), aliases=None, *, scalars=(), lanes=None, result_types=None):
+def recover(
+    nodes,
+    entries,
+    pairs=(),
+    aliases=None,
+    *,
+    scalars=(),
+    lanes=None,
+    arrays=None,
+    result_types=None,
+):
     """Keep decisions with the generated representation, independent of reporting."""
     nodes, words = wordviews.recover(
         nodes, pairs, entries, scalars=scalars, lanes=lanes, result_types=result_types
@@ -202,6 +215,10 @@ def recover(nodes, entries, pairs=(), aliases=None, *, scalars=(), lanes=None, r
     nodes, cursors = cursorviews.recover(nodes)
     functions = {n.decl.name: n for n in nodes if isinstance(n, c.FuncDef)}
     tables = _tables(functions, entries)
-    reads = [row for fn, body in functions.items() for row in _reads(fn, body, tables, lanes)]
+    reads = [
+        row
+        for fn, body in functions.items()
+        for row in _reads(fn, body, tables, lanes, arrays or {})
+    ]
     steps = [row for body in functions.values() for row in cursorsteps.recover(body, AT, aliases)]
     return nodes, {"words": words, "cursors": cursors, "tables": reads, "position_reads": steps}
