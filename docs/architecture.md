@@ -70,9 +70,25 @@ Each row is a separately reviewable change or release. Complete predecessors bef
 
 A1, E1, M1 and C1 can proceed in parallel after I1. Work on the Jennings and downstream adapters can start once their individual providers are available. Keep the old DI release usable throughout. Resolve any dependency cycle at the consuming adapter before releasing it.
 
-## First pull request specification
+## B0 comparison harness
 
-Implement B0 on the DI side. Provide `capture` and `compare` subcommands. Use synthetic tests under `tests/` first. Run the same capture command in each isolated environment with the same manifest. Emit one versioned record per case and stage keyed by input digest, scope and phase ordinal. Fail on duplicate keys, different inputs, missing rows or mismatches. Print the first differing field and its original site key. Keep reference regeneration explicit.
+Run from the checkout with its matching native extension, development dependencies, LLVM tools and C compiler. Use one checkout per version. Save the first file in a private directory accessible to both. Each capture requires a new filename.
+
+```sh
+# Reference checkout
+PYTHONPATH=. python tools/analysis_snapshot.py capture "$SNAPSHOTS/reference.jsonl"
+# Candidate checkout
+PYTHONPATH=. python tools/analysis_snapshot.py capture "$SNAPSHOTS/candidate.jsonl"
+PYTHONPATH=. python tools/analysis_snapshot.py compare "$SNAPSHOTS/reference.jsonl" "$SNAPSHOTS/candidate.jsonl"
+```
+
+Both captures default to all nine synthetic programs in name order. To reproduce a subset, pass the same `--manifest cases.json` to both captures. The manifest is an ordered JSON array of unique fixture names from [analysis_cases.py](../tools/analysis_cases.py), for example `["pointer_pairing","patched_opcodes"]`. Case creation and execution use the dependencies in that checkout. A change to the proof can therefore appear at the input stage.
+
+Each JSON line has a schema version, fixture name, image SHA-256, scope SHA-256, phase, zero-based ordinal within that phase and frozen data. Scope includes ordered states, settings, entry points, volatile ranges and calls. Byte strings are represented by length and digest. Non-string keys in `$sites` use JSON spelling. The reader checks the sequence including optional layout and repeated native phases. Comparison stops at the first change, with the field path and original instruction, opcode and access ordinal where present. For instance, a change to `discovery[1]` belongs to the refined lift. Compare inputs first and fix the earliest divergence before updating a reference.
+
+The capture uses a context-local observer. Normal lifts skip graph copies. Version 1 requires exact site survival, generated text and source correspondence. A future change that merges sites must supply and validate the successor relation before relaxing that test. Snapshots contain executable text and initialized headers. Keep them private. The wire format belongs to this test harness until I1.
+
+### Coverage requirements
 
 1. Capture the inputs of `wholeprog.lift` after grouping options, and the raw fields in `cgen.program._FACTS`, starts, functions, jumps, opcodes, pointers, classes, guards and deopt reasons on return. Add test-only Rust access to discovery results before layout discards variants. Preserve the original copy and call maps before `_ranked` renumbers calls.
 2. At `cgen.program.lift.layout_of`, capture the actual graph and memory oracle, index values and reasons, evidence projection and layout. Keep the first and subsequent native calls distinct. Capture synthetic exclusions and the reason for every re-lift.

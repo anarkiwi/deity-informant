@@ -7,6 +7,7 @@ varnodes ``[space, offset, size]``; ``Program.call`` executes it.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 
 import numpy as np
@@ -15,6 +16,8 @@ from tqdm import tqdm
 
 from . import _native
 from .devices import Model
+
+_observer = ContextVar("analysis_observer", default=None)
 
 __all__ = [
     "REGS",
@@ -228,7 +231,7 @@ def lift(
     if options.sensitive is not None:
         options = replace(options, sensitive=sorted(set(options.sensitive)))
     ranges = _ranges(volatile)
-    prog = _native_or_raise().lift_program(
+    params = (
         bytes(image),
         [entry_spec(e) for e in entries],
         ranges,
@@ -237,6 +240,15 @@ def lift(
         host.lower(ranges),
         options,
     )
+    lift_program = _native_or_raise().lift_program
+    if (observe := _observer.get()) is None:
+        prog = lift_program(*params)
+    else:
+        names = ("image", "entries", "volatile", "facts", "runs", "host", "options")
+        observe("native-input", dict(zip(names, params, strict=True)))
+        prog = lift_program(*params, capture=True)
+        observe("discovery", prog.discovery)
+        observe("native", prog)
     prog.backend = options.backend or BACKEND
     return prog
 

@@ -387,6 +387,28 @@ pub fn lift_banked(
     opts: Opts,
     bank: Option<&BankMap>,
 ) -> Program {
+    lift_observed(img, entries, volatile, facts, opts, bank, None)
+}
+
+/// A discovery result before layout applies coverage or changes storage placement.
+#[doc(hidden)]
+pub struct Discovery {
+    pub graph: analysis::Graph,
+    pub matched: bool,
+    pub reason: &'static str,
+}
+
+/// Lift with optional per-attempt discovery checkpoints, including discarded graphs.
+#[doc(hidden)]
+pub fn lift_observed(
+    img: &[u8; 0x10000],
+    entries: &[Entry],
+    volatile: &[(u32, u32)],
+    facts: &Facts,
+    opts: Opts,
+    bank: Option<&BankMap>,
+    mut capture: Option<&mut Vec<Discovery>>,
+) -> Program {
     let mut hold = opts.hold.then(|| {
         let stored: Vec<u16> = (opts.ran_accesses.iter())
             .filter(|(_, store, _)| *store)
@@ -400,7 +422,7 @@ pub fn lift_banked(
             .as_ref()
             .map_or_else(|| opts.clone(), |h| opts.holding(h));
         let cx = Cx::new(img, entries, volatile, facts, &o, bank, &solves);
-        if let Some(p) = lift_holding(&cx, facts, hold.as_mut()) {
+        if let Some(p) = lift_holding(&cx, facts, hold.as_mut(), capture.as_deref_mut()) {
             return p;
         }
     }
@@ -408,10 +430,15 @@ pub fn lift_banked(
 
 /// [`lift_banked`] of `cx`'s program with the bytes `hold` holds, where given; None where the lift lets go of
 /// some ([`layout()`]).
-fn lift_holding(cx: &Cx, facts: &Facts, hold: Option<&mut analysis::Hold>) -> Option<Program> {
+fn lift_holding(
+    cx: &Cx,
+    facts: &Facts,
+    hold: Option<&mut analysis::Hold>,
+    capture: Option<&mut Vec<Discovery>>,
+) -> Option<Program> {
     let (opts, volatile, bank) = (cx.opts, cx.inp.volatile, cx.inp.bank);
     let mut runs = Runs::new(cx);
-    let l = layout(cx, runs.as_mut(), hold)?;
+    let l = layout(cx, runs.as_mut(), hold, capture)?;
     let (g, plans, private) = (&l.g, &l.plans, l.private);
     let img: &[u8; 0x10000] = &g.img;
     let mut promote = FixedBitSet::with_capacity(plans.len());

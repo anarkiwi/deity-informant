@@ -406,6 +406,7 @@ pub(super) fn layout(
     cx: &Cx,
     mut runs: Option<&mut Runs>,
     mut hold: Option<&mut analysis::Hold>,
+    mut capture: Option<&mut Vec<crate::Discovery>>,
 ) -> Option<Layout> {
     let o = cx.opts;
     let mut matched = true;
@@ -419,14 +420,28 @@ pub(super) fn layout(
         // The class copies are the cut graph's, to a fixpoint: a graph they extend is found
         // anew, so they are looked for before its pointer reach is.
         let folds = cx.folds();
+        let mut record = |g: &analysis::Graph| {
+            if let Some(rows) = capture.as_deref_mut() {
+                rows.push(crate::Discovery {
+                    graph: g.clone(),
+                    matched,
+                    reason: "classes",
+                });
+            }
+        };
         let extends = |g: &analysis::Graph| {
             let r = runs.as_deref_mut().filter(|_| folds);
-            r.is_some_and(|r| r.classes(g, &cx.roots))
+            let retry = r.is_some_and(|r| r.classes(g, &cx.roots));
+            if retry {
+                record(g);
+            }
+            retry
         };
         let found = discover(&cx.inp, matched, reach, executed.as_ref(), &idle, extends);
         let Some(mut g) = found else {
             continue;
         };
+        record(&g);
         if let Some(r) = runs.as_deref_mut() {
             if folds && r.classes(&g, &cx.roots) {
                 continue;
@@ -435,15 +450,23 @@ pub(super) fn layout(
         }
         let runs_ref = runs.as_deref();
         cx.place(&mut g, runs_ref);
+        let mut finish = |reason| {
+            if let Some(rows) = capture.as_deref_mut() {
+                rows.last_mut().unwrap().reason = reason;
+            }
+        };
         if hold.as_deref_mut().is_some_and(|h| h.settle(&g)) {
+            finish("hold");
             return None;
         }
         let none = FxHashSet::default();
         let given = runs_ref.map_or(none, |r| r.entries_of(&g));
         let l = Layout::new(cx, g, &given);
         if l.private || !matched {
+            finish("accepted");
             return Some(l);
         }
+        finish("stack");
         matched = false;
     }
 }
