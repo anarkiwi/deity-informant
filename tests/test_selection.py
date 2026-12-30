@@ -48,7 +48,19 @@ def test_reductions_and_deltas(tmp_path, monkeypatch):
     out = tmp_path / "suite.json"
     target.write_text(json.dumps({"signatures": ["wanted"]}))
     assert (
-        corpus.main(["--target", str(target), "--adaptive", "2", "--minimize", "--out", str(out)])
+        corpus.main(
+            [
+                "--workers",
+                "1",
+                "--target",
+                str(target),
+                "--adaptive",
+                "2",
+                "--minimize",
+                "--out",
+                str(out),
+            ]
+        )
         == 0
     )
     data = json.loads(out.read_text())
@@ -63,7 +75,7 @@ def test_reductions_and_deltas(tmp_path, monkeypatch):
     assert data["signatures"] == ["smc/operand", "wanted"]
     cost = 12
     replay = tmp_path / "checked.json"
-    assert corpus.main(["--replay", str(out), "--out", str(replay)]) == 0
+    assert corpus.main(["--workers", "1", "--replay", str(out), "--out", str(replay)]) == 0
     assert json.loads(replay.read_text())["deltas"] == {"target": {"text_bytes": 2}}
 
 

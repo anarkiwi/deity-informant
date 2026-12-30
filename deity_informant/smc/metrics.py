@@ -182,16 +182,17 @@ def measure(result, image, entries, calls, volatile):
         encoding="ascii",
     )
     obj = _object(src, "-fsanitize-coverage=trace-pc")
-    lib = harness.build([obj, counter], src.with_suffix(".so"))
-    harness.replay(
-        lib,
-        image,
-        {name: pc for pc, name in entries},
-        calls,
-        volatile,
-        noarg={"init"},
-        status=result.info["status"],
-    )
+    with harness.library([obj, counter], src.with_suffix(".so")) as lib:
+        harness.replay(
+            lib,
+            image,
+            {name: pc for pc, name in entries},
+            calls,
+            volatile,
+            noarg={"init"},
+            status=result.info["status"],
+        )
+        visits = ctypes.c_uint64.in_dll(lib, "block_visits").value
     return {
         **recovery(result.info["inventory"]),
         "unmirrored": len(result.info["unmirrored"]),
@@ -202,7 +203,7 @@ def measure(result, image, entries, calls, volatile):
         "memory_bytes": sum(hi - lo + 1 for lo, hi in result.info["memory"].values()),
         "plays": len(calls) - 1,
         "text_bytes": size,
-        "block_visits": ctypes.c_uint64.in_dll(lib, "block_visits").value,
+        "block_visits": visits,
     }
 
 
@@ -224,8 +225,8 @@ def play_time(result, image, plays):
         " return now() - start; }\n",
         encoding="ascii",
     )
-    lib = harness.build([src, timer], src.with_suffix(".so"))
-    ctypes.memmove((ctypes.c_uint8 * len(image)).in_dll(lib, "IO"), bytes(image), len(image))
-    lib.init()
-    lib.run.restype = ctypes.c_int64
-    return lib.run(plays)
+    with harness.library([src, timer], src.with_suffix(".so")) as lib:
+        ctypes.memmove((ctypes.c_uint8 * len(image)).in_dll(lib, "IO"), bytes(image), len(image))
+        lib.init()
+        lib.run.restype = ctypes.c_int64
+        return lib.run(plays)

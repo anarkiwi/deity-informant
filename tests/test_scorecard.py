@@ -266,3 +266,26 @@ def test_coverage_excludes_headers(tmp_path):
     }
     with pytest.raises(ValueError, match="gcov"):
         audit.coverage(files[:1], src, set())
+
+
+def test_batch_failure_and_resummary(tmp_path):
+    manifest = tmp_path / "inputs.csv"
+    manifest.write_text(
+        "path,sha256,song,plays\nmissing.sid,a,1,2\nmissing.sid,b,1,2\nmissing.sid,c,1,2\n"
+    )
+    dest = tmp_path / "batch"
+    command = ["--manifest", str(manifest), "--root", str(tmp_path), "--out", str(dest)]
+    assert scorecard.main([*command, "--workers", "2", "--window", "2"]) == 1
+    rows = dest / "measurements.jsonl"
+    assert {json.loads(line)["sha256"] for line in rows.read_text().splitlines()} == set("abc")
+    summary = json.loads((dest / "summary.json").read_text())
+    assert summary["failure_counts"] == {"FileNotFoundError": 3}
+    replay = tmp_path / "summary"
+    profile = tmp_path / "profile"
+    assert (
+        scorecard.main(["--input", str(rows), "--out", str(replay), "--profile-dir", str(profile)])
+        == 1
+    )
+    assert not profile.exists() and json.loads((replay / "summary.json").read_text()) == summary
+    with pytest.raises(FileExistsError):
+        scorecard.main(command)

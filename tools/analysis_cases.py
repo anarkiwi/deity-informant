@@ -1,6 +1,5 @@
 """Synthetic inputs and observable execution for analysis snapshots."""
 
-import _ctypes
 import ctypes
 import tempfile
 from pathlib import Path
@@ -394,9 +393,6 @@ def execute(args, kwargs, calls, code, info):
         source.write_text(code)
         for state in states:
             (source.parent / "cgen.h").write_text(info["headers"][state.label])
-            lib = harness.build(source, source.with_suffix(".so"))
-            try:
+            with harness.library(source, source.with_suffix(".so")) as lib:
                 results.append(_replay(lib, args, kwargs, calls, info, state))
-            finally:
-                _ctypes.dlclose(lib._handle)
     return results

@@ -10,7 +10,10 @@ import difflib
 import re
 import sys
 from collections import defaultdict
+from functools import partial
 from pathlib import Path
+
+from deity_informant import batch
 
 _NAME = re.compile(r"\b[vf]\d+\b")
 _NUM = re.compile(r"\b0x[0-9A-Fa-f]+u?\b|\b\d+u?\b")
@@ -54,19 +57,24 @@ def pairs(text, least=0.8):
     return sorted(out, reverse=True)
 
 
+def _analyze(path, *, k):
+    text = Path(path).read_text(encoding="utf-8")
+    return Path(path).name, *cloned(text, k), pairs(text)
+
+
 def main(argv=None):
     """Command line: the table and the alike functions."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("files", nargs="+")
     ap.add_argument("-k", type=int, default=4, help="lines per run")
+    batch.add_arguments(ap)
     args = ap.parse_args(argv)
     print("| file | bytes | cloned bytes | cloned |\n|---|---|---|---|")
     alike = []
-    for path in args.files:
-        text = Path(path).read_text(encoding="utf-8")
-        total, dup = cloned(text, args.k)
-        print(f"| {Path(path).name} | {total} | {dup} | {100 * dup / max(total, 1):.0f}% |")
-        alike += [(Path(path).name, *p) for p in pairs(text)]
+    results = batch.run(partial(_analyze, k=args.k), args.files, args=args, unit="file")
+    for name, total, dup, matches in results:
+        print(f"| {name} | {total} | {dup} | {100 * dup / max(total, 1):.0f}% |")
+        alike.extend((name, *p) for p in matches)
     for name, r, a, na, b, nb in alike:
         print(f"{name}: {a} ({na} B) and {b} ({nb} B) {r:.0%} alike")
     return 0

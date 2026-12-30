@@ -3,14 +3,16 @@
 import argparse
 import json
 from dataclasses import asdict, dataclass, field
+from itertools import tee
 from pathlib import Path
 
 from tqdm import tqdm
 
+from .. import batch
 from ..cgen.infojson import plain
 from . import selection
 from .exercise import exercise
-from .playroutine import Case, cases
+from .playroutine import PROGRESSION, Case, cases
 
 
 def _read(path):
@@ -25,6 +27,13 @@ def _target(paths):
     return wanted
 
 
+def _check(case):
+    try:
+        return exercise(case), None
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 @dataclass
 class _Run:
     wanted: set
@@ -35,16 +44,30 @@ class _Run:
     history: list = field(default_factory=list)
     deltas: dict = field(default_factory=dict)
 
-    def check(self, case):
+    def record(self, case, outcome):
         """Keep the exact source of every failed attempt, including reductions."""
-        try:
-            return exercise(case)
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            self.failed.append({"case": asdict(case), "error": f"{type(exc).__name__}: {exc}"})
-            return None
+        report, error = outcome
+        if error:
+            self.failed.append({"case": asdict(case), "error": error})
+        return report
 
-    def attempt(self, case, expected=None):
-        report = self.check(case)
+    def check(self, case):
+        return self.record(case, _check(case))
+
+    def measure(self, inputs, args, total):
+        inputs, jobs = tee(inputs)
+        outcomes = batch.run(
+            _check,
+            (c for c, _ in jobs),
+            args=args,
+            unit="routine",
+            total=total,
+            label=lambda case: case.name,
+        )
+        for (case, expected), outcome in zip(inputs, outcomes, strict=True):
+            self.attempt(case, self.record(case, outcome), expected)
+
+    def attempt(self, case, report, expected=None):
         observed = set(report["signatures"]) if report else set()
         gained = observed - self.covered
         self.history.append(
@@ -82,7 +105,7 @@ class _Run:
                 break
             case = selection.prioritize(pool, remaining)
             pool.remove(case)
-            self.attempt(case)
+            self.attempt(case, self.check(case))
 
     def minimize(self, goals):
         """Reduce a cover, preserving the target signatures unique to each witness."""
@@ -126,15 +149,14 @@ class _Run:
         }
 
 
-def _replay(run, path):
-    old = _read(path)
+def _replay(run, args):
+    old = _read(args.replay)
     if old.get("schema") != 3:
         raise ValueError("expected a schema 3 machine access corpus")
     run.wanted.update(old["matched"] + old["missing"])
     inputs = [(Case(**row["case"]), row["evidence"]) for row in old["retained"]]
     inputs.extend((Case(**row["case"]), None) for row in old["failed"] if "error" in row)
-    for case, expected in tqdm(inputs, unit="routine"):
-        run.attempt(case, expected)
+    run.measure(inputs, args, len(inputs))
 
 
 def main(argv=None):
@@ -158,6 +180,7 @@ def main(argv=None):
     )
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--out", type=Path, required=True)
+    batch.add_arguments(parser)
     args = parser.parse_args(argv)
     run = _Run(_target(args.target), args.minimize)
     if args.adaptive < 0 or args.rounds < 0:
@@ -165,13 +188,13 @@ def main(argv=None):
     if args.replay:
         if args.minimize or args.adaptive or args.rounds:
             parser.error("replay requires unchanged cases")
-        _replay(run, args.replay)
+        _replay(run, args)
         result = run.output(True)
     else:
         if (args.adaptive or args.minimize) and not run.wanted:
             parser.error("adaptive generation and minimization need a nonempty target")
-        for case in tqdm(cases(args.seed, args.rounds), unit="routine"):
-            run.attempt(case)
+        inputs = ((case, None) for case in cases(args.seed, args.rounds))
+        run.measure(inputs, args, len(PROGRESSION) + args.rounds)
         if args.adaptive:
             run.adapt(args.seed, args.adaptive)
         trials = (

@@ -12,10 +12,9 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import numpy as np
-from tqdm import tqdm
 
 import analysis_cases
-from deity_informant import cgen, wholeprog
+from deity_informant import batch, cgen, wholeprog
 from deity_informant.cgen import planner, portable_origins, program
 
 VERSION = 1
@@ -230,12 +229,18 @@ def compare(left, right):
                 raise ValueError(change)
 
 
+def _encoded(case):
+    """Serialize each case in its worker, preserving phase order."""
+    return "".join(encode(row) + "\n" for row in capture(case))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     save = sub.add_parser("capture")
     save.add_argument("output", type=Path)
     save.add_argument("--manifest", type=Path)
+    batch.add_arguments(save)
     check = sub.add_parser("compare")
     check.add_argument("reference", type=Path)
     check.add_argument("candidate", type=Path)
@@ -259,9 +264,7 @@ def main(argv=None):
     with TemporaryDirectory(dir=opt.output.parent) as folder:
         tmp = Path(folder) / "capture"
         with tmp.open("x", encoding="utf-8") as out:
-            for case in tqdm(cases, unit="case"):
-                for row in capture(case):
-                    print(encode(row), file=out)
+            out.writelines(batch.run(_encoded, cases, args=opt, unit="case"))
         opt.output.hardlink_to(tmp)
     return None
 

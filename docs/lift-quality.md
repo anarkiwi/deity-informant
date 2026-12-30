@@ -7,17 +7,50 @@ all eight synthetic init/play routines.
 
 ```sh
 export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
-python -m deity_informant.smc.scorecard --out build/quality-base
+python -m deity_informant.smc.scorecard --out build/quality-base --workers 4
 python -m deity_informant.smc.scorecard --out build/quality-next \
     --baseline build/quality-base/measurements.jsonl --workers 4
 ```
 
-Use a new directory per run. Each worker measures one input, then exits.
+Use a new directory per run. [Gateburner](https://github.com/anarkiwi/gateburner)
+reuses worker processes. Each workload stays on one worker from input loading
+through certification, translation, replay and scoring. Each replay releases
+its generated shared library before the worker takes another job.
 The parent flushes one row per completed workload to `measurements.jsonl`.
 `summary.json` contains distributions, pooled rates and paired changes.
 Use `--input FILE.jsonl` to summarize existing rows without compiling.
 A nonzero exit signals a failed check, invalid input or unmatched cohort.
 Structural changes and timing differences are reported independently.
+
+## Batch controls
+
+For a manifest of local files, run
+
+```sh
+python -m deity_informant.smc.scorecard --manifest workloads.csv --root /data \
+    --out build/quality --workers 4 --window 8 --profile-dir build/profiles
+```
+
+* `--workers N` (also `--jobs N`) caps the number of processes. The default
+  follows CPU affinity and cgroup quota. Lower it when compiler subprocesses
+  or large lifts compete for memory. Gateburner limits native library
+  threads to one per worker.
+* `--window N` limits outstanding jobs, including results waiting for earlier
+  inputs. It defaults to twice the worker count. The scorecard writes in
+  completion order and sorts by workload identity for summaries. It keeps
+  the manifest and result rows in memory for validation and aggregation.
+* `--profile-dir DIR` retains Gateburner job and worker diagnostics. Use
+  `gateburner status` with the path printed at startup to inspect a run.
+  Without this flag profiles are temporary.
+
+The same `deity_informant.batch` runner handles
+`deity_informant.smc.corpus`, `deity_informant.cgen.dataset` and the tools
+`analysis_snapshot.py capture`, `smcgen.py`, `fuzzsweep.py`, `cmetrics.py`,
+`cclones.py` and `liftime.py`. Ordered reports retain input order. Fuzz sweeps
+sort failures by seed. For timing comparisons `liftime.py` defaults to one
+worker and serializes jobs with overlapping output paths. Single-worker
+runs execute inline unless profiling is requested or the scorecard needs
+a separate worker for memory measurements.
 
 ## Inputs
 
@@ -92,7 +125,11 @@ instructions over init and play. `cpu_ns_per_play` times an uninstrumented
 play sequence after init. `bytes_per_live_byte` divides physical mutable
 storage by certified live bytes. `process_peak_kib` is the Linux worker's
 peak resident size through the initial replay and size measurements,
-excluding child processes. Translation, phase and native timings overlap.
+excluding child processes. Gateburner resets the Linux RSS high-water mark
+at each job where the kernel permits it. Resident allocations from prior
+work remain part of the worker's footprint. If the reset is unavailable,
+the peak covers the worker's lifetime. Keep the same worker configuration
+for paired runs. Translation, phase and native timings overlap.
 
 For each measured key the summary gives sample size, zero count, mean,
 median, P90, P95, P99 and extremes. Counts have totals. Ratios show their

@@ -7,11 +7,13 @@ writes (and reads of sensitive addresses) against :func:`deity_informant.wholepr
 as the original's was, and :func:`translate_and_replay` runs a program through both.
 """
 
+import _ctypes
 import ctypes
 import os
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +34,7 @@ __all__ = [
     "build",
     "entry_regs",
     "fresh",
+    "library",
     "parse_calls",
     "replay",
     "replay_answers",
@@ -62,6 +65,16 @@ def build(src, out, flags=CFLAGS):
     srcs = [str(x) for x in (src if isinstance(src, list) else [src])]
     subprocess.run(["gcc", *flags, "-o", str(out), *srcs, str(HARNESS)], check=True)
     return ctypes.CDLL(str(out))
+
+
+@contextmanager
+def library(src, out):
+    """Keep a generated library mapped only while its functions and data are in use."""
+    lib = build(src, out)
+    try:
+        yield lib
+    finally:
+        _ctypes.dlclose(lib._handle)  # pylint: disable=protected-access
 
 
 #: The status byte the host passes each entry: the flags clear, as :func:`entry_regs` has them.
@@ -313,16 +326,16 @@ def translate_and_replay(
     seconds = time.perf_counter() - t
     out.with_suffix(".c").write_text(c, encoding="utf-8")
     out.with_suffix(".h").write_text(h, encoding="utf-8")
-    lib = build(out.with_suffix(".c"), out.with_suffix(".so"))
-    n = replay(
-        lib,
-        image,
-        pcs,
-        calls,
-        volatile,
-        sensitive,
-        progress,
-        noarg={init} if init else set(),
-        status=info["status"],
-    )
+    with library(out.with_suffix(".c"), out.with_suffix(".so")) as lib:
+        n = replay(
+            lib,
+            image,
+            pcs,
+            calls,
+            volatile,
+            sensitive,
+            progress,
+            noarg={init} if init else set(),
+            status=info["status"],
+        )
     return Replayed(c, h, info, out.with_suffix(".c"), seconds, n)

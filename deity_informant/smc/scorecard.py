@@ -4,15 +4,14 @@ import argparse
 import csv
 import hashlib
 import json
-import multiprocessing
 import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
 from pypsid import PSID_MAGIC, SidFile
-from tqdm import tqdm
 
+from .. import batch
 from ..cgen.infojson import plain
 from . import exercise
 from .playroutine import Case, cases
@@ -297,7 +296,7 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--baseline", type=Path, help="paired JSONL rows")
     parser.add_argument("--out", type=Path, required=True, help="output directory")
-    parser.add_argument("--workers", type=int, default=1)
+    batch.add_arguments(parser)
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     previous = _read(args.baseline) if args.baseline else None
@@ -307,11 +306,16 @@ def main(argv=None):
         jobs = list(_jobs(args))
         _index(row for _, row in jobs)
         rows = []
-        with (
-            multiprocessing.get_context("spawn").Pool(args.workers, maxtasksperchild=1) as pool,
-            (args.out / "measurements.jsonl").open("x", encoding="utf-8") as stream,
-        ):
-            for row in tqdm(pool.imap_unordered(_run, jobs), total=len(jobs), unit="lift"):
+        with (args.out / "measurements.jsonl").open("x", encoding="utf-8") as stream:
+            for row in batch.run(
+                _run,
+                jobs,
+                args=args,
+                unit="lift",
+                ordered=False,
+                process=True,
+                label=lambda job: _key(job[1]),
+            ):
                 print(json.dumps(row), file=stream, flush=True)
                 rows.append(row)
     result = summarize(rows, previous)

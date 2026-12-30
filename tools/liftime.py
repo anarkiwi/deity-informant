@@ -1,6 +1,7 @@
 """Where a gravity-inversion lift spends its time, per tune, table mode and phase.
 
 ``python tools/liftime.py GI_TREE [TUNE...] [--modes detected,oracle,none] [--json PATH]
+[--workers N] [--window N]
 [--cprofile DIR] [--pyspy DIR] [--scope length|forever] [--calls N] [--hvsc ROOT]``
 in gravity-inversion's image, this checkout first on PYTHONPATH:
 each phase's (``PHASES``) inclusive seconds and calls, each certification's work in counts
@@ -17,10 +18,10 @@ import subprocess
 import sys
 import time
 
+import liftref
 from tqdm import tqdm
 
-sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent)]
-import liftref  # noqa: E402  pylint: disable=wrong-import-position
+from deity_informant import batch
 
 #: The curated tunes' PSIDs, relative to a gravity-inversion checkout.
 TUNES = {
@@ -185,9 +186,12 @@ def one(name, psid, mode, clock, cprofile=None, scope=None):
     t = time.perf_counter()
     if prof:
         prof.enable()
-    c, h, info = transliterate.transliterate(psid, "gen.h", tables=tables, scope=scope)
+    try:
+        c, h, info = transliterate.transliterate(psid, "gen.h", tables=tables, scope=scope)
+    finally:
+        if prof:
+            prof.disable()
     if prof:
-        prof.disable()
         prof.dump_stats(str(pathlib.Path(cprofile) / f"{name}-{mode}.pstats"))
     out = {"wall": round(time.perf_counter() - t, 3), **clock.report()}
     out["times"] = {k: round(v, 3) for k, v in info.get("times", {}).items()}
@@ -244,6 +248,60 @@ def table(results):
     return "\n".join(lines)
 
 
+@functools.cache
+def _clock():
+    """Install the timing hooks once in each process."""
+    clock = Clock()
+    for label, module, attr in PHASES:
+        clock.wrap(label, module, attr)
+    return clock
+
+
+def _sample(args, tune, name, mode):
+    out = args.pyspy / f"{name}-{mode}.txt"
+    cmd = ["py-spy", "record", "--native", "--format", "raw", "--rate", str(args.rate)]
+    cmd += ["-o", str(out), "--", sys.executable, __file__, str(args.gi), tune]
+    cmd += ["--modes", mode, "--workers", "1"]
+    for key in ("scope", "calls", "hvsc"):
+        if (value := getattr(args, key)) is not None:
+            cmd += ["--" + key, str(value)]
+    spy = subprocess.run(cmd, check=False, capture_output=True)
+    if spy.returncode:
+        return f"py-spy exited {spy.returncode}: {spy.stderr.decode()[-200:]}"
+    return None
+
+
+def _measure(job, *, args):
+    """Keep tune bytes, clock snapshots and generated files in the lifting process."""
+    import runscope  # pylint: disable=import-outside-toplevel,import-error
+
+    tune, mode = job
+    name, psid = psid_of(args.gi, tune)
+    scope = runscope.Asked(args.scope, args.calls, args.hvsc)
+    clock = _clock()
+    run = f"{name}/{mode}"
+    try:
+        got, *texts = one(name, psid, mode, clock, args.cprofile, scope)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:  # pylint: disable=broad-exception-caught
+        return run, {"error": f"{type(exc).__name__}: {exc}"}, None
+    where = [d / name / mode if d else None for d in (args.out, args.against)]
+    got["identical"] = same(texts, *where)
+    return run, got, _sample(args, tune, name, mode) if args.pyspy else None
+
+
+def _destinations(args, jobs):
+    for tune, mode in jobs:
+        name = tune.partition("=")[0]
+        if args.out:
+            yield (args.out / name / mode).resolve()
+        if args.cprofile:
+            yield (args.cprofile / f"{name}-{mode}.pstats").resolve()
+        if args.pyspy:
+            yield (args.pyspy / f"{name}-{mode}.txt").resolve()
+
+
 def main(argv=None):
     """Time each tune's lift in each mode; print the table."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -259,45 +317,33 @@ def main(argv=None):
     ap.add_argument("--scope", choices=("length", "forever"), help="the calls the facts hold over")
     ap.add_argument("--calls", type=int, help="the calls played from each start state")
     ap.add_argument("--hvsc", help="HVSC root, for the songs' documented lengths")
+    batch.add_arguments(ap, default=1)
     args = ap.parse_args(argv)
-    gi = args.gi.resolve()
-    sys.path[:0] = [str(gi / "tools")]
-    import runscope  # pylint: disable=import-outside-toplevel,import-error
-
-    scope = runscope.Asked(args.scope, args.calls, args.hvsc)
+    args.gi = args.gi.resolve()
+    sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent), str(args.gi / "tools")]
     modes = args.modes.split(",")
+    jobs = [(t, m) for t in args.tunes for m in modes]
+    del args.tunes
     for d in (args.cprofile, args.pyspy):
         if d:
             d.mkdir(parents=True, exist_ok=True)
-    clock = Clock()
-    for label, module, attr in PHASES:
-        clock.wrap(label, module, attr)
+    if args.workers != 1:
+        paths = list(_destinations(args, jobs))
+        if len(paths) != len(set(paths)):
+            tqdm.write("Repeated output paths, running lifts serially", file=sys.stderr)
+            args.workers = 1
     results = {}
-    runs = [(t, m) for t in args.tunes for m in modes]
-    for tune, mode in tqdm(runs, desc="lifts", unit="lift"):
-        name, psid = psid_of(gi, tune)
-        run = f"{name}/{mode}"
-        try:
-            results[run], *texts = one(name, psid, mode, clock, args.cprofile, scope)
-        except (KeyboardInterrupt, SystemExit):
-            raise
-        except BaseException as e:  # pylint: disable=broad-exception-caught
-            results[run] = {"error": f"{type(e).__name__}: {e}"}
-            tqdm.write(f"{run}: {results[run]['error']}")
+    measure = functools.partial(_measure, args=args)
+    for run, got, warning in batch.run(measure, jobs, args=args, unit="lift"):
+        results[run] = got
+        if "error" in got:
+            tqdm.write(f"{run}: {got['error']}")
             continue
-        where = [d / name / mode if d else None for d in (args.out, args.against)]
-        results[run]["identical"] = same(texts, *where)
-        got = results[run]
         tqdm.write(
             f"{run}: {got['wall']:.2f}s, identical {got['identical']}, relift {got['relift']}"
         )
-        if args.pyspy:
-            out = args.pyspy / f"{name}-{mode}.txt"
-            cmd = ["py-spy", "record", "--native", "--format", "raw", "--rate", str(args.rate)]
-            cmd += ["-o", str(out), "--", sys.executable, __file__, str(gi), tune]
-            spy = subprocess.run(cmd + ["--modes", mode], check=False, capture_output=True)
-            if spy.returncode:
-                tqdm.write(f"{run}: py-spy exited {spy.returncode}: {spy.stderr.decode()[-200:]}")
+        if warning:
+            tqdm.write(f"{run}: {warning}")
     print(table(results))
     if args.against:
         differ = [run for run, r in results.items() if not r.get("identical")]

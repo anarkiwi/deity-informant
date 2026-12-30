@@ -156,6 +156,11 @@ python -m deity_informant.smc.corpus --seed 42 --out build/suite.json
 python -m deity_informant.smc.corpus --replay build/suite.json --require-coverage --out build/check.json
 ```
 
+Use the [batch controls](lift-quality.md#batch-controls) to bound concurrent
+lifts. Generation and replay consume results in input order so signature
+selection is reproducible. Target-directed variants and witness reductions
+run sequentially because each trial depends on preceding observations.
+
 A case contains assembly, its origin, the generation features and the number
 of play calls. The generator runs init with an accumulator of zero and
 certifies play from the resulting state for that call count. It compiles

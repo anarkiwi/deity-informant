@@ -65,12 +65,15 @@ def _case(name, features, step=1, register=0, bias=0):
     return Case(name, source, features, 16)
 
 
+PROGRESSION = ("timer", "array", "offsets", "reverse", "pointer", "helpers", "operand", "alias")
+
+
 def cases(seed=0, rounds=0):
     """A fixed progression followed by rounds seeded feature combinations."""
     if rounds < 0:
         raise ValueError("rounds must be nonnegative")
     features = ()
-    for stage in ("timer", "array", "offsets", "reverse", "pointer", "helpers", "operand", "alias"):
+    for stage in PROGRESSION:
         features += (stage,)
         if stage == "helpers":
             features += ("multi_result",)

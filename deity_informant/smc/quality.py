@@ -1,6 +1,6 @@
 """Collect a scorecard for one certified init/play translation."""
 
-import resource
+import gateburner as gb
 
 from ..cgen import cost
 from . import audit, metrics, semantics, structure
@@ -42,7 +42,7 @@ def measure(result, image, entries, calls, volatile, proof, *, sensitive=()):
         raise ValueError("expected checked init followed by play(0) calls")
     info = result.info
     report = info["inventory"]
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    peak = gb.high_water() // 1024
     checks, visits = audit.replay(
         result, image, entries, calls, volatile, proof, sensitive, structure.guard_lines(result.c)
     )
