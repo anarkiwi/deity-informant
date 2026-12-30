@@ -298,7 +298,9 @@ def _incoming(prepared, image, functions):
     return incoming
 
 
-def render(p, header="cgen.h", prefix=None, lines=False, split=False, compact=True):
+def render(
+    p, header="cgen.h", prefix=None, lines=False, split=False, compact=True, preserve_loads=False
+):
     """Compile standard MLIR into shared C, per-state storage, and execution metadata."""
     times = {}
     start = time.perf_counter()
@@ -321,6 +323,7 @@ def render(p, header="cgen.h", prefix=None, lines=False, split=False, compact=Tr
         split,
         sites,
         compact=compact,
+        preserve_loads=preserve_loads,
     )
     info = sites.finish(prepared, p, files, maps, lines)
     timed("emit")

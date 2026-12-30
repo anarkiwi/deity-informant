@@ -55,6 +55,7 @@ class Output:
     lines: bool = False
     split: bool = False
     compact: bool = True
+    preserve_loads: bool = False
     info_path: Path | str | None = None
 
 
@@ -86,6 +87,7 @@ def translate(
         emit.lines,
         emit.split,
         emit.compact,
+        emit.preserve_loads,
     )
     parts = {f"lift.{k}": v for k, v in (p.times or {}).items()}
     info["times"] = {"lift": lift_time, **parts, **info["times"]}
