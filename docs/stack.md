@@ -1,7 +1,27 @@
 # The stack
 
-The libraries that lift a 6502 program, usually a C64 SID playroutine, to C, and how they
-connect. This is the only description of the stack. Other repos link here and do not repeat it.
+## CPU support
+
+Both CPU providers implement the [instruction effects contract](https://github.com/anarkiwi/deity-informant-ir/blob/main/docs/contract.md#services).
+Given an instruction site and its bytes, `effects` returns the instruction's
+operations and ordered accesses. The shared IR preserves address spaces and
+instruction variants. The [analysis library](https://github.com/anarkiwi/deity-informant-analysis)
+supplies graph traversal and dataflow solvers. Each CPU defines its register
+layout, addressing rules and control transfers.
+
+- [NMOS 6502 and 6510](https://github.com/anarkiwi/deity-informant-6502/blob/main/docs/provider.md)
+  use `Nmos.effects`. The CPU provider also supplies reference execution.
+  DI supports discovery, whole-program lifting, native execution, replay and
+  translation through executable MLIR to C99 for this family.
+- The [Z80 subset](https://github.com/anarkiwi/deity-informant-z80/blob/main/docs/provider.md)
+  uses `Z80.effects`. The [copy loop example](https://github.com/anarkiwi/deity-informant-z80/blob/main/tests/test_pipeline.py)
+  round-trips a graph through the IR codec and computes register liveness.
+  It tracks the overlap between B and BC and distinguishes I/O ports from RAM.
+  Z80 execution, whole-program lifting and C generation are outside the
+  provider's current scope.
+
+The rest of this guide follows the NMOS pipeline, using C64 SID playroutines
+as the main example.
 
 ## Terms
 
@@ -27,8 +47,9 @@ Dependencies point one way. Each library depends only on the libraries above it 
 
 | Library | Job | Owns | Never |
 |---|---|---|---|
-| deity-informant-ir | Shared representation | P-Code types and operands | CPU semantics |
+| deity-informant-ir | Shared representation | Instruction and operand types, typed snapshots, access identities and the Rust and Python codecs | CPU semantics |
 | deity-informant-6502 | NMOS instruction semantics | Opcode tables, lengths, cycles, P-Code templates, ALU, reference VM and SLEIGH | Whole-program proofs |
+| deity-informant-z80 | Z80 instruction subset | Instruction effects and ordered fetch, memory and port accesses | Execution or whole-program lifting |
 | deity-informant-analysis | Static analysis | Graphs, lattice operations, masks and worklists. The NMOS extra adds flow, ranges, VSA, frontier and the native solver. | Collecting run evidence |
 | jennings | Executing code natively, deciding nothing | the native NMOS 6510 core, bus, banked `NativeMemory`, the device C ABI (`machine`), assembler, ACME, the py65 surface | ISA tables of its own; analysis; disassembly; machine-specific knowledge |
 | dejennings | Presenting code without running it | linear sweep, the recursive-descent driver (over deity-informant-analysis's successors, resolution and unreachable sides), byte classes, CPU-port banking and hardware names (from vagrant-moses' memory map), labels and symbol files, cross references, text, ACME source and its round trip through jennings' assembler, the py65-compatible instruction text, loaders of PRG, VICE snapshot, dump and raw images, the disassembling CLI | Deciding successors, computed targets or unreachable sides itself; importing deity-informant-evidence or deity-informant-memory (run facts and extents enter as plain data); C |
@@ -54,8 +75,8 @@ Inputs and outputs that cross each boundary:
 
 | From | To | Data |
 |---|---|---|
-| deity-informant-6502 | all | Opcode tables and P-Code templates |
-| deity-informant-analysis | all | `flow.semantics.Role`, bit rules, `flow.graph.Graph`, ranges and value sets, `frontier.Frontier`, unreachable sides `{(branch, target): why}` (`frontier.unreachable`) |
+| deity-informant-6502 | NMOS consumers | Opcode tables and P-Code templates |
+| deity-informant-analysis | NMOS consumers | `flow.semantics.Role`, bit rules, `flow.graph.Graph`, ranges and value sets, `frontier.Frontier`, unreachable sides `{(branch, target): why}` (`frontier.unreachable`) |
 | jennings | deity-informant-evidence | `NativeMPU`/`NativeMemory`, saved states, per-access records, device hooks |
 | deity-informant-analysis | dejennings | `flow.graph` `LEN`/`STOPS`/`successors`/`return_edges`/`instruction_bytes`, `vsa.step`, `vsa.resolve.Tables`, `frontier.unreachable` |
 | jennings | dejennings | the ACME assembler (`acme.Acme`, `canonical`), symbol-file reading, the 6510 for traced calls |
@@ -80,7 +101,7 @@ Ask in order and stop at the first yes:
 1. Is it about one machine's hardware (address windows, chips, ROMs, banking, device behaviour),
    or observing a program as it runs free on that machine? Then vagrant-moses. SID files go to pypsid and tracker formats to pysidtracker; loading a container is composed in the consumer, on vagrant-moses' media.
 2. Does it say what an instruction is or does (tables, P-Code, ALU, bit rules), or interpret
-   that semantics as a reference? Then deity-informant-6502.
+   that semantics as a reference? Then the corresponding CPU provider.
 3. Does it decide something about plain 6502 code without running it (control flow, decode walks, value
    sets, ranges, static need and stored bits, computed-jump targets, self-modification by value
    sets, frontier, unreachable sides)? Then deity-informant-analysis. Run facts may enter only as oracle
