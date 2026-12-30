@@ -16,6 +16,8 @@ from pycparser import c_ast
 from . import (
     recurrences,
     accessplan,
+    addressviews,
+    header as storage_header,
     cnodes as cn,
     constructs,
     cost,
@@ -274,6 +276,48 @@ def _module(p, top, memory, symbols, regfile, *, placed, compact, layout):
     return mod
 
 
+def _byte_sources(mod):
+    """Physical origins of named state bytes and header constants in this lift."""
+    if mod.proof is None:
+        return None
+    roles = accessplan.roles(mod.transitions | {"accesses": mod.access_roles})
+    sources = {
+        name: {"value": int(value)} for name, value in mod.konsts.items() if 0 <= value <= 255
+    }
+    for address in mod.state.scalars:
+        sources[mod.var_name(address)] = {"address": int(address), "role": roles.get(address)}
+    for name, view in mod.access_aliases.items():
+        sources[name] = {"address": view["address"], "role": view["role"]}
+        if view["indexed"]:
+            sources[name].update(object=name, region=view["region"])
+    for address, (name, place, _) in mod.dobjs.items():
+        sources[name] = {
+            "object": name,
+            "region": storage_header._array(place),
+            "address": int(address),
+        }
+    for s, (bases, offsets) in enumerate(mod.state.structs):
+        for offset in offsets:
+            name = mod.field_name(s, offset)
+            sources[name] = {
+                "object": name,
+                "region": f"V{s}",
+                "offset": int(offset),
+                "addresses": [(int(a) + int(offset)) & 65535 for a in bases],
+            }
+    for b, (extents, _) in mod.block_objs.items():
+        for j, (start, end) in enumerate(extents):
+            if start < end and (b, j) not in mod.bindings:
+                name = f"O{b}_{j}"
+                sources[name] = {
+                    "object": name,
+                    "region": f"B{b}",
+                    "address": int(start),
+                    "length": int(end - start),
+                }
+    return sources
+
+
 def _text(p, mod, header):
     """The :class:`_Text` of the structured module ``mod``: the runtime its accesses need, its
     data and its functions."""
@@ -330,7 +374,8 @@ def _text(p, mod, header):
         scalars=scalars,
         result_types=mod.result_types,
         lanes=lanes,
-        arrays=arrays,
+        arrays=addressviews.bind(fns, mod) | arrays,
+        byte_sources=_byte_sources(mod),
     )
     used.update(
         x.name

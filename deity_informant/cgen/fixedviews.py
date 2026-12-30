@@ -173,4 +173,4 @@ def bind(nodes, constants, spans, aliases=None, scalars=(), roles=None, *, modul
             a for (_, write), addrs in module.proof.accesses.items() if write for a in addrs
         }
         excluded.update(module.mem.vol.nonzero()[0])
-    return lanes, stateviews.arrays(candidates, aliases, spans, excluded)
+    return lanes, stateviews.arrays(candidates, aliases, spans, excluded, module)

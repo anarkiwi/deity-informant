@@ -57,6 +57,23 @@ def test_physical_coverage():
         "arithmetic_words": 0,
         "repeated_byte_words": 0,
         "unclassified_computed_words": 0,
+        "packed_bits_words": 0,
+        "added_high_words": 0,
+        "constant_bytes_words": 0,
+        "state_low_words": 0,
+        "state_high_words": 0,
+        "fixed_low_words": 0,
+        "fixed_high_words": 0,
+        "shifted_high_words": 0,
+        "selected_low_words": 0,
+        "state_bytes_words": 0,
+        "selected_high_words": 0,
+        "loaded_or_updated_words": 0,
+        "indexed_bytes_words": 0,
+        "store_accesses": 0,
+        "cell_accesses": 0,
+        "shared_accesses": 0,
+        "object_accesses": 0,
         "logical_state_arrays": 0,
         "lookup_accesses": 0,
         "logical_lookup_arrays": 0,
@@ -137,3 +154,19 @@ def test_recovered_sites_without_paired_origins():
     assert counts["sparse_lookup_accesses"] == 1 and counts["mutable_indexed_accesses"] == 3
     assert counts["indexed_accesses_without_table_identity"] == 11
     assert counts["indexed_accesses_without_storage_identity"] == 5
+
+    decisions["words"].extend(
+        {"recovered": True, "computed": True, "composition": kind}
+        for kind in ("added_high", "indexed_bytes", "unsupported")
+    )
+    decisions["tables"].extend(
+        {"recovered": True, "kind": "fixed", "storage": {"kind": kind, "indices": [1, 3]}}
+        for kind in ("shared", "cell", "store", "object", "unsupported")
+    )
+    counts = recovery(report)
+    assert counts["added_high_words"] == counts["indexed_bytes_words"] == 1
+    assert counts["unclassified_computed_words"] == 2
+    assert counts["indexed_accesses_without_storage_identity"] == 6
+    assert counts["sparse_lookup_accesses"] == 1
+    assert counts["shared_accesses"] == counts["cell_accesses"] == 1
+    assert counts["store_accesses"] == counts["object_accesses"] == 1

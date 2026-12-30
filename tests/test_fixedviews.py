@@ -176,7 +176,7 @@ def test_state_aliases(targets, extra, accepted):
     if accepted:
         assert "state_at(wr, dest, i) = state_at(rd, src, j)" in code
         assert [row["storage"] for row in rows["tables"]] == [
-            {"region": "R", "offset": 1, "first_index": 1, "length": 3}
+            {"kind": "state", "region": "R", "offset": 1, "first_index": 1, "length": 3}
         ] * 2
 
 

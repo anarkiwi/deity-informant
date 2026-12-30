@@ -7,7 +7,7 @@ from functools import cache
 from pycparser import c_ast as c
 from wayward_eagle.c import flow, query as cq, text
 
-from . import cnodes as cn, fixedviews, indexproof, lookaside, returnpairs
+from . import cnodes as cn, fixedviews, indexproof, lookaside, returnpairs, wordorigins
 
 JOIN = "word_join"
 
@@ -504,7 +504,7 @@ def _composition(indices, changed, vertex, node, a, b, same):
     return "unknown"
 
 
-def _recover(fn, candidates, rows, pairs, analyse, resolve, local_indices):
+def _recover(fn, candidates, rows, pairs, analyse, resolve, local_indices, origins):
     cfg, changed, operands, _ = analyse(fn)
     _, indices = local_indices(fn, cfg)
     replacements = {}
@@ -541,8 +541,11 @@ def _recover(fn, candidates, rows, pairs, analyse, resolve, local_indices):
             )
             recovered = computed or not reason
             composition = "paired" if recovered else None
+            producers = {}
             if computed:
                 composition = _composition(indices, changed, i, node, a, b, same)
+                if composition == "unknown" and origins is not None:
+                    composition, producers = origins.classify(fn, i, low, high)
             index = text(lo.subscript) if not (sources or reason) else None
             if not sources and not reason:
                 sources = lo.sources(hi)
@@ -557,6 +560,7 @@ def _recover(fn, candidates, rows, pairs, analyse, resolve, local_indices):
                     "index": index,
                     "computed": computed,
                     "composition": composition,
+                    **({"producers": producers} if producers else {}),
                     "evidence": {"low": _evidence(a, lo), "high": _evidence(b, hi)},
                 }
             )
@@ -570,7 +574,9 @@ def _recover(fn, candidates, rows, pairs, analyse, resolve, local_indices):
     return cq.replaced(fn, replacements.get) if replacements else fn
 
 
-def recover(nodes, pairs=(), entries=(), *, scalars=(), lanes=None, result_types=None):
+def recover(
+    nodes, pairs=(), entries=(), *, scalars=(), lanes=None, result_types=None, byte_sources=None
+):
     """Return rewritten functions and evidence for every fragmented join."""
     out, rows = [], []
     returned = {}
@@ -587,10 +593,15 @@ def recover(nodes, pairs=(), entries=(), *, scalars=(), lanes=None, result_types
 
     returned.update(returnpairs.recover(nodes, analyse, result_types))
     resolve = _pair_sources(nodes, entries, analyse, pairs)
+    origins = (
+        wordorigins.Origins(nodes, entries, analyse, byte_sources, result_types)
+        if byte_sources is not None
+        else None
+    )
     for fn in nodes:
         if isinstance(fn, c.FuncDef):
             candidates = Counter(n for n in cq.walk(fn.body) if join(n))
             if candidates:
-                fn = _recover(fn, candidates, rows, pairs, analyse, resolve, local_indices)
+                fn = _recover(fn, candidates, rows, pairs, analyse, resolve, local_indices, origins)
         out.append(fn)
     return out, rows

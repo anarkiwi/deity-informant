@@ -319,8 +319,13 @@ addition does not affect the recorded identity.
 The planner propagates base identities through reaching definitions, copies
 and helper arguments to a fixed point. For an additive read it must identify
 one base operand unambiguously. A known table yields `sequence_at`. A proven
-mutable array yields `state_at`, and a lookup yields `lookup_at`. Other
-known bases yield `indexed_at`. All retain the original object, address
+mutable array yields `state_at`, and a lookup yields `lookup_at`. Certified singleton reads use `cell_at`, writes
+with no matching read use `store_at`, and intersecting fixed views use
+`shared_at`. These require matching bus targets for each instruction.
+Every member of a shared group must pass, and each view retains its own
+index set. A registered stream, unique data owner or displaced array
+with verified base and index rows yields `object_at`. Other known bases
+yield `indexed_at`. All retain the original object, address
 arithmetic and byte storage. Cursor probes keep `cursor_next`
 regardless of base classification. The accessor preserves the candidate
 expression's promotions and evaluates the reset only on a sentinel match.
@@ -329,11 +334,25 @@ Diagnostic counts describe subsets of recovered sites. They exclude
 unresolved candidates and do not affect policy selection.
 
 * `unpaired_computed_words` counts recovered `words` rows with `computed`
-  set to true. These split into `repeated_byte_words` (one value used
-  twice), `arithmetic_words` (an arithmetic byte producer or split
-  arithmetic feedback into the join) and `unclassified_computed_words`.
-  Arithmetic in a subscript alone does not qualify. Proven storage
-  pairs take precedence and have `composition` set to `paired`.
+  set to true. Proven pairs have composition `paired` and are excluded.
+  `repeated_byte_words` counts a value used twice. `arithmetic_words`
+  includes arithmetic feedback into the join. Subscript arithmetic alone
+  does not qualify.
+* For other joins the planner traces both operands through reaching
+  definitions, internal arguments and record returns. A forwarded field
+  resolves at its call site only if all terminal returns and forwarding
+  edges preserve the same unmodified byte parameter. The `producers`
+  record includes both sets of expressions and the calls traversed.
+  Missing evidence leaves the join in `unclassified_computed_words`.
+* Each additional composition has a corresponding `_words` count.
+  `constant_bytes`, `state_bytes` and `indexed_bytes` describe both
+  producers, without claiming a shared index. `fixed_low`, `fixed_high`,
+  `state_low` and `state_high` identify one constant or state operand.
+  `selected_low` and `selected_high` describe alternatives or predicates.
+  `added_high` and `shifted_high` require a loaded low byte and a common
+  high-byte operation. `loaded_or_updated` covers alternative loads and
+  arithmetic producers on the same operand. `packed_bits` records a mask
+  or bitwise combination.
 * `indexed_accesses_without_table_identity` counts recovered `tables` rows
   with an explicit `kind` of `computed`, `fixed`, `displaced`, `relocated`
   or `page`, including cursor probes.
@@ -341,5 +360,7 @@ unresolved candidates and do not affect policy selection.
   second group with state and lookup descriptors respectively.
   `sparse_lookup_accesses` counts the subset with explicit index sets.
   `logical_state_arrays` and `logical_lookup_arrays` count distinct backing
-  regions and offsets for each category. The remaining sites contribute
+  regions and offsets for each category. `cell_accesses`, `store_accesses`,
+  `shared_accesses` and `object_accesses` count their respective storage
+  descriptors. Sites without recognized storage contribute
   to `indexed_accesses_without_storage_identity`.
