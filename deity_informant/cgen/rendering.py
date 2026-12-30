@@ -34,6 +34,7 @@ from . import (
     mlir,
     packing,
     portable,
+    portable_storage,
     playloop,
     printer,
     semantic,
@@ -756,6 +757,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     timed("layout")
     mod.frame = prepared.shared.intersection(mod.state.scalars).difference(mod.var_at)
     mod.plan_names()
+    logical = portable_storage.plan(mod) if capture else {}
     mod.structure()
     if stages is not None:
         stages["plan"] = observer.operations(mod, planned=True)
@@ -838,6 +840,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
                 line_map,
             )
             sample = boundary.evidence(prepared.profile, plan, fixture, modules)
+            sample["logical_storage"] = {str(k): v for k, v in logical.items()}
         observer.record(p, mod, stages, accesses, info, files if split else c_text, sample)
     if named is not None:
         info = named.info(info)

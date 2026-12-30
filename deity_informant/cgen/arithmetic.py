@@ -537,7 +537,7 @@ def _unbranched(f, done):
     return False
 
 
-def _halves(f, word):
+def joined_bytes(f, word):
     """The bytes ``(high, low)`` word ``word`` is packed from, or None."""
     d = f.defining(word, "arith.ori")
     for up, low in (d.args, d.args[::-1]) if d else ():
@@ -559,8 +559,8 @@ def hide(f):
     to a device, as a call: the word is then 16 bits that LLVM cannot take apart."""
     calls, whole = {}, {}
     for o in f.walk():
-        if o.res and (got := _halves(f, o.res[0])):
-            high, low = (_part(f, v) for v in got)
+        if o.res and (got := joined_bytes(f, o.res[0])):
+            high, low = (word_part(f, v) for v in got)
             if high and low == (high[0], LOW_CALL) and high[1] == HIGH_CALL:
                 whole[o.res[0]] = high[0]
             calls[id(o)] = o, JOIN_CALL, got
@@ -570,7 +570,7 @@ def hide(f):
         else:
             passed = o.args if o.name.startswith("cf.") else ()
         for v in passed:
-            if part := _part(f, v):
+            if part := word_part(f, v):
                 byte = f.defs[v]
                 calls[id(byte)] = byte, part[1], part[:1]
     for o, name, args in calls.values():
@@ -617,7 +617,7 @@ def show(f):
     f.reindex()
 
 
-def _part(f, v):
+def word_part(f, v):
     """``(word, call)`` of the word whose high or low byte ``v`` is, or None."""
     d = f.defining(v, "arith.trunci")
     if d is None or f.types[d.args[0]] != "i16":
@@ -643,7 +643,7 @@ def _summed(f, join, store):
                 return None
         elif o.name == "arith.addi" and load and f.types[o.res[0]] == "i16" and not found:
             for word, v in (o.args, o.args[::-1]):
-                byte, pair = f.defining(v, "arith.extui"), _halves(f, word)
+                byte, pair = f.defining(v, "arith.extui"), joined_bytes(f, word)
                 if byte and pair and pair[0] == load.res[0]:
                     found = o, word, byte.args[0]
         elif not o.name.startswith(("arith.", "memref.")) and o.prop("callee") != "@io_write":

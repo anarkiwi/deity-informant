@@ -87,11 +87,16 @@ def arrays(candidates, aliases, spans, excluded=None, module=None):
     groups = defaultdict(list)
     for obj, (base, _), _ in candidates:
         groups[region(obj, aliases), base].append(obj)
+    return storage_views(groups, spans, excluded, module, origins)
+
+
+def storage_views(groups, spans, excluded, module, evidence_of):
+    """Resolve named address groups from bus evidence, before or after C lowering."""
     owners, views, result = {}, {}, {}
     components = UnionFind(groups)
     for key, objects in groups.items():
         name, base = key
-        accesses = [origins(obj) for obj in objects]
+        accesses = [evidence_of(obj) for obj in objects]
         evidence = [at for site in accesses for at in site]
         targets = frozenset().union(*(at.targets for at in evidence))
         for address in targets:

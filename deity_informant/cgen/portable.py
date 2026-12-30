@@ -6,7 +6,7 @@ from itertools import count
 
 from cloudchaymber import masks
 
-from . import emit, mlir, portable_tables
+from . import emit, mlir, portable_tables, portable_views
 
 # Narrow C parameters and results require extension at both ends of the LLVM ABI.
 _HOST = {
@@ -202,7 +202,7 @@ def _intervals(mod):
                         yield op, (ram[0], ram[-1]) if ram else f.addr_iv(op)
 
 
-def _function(f, storage, tables, dispatch):
+def _function(f, storage, tables, dispatch, views):
     fresh = (f"%local{i}" for i in count() if f"%local{i}" not in f.types).__next__
 
     def lower(op):
@@ -218,6 +218,8 @@ def _function(f, storage, tables, dispatch):
                 ((), ("i8",)),
                 where=op.where,
             )
+        elif view := views.lower(f, op, storage.get(op)):
+            yield view
         elif op in storage:
             obj = storage[op]
             if op.name == "func.call":
@@ -237,6 +239,9 @@ def _function(f, storage, tables, dispatch):
 def materialize(mod, states, prologue):
     """Emit and verify a self-contained module per initial state, with ordinary host calls."""
     reserved = {o.prop("sym_name") for o in mod.top.regions[0][0].ops} | {prologue}
+    for i, op in enumerate(op for f in mod.funcs for op in f.walk()):
+        if op.name in ("arith.ori", "memref.load", "memref.store", "func.call"):
+            op.view_id = i
     storage = _storage(dict(_intervals(mod)), reserved)
     tables = portable_tables.Tables(reserved=reserved)
     dispatch = {}
@@ -247,8 +252,10 @@ def materialize(mod, states, prologue):
             while name in reserved:
                 name += "_"
             dispatch[callee, obj] = name
-    functions = [_function(f, storage, tables, dispatch) for f in mod.funcs]
+    views = portable_views.Views(reserved)
+    functions = [_function(f, storage, tables, dispatch, views) for f in mod.funcs]
     body = [mlir.generic(o) for o in tables.globals]
+    body.extend(views.definitions())
     for (callee, obj), name in dispatch.items():
         body.extend(_dispatch(name, callee, obj, mod.mem))
     modules = []

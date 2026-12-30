@@ -14,7 +14,7 @@ from wayward_eagle.c import is_helper, prototypes, reduce_function, stmt as cs
 from wayward_eagle.c.reduce import fallthrough
 
 from ..underlay import Unmapped
-from . import cnodes as cn, deviceplan, deviceviews, playloop, recompute, regions, selection, ssa
+from . import bus, cnodes as cn, deviceplan, deviceviews, recompute, regions, selection, ssa
 from .exits import predicates as exit_predicates, simplify as simplify_exits
 from .exprs import (
     BINOP,
@@ -41,7 +41,8 @@ from .exprs import (
     truth,
     twos,
 )
-from .func import CASTS, CHECKS, REMAT, Unknown, held_runs, indexed_base, is_write, site_pc
+from .placement import Placement
+from .func import CASTS, CHECKS, REMAT, Unknown, is_write, site_pc
 from .statements import (
     JUMPS,
     NORETURN,
@@ -62,55 +63,6 @@ from .statements import (
     zeroed,
 )
 from .structure import Structurer
-
-
-def _slots(mod, pc, write):
-    """Separate the pointer bytes of indirect reads and writes from the data bus slot."""
-    if write or not mod.modes(pc) <= {"indx", "indy"}:
-        yield "data", mod.own_accesses(pc, write)
-        return
-    key = (pc, False)
-    rest = set(mod.proof.accesses.get(key, ()))
-    last = mod.access.last_slots(mod.proof).get(key, -1)
-    for i in range(last + 1):
-        at = mod.proof.slots.get((*key, i), ())
-        if i < 2:
-            yield ("pointer_low", "pointer_high")[i], at
-        elif i == last:
-            yield "data", at
-        else:
-            yield "unknown", at
-        rest.difference_update(at)
-    if rest:
-        yield "unknown", rest
-
-
-def _origin(f, op, pcs, interval, region=None):
-    """Meet each instruction copy's bus slots with its SSA address interval."""
-    mod, write = f.mod, is_write(op)
-    slots = set()
-    targets = set()
-    for pc, (lo, hi) in mod.copy_ivs(f, op):
-        matches = {}
-        disjoint = set()
-        for name, addresses in _slots(mod, pc, write):
-            seen = {a for a in addresses if lo <= a <= hi}
-            if region is not None:
-                start, size = region
-                if not any(start <= a < start + size for a in seen):
-                    disjoint.update(seen)
-                    continue
-            if seen:
-                matches.setdefault(name, set()).update(seen)
-        if matches:
-            slots.update(matches)
-            targets.update(*matches.values())
-        elif disjoint:
-            slots.add("unknown")
-            targets.update(disjoint)
-    slot = slots.pop() if len(slots) == 1 else "unknown"
-    role = "pointer" if slot in ("pointer_low", "pointer_high") else playloop.operation_role(f, op)
-    return cn.Origin(tuple(pcs), write, interval, frozenset(targets), role, slot)
 
 
 def by_instance(tab, ks):
@@ -142,11 +94,12 @@ class Access:
     device: deviceplan.Raw | deviceplan.Fixed | deviceplan.Indexed | deviceviews.DeviceView | None
 
 
-class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
+class CFunc(Placement):  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     """One C function: a lifted function or entry."""
 
     def __init__(self, func, graph):
-        self.f, self.g, self.mod = func, graph, func.mod
+        super().__init__(func.mod, func)
+        self.g = graph
         self.name = None
         #: The condition the store :meth:`mem_ref` last printed is made under, or None.
         self.guard = None
@@ -597,70 +550,6 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 return ("patch", a, ("io", device))
         return ("any",)
 
-    def decide(self, o, iv, per):
-        """How access ``o`` (address interval ``iv``, per copy ``per``) reaches memory:
-        ``("region", k)``, ``("held", j)``, ``("io",)``,
-        ``("code",)``, ``("set", regions, spans)`` (a pointer access with an address set over
-        several, or into one region of the data block), ``("block", regions, spans)`` (into a
-        data block of several, through its reader or writer) or ``("any",)``
-        (``rd``/``wr``)."""
-        if id(o) in self.f.promoted:
-            return ("var",)
-        if self.mod.below is not None and o.name == "func.call":
-            # A device's address may be that of a region: only the helpers tell the device.
-            kind, _, runs = self.mod.extent(self.f, o, iv, per, proven=True)
-            return ("io",) if kind == "io" and not runs else ("any",)
-        # An access through a per-copy pointer (:meth:`Func.kpointers`) lies in its array.
-        if (place := self.f.kptrs.get(self.f.split(self.f.address(o))[1])) is not None:
-            return place
-        mod, mem, store = self.mod, self.mod.mem, is_write(o)
-        kind, _, runs = mod.extent(self.f, o, iv, per, proven=True)
-        if kind == "io" and not runs:
-            return ("io",)
-        if kind == "block" and mod.arrayed(runs):
-            if (b := mem.block_of(runs[0][0], runs[-1][1])) is not None:
-                return ("barray", b)
-        run = self.f.wide.get(id(o))
-        if run is not None and (j := mem.held_span(*run, wide=True)) is not None:
-            return ("checked", "held", j)
-        # The bytes proven to hold every address it takes, and how several regions of them
-        # print: its data block's, its view's, the runs', the lift's, its instruction's.
-        got, lift = mod.proven_set(self.f, o), per or [iv] if kind == "io" else runs
-        aset = [(a, b - 1) for a, b in mod.addr_set(self.f, o)]
-        for at, several in (
-            (runs if kind == "block" else None, "block"),
-            (self.view_run(o, got), None),
-            (held_runs(got or ()), "block"),
-            (lift, None),
-            (aset, "set" if self.pointer(o) else None),
-        ):
-            if at and (how := mod.holder(at, store, several)) is not None:
-                return how
-        if mem.is_code(*iv):
-            return ("code",)
-        # Runs reading a device past the array are valid: only the helper reads both.
-        apart = store or mod.reads_device(self.f, o)
-        found = None if apart else mem.bounded(*iv)
-        return ("any",) if found is None else ("bounded", *found)
-
-    def view_run(self, o, got):
-        """The one run indexed access ``o`` (:func:`indexed_base`) may reach from its base by
-        its index's interval and the proven addresses ``got``: the code decides it, the facts
-        only refuse it; None where it has no such base or wraps."""
-        c = indexed_base(self.f, o) if self.mod.proof is not None else None
-        if c is None:
-            return None
-        lo, hi = c, c + self.f.iv(self.f.split(self.f.address(o))[1])[1]
-        if got:
-            lo, hi = min(lo, got[0]), max(hi, got[-1])
-        return [(lo, hi)] if hi <= 0xFFFF else None
-
-    def pointer(self, o):
-        """Whether access ``o``'s address is a constant plus a value no byte extends: a
-        pointer, not an indexed constant base."""
-        rest = self.f.split(self.f.address(o))[1]
-        return rest is not None and self.f.pointed(rest)
-
     def terms(self, a, top=True):
         """``(constant, [values])`` summing to the 16-bit address value ``a``: its additions
         that print inline (all of ``a``'s own, as :meth:`split` reads them) taken apart."""
@@ -714,7 +603,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 span = start, end - start
             else:
                 span = self.mod.mem.regions[k]
-            cn.prov(node.name).origin = _origin(self.f, o, pcs, iv, span)
+            cn.prov(node.name).origin = bus.origin(self.f, o, pcs, iv, span)
         if view is not None or iv[0] != iv[1] or is_write(o):
             cn.prov(node.name).access = (tuple(pcs), is_write(o))
         return E(node, 0, 255, False, True, sub.refs)
@@ -734,6 +623,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             self.mod.view_ends[name] = max(end, self.mod.view_ends.get(name, end))
         node = cn.ident(name)
         cn.prov(node).sited = True
+        cn.prov(node).view_id = getattr(o, "view_id", None)
         return node
 
     def relocated_ref(self, o, b):
@@ -850,6 +740,8 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                     return E(self.placed_read(o, bi, idx, name), 0, 255, False, True, refs)
                 off = cn.cast("uint16_t", cn.binop("-", at, cn.ident(f"{name}_ORG")))
                 node = cn.index(cn.ident(name), off)
+                if getattr(o, "view_id", None) is not None:
+                    cn.prov(node.name).view_id = o.view_id
                 k = self.mod.pointed.get(id(o))
                 if k is not None and k < self.mod.mem.blocks[how[1]][0]:
                     cn.prov(node.name).row = None, k
@@ -985,7 +877,10 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 if sym == "^":
                     return binary(sym, a, b, 1)
                 return binary({"&": "&&", "|": "||"}[sym], truth(a), truth(b), 1)
-            return binary(sym, a, b, w)
+            result = binary(sym, a, b, w)
+            if sym == "|" and w == 16 and o.view_id is not None:
+                cn.prov(result.node).view_id = o.view_id
+            return result
         if name == "arith.cmpi" and (st := self.over_state(o.res[0])) is not None:
             return self.member(st[0], st[1], st[2] != 0)
         if name == "arith.cmpi":

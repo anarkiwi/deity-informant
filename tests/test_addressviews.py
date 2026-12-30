@@ -6,7 +6,7 @@ import pytest
 from pycparser import CParser
 from wayward_eagle.c import query
 
-from deity_informant.cgen import addressviews, cnodes as cn
+from deity_informant.cgen import addressviews, cnodes as cn, portable_storage
 
 
 def _read(name="O0_0"):
@@ -241,3 +241,18 @@ def test_displaced_requires_exact_targets_and_relocated_anchor(mod):
     assert not addressviews.bind(nodes, mod)
     mod.tables.clear()
     assert not addressviews.bind(nodes, mod)
+
+
+def test_ssa_displacement_needs_a_consistent_base_and_span(mod):
+    _, obj = _displaced(mod, True)
+    evidence = cn.prov(obj).origin
+    offsets = (40, 10, 0)
+
+    def descriptor(base, end):
+        return portable_storage.displaced_rows(mod, "R0", (100, end), evidence, (base, offsets))
+
+    assert descriptor(97, 112) is None
+    assert descriptor(98, 111) is None
+    view = descriptor(98, 112)
+    assert view["rows"] == [{"offset": 0, "indices": [4]}, {"offset": 10, "indices": [1, 3]}]
+    assert (view["offset"], view["indices"]) == (2, [0, 7, 9])
