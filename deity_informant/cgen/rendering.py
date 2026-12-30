@@ -15,8 +15,11 @@ from pycparser import c_ast
 
 from . import (
     recurrences,
+    representation,
     accessplan,
     addressviews,
+    boundary,
+    mlirprofile,
     header as storage_header,
     cnodes as cn,
     constructs,
@@ -43,7 +46,6 @@ from .enums import Enums
 from .header import (
     IX,
     block_objects_h,
-    check_sited,
     displaced_arrays,
     header_text,
     io_h,
@@ -51,10 +53,8 @@ from .header import (
     objects_h,
     overrun_h,
     placed_h,
-    placement,
     pointer_reads,
     rows_h,
-    state_packs,
     readonly,
     storage_h,
     unplaced,
@@ -62,7 +62,15 @@ from .header import (
 from .layout import Names
 from .program import code_facts, layout_facts, prologue_name
 from .regions import Memory, code_bytes, pointer_pairs
-from .runtime import HELPERS, OOB_HELPERS, OOB_TRAP, access_helpers, checked_reader, prologue_c
+from .runtime import (
+    HELPERS,
+    OOB_HELPERS,
+    OOB_TRAP,
+    access_helpers,
+    checked_reader,
+    prologue_c,
+    runtime_dependencies,
+)
 from .scratch import cyclic_scratch, scratch_bytes
 
 PROLOGUE = """#include <stdint.h>
@@ -425,7 +433,16 @@ def _text(p, mod, header):
             )
 
         protos = tuple(HELPERS[n]() for n in sorted(given))
-        c.append(units.Part((access, runtime_c), units.CODE, given, frozenset(), protos))
+        c.append(
+            units.Part(
+                (access, runtime_c),
+                units.CODE,
+                given,
+                frozenset(),
+                protos,
+                runtime_dependencies(mem, helpers, used, regions),
+            )
+        )
     c += [units.part(_tagged(x, access)) for x in mod.block_c()]
     c += [
         units.part(_tagged(checked_reader(j, j in var_spans), access))
@@ -461,17 +478,15 @@ def _text(p, mod, header):
     )
 
 
-def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
-    """``(the .h, its placement)`` of start state ``state``, ``(number, memory, volatile accesses
-    init makes)``, for the ``.c`` ``c_text``: its placement (:func:`placement`) with ``placed``."""
-    (k, state_bytes, writes), mem = state, mod.mem
+def _header_of(p, mod, text, plan, state, *, named, extern, traps):
+    """Emit the planned storage for a single initialization."""
+    (k, state_bytes, writes), mem = state, copy.copy(mod.mem)
     mem.init = bytes(_held(p, state_bytes))
-    mem.packs, extents = state_packs(mem, mod, c_text, text.states[k]) if text.states else ({}, {})
-    at = placement(mem, mod, mem.packs, extents) if placed else None
+    mem.packs, extents, at = plan.layout(k)
     store = [] if named is None else named.header()
     store.extend(mod.result_decls())
     rows = copy.deepcopy(text.storage)
-    store += storage_h(mem, text.used, text.helpers, text.regions, at, rows, frozen=text.frozen)
+    store += storage_h(mem, plan.used, plan.helpers, plan.regions, at, rows, frozen=plan.frozen)
     if at is not None:
         objects = {key for key in mod.uses.objects if len(key) == 2 and key[0] in at}
         store += placed_h(at, objects)
@@ -480,14 +495,14 @@ def _header_of(p, mod, text, c_text, state, *, named, extern, traps, placed):
     store += objects_h(mem, mod.dobjs, mem.packs, extents, run, written, mod.ext_len, rows)
     store.extend(accessplan.definitions(mod.access_aliases))
     store += overrun_h(mod.dobjs, mod.ext_len, mod.ext_end)
-    store += mod.state_h(text.fields)
+    store += mod.state_h(text.fields, mem.init)
     store += block_objects_h(mem, mod, mem.packs, extents, k)
     store += rows_h(mem, mod)
     store += ([] if writes is None else io_h(writes)) + text.unheld
     for name, macro in (("CGEN_IX", IX), *lookaside.MACROS.items(), *semantic.MACROS.items()):
-        store += macro.splitlines() if name in text.used else []
-    h = header_text(mem, text.used, traps, mod.konsts, store + extern, set(text.regions))
-    return cn.format_h(h if named is None else named.value(h)), at, rows
+        store += macro.splitlines() if name in plan.used else []
+    h = header_text(mem, plan.used, traps, mod.konsts, store + extern, set(plan.regions))
+    return (h if named is None else named.value(h)), at, rows
 
 
 def _blocks_info(mod):
@@ -673,13 +688,19 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     run = mlir.runner(build=True) if prefix is None else prefix
     if run is None:
         raise RuntimeError(f"needs {', '.join(mlir.TOOLS)} on PATH or Docker")
-    top = mlir.parse(mlir.optimize(text, run, emit.procedures(funcs)))
+    optimized = mlir.optimize(text, run, emit.procedures(funcs))
+    top = mlir.parse(optimized)
+    observer = inventory.observer.get()
+    capture = observer is not None and observer.boundary
+    profile = mlirprofile.capture(optimized, top) if capture else None
+    ids = mlirprofile.operation_ids(top) if observer else None
+    del optimized
     timed("mlir")
     mod = _module(p, top, memory, symbols, regfile, placed=placed, compact=compact, layout=layout)
     mod.storage_policy = storage
     mod.access = access
-    observer = inventory.observer.get()
-    stages = {"mlir": observer.operations(mod)} if observer else None
+    stages = {"mlir": observer.operations(mod, ids=ids)} if observer else None
+    del ids
     mod.combine(run)
     if stages is not None:
         stages["llvm"] = observer.operations(mod)
@@ -695,22 +716,9 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         stages["plan"] = observer.operations(mod, planned=True)
     timed("structure")
     text = _text(p, mod, header)
+    plan = representation.Plan.build(mod, text, placed)
     named = None if layout is None else Names(layout, mod, text.parts)
     c = text.parts if named is None else [named.part(x) for x in text.parts]
-    accesses, unsited = {}, set()
-    c_text, order = cn.render(
-        units.single(c), mod.marks.recs, pieces=mod.pieces, accesses=accesses, unsited=unsited
-    )
-    if text.states:
-        check_sited(mod, unsited)
-    if p.proof is not None:
-        mod.mem.direct.update(mod.one_run_blocks())
-    timed("print")
-    trap_info = trapinfo.trap_info(
-        funcs, traps, whys, mod.uses.traps, {"stores": p.stores or {}, "jumps": p.jumps or {}}
-    )
-    emission, line = cost.emission(mod, order, trap_info)
-    line = line if lines else None
     entries = [name for _, name in p.entries] + ([] if prologue_name(p) is None else [p.init[0]])
     stem = header.rsplit(".", 1)[0]
 
@@ -719,13 +727,10 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
             return f"{stem}_state.c"
         return f"{stem}_{'shared' if e is None else e.removeprefix('cgen_')}.c"
 
-    files, extern = None, []
+    parts, extern = None, []
     if split:
         parts, head = units.split(c, entries, unit_of)
-        files = {u: cn.render(xs, mod.marks.recs, line)[0] for u, xs in sorted(parts.items())}
         extern = ["CGEN_EXTERN", *(cn.Printer(mod.marks.recs).visit(d) + ";" for d in head)]
-    elif lines:
-        c_text = cn.render(units.single(c), mod.marks.recs, line)[0]
     if p.init is None:
         states = {None: (0, p.image, None)}
     else:
@@ -735,12 +740,32 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         }
     trap_pcs = [key[1] for key in traps]
     made = {
-        a: _header_of(
-            p, mod, text, c_text, x, named=named, extern=extern, traps=trap_pcs, placed=placed
-        )
+        a: _header_of(p, mod, text, plan, x, named=named, extern=extern, traps=trap_pcs)
         for a, x in states.items()
     }
-    headers = {a: h for a, (h, _, _) in made.items()}
+    accesses = {}
+    single = units.single(c)
+    c_text, order = cn.render(single, mod.marks.recs, pieces=mod.pieces, accesses=accesses)
+    trap_info = trapinfo.trap_info(
+        funcs, traps, whys, mod.uses.traps, {"stores": p.stores or {}, "jumps": p.jumps or {}}
+    )
+    emission, line = cost.emission(mod, order, trap_info)
+    line_map = {} if capture and lines else None
+
+    def mapped(j):
+        at = line(j)
+        if line_map is not None:
+            line_map[j] = at
+        return at
+
+    directive = mapped if lines else None
+    files = None
+    if parts is not None:
+        files = {u: cn.render(xs, mod.marks.recs, directive)[0] for u, xs in sorted(parts.items())}
+    elif lines:
+        c_text = cn.render(single, mod.marks.recs, directive)[0]
+    timed("print")
+    headers = {a: cn.format_h(h) for a, (h, _, _) in made.items()}
     info = {
         "times": times,
         **_info(p, mod, memory[2]),
@@ -762,7 +787,16 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if inventory.enabled.get():
         info["inventory"] = inventory.report(mod, text, made, info, p)
     if stages is not None:
-        observer.record(p, mod, stages, accesses, info, files if split else c_text)
+        sample = None
+        if capture:
+            fixture = boundary.capture(
+                parts if split else {None: single},
+                {a: h for a, (h, _, _) in made.items()},
+                mod.marks.recs,
+                line_map,
+            )
+            sample = boundary.evidence(profile, plan, fixture)
+        observer.record(p, mod, stages, accesses, info, files if split else c_text, sample)
     if named is not None:
         info = named.info(info)
     return (files if split else c_text), next(iter(headers.values())), info

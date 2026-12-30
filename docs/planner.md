@@ -38,6 +38,59 @@ lvalues. Unmarked expressions remain unresolved. Machine records use canonical
 names before optional presentation renames. No slot evidence is inferred from
 an emitted name.
 
+## Representation boundary
+
+DI chooses a retained memory operation's target, address interval and device
+expression before structuring its function. C construction and the planner
+read the same frozen access decisions. The storage plan uses identifiers in
+declarations and expressions, the hidden operands of word accessors, and
+explicit dependencies of runtime fragments. It checks site coverage and
+resolves each state's packed runs, object extents and optional placement
+before layout renaming and source printing. Each header uses a separate
+memory view.
+
+To capture the inputs to both the machine-specific lowering and the final
+printer, use the same translation with `planner.capture(boundary=True)`.
+This option includes initializer data and complete program representations.
+Keep the resulting fixtures private.
+
+```python
+with planner.capture(boundary=True) as checkpoints:
+    exercise(case)
+checkpoint = checkpoints[0]
+Path("build/boundary.json").write_text(json.dumps(checkpoint))
+profile = checkpoint["boundary"]["optimizer"]
+Path("build/input.mlir").write_text(profile["module"])
+print(profile["dialects"], profile["types"], profile["residues"])
+```
+
+* `boundary.optimizer` records the exact generic MLIR after the upstream
+  optimization pipeline, before DI's LLVM round trip. Operation paths
+  encode nested region, block and operation ordinals. Paths survive SSA
+  renaming and only identify operations within that module. The other
+  stages use function-local ordinals. Match stages through the site ledger.
+* `residues` counts occurrences of recognized DI symbols, attributes and
+  operations. A matching symbol spelling alone cannot establish its
+  meaning. The profile checks structure, arity and recorded metadata.
+  Use MLIR's verifier to check operation semantics.
+* `boundary.storage_plan` records original references and physical layout.
+  The `plan` stage of the checkpoint carries access targets and intervals.
+  A missing emission marker remains visible in the decision ledger.
+* `boundary.printer` records C syntax trees, runtime sections, header inputs
+  and optional line mappings. This private diagnostic format depends on the
+  current C node definitions. It carries no live program or proof objects.
+
+```sh
+python -m deity_informant.cgen.planner build/boundary.json --replay
+```
+
+Replay verifies the checkpoint, reparses the optimizer input, regenerates
+the C units and state headers from the printer fixture, and compares their
+combined digest. It requires the DI development environment and formatter.
+The MLIR alone still requires DI to choose storage, lower machine effects
+and recover words and cursors. The checkpoint is internal to DI and does
+not define a downstream compiler interface.
+
 ## Contract
 
 - `facts` separates certified, synthetic and admitted targets. It preserves

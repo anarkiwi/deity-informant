@@ -9,7 +9,7 @@ from pycparser import c_ast
 
 from . import cnodes as cn
 from .cnodes import hexes
-from .header import held_slices
+from .header import dispatch_arrays, held_slices
 from .regions import background
 
 #: Trap code of a read outside every array the program holds (not a ``CGEN_TRAPS`` index).
@@ -254,6 +254,20 @@ def _wr(vol, var=False, ext=False, below=False):
     ]
     out += [] if below else device
     return out + ["cgen_unheld_wr(a, v);", "}"]
+
+
+def runtime_dependencies(mem, helpers, used, regions):
+    """Arrays used by the access helpers, including the macro dispatch tables."""
+    spans = range(len(mem.held)) if "CODE" in used else ()
+    arrays = dispatch_arrays(regions, held_slices(mem, used), spans)
+    names = set()
+    if helpers & {"rd", "oob_rd"}:
+        names.update(arrays["ARRAYS"])
+    if helpers & {"wr", "oob_wr"}:
+        names.update(arrays["REGIONS"])
+    if helpers & {"wr", "oob_wr", "codechk"}:
+        names.update(f"C{j}" for j in spans)
+    return frozenset(names)
 
 
 def access_helpers(

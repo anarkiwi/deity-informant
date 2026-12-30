@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import copy
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from types import MappingProxyType
 
 import numpy as np
 from cloudchaymber.isa import OPCODES as OPS
@@ -132,6 +133,15 @@ def line(pts, m):
     return (a, s) if all((a + s * k) & m == v for k, v in pts) else None
 
 
+@dataclass(frozen=True, slots=True)
+class Access:
+    """Memory representation chosen for a retained operation before structuring."""
+
+    target: tuple
+    interval: tuple[int, int]
+    device: deviceplan.Raw | deviceplan.Fixed | deviceplan.Indexed | deviceviews.DeviceView | None
+
+
 class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     """One C function: a lifted function or entry."""
 
@@ -151,7 +161,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         self.names, self.nvar, self.inline, self.memf, self.types = {}, 0, set(), {}, {}
         self.recompute = None
         #: Per access how it reaches memory (:meth:`decide`).
-        self.places, self.device_plans = {}, {}
+        self.accesses = MappingProxyType({})
         #: The steps of positions printed as assignments (:meth:`stepped`).
         self.steps = set()
         #: Each SSA value's congruence class representative (:class:`ssa.Coalescer`).
@@ -171,25 +181,29 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """The function's blocks in :attr:`owned`, in order."""
         return [b for b in self.f.blocks if b.name in self.owned]
 
-    def structure(self):
-        """Decide how each access reaches memory (:attr:`places`), then structure the graph
-        into statements."""
+    def _accesses(self):
+        """Bind each operation once, retaining its complete target for lowering and audit."""
         kept = (x for x in self.f.accesses() if id(x[0]) not in self.f.dropped)
         for o, iv, per in kept:
             how = self.decide(o, iv, per)
+            form = None
             if how[0] == "io" and o.name == "func.call":
                 form = deviceplan.choose(self.f, o)
                 if not isinstance(form, deviceplan.Raw) and not selection.allowed(
                     type(form).__name__
                 ):
                     form = deviceplan.Raw("disabled constructor")
-                self.device_plans[id(o)] = form
                 if isinstance(form, deviceplan.Indexed):
                     self.f.io_indices[id(o)] = form
             found = self.mapped(o) and how[0] not in ("checked", "io", "var")
-            self.places[id(o)] = self.mapped_target(o, how) if found else how
-            if self.places[id(o)][0] == "region" and o.name != "func.call":
+            target = self.mapped_target(o, how) if found else how
+            if target[0] == "region" and o.name != "func.call":
                 self.mod.stack_view(self.f, o, how[1])
+            yield o, Access(target, tuple(iv), form)
+
+    def structure(self):
+        """Freeze the function's accesses before structuring its graph."""
+        self.accesses = MappingProxyType(dict(self._accesses()))
         s = Structurer(
             self.f.conds,
             self.f.quiet,
@@ -208,7 +222,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         print as assignments: none tested against the bounds of the array or the regions it
         may write."""
         return self.f.exprable(items) and not any(
-            id(o) in self.places and self.target(o)[0] in ("set", "block", "patch")
+            o in self.accesses and self.target(o)[0] in ("set", "block", "patch")
             for o in items[0][1].ops[:-1]
             if id(o) not in self.f.dropped
         )
@@ -237,7 +251,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                         use(a, o)
                     if (
                         o.name == "memref.store"
-                        and id(o) in self.places
+                        and o in self.accesses
                         and self.target(o)[0] == "patch"
                     ):
                         use(self.f.split(self.f.address(o))[1], o)
@@ -536,7 +550,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def hw_addr(self, o):
         """Emit the device address chosen before counting SSA uses."""
-        form = self.device_plans[id(o)]
+        form = self.accesses[o].device
         if isinstance(form, deviceviews.DeviceView):
             return deviceviews.emit(form, self.mod.hw_names, self.addr(o.args[0]))
         return deviceplan.emit(form, self.mod.hw_names, self.ex)
@@ -556,7 +570,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
 
     def target(self, o):
         """How access ``o`` reaches memory, as :meth:`structure` decided it."""
-        return self.places[id(o)]
+        return self.accesses[o].target
 
     def mapped(self, o):
         """Whether access ``o`` may reach a promoted cell, whose variable it then finds."""
@@ -871,7 +885,7 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         """Marks the loads printed as a base indexed by a byte, which read the base and the
         index (``split_reads``)."""
         f = self.f
-        for x in (x for x in f.walk() if x.name == "memref.load" and id(x) in self.places):
+        for x in (x for x in f.walk() if x.name == "memref.load" and x in self.accesses):
             how = self.target(x)[0]
             sure = how == "checked" and id(x) in f.sure and not self.mapped(x)
             if how == "barray" or sure:

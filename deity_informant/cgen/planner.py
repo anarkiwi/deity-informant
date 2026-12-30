@@ -12,6 +12,8 @@ from stoneburner import decode, digest, encode
 
 from . import (
     accessplan,
+    boundary as fixtures,
+    structure,
     address_templates,
     deviceplan,
     evidence,
@@ -24,11 +26,13 @@ from .func import is_write
 
 
 @contextmanager
-def capture(*, explain_addresses=()):
+def capture(*, explain_addresses=(), boundary=False):
     """Collect one portable checkpoint per translation, scoped to this context."""
     records = []
     save = partial(record, records, tuple(explain_addresses))
-    token = inventory.observer.set(SimpleNamespace(operations=operations, record=save))
+    token = inventory.observer.set(
+        SimpleNamespace(operations=operations, record=save, boundary=boundary)
+    )
     try:
         with inventory.collect():
             yield records
@@ -44,25 +48,33 @@ def _device(form):
     return form
 
 
-def operations(mod, *, planned=False):
+def operations(mod, *, planned=False, ids=None):
     """Record origins and effect kinds independent of transient SSA numbering."""
-    return [
-        {
-            "function": f.name,
-            "pc": op.pc,
-            "device": _device(mod.mains[f.name].device_plans.get(id(op))) if planned else None,
-            "place": mod.mains[f.name].places.get(id(op), (None,))[0] if planned else None,
-            "location": op.loc,
-            "copies": mod.copies_of(f.name, op.pc),
-            "write": is_write(op),
-            "kind": op.prop("callee") if op.name == "func.call" else op.name,
-            "dropped": id(op) in f.dropped,
-            "promoted": id(op) in f.promoted,
-        }
-        for f in mod.funcs
-        for op in f.walk()
-        if mod.is_access(op) and (op.name == "func.call" or op.args[-2] in f.globals)
-    ]
+    rows = []
+    for f in mod.funcs:
+        plans = mod.mains[f.name].accesses if planned else {}
+        for ordinal, op in enumerate(f.walk()):
+            if not mod.is_access(op) or (op.name != "func.call" and op.args[-2] not in f.globals):
+                continue
+            access = plans.get(op)
+            rows.append(
+                {
+                    "function": f.name,
+                    "operation": ids[op] if ids is not None else f"{f.name}/{ordinal}",
+                    "opcode": op.name,
+                    "pc": op.pc,
+                    "device": _device(access.device) if access else None,
+                    "place": access.target[0] if access else None,
+                    **({"target": access.target, "interval": access.interval} if access else {}),
+                    "location": op.loc,
+                    "copies": mod.copies_of(f.name, op.pc),
+                    "write": is_write(op),
+                    "kind": op.prop("callee") if op.name == "func.call" else op.name,
+                    "dropped": id(op) in f.dropped,
+                    "promoted": id(op) in f.promoted,
+                }
+            )
+    return rows
 
 
 def _emissions(accesses):
@@ -141,7 +153,7 @@ def _decisions(checkpoint):
 
 
 def record(
-    records, addresses, program, mod, stages, accesses, info, output
+    records, addresses, program, mod, stages, accesses, info, output, sample=None
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
     """Join each source obligation to stage occurrences and emitted storage."""
     stages["emitted"] = list(_emissions(accesses))
@@ -173,6 +185,8 @@ def record(
             "output": digest(encode(infojson.plain([output, info["headers"]]))),
         }
     )
+    if sample is not None:
+        checkpoint["boundary"] = sample
     checkpoint["decisions"] = list(_decisions(checkpoint))
     checkpoint["digest"] = digest(encode(checkpoint))
     verify(checkpoint)
@@ -183,6 +197,8 @@ def verify(checkpoint):
     """Recompute site links and check physical backing and artifact integrity."""
     if checkpoint["schema"] != 1:
         raise ValueError("unsupported planner checkpoint")
+    if "boundary" in checkpoint:
+        fixtures.verify(checkpoint["boundary"], checkpoint["stages"]["mlir"])
     sites = checkpoint["facts"]["sites"]
     identities = {(s["pc"], s["write"], s["slot"]) for s in sites}
     if len(identities) != len(sites):
@@ -248,6 +264,17 @@ def derive(checkpoint):
     }
 
 
+def replay(checkpoint):
+    """Check a saved C plan against the original output digest in a fresh process."""
+    verify(checkpoint)
+    if "boundary" not in checkpoint:
+        raise ValueError("missing boundary capture")
+    source, headers = structure.deep(fixtures.render, checkpoint["boundary"]["printer"])
+    if digest(encode(infojson.plain([source, headers]))) != checkpoint["output"]:
+        raise ValueError("emission replay differs")
+    return source, headers
+
+
 def main(argv=None):
     """Verify and query a JSON checkpoint."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -255,9 +282,15 @@ def main(argv=None):
     parser.add_argument("--pc", type=lambda s: int(s, 0))
     parser.add_argument("--address", type=lambda s: int(s, 0))
     parser.add_argument("--name")
-    parser.add_argument("--templates", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--templates", action="store_true")
+    mode.add_argument("--replay", action="store_true")
     args = parser.parse_args(argv)
     data = decode(args.checkpoint.read_bytes())
+    if args.replay:
+        replay(data)
+        print(data["output"])
+        return
     if args.templates:
         print(json.dumps(derive(data), sort_keys=True))
         return
