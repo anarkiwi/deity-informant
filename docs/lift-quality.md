@@ -43,7 +43,7 @@ python -m deity_informant.smc.scorecard --manifest workloads.csv --root /data \
   `gateburner status` with the path printed at startup to inspect a run.
   Without this flag profiles are temporary.
 
-The same [batch runner](../deity_informant/batch.py) handles
+The same `deity_informant.batch` runner handles
 `deity_informant.smc.corpus`, `deity_informant.cgen.dataset` and the tools
 `analysis_snapshot.py capture`, `smcgen.py`, `fuzzsweep.py`, `cmetrics.py`,
 `cclones.py` and `liftime.py`. Ordered reports retain input order. Fuzz sweeps
