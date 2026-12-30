@@ -94,6 +94,9 @@ def kinds(emission):
 def test_structuring_copies_count_each_printing(prefix):
     """The report counts each emitted store at its instruction location."""
     c, _, info, labels = lift(prefix, FXSHARE)
+    structure = info["structure"]
+    assert structure["gotos"] == c.count("goto ")
+    assert structure["functions"] == c.count("\n}\n") > 0
     copies = info["emission"]["copies"]
     dispatch = labels["dispatch"]
     locations = info["source_maps"][None].values()
@@ -127,7 +130,7 @@ def test_lines_own_every_byte(prefix, tmp_path):
     artifact's, named by its ``#line`` file; without them the ``.c`` has none."""
     c, h, info, labels = lift(prefix, CURSOR, ("init", "play"), True, init=0, accs=range(2))
     plain = lift(prefix, CURSOR, ("init", "play"), init=0, accs=range(2))[0]
-    assert "#line" in c and "#line" not in plain
+    assert '#line 1 "frame"' in c and "#line" not in plain
     (tmp_path / "t.c").write_text(c)
     (tmp_path / "t.h").write_text(h)
     so = tmp_path / "t.so"

@@ -615,6 +615,59 @@ def show(f):
                 ops.append(x)
         block.ops = ops
     f.reindex()
+    _carry_words(f)
+
+
+def _word_edges(f):
+    """Group byte arguments by their source word on every predecessor edge."""
+    groups = {}
+    for arg, edges in f.arg_src.items():
+        if f.types[arg] != "i8":
+            continue
+        parts = [word_part(f, op.args[i]) for op, i, _ in edges]
+        if not all(parts) or len({kind for _, kind in parts}) != 1:
+            continue
+        key = tuple((id(op), arm, part[0]) for (op, _, arm), part in zip(edges, parts))
+        groups.setdefault(key, {}).setdefault(parts[0][1], []).append(arg)
+    for edges, parts in groups.items():
+        if HIGH_CALL in parts and LOW_CALL in parts:
+            yield parts[HIGH_CALL], parts[LOW_CALL], [word for _, _, word in edges]
+
+
+def _carry_words(f):
+    """Keep matching word halves together across loops and at their exits."""
+    joins = {}
+    for op in f.walk():
+        if op.name == "arith.ori" and op.types[1][0] == "i16":
+            if pair := joined_bytes(f, op.res[0]):
+                joins[pair] = op
+    sub = {}
+    for highs, lows, sources in _word_edges(f):
+        high = highs[0]
+        block = f.arg_block[high]
+        join = next((joins[p] for p in product(highs, lows) if p in joins), None)
+        word = join.res[0] if join else "%whole" + high[1:]
+        if join:
+            join.parent.ops.remove(join)
+        f.types[word] = "i16"
+        block.args[block.args.index((high, "i8"))] = (word, "i16")
+        for (term, i, _), src in zip(f.arg_src[high], sources, strict=True):
+            term.args[i] = src
+            types = list(term.types[0])
+            types[i] = "i16"
+            term.types = tuple(types), term.types[1]
+        made = {}
+        prefix = "%part" + word[1:] + "."
+        pc = join.pc if join else f.defs[sources[0]].pc if sources[0] in f.defs else None
+        eight = f.kop(made, "arith.constant", [], "i16", pc, "value = 8 : i16", prefix=prefix)
+        upper = f.kop(made, "arith.shrui", [word, eight], "i16", pc, prefix=prefix)
+        for args, src in ((highs, upper), (lows, word)):
+            byte = f.kop(made, "arith.trunci", [src], "i8", pc, prefix=prefix)
+            sub.update(dict.fromkeys(args, byte))
+        f.insert(block, list(made.values()))
+    if sub:
+        f.substitute(sub)
+        f.reindex()
 
 
 def word_part(f, v):

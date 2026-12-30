@@ -85,10 +85,12 @@ class Origins:
             for inst in f.walk():
                 if inst.name == "func.call":
                     self.calls[inst.prop("callee")[1:]].append((name, inst))
-                    if site := _SITE.match(inst.where):
-                        self.views.append((site[1], int(site[2]), name, inst))
                 elif inst.name == "func.return":
                     self.returns[name].append(inst)
+                if inst.name in ("func.call", "memref.load", "memref.store") and (
+                    site := _SITE.match(inst.where)
+                ):
+                    self.views.append((site[1], int(site[2]), name, inst))
 
         self.params = {
             (name, v): i
@@ -187,8 +189,12 @@ class Origins:
                 row = {"composition": label, "low": low, "high": high}
                 row["sources"] = portable_pairs.sources(self, name, *op.args)
             else:
-                target = self.funcs[op.prop("callee")[1:]]
-                (access,) = (o for o in target.walk() if o.name in ("memref.load", "memref.store"))
+                target, access = self.funcs[name], op
+                if op.name == "func.call":
+                    target = self.funcs[op.prop("callee")[1:]]
+                    (access,) = (
+                        o for o in target.walk() if o.name in ("memref.load", "memref.store")
+                    )
                 row = {
                     "object": target.defs[access.args[-2]].prop("name")[1:],
                     "write": access.name == "memref.store",

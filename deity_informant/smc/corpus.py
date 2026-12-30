@@ -21,7 +21,7 @@ def _target(paths):
     wanted = set()
     for path in paths:
         data = _read(path)
-        wanted.update(data.get("evidence", data)["signatures"])
+        wanted.update(data.get("evidence", data.get("inventory", data))["signatures"])
     return wanted
 
 
@@ -175,7 +175,9 @@ def main(argv=None):
         if args.adaptive:
             run.adapt(args.seed, args.adaptive)
         trials = (
-            run.minimize((run.wanted | {"smc/operand", "smc/opcode"}) & run.covered)
+            run.minimize(
+                (run.wanted | {"smc/operand", "smc/opcode", "operand/unlifted"}) & run.covered
+            )
             if args.minimize
             else 0
         )

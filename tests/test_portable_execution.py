@@ -250,7 +250,7 @@ def test_shared_code_compares_definitions_and_uses_across_initializers(prefix):
             None,
             "t.h",
             False,
-            portable_cost.Sites(SimpleNamespace(marks=None)),
+            portable_cost.Sites(SimpleNamespace(marks=None, lifted=())),
         )
 
     renamed = text.replace("%", "%local")
@@ -263,3 +263,37 @@ def test_shared_code_compares_definitions_and_uses_across_initializers(prefix):
     assert _writes(prefix, changed, ["play"]) == [(256, 1)]
     with pytest.raises(ValueError, match="initial state changes executable code"):
         compile_pair(changed)
+
+
+def test_direct_word_offset_uses_same_view_as_indexed(prefix):
+    src = """module {
+      memref.global "private" @M : memref<65536xi8>
+      func.func private @io_write(i16, i8)
+      func.func @play(%arg: i8, %p: i8) {
+        %m = memref.get_global @M : memref<65536xi8>
+        %lo = arith.extui %arg : i8 to i16
+        %hi = arith.extui %p : i8 to i16
+        %n = arith.constant 8 : i16
+        %h = arith.shli %hi, %n : i16
+        %v = arith.ori %lo, %h : i16
+        %one = arith.constant 1 : i16
+        %next = arith.addi %v, %one : i16
+        %i = arith.index_castui %v : i16 to index
+        %j = arith.index_castui %next : i16 to index
+        %a = memref.load %m[%i] : memref<65536xi8> loc("0x1000"("0:0"))
+        %b = memref.load %m[%j] : memref<65536xi8> loc("0x1001"("0:1"))
+        %port = arith.constant 256 : i16
+        func.call @io_write(%port, %a) : (i16, i8) -> ()
+        func.call @io_write(%port, %b) : (i16, i8) -> ()
+        return
+      }
+    }"""
+    image = bytearray(65536)
+    image[:2] = [37, 89]
+    mem = regions.Memory(image, masks.mask(size=65536), [(256, 257)], (0, 3))
+    mod = optimizer.Module(mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)), mem)
+    mod.prefix = prefix
+    mod.addr_sets = {(pc, False): [(0, 3)] for pc in (0x1000, 0x1001)}
+    text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
+    assert text.count("callee = @read_data_0000_at") == 2
+    assert _writes(prefix, text, ["play"]) == [(256, 37), (256, 89)]

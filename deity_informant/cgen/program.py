@@ -20,7 +20,7 @@ from deity_informant.memory_adapter import extents as table_extents
 from deity_informant.memory_adapter.cells import cells as decide_cells
 
 from .. import underlay, wholeprog
-from . import emit, traps as trapinfo
+from . import emit, portable_inventory, traps as trapinfo
 from .regions import code_bytes
 
 _JMP, _JSR = 0x4C, 0x20
@@ -391,6 +391,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     p.stores = {"entries": trapinfo.stores(prog)}
 
     p.names = None if devices is None else devices.names
+    p.banks = portable_inventory.banks(devices)
     return p, prog.stats
 
 

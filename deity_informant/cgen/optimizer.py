@@ -119,10 +119,25 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.init_stored, self.free = np.zeros(0x10000, dtype=bool), None
         self.read_pcs, self.dropped_reads = set(), set()
         self.allocations = {}
+        self.padding = {}
+        self.slices = {}
+        self.strides, self.indices, self.windows, self.scalars = {}, {}, {}, {}
+        self.window_origins = {}
+        self.table_accesses = {}
         self.below = None
         self.extents = None
         self.ext_seen = set()
         self.clamps, self.overrun_sites = {}, None
+        self.fields = {}
+        self.smc_operands: dict
+        self.group_state: tuple = ()
+        self.storage: dict
+        self.intervals: dict
+        self.backing_intervals: dict
+        self.scalar_writes: dict
+        self.mixed: dict
+        self.instruction_cells: np.ndarray
+        self.operand_cells = np.zeros(0x10000, dtype=bool)
         self.live = np.zeros(0x10000, dtype=bool)
         self.starts, self.locate = np.frombuffer(bytes(mem.image), np.uint8)[None], lambda a: None
         self.regs, self.regfile = {}, []

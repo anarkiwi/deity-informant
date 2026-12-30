@@ -1,0 +1,437 @@
+"""Physical storage and register-access evidence for standalone lowered programs."""
+
+from collections import defaultdict
+
+from deity_informant_6502.isa import OPCODES
+from deity_informant_analysis import masks
+
+from . import portable_roles, portable_storage
+from .emit import SCRATCH
+from .func import is_write
+
+
+def banks(model):
+    """Device windows with a named register at their origin, narrowest first."""
+    if model is None or not model.names:
+        return ()
+    ranges = {(a, n) for primary, n, extra in model.extra_banks for a in (primary, extra)}
+    for low, stop, step in model.mirrors:
+        ranges.update(((low, step), (low, stop - low)))
+    found = []
+    for base, size in ranges:
+        if (reg := model.names(base)) and reg.addr == base:
+            name = reg.name.partition("_")[0]
+            found.append((size, base, name))
+    return tuple(sorted(found))
+
+
+def _register(program, addresses, interval):
+    """Prove a common field or bank; a mirror is never a canonical singleton."""
+    if not program.names:
+        return "raw", None
+    low, high = (min(addresses), max(addresses)) if addresses else interval
+    if low == high and (reg := program.names(low)) and reg.addr == low:
+        return ("group" if reg.index is not None else "named"), reg.name
+    if addresses:
+        regs = [program.names(a) for a in addresses]
+        if all(
+            r and r.addr == a and r.index is not None and r._replace(index=regs[0].index) == regs[0]
+            for a, r in zip(addresses, regs)
+        ):
+            return "field", regs[0].name
+    for width, base, name in program.banks:
+        if base <= low <= high < base + width:
+            return "bank", name
+    return "raw", None
+
+
+def _targets(f, op):
+    """Exact machine targets intersected with the address range of each copy."""
+    mod = f.mod
+    if (k := f.const_of(f.address(op))) is not None:
+        return (k & 65535,)
+    write = is_write(op)
+    known = tuple(
+        sorted(
+            {
+                int(a)
+                for pc, (lo, hi) in mod.copy_ivs(f, op)
+                for a in mod.path_accesses.get((pc, write), ())
+                if lo <= a <= hi
+            }
+        )
+    )
+
+    return known or tuple(portable_storage.rmw_targets(f, op) or ())
+
+
+def _emitted(mod, sites):
+    """Index surviving lowered operations with machine PCs, including shared tail calls."""
+    kept = defaultdict(set)
+    if sites is not None:
+        for i in sites.order:
+            rec = mod.marks.recs[i]
+            if rec[0] == "pc":
+                _, name, _, _, ops = rec
+                for op in ops:
+                    kept[name, op.pc].add(op.prop("callee") or op.name)
+            elif rec[0] == "check":
+                _, _, op, name, _ = rec
+                kept[name, op.pc].add(op.prop("callee"))
+    return kept
+
+
+def _collect(mod, program, sites):
+    owners, accesses, io = defaultdict(set), defaultdict(list), []
+    guards = [(int(a), int(a + n)) for a, n in masks.runs(mod.mem.io)] if mod.discards else []
+    kept = _emitted(mod, sites)
+    shared = {
+        (pc, call): name
+        for (name, pc), calls in kept.items()
+        if name not in mod.by_name
+        for call in calls
+    }
+    seen = set()
+    for f in mod.funcs:
+        for op in f.walk():
+            obj = mod.storage.get(op)
+            call = "@io_read" if op in mod.discards else mod.mixed.get(op) or op.prop("callee")
+            if obj is None and call not in ("@io_write", "@io_read"):
+                continue
+            emitted = kept.get((f.name, op.pc))
+            if sites and op.pc and not emitted and (op.pc, call) not in shared:
+                continue
+            targets = _targets(f, op)
+            if obj is not None:
+                objects = (obj, *mod.scalar_writes.get(op, ()))
+                for member in objects:
+                    owners[member.name].add(f.name)
+                accesses[f].append(
+                    (op, tuple(a for a in targets if any(m.low <= a <= m.high for m in objects)))
+                )
+            if call not in ("@io_write", "@io_read"):
+                continue
+            name = shared.get((op.pc, call), f.name)
+            if name != f.name:
+                if name in seen:
+                    continue
+                seen.add(name)
+            device = tuple(a for a in targets if mod.mem.io[a])
+            form, group = _register(program, device, f.addr_iv(op))
+            if op in mod.discards:
+                form, group = "volatile_window", mod.volatile_reader
+            io.append(
+                {
+                    "function": name,
+                    "operation": call[1:],
+                    "form": form,
+                    "group": group,
+                    "pcs": mod.copies_of(f.name, op.pc),
+                    "targets": () if op in mod.discards else device,
+                    "windows": guards if op in mod.discards else [],
+                }
+            )
+    return owners, accesses, io
+
+
+def _evidence(mod, program):
+    sites = defaultdict(set)
+    for (pc, write), targets in mod.path_accesses.items():
+        mode = OPCODES[program.image[pc]][1] if pc in program.starts else "unknown"
+        row = (int(pc), "write" if write else "read", len(targets) > 1, mode)
+        for a in targets:
+            sites[int(a)].add(row)
+    return sites, set(mod.paths.scratch) if mod.paths else set()
+
+
+def _signature(row):
+    sites = row["sites"]
+    owners = len(row["functions"])
+    return "/".join(
+        [
+            row["kind"],
+            row["lifetime"],
+            "+".join(row["roles"]) or "unclassified",
+            "shared" if owners > 1 else "single" if owners else "indirect-or-unused",
+            "multi-address" if any(s[2] for s in sites) else "fixed" if sites else "no-sites",
+            "+".join(sorted({s[1] for s in sites})) or "none",
+        ]
+    )
+
+
+def _row(obj, state, mod):
+    kind = "scalar" if obj.name in mod.scalars else "field" if obj.name in mod.fields else "region"
+    lo, hi = mod.windows[obj.name][state] if obj.origins else (obj.low, obj.high)
+    row = {
+        "kind": kind,
+        "address": lo,
+        "bytes": obj.size,
+        "mutable": bool(obj.writable),
+        "backing": obj.name,
+        "offset": 0,
+        "static": False,
+    }
+    if padding := mod.padding.get(obj.name):
+        row["padding"] = padding
+    if obj.lane:
+        row["addresses"] = list(obj.lane.points or range(lo, hi + 1, obj.lane.step))
+    if obj.origins:
+        row["runs"] = [[lo, hi + 1]]
+    return row
+
+
+def _describe(row, evidence, roles, owners):
+    sites, scratch = evidence
+    addresses = row.get("addresses", range(row["address"], row["address"] + row["bytes"]))
+    used, temps, by_role = set(), [], defaultdict(list)
+    padding = {a for lo, hi in row.get("padding", ()) for a in range(lo, hi + 1)}
+    for a in addresses:
+        if a in padding:
+            continue
+        used.update(sites.get(a, ()))
+        for role in roles.get(a, ()):
+            by_role[role].append(a)
+        if a in scratch:
+            temps.append(a)
+    row.update(
+        roles=sorted(by_role),
+        role_addresses=dict(by_role),
+        sites=sorted(used),
+        lifetime="scratch" if len(temps) == row["bytes"] else "mixed" if temps else "unknown",
+        scratch=temps,
+        functions=sorted(owners),
+    )
+
+
+def _state(members):
+    """Public byte members occupy declaration-order offsets in the state structure."""
+    offset, addresses = 0, defaultdict(set)
+    for row in members:
+        row.update(backing="mlir_state", offset=offset, view=row["kind"], kind="field")
+        offset += row["bytes"]
+        for role, values in row["role_addresses"].items():
+            addresses[role].update(values)
+    scratch = sorted({a for r in members for a in r["scratch"]})
+    return {
+        "kind": "struct",
+        "mutable": True,
+        "backing": "mlir_state",
+        "bytes": offset,
+        "address": None,
+        "offset": 0,
+        "static": False,
+        "roles": sorted({role for r in members for role in r["roles"]}),
+        "stack_sites": sorted({pc for r in members for pc in r.get("stack_sites", ())}),
+        "role_addresses": {role: sorted(values) for role, values in addresses.items()},
+        "sites": sorted({s for r in members for s in r["sites"]}),
+        "functions": sorted({f for r in members for f in r["functions"]}),
+        "scratch": scratch,
+        "lifetime": "scratch" if len(scratch) == offset else "mixed" if scratch else "unknown",
+    }
+
+
+def _stacks(mod, accesses):
+    """A dedicated stack page indexed by the byte of a stack instruction."""
+    sites = defaultdict(set)
+    for fn, rows in accesses.items():
+        for op, _ in rows:
+            obj = mod.storage[op]
+            if (obj.low, obj.high) != (256, 511) or op.name not in ("memref.load", "memref.store"):
+                continue
+            address = fn.address(op)
+            addition = fn.defining(address, "arith.ori", "arith.addi")
+            if not addition:
+                continue
+            for x, y in (addition.args, reversed(addition.args)):
+                if (
+                    fn.const_of(y) != 256
+                    or not (ext := fn.defining(x, "arith.extui"))
+                    or fn.types[ext.args[0]] != "i8"
+                ):
+                    continue
+                pcs = mod.copies_of(fn.name, op.pc)
+                names = (
+                    {"PHA", "PHP", "JSR", "BRK"} if is_write(op) else {"PLA", "PLP", "RTS", "RTI"}
+                )
+                if all(
+                    pc is not None
+                    and pc not in mod.opcodes
+                    and OPCODES[mod.mem.image[pc]][0] in names
+                    for pc in pcs
+                ):
+                    sites[obj.name].update(pcs)
+    return sites
+
+
+def _layout(mod, state, owners, evidence, roles, signatures, stacks):
+    rows, mutable = {}, []
+    for obj in dict.fromkeys(mod.storage.values()):
+        row = rows[obj.name] = _row(obj, state, mod)
+        if row["mutable"]:
+            mutable.append(row)
+            _describe(row, evidence, roles, owners[obj.name])
+            if sites := stacks.get(obj.name):
+                row["stack_sites"] = sorted(sites)
+                row["roles"] = sorted(set(row["roles"]) | {"stack"})
+            signatures.add(_signature(row))
+            modes = sorted({site[3] for site in row["sites"]})
+            if modes:
+                signatures.add(f"modes/{row['kind']}/{row['lifetime']}/" + "+".join(modes))
+    unclassified = [r["backing"] for r in mutable if not r["roles"]]
+    if mod.group_state and len(mutable) > 1:
+        rows["mlir_state"] = _state(mutable)
+        mutable = [rows["mlir_state"]]
+        signatures.add(_signature(mutable[0]))
+    return {
+        "state": state,
+        "storage": rows,
+        "mutable_bytes": sum(r["bytes"] for r in mutable),
+        "mutable_globals": len(mutable),
+        "unclassified": unclassified,
+    }
+
+
+def _slot(fn, op, targets):
+    """Separate pointer and data bytes only if every folded copy agrees."""
+    mod = fn.mod
+    if is_write(op):
+        return "data"
+    names = set()
+    for pc, (lo, hi) in mod.copy_ivs(fn, op):
+        if not mod.modes(pc) <= {"indx", "indy"}:
+            names.add("data")
+            continue
+        if not mod.proof or not mod.proof.slots:
+            return "unknown"
+        last = mod.access.last_slots(mod.proof).get((pc, False), -1)
+        for i in range(last + 1):
+            at = mod.proof.slots.get((pc, False, i), ())
+            if any(lo <= a <= hi and a in targets for a in at):
+                names.add(
+                    ("pointer_low", "pointer_high")[i]
+                    if i < 2
+                    else "data" if i == last else "unknown"
+                )
+    return names.pop() if len(names) == 1 else "unknown"
+
+
+def _regions(mod, accesses, roles, local):
+    for fn, rows in accesses.items():
+        for op, at in rows:
+            obj = mod.storage[op]
+            if obj.name in mod.scalars or obj.name in mod.fields:
+                continue
+            if op in mod.scalar_writes:
+                at = tuple(a for a in at if obj.low <= a <= obj.high)
+            fixed = fn.const_of(fn.address(op))
+            index = None
+            if fixed is not None:
+                index = (
+                    obj.lane.rank(fixed & 65535, obj.low) if obj.lane else (fixed & 65535) - obj.low
+                )
+            origin = {
+                "pcs": mod.copies_of(fn.name, op.pc),
+                "write": is_write(op),
+                "interval": list(fn.addr_iv(op)),
+                "slot": _slot(fn, op, set(at)),
+                "role": local[op],
+                "targets": list(at),
+            }
+            row = {"function": fn.name, "name": obj.name, "index": index, "origins": [origin]}
+            known = {roles.get(a) for a in at}
+            common = next(iter(known), None) if len(known) == 1 else None
+            if common or local[op]:
+                row.update(
+                    raw=False,
+                    region=obj.name,
+                    offset=index or 0,
+                    indexed=index is None,
+                    role=common or local[op],
+                    basis="storage" if common else "operation",
+                )
+            else:
+                row.update(
+                    raw=True,
+                    rejection=(
+                        "missing_targets"
+                        if not at
+                        else "mixed_roles" if len(known) > 1 else "missing_role"
+                    ),
+                )
+            yield row
+
+
+def _indexed(accesses, changes, evidence, signatures, flows):
+    """Group byte-indexed views by their actual constant base, including split writes."""
+    grouped = defaultdict(set)
+    owners = defaultdict(set)
+    roles = defaultdict(lambda: defaultdict(set))
+    for change in changes:
+        if pair := change["indexed"]:
+            for a in change["targets"]:
+                roles[pair[0]][a].add(change["role"])
+    for fn, rows in accesses.items():
+        for op, targets in rows:
+            if op.name not in ("memref.load", "memref.store") or not (pair := fn.byte_index(op)):
+                continue
+            base = pair[0]
+            if base not in roles:
+                continue
+            grouped[base].update(targets)
+            owners[base].add(fn.name)
+            if op in fn.mod.scalar_writes:
+                for a in targets:
+                    if a in flows:
+                        roles[base][a].add(flows[a])
+    for base, by_addr in sorted(roles.items()):
+        targets = grouped[base]
+        row = {
+            "kind": "object",
+            "address": base,
+            "addresses": sorted(targets),
+            "bytes": len(targets),
+        }
+        _describe(row, evidence, by_addr, owners[base])
+        signatures.add(_signature(row))
+        modes = sorted({s[3] for s in row["sites"]})
+        if modes:
+            signatures.add(f"modes/object/{row['lifetime']}/" + "+".join(modes))
+        yield row
+
+
+def report(mod, program, info, *, sites=None):
+    """One physical layout per state and shared operation evidence for executable code."""
+    owners, accesses, io = _collect(mod, program, sites)
+    roles, local, selectors = portable_roles.classify(mod, accesses)
+    regions = list(_regions(mod, accesses, roles, local))
+    signatures = {"io/" + r["form"] for r in io}
+    signatures.update("region/rejected/" + r["rejection"] for r in regions if r["raw"])
+    scratch = [a - SCRATCH for a in mod.regfile if a >= SCRATCH]
+    if scratch:
+        signatures.add("ssa/scratch")
+    if any(len(f.results()) > 1 for f in mod.funcs):
+        signatures.add("ssa/multi_result")
+    evidence = _evidence(mod, program)
+    stacks = _stacks(mod, accesses)
+    changes = list(portable_roles.movements(accesses, selectors))
+    combined = defaultdict(set)
+    for addr, value in roles.items():
+        combined[addr].add(value)
+    for change in changes:
+        for addr in change["targets"]:
+            combined[addr].add(change["role"])
+    layouts = [
+        _layout(mod, s, owners, evidence, combined, signatures, stacks) for s in info["headers"]
+    ]
+    return {
+        "schema": 1,
+        "layouts": layouts,
+        "ssa_scratch": scratch,
+        "frame_scratch": [],
+        "movements": changes,
+        "indexed_objects": list(_indexed(accesses, changes, evidence, signatures, roles)),
+        "io": io,
+        "region_uses": regions,
+        "helpers": sorted({name for name, _ in _emitted(mod, sites) if name not in mod.by_name}),
+        "signatures": sorted(signatures),
+    }

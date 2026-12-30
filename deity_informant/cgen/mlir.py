@@ -293,6 +293,10 @@ def _chain(loc):
             if depth < 0 or not depth and loc[i] == ",":
                 return _chain(loc[start:i])
         return ()
+    if loc.startswith('"') and not _NAMED.match(loc):
+        child = re.fullmatch(r'"(?:[^"\\]|\\.)*"\((.*)\)', loc)
+        if child:
+            return _chain(child[1])
     m = _NAMED.search(loc)
     return ((int(m.group(1), 16), m.group(2)),) if m else ()
 

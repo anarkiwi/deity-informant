@@ -35,8 +35,7 @@ class Tables:
         """Replace one arith.kfam using the full table indexed by unsigned instance."""
         (result,) = op.res
         inputs, (element,) = op.types
-        name, ref = self.table(element, f.ktabs[result])
-        table, index = fresh(), fresh()
+        values = f.ktabs[result]
 
         def make(kind, res, args, types, props=""):
             return Op(
@@ -52,6 +51,13 @@ class Tables:
                 where=op.where,
             )
 
+        first = int(values[0])
+        if all(int(value) == first for value in values):
+            return [
+                make("arith.constant", result, [], ((), (element,)), f"value = {first} : {element}")
+            ]
+        name, ref = self.table(element, values)
+        table, index = fresh(), fresh()
         return [
             make("memref.get_global", table, [], ((), (ref,)), f"name = @{name}"),
             make("arith.index_castui", index, list(op.args), (inputs, ("index",))),

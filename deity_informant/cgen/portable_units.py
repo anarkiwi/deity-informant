@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 
-from . import mlir, units, relocations
+from . import mlir, portable_tails, units, relocations
 
 _STATE = object()
 
@@ -50,9 +50,10 @@ def _entry(op):
     return replace(op, props=props, regions=[[replace(entry, args=entry.args[:1]), *blocks[1:]]])
 
 
-def _partition(text, entries, init, split):
+def _partition(text, entries, init, split, *, relocatable=True, members=()):
     ops = mlir.parse(text).regions[0][0].ops
-    ops = relocations.separate(ops, init)
+    if relocatable:
+        ops = relocations.separate(ops, init)
     symbols = {op.prop("sym_name"): op for op in ops}
     for name in entries:
         symbols[name] = _entry(symbols[name])
@@ -80,6 +81,9 @@ def _partition(text, entries, init, split):
         key: set().union(*(calls.get(n, ()) for n in names)) - names
         for key, names in groups.items()
     }
+    for key, dependencies in external.items():
+        if key is not _STATE:
+            dependencies.update(members)
     exported = set().union(*external.values())
     for key, names in groups.items():
         yield key, list(
@@ -121,12 +125,22 @@ def _body_key(ops):
                 )
 
 
-def compile_units(modules, entries, init, header, split, sites):
+def compile_units(modules, entries, init, header, split, sites, *, compact=True):
     """Compile one common code body and one header per state. The state unit owns data."""
-    from deity_informant_emitc import emit  # pylint: disable=import-outside-toplevel
+    from deity_informant_emitc import Options, emit  # pylint: disable=import-outside-toplevel
 
-    def compile_module(text):
-        result = emit(text)
+    relocatable = getattr(sites.mod, "proof", None) is None
+
+    members = getattr(sites.mod, "group_state", ())
+
+    def compile_module(text, *, body=False):
+        options = Options(
+            scalarize=not relocatable,
+            group_state=bool(members),
+            outline=relocatable or not compact,
+            imported_data=body and compact and not split and not relocatable,
+        )
+        result = emit(text, options=options)
         for diagnostic in result.diagnostics:
             warnings.warn(diagnostic, RuntimeWarning, stacklevel=3)
         return result
@@ -136,7 +150,11 @@ def compile_units(modules, entries, init, header, split, sites):
     stem = Path(header).stem
     include = f'#include "{header}"\n'
     for item in modules:
-        groups = dict(_partition(item["module"], entries, init, split))
+        groups = dict(
+            _partition(
+                item["module"], entries, init, split, relocatable=relocatable, members=members
+            )
+        )
         state = groups.pop(_STATE, None)
         headers[item["state"]] = compile_module(_module(state)).source if state else ""
         if code is None:
@@ -152,8 +170,9 @@ def compile_units(modules, entries, init, header, split, sites):
         raise ValueError("no executable code")
     files = {}
     for key, ops in code.items():
-        sites.annotate(ops)
-        result = compile_module(_module(ops))
+        frames = () if relocatable else portable_tails.share(ops, sites)
+        sites.annotate(ops, frames)
+        result = compile_module(_module(ops), body=True)
         suffix = key or "shared"
         if key and key.rstrip("_") in ("state", "shared"):
             suffix += "_"
@@ -161,6 +180,8 @@ def compile_units(modules, entries, init, header, split, sites):
         files[name] = result.source if split else include + result.source
         maps[name] = {n + int(not split): loc for n, loc in result.source_map.items()}
         sites.record(name, maps[name])
+        for owner, pieces in result.pieces.items():
+            sites.pieces.setdefault(owner, []).extend(pieces)
     if split:
         files[f"{stem}_state.c"] = include
     return files, headers, maps

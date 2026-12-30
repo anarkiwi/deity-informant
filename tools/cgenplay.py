@@ -17,7 +17,8 @@ from pathlib import Path
 
 import cmetrics
 from deity_informant_evidence import facts, provenance, runfacts
-from deity_informant.cgen import Translation, harness
+from deity_informant.cgen import Translation, harness, inventory
+from deity_informant.smc.metrics import recovery
 from deity_informant.cgen.__main__ import addr_range
 
 
@@ -79,27 +80,37 @@ def main(argv=None):
         states, proof = start(
             image, entries, args.volatile, calls, args.init, args.proof, length=args.length
         )
-        r = harness.translate_and_replay(
-            image,
-            entries,
-            args.volatile,
-            calls,
-            out / Path(args.file).stem,
-            sensitive=args.sensitive,
-            translation=Translation(
-                loaded=args.loaded or (args.org, args.org + len(body)),
-                states=states,
-                proof=proof,
-                prologue=args.init,
-            ),
-        )
+        with inventory.collect():
+            r = harness.translate_and_replay(
+                image,
+                entries,
+                args.volatile,
+                calls,
+                out / Path(args.file).stem,
+                sensitive=args.sensitive,
+                translation=Translation(
+                    loaded=args.loaded or (args.org, args.org + len(body)),
+                    states=states,
+                    proof=proof,
+                    prologue=args.init,
+                ),
+            )
     except ValueError as e:
         raise SystemExit(str(e)) from e
     info = r.info
     print(cmetrics.table([str(r.path)]))
     print(f"\n.c bytes {len(r.c)}, .h bytes {len(r.h)}, traps {len(info['traps'])}")
+    operands = info["state"]["smc_operands"]
+    print(f"unlifted SMC operand bytes {operands['unlifted']} {operands['bytes']}")
+    jumps = {f"0x{pc:04X}": [f"0x{t:04X}" for t in ts] for pc, ts in sorted(info["jumps"].items())}
+    traps = {k: (key[0], f"0x{key[1]:04X}") for k, key in sorted(info["traps"].items())}
+    print(f"regions {len(info['regions'])}, jumps {jumps}, traps {traps}")
+    print(f"structure {info['structure']}")
+    print(f"recovery {recovery(info['inventory'])}")
     stages = ", ".join(f"{k} {v:.3f} s" for k, v in info["times"].items())
     print(f"translate {r.seconds:.3f} s ({stages})", flush=True)
+    phases = ", ".join(f"{k} {v:.3f} s" for k, v in info["phase_times"].items())
+    print(f"lift phases {phases}", flush=True)
     print(f"{r.calls} calls identical to the reference")
     return 0
 

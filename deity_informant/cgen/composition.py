@@ -20,7 +20,7 @@ def classify(low, high):
         return "fixed_high" if len({x["value"] for x in high}) == 1 else "selected_high"
     if a == {"state"} or b == {"state"}:
         return "state_low" if a == {"state"} else "state_high"
-    if a == {"load"} and b == {"constant", "load"}:
+    if a == {"load"} and "constant" in b and b <= {"constant", "load", "state"}:
         return "selected_high"
     if {"mask", "bitwise"} & (a | b):
         return "packed_bits"

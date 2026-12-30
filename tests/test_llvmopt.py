@@ -57,6 +57,8 @@ def test_fused_location_chain_is_its_first_part():
     assert mlir._chain(f"fused[{inlined}]") == chain
     assert mlir._chain('fused["0x1000"("1:1"), "0x1002"("1:2")]') == ((0x1000, "1:1"),)
     assert mlir._chain("fused[]") == ()
+    assert mlir._chain(f'"tables:19"({inlined})') == chain
+    assert mlir._chain(f'"words:55"(fused[{inlined}, {other}])') == chain
 
 
 def test_lowering_makes_memory_calls_and_numbers_locations(lowered):

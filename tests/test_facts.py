@@ -167,6 +167,9 @@ def test_certified_command_line_replay(tmp_path, capsys):
         str(tmp_path),
     ]
     assert cgenplay.main(args) == 0
-    assert "9 calls identical to the reference" in capsys.readouterr().out
+    report = capsys.readouterr().out
+    assert "9 calls identical to the reference" in report
+    assert "unlifted SMC operand bytes 0 {}" in report
+    assert "recovery {" in report and "unclassified_computed_words" in report
     assert (tmp_path / "counter.c").is_file()
     assert (tmp_path / "counter.h").is_file()

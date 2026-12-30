@@ -14,7 +14,12 @@ def test_checked_playroutine():
     case = next(c for c in cases() if c.name == "operand")
     _, labels = assemble(case.source, case.origin)
     report = exercise(case)
-    assert report["smc"] == {"operands": [labels["mask"] + 1], "opcodes": []}
+    assert report["smc"]["operands"] == [labels["mask"] + 1]
+    assert report["smc"]["opcodes"] == []
+    assert report["smc"]["promotion"]["scalars"] == 1
+    assert report["metrics"]["unlifted_smc_operands"] == 0
+    assert report["metrics"]["certified_io_sites"] > 0
+    assert report["metrics"]["io_sites"] == len(report["io"])
     assert "smc/operand" in report["signatures"]
 
 
