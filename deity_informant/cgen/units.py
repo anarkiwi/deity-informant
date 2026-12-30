@@ -20,13 +20,38 @@ class Part(NamedTuple):
     """A piece of the ``.c``: ``node`` a ``c_ast`` declaration or definition, or ``(record,
     text)`` verbatim C, or ``(record, text(external))`` verbatim C whose definitions are
     external when it is shared; ``where`` it goes; the names it ``provides`` and ``calls``;
-    ``header`` the declarations the ``.h`` needs when other units use it."""
+    ``header`` the declarations the ``.h`` needs when other units use it; ``references`` the
+    storage dependencies implicit in verbatim code."""
 
     node: object
     where: str = CODE
     provides: frozenset = frozenset()
     calls: frozenset = frozenset()
     header: tuple = ()
+    references: frozenset = frozenset()
+
+
+def references(parts, *, unsited=None):
+    """Referenced identifiers and those used outside a recorded memory access."""
+    names = set()
+
+    def record(node):
+        names.add(node.name)
+        if unsited is not None and not (isinstance(node.coord, cn.Prov) and node.coord.sited):
+            unsited.add(node.name)
+
+    for item in parts:
+        names.update(item.references)
+        if unsited is not None:
+            unsited.update(item.references)
+        if isinstance(item.node, c_ast.Node):
+            for node in cn.walk(item.node):
+                if isinstance(node, c_ast.ID):
+                    record(node)
+                elif isinstance(node, c_ast.FuncCall) and isinstance(node.coord, cn.Prov):
+                    for half in node.coord.halves:
+                        record(half)
+    return frozenset(names)
 
 
 def part(node, where=CODE):

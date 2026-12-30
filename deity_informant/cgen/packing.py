@@ -7,8 +7,6 @@ sites reach, and every other byte its run facts access. The ``.c`` reads a block
 
 from __future__ import annotations
 
-import re
-
 import numpy as np
 from cloudchaymber import masks
 
@@ -25,11 +23,6 @@ __attribute__((noinline, unused)) static uint16_t cgen_ix{b}(uint16_t a) {{
   }}
   return a - cgen_lo_b{b}[i] + cgen_pos_b{b}[i];
 }}"""
-
-
-def named(text):
-    """The region and held-span arrays (``Rk``, ``Cj``) the ``.c`` text names."""
-    return set(re.findall(r"\b([RC]\d+)\b", text))
 
 
 def parts(block, views, objects, acc):

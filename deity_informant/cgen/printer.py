@@ -1639,9 +1639,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
             ]
         return out
 
-    def state_h(self, plan):
+    def state_h(self, plan, img):
         """The ``.h``'s initial values of the promoted state."""
-        img = self.mem.init
         out = [
             f"#define {self.var_name(a)}_INIT 0x{img[a]:02X}"
             for a in self.state.scalars
@@ -2338,11 +2337,13 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def var_spans(self):
         """The held spans whose bounds-checked readers find promoted cells' variables, and
         whether any access does (:meth:`CFunc.mapped`)."""
+        if not self.var_at:
+            return set(), False
         found = [
-            c.places[id(o)]
+            decision.target
             for c in self.mains.values()
-            for o, _, _ in (c.f.accesses() if self.var_at else ())
-            if id(o) in c.places and c.mapped(o) and c.target(o)[0] != "patch"
+            for o, decision in c.accesses.items()
+            if c.mapped(o) and decision.target[0] != "patch"
         ]
         return {how[2] for how in found if how[0] == "checked"}, bool(found)
 

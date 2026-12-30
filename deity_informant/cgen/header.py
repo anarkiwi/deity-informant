@@ -129,6 +129,14 @@ def readonly(mod, used, helpers, regions):
     return immutable | {name for name, root in roots.items() if root in immutable}
 
 
+def dispatch_arrays(regions, slices, spans):
+    """Storage behind the read and write dispatch tables."""
+    return {
+        "ARRAYS": [f"R{k}" for k in regions if slices[k] is None] + [f"C{j}" for j in spans],
+        "REGIONS": [f"R{k}" for k in regions],
+    }
+
+
 def storage_h(mem, used, helpers, regions, placed=None, inventory=None, *, frozen=()):
     """The ``.h``'s arrays, laid out by where the state puts its data: ``CGEN_STORAGE`` (the
     ``.c`` defines them by it) holds the held spans, the ``regions`` not inside one and the
@@ -208,11 +216,7 @@ def storage_h(mem, used, helpers, regions, placed=None, inventory=None, *, froze
         for typ, name, dim, init in defs
     ]
     out += _defined(defs, None if placed is None else {f"B{b}" for b in placed})
-    whole = [f"R{k}" for k in regions if slices[k] is None]
-    for name, arrays in (
-        ("ARRAYS", [*whole, *(f"C{j}" for j in spans)]),
-        ("REGIONS", [f"R{k}" for k in regions]),
-    ):
+    for name, arrays in dispatch_arrays(regions, slices, spans).items():
         out.append(f"#define CGEN_{name} {', '.join(arrays)}")
         out += [
             f"#define CGEN_{name}_{x} {', '.join(f'{a}_{x}' for a in arrays)}"
@@ -388,17 +392,17 @@ def _row_views(mem, mod, b, views, objs, acc):
     return out
 
 
-def state_packs(mem, mod, text, acc):
-    """``(packs, extents)``: per block the runs of one state's layout (:func:`packing.parts`;
-    its accesses ``acc``, the ``.c`` ``text``), and per object base its extent: an array the
-    ``.c`` names only by its sites' offsets is an object from its origin, any other whole; one
-    a site of no instruction (operations the lift fused, whose reads no fact places) names
-    also from its origin to the last byte such a site may reach (``view_ends``); one holding a
-    site's own operand (``view_operands``), which no access records, also to that operand; one
-    a site no run of the state takes names at one address (:func:`_fixed`), to that byte. The
-    rows the ``.c`` reads are each one view, from their first byte to the last of any field."""
-    names, packs, extents = packing.named(text), {}, {}
-    names.update(row["region"] for row in mod.access_aliases.values())
+def state_packs(mem, mod, references, acc):
+    """Pack each block for one state's accesses and return its runs and object extents.
+
+    Referenced arrays with recorded sites retain bytes from their origins through the
+    sites' last accesses. Other referenced arrays stay whole. Fused operations and
+    unrecorded operand reads extend views through their last required bytes. Fixed
+    addresses used by other states remain present in every state. Each row spans
+    its first byte through the last accessed field.
+    """
+    names = references | {row["region"] for row in mod.access_aliases.values()}
+    packs, extents = {}, {}
     arrays = [(x, o, n) for x, (o, n) in _arrays(mem).items()]
     for b in sorted(mem.blocks_used):
         lo, hi = mem.blocks[b]

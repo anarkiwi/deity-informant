@@ -9,7 +9,7 @@ import pytest
 
 import test_certified as C
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant.cgen import cnodes as cn, header, packing, regions
+from deity_informant.cgen import cnodes as cn, header, packing, regions, runtime, units
 
 
 def test_parts_hold_views_objects_and_accesses():
@@ -82,10 +82,55 @@ def test_a_typed_view_points_at_its_objects_own_bytes():
     )
 
 
-def test_named_finds_the_arrays_the_c_names():
-    """The regions and held spans a ``.c`` names as arrays, by whole identifiers only: an
-    origin alone (``R30_ORG``) is a number, holding no byte."""
-    assert packing.named("R3[0x10 + v1] = C2[v]; R30_ORG; xR4; table5[1];") == {"R3", "C2"}
+def test_references_include_initializers_and_implicit_macro_operands():
+    ptrs = cn.decl("ptrs", "uint8_t *", cn.inits("C2", "R3"), dim=True)
+    call = cn.call("word", cn.ident("voice"), cn.ident("i"))
+    left = cn.ident("left")
+    cn.prov(left).sited = True
+    cn.prov(call).halves = (left, cn.ident("right"))
+    unsited = set()
+    refs = units.references([units.part(ptrs), units.part(call)], unsited=unsited)
+    assert refs == {"C2", "R3", "word", "voice", "i", "left", "right"}
+    assert unsited == refs - {"left"}
+    call.args.exprs[0].name = "renamed"
+    assert "voice" in refs
+
+
+def test_runtime_arrays_are_declared_without_invoking_the_printer():
+    def forbidden(_external):
+        pytest.fail("rendered during planning")
+
+    parts = [
+        units.Part((1, "/* R0 */"), units.EVERY),
+        units.Part((2, forbidden), references=frozenset({"R1"})),
+        units.part(cn.ident("R0_ORG")),
+    ]
+    refs = units.references(parts)
+    mem, mod = fused_mod({}, {}, {})
+    assert header.state_packs(mem, mod, refs, {})[0] == {0: [(0x2080, 0x20C0)]}
+    mod.access_aliases = {"view": {"region": "R0"}}
+    assert header.state_packs(mem, mod, refs, {})[0] == {0: [(0x2000, 0x2040), (0x2080, 0x20C0)]}
+    assert "R0" not in refs
+
+
+@pytest.mark.parametrize(
+    "helpers,used,expected",
+    [
+        ({"rd"}, {"CODE"}, {"R1", "C0"}),
+        ({"oob_rd"}, set(), {"R0", "R1"}),
+        ({"wr"}, {"CODE"}, {"R0", "R1", "C0"}),
+        ({"oob_wr"}, set(), {"R0", "R1"}),
+        ({"codechk"}, {"CODE"}, {"C0"}),
+        ({"io_touch"}, {"CODE"}, set()),
+    ],
+)
+def test_dispatch_dependencies(helpers, used, expected):
+    mem = types.SimpleNamespace(
+        held=[(10, 20)],
+        regions=[(14, 2), (24, 2), (34, 2)],
+        holding=lambda lo, hi: 0 if 10 <= lo <= hi < 20 else None,
+    )
+    assert runtime.runtime_dependencies(mem, helpers, used, [0, 1]) == expected
 
 
 def storage_of(packs):
@@ -157,13 +202,13 @@ def test_a_site_of_no_instruction_keeps_what_it_names_to_its_last_byte():
     is a data object such a site reads; one named by its instructions' sites only to what they
     reach."""
     acc = {(0x10, False): frozenset({0x2004}), (0x11, True): frozenset({0x2090})}
-    text = "R0[4 + v1] array0[v1]"
+    refs = frozenset({"R0", "array0"})
     for pcs, ends, want in (({0x10}, {}, 0x2005), ({0x10, None}, {"R0": 0x2010}, 0x2011)):
         mem, mod = fused_mod({"R0": pcs}, {0x2088: ("array0", 1, {0x11})}, ends)
-        packs, _ = header.state_packs(mem, mod, text, acc)
+        packs, _ = header.state_packs(mem, mod, refs, acc)
         assert packs[0][0] == (0x2000, want)
     mem, mod = fused_mod({"R0": {0x10}}, {0x2088: ("array0", 1, {0x11, None})}, {"array0": 0x20A0})
-    packs, ext = header.state_packs(mem, mod, text, acc)
+    packs, ext = header.state_packs(mem, mod, refs, acc)
     assert packs[0] == [(0x2000, 0x2005), (0x2088, 0x20A1)] and ext[0x2088] == (0x2088, 0x2091)
 
 
@@ -173,7 +218,7 @@ def test_a_state_holds_the_fixed_address_of_a_site_it_does_not_run():
     acc = {(0x11, True): frozenset({0x2090})}
     for at, want in (({0x2004}, 0x2005), ({0x2004, 0x2006}, 0x2000)):
         mem, mod = fused_mod({"R0": {0x10}}, {}, {}, {(0x10, False): frozenset(at), **acc})
-        packs, _ = header.state_packs(mem, mod, "R0[4]", acc)
+        packs, _ = header.state_packs(mem, mod, {"R0"}, acc)
         held = [(0x2000, want)] if want > 0x2000 else []
         assert packs[0] == [*held, (0x2090, 0x2091)]
 
@@ -188,7 +233,7 @@ def test_an_array_named_at_no_recorded_site_is_refused():
 
     def unsited(*bases):
         out = set()
-        cn.render([cn.index(b, cn.ident("v1")) for b in bases], [], unsited=out)
+        units.references([units.part(cn.index(b, cn.ident("v1"))) for b in bases], unsited=out)
         return out
 
     header.check_sited(mod, unsited(sited, "R1"))
