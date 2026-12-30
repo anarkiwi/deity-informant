@@ -24,7 +24,8 @@ dependencies = ["jennings>=0.58.0", "cloudchaymber>=0.22.0", "awhbitahl>=0.19.0"
 
 [project.optional-dependencies]
 ghidra = ["pypcode"]
-dev = ["pystoneburner==0.5.0", "stoneburner-mlir==0.3.0", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.17"]
+emitc = ["deity-informant-emitc>=0.1.0,<0.2"]
+dev = ["deity-informant-emitc>=0.1.0,<0.2", "pystoneburner==0.5.0", "stoneburner-mlir==0.3.0", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.17"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/deity-informant"

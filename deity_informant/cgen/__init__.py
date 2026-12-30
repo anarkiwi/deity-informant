@@ -20,7 +20,7 @@ from . import constructs, infojson, structure
 from .layout import Layout
 from .infojson import info_json
 from .program import Program, code_facts, jump_facts, lift, prologue_name
-from .rendering import render
+from .rendering import portable_modules, render
 
 __all__ = [
     "Translation",
@@ -31,6 +31,7 @@ __all__ = [
     "lift",
     "render",
     "translate",
+    "translate_portable",
 ]
 
 
@@ -106,32 +107,12 @@ def translate(
     names*); ``info_path`` is where to write
     :func:`info_json` of ``info``, and the construct records beside it (:mod:`.constructs`)."""
     inputs, emit = wholeprog.grouped(((Translation, translation), (Output, output)), legacy)
-    proof, live, devices = inputs.proof, inputs.live, inputs.devices
+    proof = inputs.proof
     info_path = emit.info_path
-    if proof is not None and live:
-        raise ValueError("run facts decide the bytes read: live bytes need proof=None")
     layout = Layout(emit.layout) if emit.layout else None
     t0 = time.perf_counter()
     wholeprog.phase_times()
-    jf = jump_facts(facts, image) if facts is not None else None
-    if devices is not None:
-        sensitive_reads = sorted(set(sensitive_reads) | set(devices.sensitive(volatile)))
-    p, stats = lift(
-        image,
-        entries,
-        volatile,
-        jf,
-        inputs.loaded,
-        sensitive_reads,
-        inputs.states,
-        inputs.prologue,
-        devices,
-        proof,
-        inputs.tables,
-        inputs.synthetic,
-        inputs.under,
-    )
-    p.sensitive, p.loaded, p.live = tuple(sensitive_reads), inputs.loaded, tuple(live)
+    p, stats, jf = _lift(image, entries, volatile, sensitive_reads, facts, inputs)
     lift_time = time.perf_counter() - t0
     phases = wholeprog.phase_times()
     c, h, info = structure.deep(
@@ -175,3 +156,50 @@ def translate(
         if isinstance(c, str):
             constructs.write(info["provenance"]["constructs"], constructs.sidecar(info_path))
     return c, h, info
+
+
+def _lift(image, entries, volatile, sensitive_reads, facts, inputs):
+    proof, live, devices = inputs.proof, inputs.live, inputs.devices
+    if proof is not None and live:
+        raise ValueError("run facts decide the bytes read: live bytes need proof=None")
+    jf = jump_facts(facts, image) if facts is not None else None
+    if devices is not None:
+        sensitive_reads = sorted(set(sensitive_reads) | set(devices.sensitive(volatile)))
+    p, stats = lift(
+        image,
+        entries,
+        volatile,
+        jf,
+        inputs.loaded,
+        sensitive_reads,
+        inputs.states,
+        inputs.prologue,
+        devices,
+        proof,
+        inputs.tables,
+        inputs.synthetic,
+        inputs.under,
+    )
+    p.sensitive, p.loaded, p.live = tuple(sensitive_reads), inputs.loaded, tuple(live)
+    return p, stats, jf
+
+
+def translate_portable(
+    image,
+    entries,
+    volatile,
+    sensitive_reads=(),
+    facts=None,
+    *,
+    translation: Translation | None = None,
+):
+    """Return one standalone C99 result per initial state label (None without states).
+
+    Each result owns its initialized storage and complete implementation. Entry functions
+    take accumulator and status bytes. A replayed prologue takes no arguments.
+    """
+    from deity_informant_emitc import emit  # pylint: disable=import-outside-toplevel
+
+    p, _, _ = _lift(image, entries, volatile, sensitive_reads, facts, translation or Translation())
+    modules = structure.deep(portable_modules, p)
+    return {m["state"]: emit(m["module"]) for m in modules}

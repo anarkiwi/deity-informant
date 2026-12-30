@@ -448,3 +448,29 @@ unresolved candidates and do not affect policy selection.
   `shared_accesses` and `object_accesses` count their respective storage
   descriptors. Sites without recognized storage contribute
   to `indexed_accesses_without_storage_identity`.
+
+## Standalone C99 emission
+
+Install the `emitc` extra and put LLVM 22's `mlir-opt` on PATH alongside
+the usual DI lift tools. For a raw program with one entry, run
+
+```sh
+python -m deity_informant.cgen image.bin --org 0x1000 --entry 0x1000:entry \
+    --emitc -o entry.c --source-map entry.json
+```
+
+The command writes a self-contained implementation, a declaration header and
+an optional JSON map from one-based C line numbers to MLIR locations. Use
+one initial state per invocation. Link the implementation with the external
+I/O and trap functions declared by the module.
+
+For multiple initial states use `cgen.translate_portable` with the same
+`Translation` inputs as `cgen.translate`. The result maps each state label
+(or `None` for a raw image) to a separate `deity_informant_emitc.Result`.
+Compile these alternatives separately as they define the same entry symbols.
+Inspect `diagnostics` for compiler decisions such as refining poison values.
+
+DI applies the machine model, proof and device information before handing
+each initialized MLIR module to the compiler. This path bypasses the C
+printer and its word and table recovery, storage layout, split output and
+cost reports. Use the default translation for those features.
