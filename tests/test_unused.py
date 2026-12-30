@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from deity_informant.cgen import func, mlir, printer, regions, unused
+from deity_informant.cgen import func, mlir, optimizer, regions, unused
 
 HEAD = """module {
   func.func private @io_read(i16) -> i8
@@ -195,7 +195,7 @@ def test_derived_result_flags(prefix, predicate):
     }
     """
     mem = regions.Memory(bytes(65536), np.zeros(65536, dtype=bool), [], (0, 0))
-    mod = printer.Module(parsed(prefix, body.replace("PRED", predicate)), mem)
+    mod = optimizer.Module(parsed(prefix, body.replace("PRED", predicate)), mem)
     mod.prefix = prefix
     mod.drop_unused()
     read, play = mod.by_name["read"], mod.by_name["play"]

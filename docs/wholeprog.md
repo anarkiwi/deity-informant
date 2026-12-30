@@ -92,7 +92,7 @@ Inputs:
 | `once` | Each entry runs once, from `image` (an init): stores into code make cells only of what may run after them (*Init*). |
 | `devices` | A `devices.Model` of what the volatile addresses answer (*Devices*; default none: any byte). |
 | `holds` | `[(lo, hi)]`: bytes past the program the host holds as data besides those the lift's stores write (another lift's stores): part of the data block (*Certified accesses*). |
-| `guarded` | Store instructions a translation makes only inside their table objects ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#overruns)): no load is given a value one stored, only memory. |
+| `guarded` | Store instructions with a possible [table overrun](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#overruns). The lift keeps subsequent loads dependent on memory to prevent unconditional store forwarding. |
 
 `awhbitahl.trace.collect(image, driver)` gathers the facts ([trace](https://github.com/anarkiwi/awhbitahl/blob/main/docs/trace.md)); the lift uses the
 stored values of reached code bytes. A host's machine records the same facts for a banked program, plus `banks` and `entry_port`
@@ -344,7 +344,7 @@ the program, and checks it against the reference.
 ## Init
 
 A host whose program has an init runs it and lifts the other entries from the memory it leaves
-(`cgen`, [*Init*](cgen.md#init)). An entry that runs once, such as an init lifted alone, is
+(see [C generation](cgen.md)). An entry that runs once, such as an init lifted alone, is
 lifted with `once`; its run can replay given device reads (`Program.call`'s `reads`).
 
 `once` declares that each entry runs once, from `image`: a store makes cells only of the bytes
@@ -379,10 +379,10 @@ each is a variable:
   write to it (an entry storing an `RTS` over the opcode init set).
 
 `stored` (runs `[lo, hi)`) are the bytes any store of the lift may write: its address set where
-it has one, else its address interval. A host passes as `held` instead of `free` the bytes init
-leaves one value on every run that none of them is (cgen [*Init*](cgen.md#init)): the lift
-reads them from the image like any other byte, and they are data the program has past its
-image, as `free` bytes are. Its analysis
+it has one, else its address interval. For [C generation](cgen.md), a host passes a byte as
+`held` when init leaves the same value on every run and no lifted store can write it.
+The lift reads these bytes from the image. Both `held` and `free` can describe data
+past the loaded program. Its analysis
 takes their values; its code loads a data operand of them from memory as a cell's (a branch's,
 jump's or call's stays its target), so the values are data of the code, not code.
 
@@ -571,7 +571,7 @@ the facts, so a proof holds on every execution that stays in lifted code.
   store's address is compared with the zone pages before the instruction
   (`stats["zone_guards"]`, deopt before it); a load reads memory with no throw-away read (a
   pointer read leaving the program's data is the program's error, and reads the translation's
-  memory: in cgen, `rd`). None is made where an address set, or every page a constant or
+  memory). None is made where an address set, or every page a constant or
   closed operand names (with the next when indexed), lies outside the zones. A pointer whose
   high byte some store sets to a value naming only zone pages, or an operand whose high byte
   names one in the image, means the device or the stack and is left as it is, as is a store
@@ -680,8 +680,7 @@ the facts, so a proof holds on every execution that stays in lifted code.
   index register holds a value set writes the addresses of its values alone.
   Starting from no hulls, each round of the pass gives hulls that hold of every run, met
   with the last round's, until a round changes none. The pass changes no lifted code: the
-  hulls hold only for runs that keep those assumptions (cgen reads past them through
-  `oob_rd`). It runs again with none (`Program.proven`, which also holds the address hulls
+  hulls hold only for runs that keep those assumptions. It runs again with none (`Program.proven`, which also holds the address hulls
   of loads from a constant base plus an index register): an indexed access reaches every byte
   its index set gives, so those hulls hold on every run, and so do its registers
   (`Program.regs`): an index guard whose register's values there lie inside its range is

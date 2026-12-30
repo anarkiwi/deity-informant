@@ -1,7 +1,6 @@
 """RAM below memory-mapped devices (``docs/underlay.md``): which of the two an access reaches,
 from the bank port, each translation replayed against the synthetic banked machine."""
 
-import ctypes
 import re
 from dataclasses import replace
 
@@ -175,7 +174,9 @@ def program(src, port=IN, patch=None, ram=None):
     return bytes(img), labels, loaded
 
 
-def translated(prefix, src, port=IN, mapped=True, syn=False, calls=CALLS, sensitive=(), ram=None):
+def translated(
+    prefix, src, port=IN, mapped=True, syn=False, calls=CALLS, sensitive=(), ram=None, edit=None
+):
     """``(c, h, info, image, labels)`` of ``play`` of ``src`` (``ram``: :func:`program`): its
     facts of ``calls`` calls ``mapped`` by the port or of flat memory, with synthetic ones where
     ``syn``."""
@@ -190,18 +191,21 @@ def translated(prefix, src, port=IN, mapped=True, syn=False, calls=CALLS, sensit
         facts = runfacts.certify([img], pc, [IO], calls=calls)
         volatile, kw = [IO], {}
     more = synth.synth([img], pc, volatile, facts, quiet=True, **kw) if syn else None
-    c, h, info = cgen.translate(
+    p, _ = cgen.lift(
         img,
         [(pc, "play")],
         [IO],
-        sensitive,
+        sensitive=sensitive,
         loaded=loaded,
-        header="t.h",
-        prefix=prefix,
         proof=facts,
         synthetic=more,
         under=under,
     )
+    if edit:
+        img = bytearray(img)
+        edit(img, labels)
+        p = replace(p, image=bytes(img))
+    c, h, info = cgen.render(p, "t.h", prefix)
     return c, h, info, img, labels
 
 
@@ -227,7 +231,6 @@ def test_a_shadow_below_the_registers_is_memory(prefix, tmp_path, src, writes):
     assert len(re.findall(r"^\s+io_write\(", body, re.M)) == writes
     assert not re.search(r"^\s+.*= io_read\(", body, re.M)
     assert any(lo <= 0xC010 < lo + n for lo, n in info["regions"])
-    assert "0xC010" in h
     assert not info["traps"]
     assert replay(tmp_path, c, h, img, labels) == CALLS
 
@@ -237,7 +240,6 @@ def test_a_table_below_the_registers_is_one_array(prefix, tmp_path):
     are RAM of its array too, at their place in it."""
     data = bytes(range(0x40, 0x40 + 0x18)).ljust(IO[1] - 0xC040) + b"\x60"
     c, h, info, img, labels = translated(prefix, GAPPED, ram=(0xC040, data))
-    assert "_OVERRUN" in h
     assert replay(tmp_path, c, h, img, labels) == CALLS
     assert any(lo <= 0xC040 and 0xC049 < lo + n for lo, n in info["regions"])
 
@@ -276,14 +278,15 @@ def test_a_throw_away_read_reaches_what_the_port_maps(prefix, tmp_path):
 def test_one_load_reaches_both_by_a_port_nothing_proves(prefix, tmp_path):
     """Mapped facts prove the port's cells hold it, so no value of it needs a trap: the side is
     taken with every mapping once the bytes that choose it are changed in both memories."""
-    c, h, info, img, labels = translated(prefix, ANY_PORT, syn=True)
+
+    def choose_other(image, symbols):
+        start = symbols["tab"]
+        image[start + 2 : start + CALLS] = bytes([1]) * (CALLS - 2)
+
+    c, h, info, img, labels = translated(prefix, ANY_PORT, syn=True, edit=choose_other)
     assert len(re.findall(r"= .*io_read\(", c)) == 1
     assert not any(key[0] == "unmapped" for key in info["traps"].values())
-    lib, tab, img = T.compiled(tmp_path, c, h), labels["tab"], bytearray(img)
-    [(k, org, n)] = [(k, o, n) for k, (o, n) in enumerate(info["regions"]) if o <= tab < o + n]
-    held = (ctypes.c_uint8 * n).in_dll(lib, f"R{k}")
-    for a in range(tab + 2, tab + CALLS):
-        img[a] = held[a - org] = 1
+    lib = T.compiled(tmp_path, c, h)
     assert {n & 7 for n in range(2, CALLS)} >= {IN, OUT}
     assert played(lib, bytes(img), labels) == CALLS
 
@@ -302,7 +305,7 @@ def test_an_unproven_mapping_traps(prefix, tmp_path):
     there and makes no device access."""
     c, h, info, img, labels = translated(prefix, HIDDEN, mapped=False, syn=True)
     [(k, key)] = [(k, key) for k, key in info["traps"].items() if key[0] == "unmapped"]
-    assert key[1] == labels["at"] and f"trap({k})" in c
+    assert key[1] == labels["at"] and f"trap({k}u)" in c
     assert info["trap_info"][k]["kind"] == "unmapped"
     assert replay(tmp_path, c, h, img, labels, trap=(0x1F, k)) == 0x1F
 

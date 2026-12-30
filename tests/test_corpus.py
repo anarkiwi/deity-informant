@@ -1,16 +1,15 @@
-"""Storage evidence and regression corpus selection."""
+"""Regression corpus selection."""
 
 import json
-from types import SimpleNamespace
 
-from deity_informant.cgen.fields import Fields
-from deity_informant.cgen import inventory
+import pytest
+
 from deity_informant.smc import corpus
 
 
 def test_select_and_replay(tmp_path, monkeypatch):
     target = tmp_path / "target.json"
-    target.write_text(json.dumps({"inventory": {"signatures": ["first", "absent"]}}))
+    target.write_text(json.dumps({"evidence": {"signatures": ["first", "absent"]}}))
     out = tmp_path / "suite.json"
 
     def observe(case):
@@ -33,35 +32,8 @@ def test_select_and_replay(tmp_path, monkeypatch):
     assert result["failed"][0]["missing"] == ["first"]
 
 
-def test_discontiguous_fields():
-    mod = SimpleNamespace(
-        state=SimpleNamespace(scalars=[], structs=[([10, 20], [1])]),
-        field_name=lambda s, d: "field",
-        frame=set(),
-        regfile=[],
-        result_types={},
-    )
-    moves = {"cells": {}, "words": {10: {"role": "cursor", "high": 11}}, "elements": {}}
-    paths = SimpleNamespace(scratch={11}, accesses={})
-    program = SimpleNamespace(proof=paths)
-    info = {"state_moves": moves, "state": {"smc_operands": {"unlifted": 1}}}
-    mod.hw_names = {}
-    mod.access_aliases = {}
-    text = SimpleNamespace(parts=[], helpers=set(), fields=Fields.plan(mod))
-    rows = {
-        "B": {
-            "kind": "block",
-            "address": 9,
-            "bytes": 2,
-            "mutable": True,
-            "backing": "B",
-            "runs": [[9, 10], [21, 22]],
-        },
-        "view": {"kind": "object", "address": 21, "bytes": 1, "mutable": True, "backing": "B"},
-    }
-    result = inventory.report(mod, text, {None: ("", None, rows)}, info, program)
-    layout = result["layouts"][0]
-    assert layout["mutable_bytes"] == 4 and layout["mutable_globals"] == 2
-    assert rows["field"]["roles"] == ["cursor"] and rows["field"]["lifetime"] == "mixed"
-    assert rows["B"]["roles"] == [] and rows["B"]["views"] == ["view"]
-    assert "operand/unlifted" in result["signatures"]
+def test_old_printer_signatures_are_incompatible(tmp_path):
+    old = tmp_path / "suite.json"
+    old.write_text(json.dumps({"schema": 2}))
+    with pytest.raises(ValueError, match="machine access corpus"):
+        corpus.main(["--replay", str(old), "--out", str(tmp_path / "out.json")])

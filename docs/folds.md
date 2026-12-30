@@ -1,17 +1,24 @@
 # Folds
 
-Why copies of one routine did or did not fold into one instance function, which fact made them
-differ, and which instructions and facts each construct of the C came from.
-This is the deity-informant part of the triage tooling (gravity-inversion `docs/triage.md`:
-G4, and G6 *folds*).
+The native lift can merge copies of a routine into one instance function.
+Fold records explain which sets it considered, which rule decided each outcome
+and which run facts distinguish the copies.
 
 ## Info on disk
 
-`translate(..., info_path=PATH)` writes the lift's whole `info` as JSON to `PATH`
-(`cgen.info_json(info)`, module `cgen.infojson`). Sets and tuples are written as lists, with sets
-sorted. Mapping keys are written as strings, with a tuple key joined by commas. Arrays are
-written as lists. Any other object is written as its text. The top level carries
-`"schema": 1`.
+Pass the JSON path in the output options.
+
+```python
+from deity_informant import cgen
+
+output = cgen.Output(info_path="program.info.json")
+c, header, info = cgen.translate(image, entries, volatile, output=output)
+classes = info["provenance"]["classes"]
+```
+
+`cgen.info_json(info)` returns the same schema 1 data in memory.
+It serializes tuples and arrays as lists, sets as sorted lists and mapping
+keys as strings. A tuple key joins its elements with commas.
 
 ## Fold records
 
@@ -74,58 +81,21 @@ offset from the copy's entry.
 
 `why`, present when the set did not fold, puts the rule and the first such element on one line.
 
-## Constructs
+## Source locations
 
-`info["provenance"]["constructs"]` (`cgen.constructs`) holds one record for each variable, check,
-deopt, goto and tagged array or I/O access of the C. `translate(info_path=X.info.json)` also writes these records, as
-`{"schema": 1, "constructs": [...]}`, to `X.prov.json` (beside `X.info.json` or `X.json`). Split translations get no records.
-
-```
-{"construct": "variable|check|deopt|goto|table-read|table-write|io-write", "c": "S_208", "function": "entry" | null,
- "lines": [412, 415], "pcs": [4618], "addrs": [4619],
- "rule": "cell|held|unrun|<trap kind>|unstructured edge|indexed|io",
- "from": "facts|instruction|static",
- "facts": [{"kind": "access", "pc": 4618, "store": true, "addr": 4619}],
- "ranges": [[4608, 4639]], "trap": 7, "edge": [4613, 4618]}
-```
-
-- `lines` are the lines of the single-text C that name the construct: a variable's name, a
-  trap's `trap(k)`, or the `goto` lines of a goto's function.
-- `function` is set only when those lines lie in one function.
-- A `table-read` or `table-write` (rule `indexed`) identifies a direct array subscript
-  by its base name, one-based line and one-based `column`. An `io-write` (rule `io`)
-  points to the `io_write` identifier of a direct device call. The emitter tracks
-  array views, variable-index region reads and direct region stores. Dispatch helpers,
-  pointer expressions and replayed init calls are outside this attribution.
-  The printer aligns occurrences separately for each function and name. The C lexer
-  identifies the declarator across wrapped lines. Balanced braces delimit the body
-  so prototypes and parameter declarations stay outside the alignment. A count
-  mismatch or missing instruction suppresses the corresponding records.
-- `pcs` includes folded copies. The addresses in `facts` and `addrs` include synthetic
-  paths when requested. A unique instruction and direction with a single emitted
-  occurrence can also carry two optional sets of sorted inclusive address ranges.
-  `exact_runs` contains the addresses certified for that instruction and direction
-  within the proof's run scope when a single access slot accounts for the entire
-  address set and the instruction has no competing memory mappings. `may_runs` comes from the lift's `Program.addr_sets`.
-  For example, `"exact_runs": [[4096,4097],[4100,4100]]` covers three bytes.
-  An absent field leaves that set unknown. The record alone cannot establish that
-  a byte is unused by other instructions.
-- A variable comes `from` the facts when some access fact takes its address. Its `facts` are
-  those accesses and its `pcs` are their instructions. A variable comes from `instruction` when
-  only an executed instruction's absolute operand names it, and from `static` otherwise. Its
-  `rule` is `cell` when darc-cyty decided the address a cell, else `held`.
-- A deopt's `rule` is `unrun`. Its `edge` is the branch arm no run takes, and its `facts` are
-  that edge, marked `taken: false`.
-- A check's `ranges` are the `[lo, hi]` address intervals of the accesses its guards check.
-- A check's `rule` is its trap kind (`info["trap_info"]`). It comes `from` the facts when a
-  guard saw values, and from `static` otherwise.
-- A goto comes `from` the facts when the facts take its edge, and from `instruction` otherwise.
+Use `info["source_maps"]` to look up the MLIR locations that contributed to a
+line of generated C. Select the code file by name for split output or by
+`None` for a single source file. The nested keys are line numbers starting at
+one. JSON converts both levels of keys to strings. A line can have multiple
+locations when an expression incorporates several operations.
+`info["trap_info"]` describes trap sites, and `info["emission"]` records
+instruction and check costs. See [C generation](cgen.md).
 
 ## Tool
 
 ```
-tools/folds.py INFO.json [--json]           # one line per set of copies; exit 0
-tools/folds.py A.json B.json [--json]       # the sets whose fold state differs; exit 1 if any
+python tools/folds.py INFO.json [--json]           # one line per set of copies; exit 0
+python tools/folds.py A.json B.json [--json]       # the sets whose fold state differs; exit 1 if any
 ```
 
 The two-lift form gives each changed set as

@@ -143,112 +143,98 @@ code or SH* value aiming). A cell witnessed by several programs records `inexact
 witness is, else `exact_deopt` or `exact_nodeopt` from its exact witnesses, and a lift reason
 only when no witness lifts.
 
-## Generating play routines from lift inventories
+## Generating play routines from certified accesses
 
-For a certified program, collect the storage plan while translating. Use the same
-arguments as a normal translation, including the device model for register groups.
-
-```python
-from deity_informant.cgen import infojson, inventory, translate
-
-with inventory.collect():
-    c, header, info = translate(*args, **kwargs)
-infojson.write(info["inventory"], "build/target.json")
-```
-
-Each layout records emitted mutable storage and views. Count a row once when
-its key equals its backing. Sizes describe the default C layout before linking.
-Placed addresses describe the alternative external placement. Packed runs use
-half-open intervals. The audit includes masks and packed search indexes, but
-omits general constant tables, automatic locals and host storage.
-
-The evidence spans all certified paths including synthetic paths. Each site
-contains the PC, read or write, whether its access set contains several bytes,
-and the addressing mode in the original image. A pointer fetch can account for
-several bytes. Functions are direct identifier references in generated function
-ASTs. Macro expansion and runtime dispatch can leave a backing without a direct
-reference. Scratch means every certified path that reads a byte first stores it.
-Unknown lifetime leaves persistence open. Roles annotate their source addresses.
-A role somewhere in a block says nothing about its other bytes. Unclassified
-lists both allocations and views lacking any role. The metric
-`unclassified_fields` counts individual arrays without a role, including
-members of a shared allocation. The `ssa_scratch` list identifies the original
-addresses promoted to the register file. A value record returned from a helper
-contributes `ssa/multi_result` to the coverage target and occupies no global
-storage.
-
-Certified accesses carry roles from SSA consumers and producers, including
-selectors, predicates and I/O data. A machine stack view requires bounded
-stack accesses. Read-only views retain their backing association. A write
-through any view keeps the shared storage mutable. A classified allocation
-can still have fields whose musical purpose is unknown.
-
-Use the development dependencies, including pyelftools, and the C lift test
-toolchain. The [storage target](../tests/fixtures/storage.json) contains only
-signature strings. It requires no tune files. Repeat `--target` to combine
-targets, inventories or full info files.
+The synthetic play corpus checks C translations with the
+[replay harness](cgen.md). Install the development dependencies, including
+pyelftools, the native extension and the C toolchain. Generate a baseline,
+then replay the retained programs.
 
 ```sh
 mkdir -p build
-python -m deity_informant.smc.corpus --target tests/fixtures/storage.json --seed 42 --rounds 8 --adaptive 32 --minimize --require-coverage --out build/suite.json
+python -m deity_informant.smc.corpus --seed 42 --out build/suite.json
 python -m deity_informant.smc.corpus --replay build/suite.json --require-coverage --out build/check.json
 ```
 
+A case contains assembly, its origin, the generation features and the number
+of play calls. The generator runs init with an accumulator of zero and
+certifies play from the resulting state for that call count. It compiles
+the lift with GCC and compares volatile writes, in order, with the reference
+execution. A second replay checks the instrumented build.
+
+### Reading signatures
+
+Schema 3 stores each retained case's measurements and signatures under
+`retained[].evidence`. Generate a fresh baseline for this schema. Replay
+rejects files from earlier schemas.
+
+Each nonempty certified data access contributes a signature of the form
+`direction/targets/modes/span`. The targets are `ram`, `io`, `opcode` or
+`operand`. The modes describe the opcodes at the instruction address.
+A plus sign joins alternatives in sorted order. The span is `fixed` for
+one address and `multi-address` for several. An indirect read can include
+both pointer bytes and the data it selects.
+
+| Signature | Evidence |
+|---|---|
+| `write/io/absy/multi-address` | One absolute Y-indexed write reaches several device addresses. |
+| `write/io+operand/absx/multi-address` | One X-indexed store can write a device or a patched operand. |
+| `smc/opcode` | A byte in the proof's fetch set is an executed instruction start. |
+| `smc/operand` | A byte in the fetch set lies outside the executed starts. |
+
+The signatures summarize the machine program. A change in the compiler can
+affect emitted code size while every access signature stays the same.
+
 ### Choosing witnesses
 
-The fixed progression introduces a timer, indexed state, offset tables, reversed
-order, pointers, helpers, patched immediates and aliases. Random rounds combine
-those operations and vary the step, initial state and destination. Each case
-runs init followed by its declared play count. The harness checks compiled C
-against the original assembled program.
+The fixed progression introduces a timer, indexed state, offset tables,
+reversed order, pointers, helpers, patched immediates and aliases.
+`--rounds N` adds seeded combinations. By default the suite retains the
+first case contributing each new signature.
+
+Pass a target file containing a `signatures` list. A previous suite also
+works. Repeat `--target` to combine targets.
+
+```sh
+printf '%s\n' '{"signatures":["smc/operand","smc/opcode"]}' > build/target.json
+python -m deity_informant.smc.corpus --target build/target.json --seed 42 \
+    --adaptive 32 --minimize --require-coverage --out build/focused.json
+```
 
 After each adaptive trial the generator removes observed signatures from its
-goals. It chooses the remaining design sharing the most signature terms with
-the outstanding goals. The seed orders ties. Only actual lift evidence counts
-toward coverage. Generation stops at full coverage, the additional trial budget
-or exhaustion of the available designs. Unmatched combinations in `missing`
-guide new designs. For example,
+goals. It chooses the remaining design sharing the most terms with outstanding
+goals. The seed orders ties. Generation stops at full coverage, the trial
+budget or exhaustion of the available designs. Inspect `history` for new
+matches and `missing` for uncovered goals.
 
-* `modes/region/scratch/indy+zp` suggests passing a zero-page pointer between
-  helpers called from multiple sites.
-* `io/group` exercises proven voice selectors. A table of byte offsets tests
-  whether the lift can recover a selector from its index.
-* `ssa/scratch` and `ssa/multi_result` exercise temporaries that cross calls
-  and helpers returning several live values.
-* A mixed block with counters, flags, latches and sweeps suggests interleaving
-  these updates with scratch and varying which addresses a pointer spans.
-
-`history` records which targets each trial added. `source_bytes` measures
-assembled instructions and data. By default the suite retains the first case
-for each new observed signature. With `--minimize` it selects cases covering
-the most remaining matched targets, preferring smaller programs on ties.
-It also protects an observed `operand/unlifted` signature. It removes redundant
-cases and tries deleting standalone hardware stores while preserving at least
-one output and all required signatures across the suite. Each deletion must
-pass a fresh lift and replay. This is a local reduction over generated output
-stores. It makes no claim of globally minimal machine code. The features
-describe the parent recipe. The saved assembly is authoritative.
+`--minimize` first selects cases covering the most remaining matched targets,
+preferring smaller assembled programs on ties. It also protects observed
+`smc/operand` and `smc/opcode` signatures. It then removes redundant cases
+and tries deleting standalone hardware stores while preserving at least one
+output and the required signatures across the suite. Each deletion must
+pass a fresh lift and replay. The saved assembly is authoritative.
 
 ### Checking regressions
 
-Replay assembles the saved source at its recorded origin and checks every
-signature per witness. Failed trials retain their input and error for replay.
-An execution failure or changed signatures give a nonzero exit. Missing targets
-also fail with `--require-coverage`. Review intentional signature changes before
-replacing a baseline. Matching signatures alone cannot establish equivalence
-on programs outside the suite.
+Replay assembles each retained case at its original address and compares
+its signature set with the baseline. It also retries failed inputs. An
+execution failure or changed signatures give a nonzero exit. Missing targets
+also fail with `--require-coverage`. For metrics present in both runs,
+`deltas` reports the new value minus the baseline.
 
-`inventory.metrics` counts mutable physical globals and bytes, allocations with
-no known role, distinct physical addresses with role evidence, remaining SMC
-operands and I/O sites. `text_bytes` sums executable ELF sections of the
-uninstrumented GCC host object. `block_visits` counts GCC trace-pc callbacks
-during a second checked replay of init and all plays. Only the lifted code is
-instrumented. These measurements depend on compiler, flags and host architecture.
-They cannot predict exact 6502 cycles or target binary size. Replay reports
-signed changes under `deltas` when both versions have a measurement.
+| Field under `evidence.metrics` | Measurement |
+|---|---|
+| `plays` | Number of play calls following init |
+| `executed_instructions` | Distinct executed instruction addresses in the play proof |
+| `io_sites` | Distinct instruction addresses accessing the volatile range |
+| `smc_opcodes`, `smc_operands` | Byte counts for the two fetch classifications above |
+| `memory_regions`, `memory_bytes` | Count and total inclusive length of the lift's memory intervals |
+| `text_bytes` | Sum of executable ELF sections of the uninstrumented GCC object |
+| `block_visits` | GCC trace-pc callbacks in the instrumented lift during init and all play calls |
 
-The separate `test_device_operand` exercise documents a known translation
-failure for an indexed store that alternates between an immediate operand and
-a device. It uses a strict expected failure for `UnexpressedCell`. Keep it
-separate from the successfully translated witnesses so fixes and different
-exceptions both trigger review.
+`evidence.io_addresses` lists the actual device addresses. `evidence.smc`
+lists the classified bytes and `evidence.memory` maps allocations to their
+inclusive intervals. Memory totals include gaps within an interval.
+The host measurements depend on compiler, flags and architecture.
+[MLIR experiments](mlir-experiments.md) can also collect `cpu_ns` for an
+uninstrumented sequence of play calls, excluding init.

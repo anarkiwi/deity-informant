@@ -1,8 +1,4 @@
-"""Markers: what each printed construct of the ``.c`` comes from (*Translation cost*).
-
-Each printed statement and check carries a marker record on its ``c_ast`` node
-(:class:`cnodes.Prov`); the printer reads them back in text order, and as ``#line``
-directives."""
+"""Execution site records for generated C and debug locations."""
 
 from __future__ import annotations
 
@@ -56,7 +52,7 @@ def copies(recs, order, pcs_of):
 
 
 def _group(o):
-    """The lift node and call sites of operation ``o``'s location; one the printer or the
+    """The lift node and call sites of operation ``o``'s location; one the lowering or the
     optimizer made takes that of an operation of its instruction in its block, else none: an
     operation the optimizer merged out of an instruction's emissions, counted only where the
     instruction has no located one (:func:`copies`)."""

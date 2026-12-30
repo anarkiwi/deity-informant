@@ -709,8 +709,8 @@ def _narrow_sum(f, flag):
 class _Words:
     """The word operations of one function and where they replace its byte values."""
 
-    def __init__(self, f, compact):
-        self.f, self.compact, self.counts = f, compact, Counter()
+    def __init__(self, f):
+        self.f, self.counts = f, Counter()
         self.before, self.changes, self.linked, self.ops = {}, {}, set(), {}
         self.site, self.halves, self.made, self.read, self.words = None, {}, {}, {}, set()
         self.forms = Forms(f)
@@ -831,15 +831,10 @@ class _Words:
             d = f.defs.get(v)
             if (c := f.const_of(v)) is not None:
                 k += n * c
-            elif d is not None and _complement(f, d) and not self.compact:
+            elif d is not None and _complement(f, d):
                 k -= n
                 add(next(a for a in d.args if f.const_of(a) is None), -n, deep)
-            elif (
-                deep
-                and d is not None
-                and d.name in SUMS
-                and (not self.compact or sum(u.name != "arith.cmpi" for u in f.users[v]) == 1)
-            ):
+            elif deep and d is not None and d.name in SUMS:
                 for a, m in zip(d.args, (n, n if d.name == "arith.addi" else -n)):
                     add(a, m, False)
             else:
@@ -860,9 +855,7 @@ class _Words:
             return None
         low = self.forms.ordered(low, lows)
         for h in (self.split(high), high):
-            if (got := _pairs(self.f, h, low, bool(lows), near)) and (
-                not self.compact or len(h.terms) == 2 and all(n > 0 for *_, n in got[0])
-            ):
+            if got := _pairs(self.f, h, low, bool(lows), near):
                 return got
         return None
 
@@ -903,7 +896,7 @@ class _Words:
             if site.res[0] in self.stored and self.stored_high.intersection(lows):
                 continue
             placed = self.join(site, [h for h, *_ in got[0] if h], lows)
-            if not placed and not self.compact and all(n > 0 for _, n in low.terms):
+            if not placed and all(n > 0 for _, n in low.terms):
                 return False
             word = self.word(*got)
             if site.res[0] in self.stored and self.stored.intersection(lows):
@@ -916,7 +909,7 @@ class _Words:
     def narrow(self, site, high, bits):
         """Join a masked low digit and the byte receiving its carry, including SID cutoff."""
         f = self.f
-        if self.compact or len(bits) != 1 or bits[0][1] or f.types[site.res[0]] != "i8":
+        if len(bits) != 1 or bits[0][1] or f.types[site.res[0]] != "i8":
             return False
         digits = _narrow_sum(f, bits[0][0])
         if not digits:
@@ -956,7 +949,7 @@ class _Words:
         is computed no later than every one of ``lows``."""
         f = self.f
         self.site, first = site, self.first(site, lows) if lows else None
-        if first and not self.compact:
+        if first:
             self.site = first if _hoist(f, first, site, values) else site
         return first is None or self.site is first
 
@@ -1011,7 +1004,7 @@ class _Words:
                 got = self.pairs(high, low, lows)
                 if not any(is_truth(f, v) for v, _ in low.terms) and got and self.compare(t, *got):
                     return
-        for total in [] if self.compact else sums:
+        for total in sums:
             if self.ninth(t, total):
                 return
 
@@ -1093,17 +1086,16 @@ class _Words:
         f.reindex()
 
 
-def recover(f, *, compact=False):
+def recover(f):
     """Link the byte operations of ``f`` a carry joins into word operations, each where
-    its bytes are computed; ``compact`` keeps all but a chained addition as bytes."""
-    if not compact:
-        _unbranch(f)
-    words = _Words(f, compact)
+    its bytes are computed."""
+    _unbranch(f)
+    words = _Words(f)
     for site in list(f.walk()):
         if site.name in JOIN:
             words.link(site)
     under = set()
-    for site in [] if compact else list(f.walk())[::-1]:
+    for site in list(f.walk())[::-1]:
         if site.name == "arith.ori" and f.types[site.res[0]] == "i8" and id(site) not in under:
             under.update(words.shift(site))
     for site in list(f.walk()):
@@ -1113,6 +1105,5 @@ def recover(f, *, compact=False):
                 words.test(site)
     if words.before:
         words.apply()
-    if not compact:
-        _signed(f)
+    _signed(f)
     f.mod.idioms.update(words.counts + Counter(kind for kind, *_ in words.words))

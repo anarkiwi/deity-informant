@@ -1,4 +1,4 @@
-"""Materialize the pruned program as standard MLIR, before record renumbering."""
+"""Materialize initialized programs as executable standard MLIR."""
 
 import hashlib
 from dataclasses import dataclass, replace
@@ -6,7 +6,8 @@ from itertools import count
 
 from cloudchaymber import masks
 
-from . import emit, mlir, portable_tables, portable_views
+from ..underlay import Unmapped
+from . import emit, mlir, portable_tables, portable_views, regions
 
 # Narrow C parameters and results require extension at both ends of the LLVM ABI.
 _HOST = {
@@ -63,7 +64,7 @@ class Storage:
         )
 
 
-def _storage(intervals, reserved):
+def _storage(intervals, reserved, stable=False, live=None):
     """Share bytes across functions and through chains of partial overlaps."""
     groups = []
     for op, (lo, hi) in sorted(intervals.items(), key=lambda item: item[1]):
@@ -73,11 +74,15 @@ def _storage(intervals, reserved):
         group[1] = max(group[1], hi)
         group[2].append(op)
     out = {}
-    for lo, hi, ops in groups:
-        name = f"data_{lo:04x}"
+    if stable:
+        order = {op: i for i, op in enumerate(intervals)}
+        groups.sort(key=lambda group: min(map(order.__getitem__, group[2])))
+    for ordinal, (lo, hi, ops) in enumerate(groups):
+        name = f"memory_{ordinal}" if stable else f"data_{lo:04x}"
         while name in reserved:
             name += "_"
         writable = any(o.name == "memref.store" or o.prop("callee") == "@io_write" for o in ops)
+        writable |= live is not None and live[lo : hi + 1].any()
         obj = Storage(name, lo, hi, writable)
         out.update(dict.fromkeys(ops, obj))
     return out
@@ -175,23 +180,53 @@ def _prologue(name, rows):
     yield "}"
 
 
-def _bounds(mod, f, op):
+def _ranges(mod, f, op):
     """Use the lift's address sets or proven hull when SSA ranges alone are broad."""
     lo, hi = f.addr_iv(op)
     if lo != hi:
         if runs := mod.addr_set(f, op):
-            return runs[0][0], runs[-1][1] - 1
+            return runs
         if bounds := mod.reach_of(f, op, "proven"):
-            return max(lo, bounds[0]), min(hi, bounds[1])
+            lo, hi = max(lo, bounds[0]), min(hi, bounds[1])
+    return [(lo, hi + 1)]
+
+
+def _edge_addresses(f, op):
+    """Keep constant indices on emitted CFG edges even outside a certified run."""
+    if pair := f.byte_index(op):
+        base, index = pair
+        for branch, pos, _ in f.arg_src.get(index, ()):
+            if (value := f.const_of(branch.args[pos])) is not None:
+                address = (base + (value & 0xFF)) & 0xFFFF
+                yield address, address + 1
+
+
+def _ram_bounds(mod, f, op, mixed):
+    runs = _ranges(mod, f, op)
+    if edges := list(_edge_addresses(f, op)):
+        runs = regions.union([*runs, *edges])
+    lo, hi = runs[0][0], runs[-1][1] - 1
+    if mod.below is None:
+        if any(mod.mem.io[a:b].any() for a, b in runs):
+            certified = mod.certified(f, op)
+            if certified and not mod.mem.io[certified].any():
+                return lo, hi
+            mixed[op] = "@io_read" if op.name == "memref.load" else "@io_write"
+    elif mod.below.space(mod.copies_of(f.name, op.pc)) in ("ram", "either"):
+        start, stop = f.addr_iv(op)
+        if mod.mem.vol[start : stop + 1].any():
+            certified = mod.certified(f, op)
+            if not certified or mod.mem.vol[certified].any():
+                raise Unmapped(f"${op.pc:04X} may use RAM below a device no run fact places")
     return lo, hi
 
 
-def _intervals(mod):
+def _intervals(mod, mixed):
     for f in mod.funcs:
         for op in f.walk():
             if op.name in ("memref.load", "memref.store"):
                 if op.args[-2] != f.symbols:
-                    yield op, _bounds(mod, f, op)
+                    yield op, _ram_bounds(mod, f, op, mixed)
             elif op.name == "func.call":
                 callee = op.prop("callee")
                 if callee == "@codechk":
@@ -218,15 +253,29 @@ def _function(f, storage, tables, dispatch, views):
                 ((), ("i8",)),
                 where=op.where,
             )
+        elif op in dispatch:
+            target = dispatch[op]
+            if op.name == "func.call":
+                yield replace(op, props=f"callee = @{target}", attrs="")
+            else:
+                addr = fresh()
+                yield mlir.Op(
+                    "arith.index_castui", [addr], [op.args[-1]], "", [], (("index",), ("i16",))
+                )
+                args = [addr, *op.args[:-2]]
+                yield mlir.Op(
+                    "func.call",
+                    op.res,
+                    args,
+                    f"callee = @{target}",
+                    [],
+                    (("i16", *op.types[0][:-2]), op.types[1]),
+                    where=op.where,
+                )
         elif view := views.lower(f, op, storage.get(op)):
             yield view
         elif op in storage:
-            obj = storage[op]
-            if op.name == "func.call":
-                target = dispatch[op.prop("callee"), obj]
-                yield replace(op, props=f"callee = @{target}", attrs="")
-            else:
-                yield from _access(op, obj, fresh)
+            yield from _access(op, storage[op], fresh)
         elif op.name == "func.call" and op.prop("callee") in _HOST:
             yield _host(op.prop("callee"), op.args, op.res, op.where)
         elif op.name != "memref.get_global":
@@ -236,27 +285,33 @@ def _function(f, storage, tables, dispatch, views):
     return mlir.generic(replace(_clean(f.op), regions=[blocks]))
 
 
-def materialize(mod, states, prologue):
+def materialize(mod, states, prologue, *, stable=False):
     """Emit and verify a self-contained module per initial state, with ordinary host calls."""
     reserved = {o.prop("sym_name") for o in mod.top.regions[0][0].ops} | {prologue}
     for i, op in enumerate(op for f in mod.funcs for op in f.walk()):
         if op.name in ("arith.ori", "memref.load", "memref.store", "func.call"):
             op.view_id = i
-    storage = _storage(dict(_intervals(mod)), reserved)
+    mixed = {}
+    storage = _storage(dict(_intervals(mod, mixed)), reserved, stable, mod.live)
+    mod.allocations = {obj.name: (obj.low, obj.high) for obj in storage.values()}
     tables = portable_tables.Tables(reserved=reserved)
-    dispatch = {}
+    dispatch, helpers = {}, {}
     for op, obj in storage.items():
-        if op.name == "func.call":
-            callee = op.prop("callee")
+        if op not in mixed and op.name != "func.call":
+            continue
+        callee = mixed.get(op) or op.prop("callee")
+        if (callee, obj) not in helpers:
             name = f"{obj.name}_{callee[1:]}"
             while name in reserved:
                 name += "_"
-            dispatch[callee, obj] = name
+            helpers[callee, obj] = name
+            reserved.add(name)
+        dispatch[op] = helpers[callee, obj]
     views = portable_views.Views(reserved)
     functions = [_function(f, storage, tables, dispatch, views) for f in mod.funcs]
     body = [mlir.generic(o) for o in tables.globals]
     body.extend(views.definitions())
-    for (callee, obj), name in dispatch.items():
+    for (callee, obj), name in helpers.items():
         body.extend(_dispatch(name, callee, obj, mod.mem))
     modules = []
     for label, image, rows in states:

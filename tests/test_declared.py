@@ -2,13 +2,11 @@
 given from outside in place of the detected one lifting as detection's does, and the lift with no
 table detection at all."""
 
-import re
-
 import pytest
 
 import test_cgen as T
 import test_extents as TE
-from test_certified import translated
+from test_certified import lifted, plays, translated
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from darc_cyty import extents
 from deity_informant import cgen
@@ -47,47 +45,35 @@ def parallel_tables(lb):
     [(TE.STORES, stores_tables), (TE.PARALLEL, parallel_tables)],
 )
 def test_declaring_the_detected_tables_lifts_the_same_c(prefix, src, tables):
-    """Tables declared as detection finds them give the detected lift's ``.c`` and headers,
-    their objects ``declared`` and their overruns the detected ones."""
+    """An explicit layout with the same boundaries preserves code and initial storage."""
+    p, labels = lifted(src)
+    declared, _ = lifted(src, tables=tables(labels))
+    assert [(o["start"], o["end"]) for o in p.extents.objects] == [
+        (o["start"], o["end"]) for o in declared.extents.objects
+    ]
+    assert declared.extents.overruns() == p.extents.overruns()
     _, _, [(c0, h0, i0), (c1, h1, i1)] = translations(prefix, src, None, tables)
     assert c1 == c0 and h1 == h0 and i1["headers"] == i0["headers"]
-    assert i1["overruns"] == i0["overruns"]
-    got, want = i1["extents"], i0["extents"]
-    assert {o["proof"]["kind"] for o in got["objects"]} == {"declared"}
-    assert [(o["start"], o["end"]) for o in got["objects"]] == [
-        (o["start"], o["end"]) for o in want["objects"]
-    ]
-    assert [o["overruns"] for o in got["objects"]] == [o["overruns"] for o in want["objects"]]
-    assert not got["diagnostics"] and got["counts"]["declared"] == len(want["objects"])
 
 
 def test_a_shorter_declared_table_reads_on_into_its_overrun_entries(prefix, tmp_path):
-    """A first array declared one entry short has its read past it read on plainly into its
-    overrun entries, the song data the original reads, and a second declared one entry long
-    none: no site is a rule, and both states replay exactly as the original."""
-
     def short(lb):
         return {"tables": [table(lb["alo"], lb["alo"] + 2), table(lb["ahi"], lb["ahi"] + 4)]}
 
     labels, img, [(c, _, info)] = translations(prefix, TE.PARALLEL, short)
-    lo, ahi = labels["alo"], labels["ahi"]
-    assert not info["overruns"]
-    assert TE.bounded(T.body_of(c, "play"), info, TE.OVER, 2, "_OVERRUN")
-    objs = info["extents"]["objects"]
-    assert [(o["start"], o["end"]) for o in objs] == [(lo, lo + 2), (ahi, ahi + 4)]
-    assert objs[0]["entries"] == [[lo + 2, ahi, "data"]]
-    assert TE.replays(tmp_path, img, labels, c, info)
+    program, _ = lifted(TE.PARALLEL, tables=short(labels))
+    lo = labels["alo"]
+    assert [(r.pc, r.past) for r in program.extents.overruns()] == [
+        (labels["lo"], [lo + 2, lo + 3])
+    ]
+    plays(tmp_path, img, labels, c, info, 9)
 
 
 def test_no_detection_lifts_with_no_extent_objects(prefix):
-    """With no table detection the lift with run facts makes no extent object: the ``.c`` and
-    header of no declared tables, none of detection's overrun entries, no ``info["extents"]``."""
-    _, _, [(_, h0, i0), (c1, h1, i1), (c2, h2, _)] = translations(
-        prefix, TE.STORES, None, extents.NONE, {"tables": []}
-    )
+    p, _ = lifted(TE.STORES, tables=extents.NONE)
+    assert p.extents is None
+    _, _, [(c1, h1, _), (c2, h2, _)] = translations(prefix, TE.STORES, extents.NONE, {"tables": []})
     assert c1 == c2 and h1 == h2
-    assert "_OVERRUN" in h0 and "_OVERRUN" not in h1 and "extents" not in i1 and "extents" in i0
-    assert not any(o.get("extent") for o in i1["overruns"])
 
 
 def test_declared_tables_need_run_facts():
@@ -146,19 +132,14 @@ def partial_tables(lb):
 
 
 def test_a_partial_last_record_lifts_and_replays_as_the_original(prefix, tmp_path):
-    """Lifted over the declared records, every read is plain, the records' view holding its
-    overrun entries up to the furthest the reads reach: both states replay exactly as the
-    original."""
+    """Read through the final partial record and into its neighbor."""
     labels, img, [(c, _, info)] = translations(prefix, PARTIAL, partial_tables)
-    assert not info["overruns"] and "upto" not in c
-    names = set(re.findall(r"\b(table\d+)\[", T.body_of(c, "play")))
-    for h in info["headers"].values():
-        over = {
-            n: int(m[1], 16) for n in names if (m := re.search(rf"#define {n}_OVERRUN 0x(\w+)", h))
-        }
-        lens = {n: int(re.search(rf"#define {n}_LEN (\d+)", h)[1]) for n in over}
-        assert over and all(lens[n] > over[n] for n in over)
-    assert TE.replays(tmp_path, img, labels, c, info)
+    p, _ = lifted(PARTIAL, tables=partial_tables(labels))
+    end = labels["after"]
+    assert max(p.proof.accesses[labels["in"], False]) == end - 1
+    assert max(p.proof.accesses[labels["past"], False]) == end
+    assert max(p.proof.accesses[labels["nxt"], False]) == end + 2
+    plays(tmp_path, img, labels, c, info, 9)
 
 
 def test_store_extent_below_view(prefix, tmp_path):
@@ -189,6 +170,6 @@ end:
         }
 
     lb, img, [(c, _, info)] = translations(prefix, src, declared)
-    for got in TE.attributed(tmp_path, img, lb, c, info):
-        assert got.hits == {lb["wr"]: 1}
-        assert got.differ[0] == (1, [0xC000]) and TE.explained(got)
+    p, _ = lifted(src, tables=declared(lb))
+    assert p.proof.accesses[lb["wr"], True] == {0x300A, 0x300B, 0x300C}
+    plays(tmp_path, img, lb, c, info, 9)

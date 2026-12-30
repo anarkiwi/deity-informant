@@ -25,9 +25,9 @@ def test_render_options():
     """Group the proof separately from the target settings."""
     args = IMAGE, [(4096, "entry")], []
     assert (
-        cgen.translate(*args, loaded=EXTENT, compact=True)[:2]
+        cgen.translate(*args, loaded=EXTENT, lines=True)[:2]
         == cgen.translate(
-            *args, translation=cgen.Translation(loaded=EXTENT), output=cgen.Output(compact=True)
+            *args, translation=cgen.Translation(loaded=EXTENT), output=cgen.Output(lines=True)
         )[:2]
     )
 

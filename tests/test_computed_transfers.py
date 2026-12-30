@@ -1,8 +1,6 @@
 """Computed transfers the code does not resolve, or resolves short of the certified runs
 (``docs/certified.md``, *Computed transfers*): each goes where the runs went."""
 
-import re
-
 import pytest
 
 import test_certified as C
@@ -68,10 +66,23 @@ def certified(prefix, src, accs=(0, 1)):
     img, labels, loaded = T.assemble(src)
     names, accs = ("init", "play"), list(accs)
     ents, states, name = C.started(img, labels, names, accs)
-    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix}
     facts = C.proof(img, labels, names, accs=accs)
-    c, _, info = cgen.translate(img, ents, [T.W.IO], (), header="t.h", proof=facts, **kw)
+    c, _, info = cgen.translate(
+        img,
+        ents,
+        [T.W.IO],
+        translation=cgen.Translation(loaded=loaded, states=states, prologue=name, proof=facts),
+        output=cgen.Output(prefix=prefix, header="t.h"),
+    )
     return labels, img, c, info
+
+
+def jump_guard(info):
+    """The indirect transfer and its allowed destinations."""
+    [guard] = [
+        g for t in info["trap_info"].values() for g in t.get("guards", []) if g["kind"] == "ind"
+    ]
+    return guard["at"], set(guard["targets"])
 
 
 @pytest.mark.parametrize("jump", COMPUTED_JUMPS)
@@ -80,7 +91,7 @@ def test_a_computed_transfer_the_code_leaves_open_goes_where_the_runs_went(prefi
     both states took, any other a deopt at it. Both states replay."""
     src = COMPUTED.format(jump=COMPUTED_JUMPS[jump])
     labels, img, c, info = certified(prefix, src)
-    assert "0x10" in c and "0x11" in c and len(C.jump_traps(info)) == 1
+    assert jump_guard(info) == (labels["site"], {labels["h0"], labels["h1"]})
     assert not info["unbounded"]
     C.plays(tmp_path, img, labels, c, info, 4)
 
@@ -126,8 +137,7 @@ def test_targets_the_runs_refute_give_way_to_the_runs(prefix, tmp_path):
     """The code gives a jump the targets of its table's image, the runs store another there:
     the jump goes where they went, any other a deopt. Both states replay."""
     labels, img, c, info = certified(prefix, REFUTED)
-    assert re.findall(r"0xC000, (\w+)", c) == ["0x12"]
-    assert len(C.jump_traps(info)) == 1
+    assert jump_guard(info)[1] == {labels["h2"]}
     C.plays(tmp_path, img, labels, c, info, 4)
 
 

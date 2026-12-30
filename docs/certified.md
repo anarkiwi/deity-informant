@@ -1,9 +1,20 @@
 # Run facts
 
-`cgen.translate(..., proof=facts)` (and `cgen.lift`) takes the certified facts of what every
-run of the translation does, and the C generator reads them in place of the static analysis
-where they answer the same question. The lifter proves and runs nothing itself, and produces
-and merges no facts: the facts, their union and their join are awhbitahl's.
+For a certified translation, supply run facts and the states they cover in
+[`cgen.Translation`](cgen.md). The entries are the routines called after
+initialization. The optional prologue replays the initial state's I/O.
+
+```python
+from deity_informant import cgen
+
+inputs = cgen.Translation(states=states, prologue="init", proof=facts)
+c, header, info = cgen.translate(image, entries, volatile, translation=inputs)
+```
+
+The lower-level `cgen.lift` takes `proof` and `states` directly and returns a
+`Program` and native statistics. The caller obtains the proof from awhbitahl.
+The optional positional `facts` argument of `translate` supplies computed-jump
+targets only.
 
 ## What is given
 
@@ -11,49 +22,34 @@ and merges no facts: the facts, their union and their join are awhbitahl's.
 ([facts](https://github.com/anarkiwi/awhbitahl/blob/main/docs/facts.md)): the union of
 `awhbitahl.runfacts.certify` over the played entries from every start state of the song set,
 each certified from init's runs (`awhbitahl.provenance.starts`). Its `states` hold each start
-state's own accesses, in order, from which its header's layout comes
-([cgen](cgen.md#data-objects)). The lift refuses facts of another number of states than it
-starts from. Whether the facts cover every run is not checked: that is awhbitahl's proof.
-Facts of the tune's length only (awhbitahl's length mode, `certify(..., calls=N)`) are
-the same `Facts`; the lift takes them as given.
-`info["certified"]` reports the facts' summary and the producer's records
-(`Facts.summary`).
+state's own accesses, in order. The lift checks that the number of states
+agrees with the proof. The caller is responsible for the proof's scope.
+For example, `certify(..., calls=N)` covers the specified call count. Inspect
+`facts.summary()` for the producer's records.
 
-`synthetic` is the `awhbitahl.synth.Synthesized` of play's frontier
-([synth](https://github.com/anarkiwi/awhbitahl/blob/main/docs/synth.md)). Its facts are
-joined to the proof's (`synth.join`) for the code's paths only: the instructions, edges and
-accesses the lift takes as run. Sizes, extents, mirrors, song data and headers stay the song
-set's, byte for byte. A side it finds unreachable folds: its branch goes to the other arm, no
-deopt (`info["unreachable"]`, each side's branch, target and reason). A side it closes is code;
-any other side no run takes is a deopt.
+Pass [`awhbitahl.synth.Synthesized`](https://github.com/anarkiwi/awhbitahl/blob/main/docs/synth.md)
+as `Translation.synthetic` to add paths at the frontier. The joined facts
+(`synth.join`) determine which instructions, transfers and accesses to lift.
+Table detection uses the original certified facts. Initial memory comes
+from the supplied states.
 
 ## Consumers
 
-A song set is the songs of one player. Songs whose runs are of different players are for the
-caller to lift apart, each player with the facts of its own songs (gravity-inversion's
-[players](https://github.com/anarkiwi/gravity-inversion/blob/main/docs/players.md)); a byte init
-sets by the song in one player's code is a variable of the lift.
+Group the songs and declared variants of one player into a song set.
+Lift each player separately with its own set of facts. See the
+[consumer’s player guide](https://github.com/anarkiwi/gravity-inversion/blob/main/docs/players.md).
 
-The facts are of one program's runs over its song set: the union of the certified runs of
-every start state of the set, every song and every variant's songs. The `.c` is the set's:
-one `.c` serves every song of the set, and only their `.h` differs (see
-[Song data](#song-data)). The facts are the lift's proof: the instructions they show ran
-and the transfers they record are the code, and they size the `.h` (extents, lengths,
-packing, placement and the overrun bounds).
+Use the union of the certified runs over all start states of one program.
+The generator verifies a common executable body and emits initialized data
+for each state under `info["headers"]`. It raises `ValueError` if the states
+require different executable bodies. See [Song data](#song-data).
 
-The C generator (`printer.Module.proven_set`) gives an access the addresses its instructions
-(every copy's) take, of its kind, met with its address interval, kept to its table's proven
-extent ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md): it holds every byte the runs store, and a store past a declared table is none; a read past it reads the table's
-overrun entries, those of its addresses no promoted cell holds).
-Where an access has them:
-
-- the cells it touches, which promotion classifies, are its addresses, not the hull of its
-  static interval, those of an I/O call that may reach memory alike
-  (`printer.Module.certified`); an access through a patched operand they keep at one cell is that cell's
-  ([cgen](cgen.md#state)); a clamped access (below) with no extent touches its code reach;
-- in an instance function, a data byte its copies reach one each is a field over the copies
-  ([cgen](cgen.md#state), *Per-copy data*);
-- its data block object (`O<b>_<j>`, one per read site) has the extent its addresses give.
+For a lifted load or store, `optimizer.Module.certified` intersects each
+copy's addresses for that instruction and direction with its address
+interval. These sets guide optimization. The MLIR lowering groups
+overlapping memory intervals, including transitive overlaps, so direct and
+indexed uses of the same bytes see each other's stores. The inclusive
+bounds of each allocation appear in `info["memory"]`.
 
 The native lift (`crates/di-lift`, `certified.rs`) bounds the data accesses by the same
 addresses, where the entry SP is
@@ -89,61 +85,34 @@ memory. For `(zp),Y`, separate bus slots can prove that every folded copy reads
 the same fixed pointer. Both halves can then travel together through parameters
 and results if neither byte is also a data target.
 
-For recursive call groups, the storage planner compares the number of internal
-call edges with the number of direct accesses to each scratch byte. When the
-edges outnumber the accesses and a writer in the group reaches a separate
-reader, the planner considers shared storage. Pointer pairs stay together in
-SSA. Directly addressed scalars chosen for sharing live in an automatic
-`struct cgen_scratch` at the public entry. Only helpers reaching those scalars
-receive a pointer to it. The inventory records these addresses in
-`frame_scratch` separately from `ssa_scratch` and mutable globals.
-
 ## Song data
 
-A different song of the set may change only extents, sizes, packing and placement, which the
-`.h` names; the `.c` is decided by the code the union of the set's runs takes:
+`info["song_data"]` lists inclusive address ranges from
+`awhbitahl.facts.song_data`. The start states supply the initialized bytes.
+`info["paths"]` records the executed addresses and transfers used to lift code.
 
-- **What no run took is a deopt.** A branch arm, a computed jump's target, a copy's
-  instruction or a function no run of the set reached is a deopt (kind `unrun`; a computed
-  jump's other targets `ind`), its bytes constant code (the instructions cloudchaymber's
-  `frontier` decodes past the sides no run takes, but for a byte some access takes or the
-  start states differ in; no data block run holds them): a set holding a song that takes it keeps its code. A store past a declared table's extent doing nothing is a separate mechanism
-  ([extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md)).
-- **What no path can take is dropped.** A side the synthetic facts find unreachable
-  (`Synthesized.sides`, outcome `unreachable`) is no deopt: the branch goes to its other arm
-  (`info["unreachable"]`). A side they close is code; any other side stays a deopt. The
-  paths the lift takes, the song set's facts joined with the synthetic ones, are
-  `info["paths"]` (`executed`, `edges`). `synthetic` may be a callable of the song set's
-  table layout (the lift along the proof's runs alone), as awhbitahl's synth takes darc-cyty's
-  bounds from it.
-- **A store only synthetic runs make is unrun.** The join proves no address of a store only
-  synthetic calls make (awhbitahl's `synth.unproven`). Where the joined facts prove the store's
-  instruction at no address and the song set runs no copy of it (`unproven` and `proving` of the
-  lift), it is lowered as unrun: a path to it is a deopt, and it makes no byte a variable or a
-  mirror.
-  Its instruction stays among `info["paths"]`. A copy of an instruction the song set runs is
-  its class's, and the fold lowers it as that instruction. The copies are sought with such a
-  store writing the byte its instruction names, so an operand that only it patches is a
-  variable in its copy as in the one the song set runs; one at an address the code computes
-  writes nothing until a class proves it.
-- **Objects are the code's.** An indexed access at a constant base plus a byte index is a
-  view of the region or held span its code reach lies in, `array<n>` where some store takes
-  that base, else `table<n>`, numbered by first use in the code. Its clamp is the facts': an
-  access is clamped (`printer.Module.clamped`) where darc-cyty's layout finds some copy of its
-  instruction an overrun (`Layout.overruns`: its certified runs take bytes outside the ones
-  it indexes); the code's
-  [index ranges](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#index-ranges) check the facts; a store's bound is the `.h`'s
-  `<name>_END`, the extent where the facts give one, else the certified reach. A
-  read is plain, its view as long as its proven reach (the `.h`'s `_LEN`), and a promoted
-  cell a view read's certified runs read is mirrored into the view at its every store, as
-  darc-cyty's mirrors decide ([cells](https://github.com/anarkiwi/darc-cyty/blob/main/docs/cells.md),
-  [cgen](cgen.md#table-extents)). A data block is one object per read site in
-  code order, each read by a 16-bit offset, whatever packing saves. Device names come from
-  the lift's address sets, and regions from the accesses of the code: a table object the
-  facts prove adds no region bytes of its own.
-- **No song byte is folded.** A byte the certified runs store is never held constant,
-  whatever one value every start state leaves it; a patched operand stays the word the
-  program stores there; the records made fields are those the facts prove.
+- **Unobserved paths.** Reaching an instruction outside the joined paths
+  takes an `unrun` exit. Computed jumps outside the known targets take
+  an `ind` exit.
+- **Unreachable sides.** When synthetic analysis proves that a branch side
+  is unreachable, the lift takes the other arm directly. Inspect
+  `info["unreachable"]` for the branch, target and reason. To generate
+  synthetic facts from the detected table layout, pass a callable accepting
+  that layout as `Translation.synthetic`.
+- **Stores reached only by synthetic calls.** These can appear in
+  `info["paths"]` even when the proof gives no store address. If no executed
+  copy of the instruction supplies that evidence, the lift takes an
+  `unrun` exit at the store. Copies that fold into a common function share
+  the facts of the executed members.
+- **Table boundaries describe the proof.** `Translation.tables` accepts a
+  [darc-cyty declaration](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md).
+  The default detects extents. `darc_cyty.extents.NONE` disables detection.
+  To inspect the objects and accesses past their boundaries, use
+  `program.extents.objects` and `program.extents.overruns()` when a layout is
+  present. For example, a store past a declared table can change the byte
+  read by a neighboring table. The replay harness checks that result against
+  the original program. See [declared table tests](../tests/test_declared.py)
+  and [extent tests](../tests/test_extents.py).
 
 ## What did not run
 

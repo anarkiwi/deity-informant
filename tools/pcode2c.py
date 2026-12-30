@@ -13,8 +13,6 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from deity_informant.cgen.cnodes import spell
-
 REG = {0: "A", 1: "X", 2: "Y", 3: "SP", 8: "C", 9: "Z", 10: "I", 11: "D", 13: "V", 14: "N"}
 BIN = {
     "INT_ADD": "+",
@@ -116,7 +114,7 @@ class Fn:
     def vn(self, v, env):
         """A varnode as an expression, taking a folded temporary out of ``env``."""
         if v[0] == "c":
-            return spell(v[1])
+            return str(v[1]) if v[1] < 10 else f"0x{v[1]:X}"
         return env.pop(self.var(v), None) or self.var(v)
 
     def addr(self, v, env):

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from awhbitahl.provenance import State
 
-from . import Translation, translate, translate_portable
+from . import Output, Translation, translate, translate_portable
 
 
 def _int(text):
@@ -74,13 +74,17 @@ def main(argv=None):
     ap.add_argument("-o", "--out", required=True, help="the .c")
     ap.add_argument("--header", help="the .h (default: the .c's name with .h)")
     ap.add_argument("--lines", action="store_true", help="#line markers (translation cost)")
-    ap.add_argument("--emitc", action="store_true", help="standalone C99 for one initial state")
-    ap.add_argument("--source-map", type=Path, help="write --emitc line locations to JSON")
+    ap.add_argument(
+        "--standalone",
+        "--emitc",
+        dest="standalone",
+        action="store_true",
+        help="standalone C99 for one initial state",
+    )
+    ap.add_argument("--source-map", type=Path, help="write C line locations to JSON")
     args = ap.parse_args(argv)
-    if args.emitc and (args.lines or len(args.state) > 1):
-        ap.error("--emitc supports at most one state and uses --source-map instead of --lines")
-    if args.source_map and not args.emitc:
-        ap.error("--source-map requires --emitc")
+    if args.standalone and (args.lines or len(args.state) > 1):
+        ap.error("--standalone supports at most one state and uses --source-map instead of --lines")
     data = Path(args.image).read_bytes()
     image = bytearray(0x10000)
     image[args.org : args.org + len(data)] = data
@@ -94,21 +98,30 @@ def main(argv=None):
         live=args.live,
     )
     params = (image, entries, args.volatile, args.sensitive, facts)
-    if args.emitc:
+    if args.standalone:
         (result,) = translate_portable(*params, translation=inputs).values()
         c, h = result.source, result.header
-        if args.source_map:
-            args.source_map.write_text(json.dumps(result.source_map) + "\n", encoding="utf-8")
+        locations = result.source_map
         for diagnostic in result.diagnostics:
             print(diagnostic, file=sys.stderr)
     else:
-        c, h, info = translate(*params, translation=inputs, header=header.name, lines=args.lines)
+        c, h, info = translate(
+            *params, translation=inputs, output=Output(header=header.name, lines=args.lines)
+        )
+        locations = info["source_maps"][None]
+        if len(info["headers"]) > 1:
+            for i, body in enumerate(info["headers"].values()):
+                header.with_name(f"{header.stem}.{i}{header.suffix}").write_text(
+                    body, encoding="utf-8"
+                )
         stages = ", ".join(f"{k} {v:.3f} s" for k, v in info["times"].items())
         print(
             f"{args.out}: {len(c)} bytes, {len(info['regions'])} regions, "
             f"{len(info['traps'])} traps, {len(info['facts_edges'])} fact edges ({stages})",
             file=sys.stderr,
         )
+    if args.source_map:
+        args.source_map.write_text(json.dumps(locations) + "\n", encoding="utf-8")
     Path(args.out).write_text(c, encoding="utf-8")
     header.write_text(h, encoding="utf-8")
     return 0

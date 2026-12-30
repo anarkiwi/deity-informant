@@ -75,23 +75,3 @@ class Views:
         if op.where and op.where != "unknown":
             where += f"({op.where})"
         return mlir.Op("func.call", op.res, args, f"callee = @{name}", [], types, where=where)
-
-
-def coverage(semantic, result):
-    """Compare each planned semantic use to a surviving helper site in emitted C.
-
-    A duplicated use can be covered by a single SSA definition. Additional
-    operations elsewhere never compensate for a lost origin.
-    """
-    locations = {loc.partition("(")[0] for row in result.source_map.values() for loc in row}
-    return {
-        kind: {
-            "considered": len(semantic[kind]),
-            "missing": [
-                i
-                for i, row in enumerate(semantic[kind])
-                if "view_id" not in row or f'"{kind}:{row["view_id"]}"' not in locations
-            ],
-        }
-        for kind in ("words", "tables")
-    }

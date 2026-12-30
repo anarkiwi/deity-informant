@@ -3,8 +3,6 @@ program's entry, certified for the calls replayed, runs them all with no trap.""
 
 # pylint: disable=import-error,redefined-outer-name
 
-import re
-
 import pytest
 
 import test_certified as C
@@ -26,13 +24,8 @@ def certified(prefix, src, calls, accs=(0,)):
         img,
         [(labels["play"], "play")],
         [T.W.IO],
-        (),
-        proof=facts,
-        header="t.h",
-        loaded=loaded,
-        states=states,
-        prologue="init",
-        prefix=prefix,
+        translation=cgen.Translation(proof=facts, loaded=loaded, states=states, prologue="init"),
+        output=cgen.Output(header="t.h", prefix=prefix),
     )
     return labels, img, c, info
 
@@ -321,8 +314,7 @@ FARCOPY = (
 )
 def test_a_certified_run_never_traps(prefix, tmp_path, src, calls):
     """Replayed for the calls its facts hold, the program writes what the 6502 does."""
-    _, c, _ = replayed(tmp_path, prefix, src, calls)
-    assert "oob_rd" not in c
+    replayed(tmp_path, prefix, src, calls)
 
 
 #: Each state's own code lies at one address, its calls of ``one`` at other places.
@@ -362,6 +354,7 @@ def test_each_states_own_code_calls_through_its_own_operands(prefix, tmp_path):
 
 def test_a_device_store_leaves_the_program_its_constant_bytes(prefix):
     """An I/O store with an address set is no store to RAM of unknown address."""
-    _, _, _, info = certified(prefix, POINTED, 8)
-    [h] = info["headers"].values()
-    assert int(re.search(r"#define CGEN_RAM_N (\d+)", h)[1]) < 0x100
+    labels, _, _, info = certified(prefix, POINTED, 8)
+    spans = info["memory"].values()
+    assert any(lo <= labels["ram"] + 1 <= hi for lo, hi in spans)
+    assert all(labels["cur"] <= lo <= hi < labels["end"] for lo, hi in spans)

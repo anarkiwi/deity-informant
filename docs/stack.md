@@ -32,8 +32,8 @@ Dependencies point one way. Each library depends only on the libraries above it 
 | dejennings | Presenting code without running it | linear sweep, the recursive-descent driver (over cloudchaymber's successors, resolution and unreachable sides), byte classes, CPU-port banking and hardware names (from vagrant-moses' memory map), labels and symbol files, cross references, text, ACME source and its round trip through jennings' assembler, the py65-compatible instruction text, loaders of PRG, VICE snapshot, dump and raw images, the disassembling CLI | Deciding successors, computed targets or unreachable sides itself; importing awhbitahl or darc-cyty (run facts and extents enter as plain data); C |
 | awhbitahl | What running proves | `trace` (observation), `provenance` (init's runs, start states, byte provenance), `memo`, `orbit`, `runfacts`, `certificate`, `components`, `segments`, `compose`, `facts` (the facts types, their union over the song set, footprint, song data), `synth`, run taint, `coverage` (maps, the coverage.py plugin and sidecars; coverage listings are presentation and live in the consumer, jennings-handler) | Static analysis over code; memory objects; C; any one machine's hardware |
 | darc-cyty | What the program's memory is | `extents` (tables, extents and their proofs, records, index families, overrun entries by kind), mirror decisions, external memory assertions and their contradictions; layout recovery (words, pointers, address tables) | Running code; static analysis over code beyond its use of cloudchaymber; storage choices in C; emitting C |
-| wayward-eagle | Making C readable without machine knowledge | `c` (load, rewrites, `reduce_function`, printer, `format_c`), `census`, the `wayward-census` budget adapter | Any 6502, machine or facts knowledge |
-| deity-informant | Turning facts and the memory model into C | `wholeprog` and `crates/` (IR, native lift, value analysis of the lifted program, deopts), `cgen` (storage, regions and packing, structuring, printing, emitting mirrors, the harness), `devices` (the device-model type), `records`, `sleigh` (the SMC overlay), `smc` (the lifter's SMC scenario corpus) | Producing or merging facts; deciding extents, overruns or mirrors; opcode facts or analyses of plain 6502 code; re-exporting another library |
+| deity-informant-emitc | Compile standard MLIR to C99 | Integer expressions, control flow, C declarations, source maps and diagnostics | Machine-specific facts, instruction decoding or memory discovery |
+| deity-informant | Lift machine code to executable MLIR and coordinate C generation | `wholeprog`, `crates/` and `cgen` handle the native lift, deopts, storage, MLIR lowering, state partitioning and replay. `devices`, `records`, `sleigh` and `smc` support devices, call records and SMC tests. | Producing certificates, choosing external table declarations or embedding a C printer |
 
 Beside the layers:
 
@@ -64,10 +64,11 @@ Inputs and outputs that cross each boundary:
 | awhbitahl | vagrant-moses' `freerun` extra | the `trace.Facts` type, `copies.runs` |
 | consumer | darc-cyty | external assertions (`Declaration`: table layouts and any other declared memory fact) |
 | darc-cyty | deity-informant | `Layout`: objects, extents with proofs, overrun entries by kind, pointers and address tables, contradictions; `Cells`: scalar cells, record-family fields, mirrors `(store pc, bytes, object, always)` |
-| wayward-eagle | deity-informant, consumers | C ASTs and text; census counts |
+| deity-informant | deity-informant-emitc | Executable MLIR with explicit initialized storage, ordinary host calls and opaque source locations |
+| deity-informant-emitc | deity-informant | C99 source, declarations, diagnostics and per-line locations |
 | vagrant-moses | consumers | memory map, volatile ranges, entries, the machine for replay; from `freerun`, observed `trace.Facts`, run states and stages |
 | levytayshun | consumers | the C64 device model (a deity-informant `devices.Model`), machine description, oracle, call and frame checks |
-| deity-informant | consumers | `.c`, one `.h` per state of the song set, `info` (deopts, unreachable sides, extents, mirrors, checks) |
+| deity-informant | consumers | `.c`, one `.h` per state of the song set, `info` (traps, allocations, source maps, emission counts and fold decisions) |
 
 ## Placing a capability
 
@@ -93,9 +94,10 @@ Ask in order and stop at the first yes:
 7. Is it about the program's memory objects (tables, extents, records, words, pointers,
    overrun entries, which stores need mirrors, external assertions, layout recovery)? Then
    darc-cyty.
-8. Is it a C rewrite or a C measure that needs no machine knowledge? Then wayward-eagle.
-9. Does it turn facts and the memory model into IR or C (storage, deopts, structuring,
-   printing, emitting decided mirrors, replaying the lift)? Then deity-informant.
+8. Does it translate a verified MLIR module to C without machine knowledge? Then
+   deity-informant-emitc.
+9. Does it turn machine facts and the memory model into executable MLIR, handle
+   per-state initialization, or replay the compiled lift? Then deity-informant.
    This includes interval and value-set analysis over di-lift's own program. Its instruction
    variants, certified run facts, address sets and deopt paths determine which values can
    reach each access. Opcode semantics and analyses that need only plain 6502 code and
@@ -113,7 +115,7 @@ Tie-breakers:
   inputs. One that reads a higher layer's output, such as the lifted IR, is first restated on
   lower inputs and then moved. It never moves down by importing upward.
 - **Decide or emit.** The layer that decides owns the rule, and the layer that emits takes the
-  decision as data. darc-cyty decides mirrors and deity-informant prints them.
+  decision as data. darc-cyty supplies table extents to deity-informant.
   cloudchaymber proves sides unreachable, awhbitahl gives the proof's inputs, and
   deity-informant folds the sides.
 - **Generic or specific.** Anything that holds for any 6502 program goes in a library. Player,
@@ -137,11 +139,12 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
    carries its provenance: song or synthetic.
 4. darc-cyty builds the **memory model** from the song facts, cloudchaymber's code bounds and
    the external assertions.
-5. deity-informant **lifts** once from the union and the model. The result is one plain `.c`
-   and one `.h` per state of the song set.
-6. wayward-eagle's reducer is applied inside the lift. The consumer then **gates** the
-   result: exact replay against the original, zero unbounded accesses, zero unmirrored stores,
-   and readability and size budgets (virtuous-cycles, wayward-eagle's census).
+5. deity-informant **lifts** from the union and the memory model. It lowers one
+   executable MLIR module per initial state, then partitions common code and
+   initialized storage. See [MLIR inspection](planner.md).
+6. deity-informant-emitc verifies the MLIR with `mlir-opt` and emits C99.
+   [C generation](cgen.md) provides a shared code body and a header for each
+   state. The consumer checks replay and applies its cost budgets.
 
 ## Rules
 
@@ -150,7 +153,7 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 - Certified run facts are the lift's proof. Nothing they give is re-derived statically.
   Observed facts never prove anything.
 - The proof is the union of certified facts over the song set. One `.c` serves the set.
-  Song-specific sizes and constants are only in the headers, in plain C with no conditionals.
+  The initialized data and optional prologue belong to each state’s header.
 - A fact outside a static bound is a lift error, never a residue to accept.
 - Static analysis narrows or checks a decision. It widens one only where the code genuinely
   bounds it (a mask, a compare, a loop bound). A range that is only the domain of a value
@@ -207,12 +210,8 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 
 - Tables are declared at their true extents, in the original memory order.
 - A table that play reads past carries annotated overrun entries for the bytes it reaches.
-  Song data and unchanging code are ordinary bytes. A variable or self-modified code byte is
-  mirrored.
-- darc-cyty decides mirrors. A store gets one into an object only where a load of that object
-  is a view read, and some certified run of the load reads a byte the store writes. A store
-  outside its object does nothing.
-- Overrun entries into the next declared object are that object's storage, never copies.
+  A declaration can end before the last certified access. The layout records that
+  access so the lifter can account for aliases with neighboring objects.
 - External memory assertions (table layouts and any other declared fact about memory) are
   always accepted as input. Where an assertion and the facts disagree, the model reports a
   contradiction and never silently picks one.
@@ -223,30 +222,22 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 - The native lift is given the certified executed set and edges, synthetic ones included.
   Code no fact reaches is a de-optimisation exit, not analysed code. Discovery without facts
   is a check, never a source of code.
-- Self-modified opcodes and patched jump operands are operations assigned where play stores
-  them, never flags tested at the site.
-- An access through a self-modified operand takes its addresses from the certified accesses at
-  that site.
-- An access is served by the object that holds its addresses, whatever established them.
-- Every mirror darc-cyty decides is printed as a redundant assign wherever play stores the
-  byte. No mirror is dropped.
-- Storage is decided by the facts, never by the address class. A byte is a local only where
-  the facts hold it scratch and no value of it crosses a call. The two cells of a word share
-  one storage.
-- An access's addresses and pointer words come from the certified facts. No static pointer
-  analysis bounds a lifted access: a lift with no certified facts (the SMC corpus, banked
-  memory) reads and writes through exact checked helpers. Page-1 storage is still decided by
-  the lift's stack plans, not from the facts (heights, page-1 accesses, scratch).
-- The SMC corpus's banked oracle (`smc/banked.py`) keeps observing until awhbitahl's banked
-  certification replaces its observation; the oracle's labels and lift check stay in the
-  corpus.
+- The lift uses the certified opcode variants and the addresses reached through
+  patched operands. Its memory lowering groups overlapping access intervals
+  into one allocation, so a write through one view is visible from another.
+- A table declaration describes the logical object. The [extent replay tests](../tests/test_extents.py)
+  check observable writes past a short declaration against the original machine.
+- The optimizer can promote scratch bytes to SSA when all paths write them
+  before use. Dynamic accesses keep their possible targets in memory.
+- The [SMC scenarios](smc-scenarios.md) also check native lifts without certified
+  facts, including programs that use banked memory.
 
-### Readability and gates
+### C generation and validation
 
-- deity-informant applies wayward-eagle's rewrites. Rewrites that need machine facts are
-  deity-informant's, and C-only rewrites are wayward-eagle's.
-- The consumer owns the gates and budgets. Budgets only tighten, and a loosening is accepted
-  only by the user.
+- deity-informant resolves device behavior, memory aliases and checks before C
+  generation. The standalone compiler accepts ordinary MLIR operations and
+  preserves source locations for the caller.
+- The consumer chooses the replay oracle, supported workloads and cost budgets.
 
 ## Where things live
 
@@ -273,8 +264,8 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 | Code coverage | `awhbitahl.coverage` |
 | Tables, extents, records, overrun entries, external assertions, pointers and address tables | `darc_cyty.extents` (scalar words: to add) |
 | Scalar cells, record-family fields, view reads, mirror decisions | `darc_cyty.cells` |
-| C readability rewrites and census | `wayward_eagle` (`c`, `census`) |
-| IR, native lift, storage, regions, packing, structuring, printing, harness | `deity_informant` (`wholeprog`, `crates/`, `cgen`) |
+| MLIR verification and C99 emission | `deity_informant_emitc` (`emit`) |
+| Native lift, storage, MLIR lowering, partitioning and replay | `deity_informant` (`wholeprog`, `crates/`, `cgen`) |
 | Device-model type, call records, SMC overlay and scenario corpus | `deity_informant` (`devices`, `records`, `sleigh`, `smc`) |
 | Song sets, variants, the table oracle, declared layouts, gates | the consumer (gravity-inversion) |
 | Budgets | `virtuous-cycles`, configured by the consumer |

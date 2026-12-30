@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from test_cgen import fixture_prefix, pytestmark  # noqa: F401  pylint: disable=unused-import
-from deity_informant.cgen import mlir, printer, regions
+from deity_informant.cgen import mlir, optimizer, regions
 
 
 @pytest.mark.parametrize(
@@ -40,7 +40,7 @@ def test_forward_only_across_returning_paths(prefix, exit_path):
     """
     top = mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], source))
     mem = regions.Memory(bytes(65536), np.zeros(65536, dtype=bool), [], (0, 0))
-    mod = printer.Module(top, mem)
+    mod = optimizer.Module(top, mem)
     mod.prefix = prefix
     mod.drop_unused()
     helper, entry = mod.by_name["helper"], mod.by_name["entry"]
