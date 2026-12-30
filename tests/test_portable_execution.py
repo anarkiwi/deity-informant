@@ -297,3 +297,24 @@ def test_direct_word_offset_uses_same_view_as_indexed(prefix):
     text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
     assert text.count("callee = @read_data_0000_at") == 2
     assert _writes(prefix, text, ["play"]) == [(256, 37), (256, 89)]
+
+
+def test_read_instrumentation(prefix):
+    """Observe the storage access before the device write consumes it."""
+    image, labels, loaded = cg.assemble("""
+play:   LDA count
+        STA $C000
+        RTS
+count:  .byte 7
+end:
+""")
+    source, _, _ = cgen.translate(
+        image,
+        [(labels["play"], "play")],
+        [cg.W.IO],
+        translation=cgen.Translation(loaded=loaded),
+        output=cgen.Output(prefix=prefix, preserve_loads=True),
+    )
+    load = next(line for line in source.splitlines() if " = memory_" in line)
+    value = load.split()[1]
+    assert source.index(load) < source.index(f"io_write(49152u, {value});")

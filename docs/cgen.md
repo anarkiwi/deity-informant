@@ -215,3 +215,11 @@ writes serializable metadata.
 
 See [module capture](planner.md) for auditing word and table operations and
 [MLIR experiments](mlir-experiments.md) for optimization experiments.
+
+### Instrumenting reads
+
+Use `Output(preserve_loads=True)` when instrumenting the generated C to
+observe reads. EmitC retains explicit loads and passes loaded values into
+outlined helpers. This exposes the reads still present in the lowered MLIR.
+It does not recover reads eliminated earlier in lifting or make storage
+volatile. Apply instrumentation before compiling the C.
