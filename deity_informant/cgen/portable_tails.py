@@ -3,6 +3,8 @@
 from collections import defaultdict
 from dataclasses import replace
 
+from deity_informant_emitc.ir import Block
+
 from . import mlir
 
 
@@ -75,7 +77,7 @@ def _redirect(fn, block, tail, move, helper, frames):
 
 
 def _helper(helper, rows):
-    body = mlir.Block([("%index", "i8"), ("%value", "i8")])
+    body = Block(args=[("%index", "i8"), ("%value", "i8")])
     columns = list(zip(*(r[2] for r in rows), strict=True))
     moved = [r[2][0] for r in rows if r[3]]
     if moved:

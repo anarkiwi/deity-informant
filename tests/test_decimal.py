@@ -9,11 +9,10 @@ from functools import partial
 
 import pytest
 
+from deity_informant_6502 import _native as native
 from deity_informant_6502 import alu
 from deity_informant_6502.isa import lift
 from deity_informant_6502.vm import PcodeVM
-
-native = pytest.importorskip("deity_informant._native")
 
 ORG, ZP, STEP = 0x1000, 0, 3
 # opcode, reference, operand in the zero page (else inline)

@@ -112,7 +112,7 @@ and results if neither byte is also a data target.
   the facts of the executed members.
 - **Table boundaries describe the proof.** `Translation.tables` accepts a
   [deity-informant-memory declaration](https://github.com/anarkiwi/deity-informant-memory/blob/main/docs/extents.md).
-  The default detects extents. `darc_cyty.extents.NONE` disables detection.
+  The default detects extents. `deity_informant_memory.extents.NONE` disables detection.
   To inspect the objects and accesses past their boundaries, use
   `program.extents.objects` and `program.extents.overruns()` when a layout is
   present. For example, a store past a declared table can change the byte

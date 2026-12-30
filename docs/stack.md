@@ -265,8 +265,8 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 | Synthetic facts and provenance song/synthetic | `deity_informant_evidence.synth` |
 | Footprint, song data | `deity_informant_evidence.facts` (`footprint`, `song_data`) |
 | Code coverage | `deity_informant_evidence.coverage` |
-| Tables, extents, records, overrun entries, external assertions, pointers and address tables | `darc_cyty.extents` (scalar words: to add) |
-| Scalar cells, record-family fields, view reads, mirror decisions | `darc_cyty.cells` |
+| Tables, extents, records, overrun entries, external assertions, pointers and address tables | `deity_informant_memory.extents` (scalar words: to add) |
+| Scalar cells, record-family fields, view reads, mirror decisions | `deity_informant_memory.cells` |
 | MLIR verification and C99 emission | `deity_informant_emitc` (`emit`) |
 | Native lift, storage, MLIR lowering, partitioning and replay | `deity_informant` (`wholeprog`, `crates/`, `cgen`) |
 | Device-model type, call records, SMC overlay and scenario corpus | `deity_informant` (`devices`, `records`, `sleigh`, `smc`) |

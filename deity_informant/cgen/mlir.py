@@ -12,8 +12,11 @@ import shutil
 import subprocess
 from contextvars import ContextVar
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
+
+from deity_informant_emitc import ir
 
 experiment = ContextVar("mlir_experiment", default=None)
 IMAGE = "di-mlir:llvm22-feedback"
@@ -97,74 +100,19 @@ def optimize(text, prefix, keep=frozenset()):
 
 
 @dataclass(eq=False)
-class Block:
-    """A block: its label, arguments ``[(name, type)]`` and operations; equal to itself alone."""
+class Op(ir.Op):
+    """An EmitC operation with lift provenance and mutable properties."""
 
-    args: list = field(default_factory=list)
-    ops: list = field(default_factory=list)
-    name: str = ""
-
-
-@dataclass(eq=False)
-class Op:  # pylint: disable=too-many-instance-attributes
-    """A generic-form operation, equal to itself alone."""
-
-    name: str
-    res: list
-    args: list
-    props: str
-    regions: list
-    types: tuple = ((), ())
-    parent: Block | None = None
-    succs: list = field(default_factory=list)
     pc: int | None = None
     #: ``((pc, node), ...)`` of the location: the instruction and lift node first, then each
     #: call site it was inlined through, innermost first.
     loc: tuple = ()
-    #: The text of the location, as printed.
-    where: str = ""
-    #: The discardable attributes, as printed (``props`` holds them too, after its own).
-    attrs: str = ""
     view_id: int | None = None
 
-    def prop(self, key):
-        """The text of property ``key`` (quotes stripped), or None."""
-        return _props(self.props).get(key)
-
-    def int_prop(self, key):
-        """The integer value of property ``key`` (``value = 5 : i8``)."""
-        return int(self.prop(key).split(":")[0].strip().replace("true", "1").replace("false", "0"))
-
-    def ints(self, key):
-        """The integers of an ``array<i32: ...>`` or ``dense<...>`` property ``key``."""
-        inner = (self.prop(key) or "<>").split("<", 1)[1].split(">")[0]
-        body = inner.split(":", 1)[1] if inner.startswith("i") else inner
-        bits = {"true": "1", "false": "0"}
-        return [int(bits.get(x.strip(), x)) for x in body.strip(" []").split(",") if x.strip()]
-
-    def edges(self):
-        """``[(successor label, [operand index], case)]`` of a ``cf`` terminator: ``case`` is
-        True or False for ``cond_br``, a ``switch`` case value (None for its default) and None
-        for ``br``."""
-        if self.name == "cf.br":
-            return [(self.succs[0], list(range(len(self.args))), None)]
-        if self.name == "cf.cond_br":
-            _, n, _ = self.ints("operandSegmentSizes")
-            rest = range(1 + n, len(self.args))
-            return [
-                (self.succs[0], list(range(1, 1 + n)), True),
-                (self.succs[1], list(rest), False),
-            ]
-        if self.name == "cf.switch":
-            _, n, _ = self.ints("operandSegmentSizes")
-            out, at = [(self.succs[0], list(range(1, 1 + n)), None)], 1 + n
-            for succ, k, v in zip(
-                self.succs[1:], self.ints("case_operand_segments"), self.ints("case_values")
-            ):
-                out.append((succ, list(range(at, at + k)), v))
-                at += k
-            return out
-        return []
+    @property
+    def properties(self):
+        """Cache by spelling because rewrites replace props in place."""
+        return _props(self.props)
 
 
 #: The bits of a type's values, an ``index`` an address.
@@ -237,31 +185,15 @@ OP_HEAD = re.compile(
     r'^\s*(?:(%[\w$.-]+)(?::(\d+))? = )?"([\w.]+)"\(([^)]*)\)'
     r"(?:\[([^\]]*)\])?\s*(<\{.*?\}>)?\s*(.*)$"
 )
-_TAIL = re.compile(r"^(?:\{.*\}\s*)?:\s*\((.*?)\)\s*->\s*(.*)$")
+_TAIL = re.compile(r"^(?:\{(.*)\}\s*)?:\s*\((.*?)\)\s*->\s*(.*)$")
 BLOCK_HEAD = re.compile(r"^\s*\^([\w]+)(?:\((.*)\))?:\s*(?://.*)?$")
-
-
-def type_list(text):
-    """A type list ``(i8, i16)``, ``i8`` or ``()``, split at top-level commas."""
-    text = text.strip()
-    if text.startswith("(") and text.endswith(")"):
-        text = text[1:-1]
-    out, depth, cur = [], 0, ""
-    for ch in text:
-        depth += (ch in "<([") - (ch in ">)]")
-        if ch == "," and depth == 0:
-            out.append(cur.strip())
-            cur = ""
-        else:
-            cur += ch
-    return [t for t in [*out, cur.strip()] if t]
 
 
 @functools.lru_cache(maxsize=1 << 16)
 def _props(text):
     """``{key: text}`` of printed properties ``text``, quotes stripped, a key's first."""
-    items = (x.partition(" = ") for x in reversed(type_list(text.replace("->", "\u2192"))))
-    return {k.strip(): v.strip().replace("\u2192", "->").strip('"') for k, _, v in items}
+    items = (x.partition(" = ") for x in reversed(ir.type_list(text)))
+    return MappingProxyType({k: v.strip('"') for k, _, v in items})
 
 
 def result_names(name, count):
@@ -324,9 +256,14 @@ def strip_locs(s):
 
 
 def _close(op, rest):
-    m = _TAIL.match(rest.strip())
-    assert m, rest
-    op.types = (type_list(m.group(1)), type_list(m.group(2)))
+    match = _TAIL.match(rest.strip())
+    if not match:
+        raise ValueError(f"invalid MLIR operation suffix: {rest}")
+    attrs, inputs, outputs = match.groups()
+    if attrs:
+        op.attrs = attrs
+        op.props = ", ".join(filter(None, (op.props, attrs)))
+    op.types = (ir.type_list(inputs), ir.type_list(outputs))
 
 
 def generic(op):
@@ -374,51 +311,54 @@ def parse(text):
             m = BLOCK_HEAD.match(s)
             assert m, s
             args = []
-            for a in type_list(m.group(2) or ""):
+            for a in ir.type_list(m.group(2) or ""):
                 n, t = a.split(":", 1)
                 args.append((n.strip(), t.strip()))
             region = stack[-1].regions[-1]
             if region and not region[-1].ops and not region[-1].args and not region[-1].name:
                 region[-1].args, region[-1].name = args, m.group(1)
             else:
-                region.append(Block(args, name=m.group(1)))
+                region.append(ir.Block(args=args, name=m.group(1)))
             continue
         if s.startswith("}"):
             op = stack[-1]
             if s.startswith("}, {"):
-                op.regions.append([Block()])
+                op.regions.append([ir.Block()])
                 continue
             assert s.startswith("})"), s
             stack.pop()
+            op.pc, op.loc, op.where = pc, chain, where
             _close(op, s[2:])
             continue
         m = OP_HEAD.match(s)
         assert m, s
         res, count, name, args, succ, props, rest = m.groups()
-        attrs = ATTRS.match(rest)
         op = Op(
             name,
             result_names(res, count),
             [a.strip() for a in args.split(",") if a.strip()],
-            ", ".join(filter(None, [(props or "<{}>")[2:-2], attrs and attrs.group(1)])),
+            (props or "<{}>")[2:-2],
             [],
             succs=[x.strip()[1:] for x in (succ or "").split(",") if x.strip()],
             pc=pc,
             loc=chain,
             where=where,
-            attrs=attrs.group(1) if attrs else "",
         )
         if stack:
             block = stack[-1].regions[-1][-1]
             op.parent = block
             block.ops.append(op)
+        elif top is not None:
+            raise ValueError("multiple top-level operations")
         else:
             top = op
         if rest.startswith("({"):
-            op.regions.append([Block()])
+            op.regions.append([ir.Block()])
             stack.append(op)
             if rest.strip() != "({":
                 raise ValueError(f"unexpected region head: {s}")
         else:
             _close(op, rest)
+    if stack:
+        raise ValueError("unclosed MLIR region")
     return top

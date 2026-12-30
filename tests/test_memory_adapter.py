@@ -3,10 +3,10 @@
 from dataclasses import replace
 
 from deity_informant_evidence import banked, runfacts
+from deity_informant_memory.cells import cells
 from jennings import acme
 
 from deity_informant.memory_adapter import extents
-from deity_informant.memory_adapter.cells import cells
 
 
 def test_executed_start_and_declared_view():

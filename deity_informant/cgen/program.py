@@ -16,10 +16,11 @@ from deity_informant_evidence.trace import Facts
 from deity_informant_analysis import frontier, masks, ranges
 from deity_informant_analysis.flow.graph import STOPS
 from deity_informant_6502.isa import OPCODES
-from deity_informant.memory_adapter import extents as table_extents
-from deity_informant.memory_adapter.cells import cells as decide_cells
+from deity_informant_memory.extents import Layout, NONE as NO_TABLES
+from deity_informant_memory.cells import cells as decide_cells
 
 from .. import underlay, wholeprog
+from ..memory_adapter import extents as table_extents
 from . import emit, portable_inventory, traps as trapinfo
 from .regions import code_bytes
 
@@ -94,7 +95,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
     #: (``deity_informant_evidence.synth.join``), else :attr:`proof`.
     paths: certified.Facts | None = None
     #: The proven table extents (:func:`deity_informant.memory_adapter.extents.layout`), with them.
-    extents: table_extents.Layout | None = None
+    extents: Layout | None = None
     #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`), a
     #: check of the run facts.
     ranges: dict | None = None
@@ -205,7 +206,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     """
     if under is not None and proof is None:
         raise ValueError("run facts show what a bank port maps: it needs proof")
-    if proof is None and tables not in (None, table_extents.NONE):
+    if proof is None and tables not in (None, NO_TABLES):
         raise ValueError("declared tables are placed by run facts: they need proof")
     image, entries = bytes(image), list(entries)
     played, state, other = entries, None, None
@@ -282,7 +283,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     def layout_of(prog):
         """The table layout of the song set's facts over the index ranges of ``prog``'s code,
         None without proof or tables."""
-        if given is None or tables == table_extents.NONE:
+        if given is None or tables == NO_TABLES:
             return None, None
         funcs, _ = _ranked([prog])
         query = ranges.of_lift(
@@ -323,9 +324,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
 
     observe = wholeprog._observer.get()
     session = (
-        _lift_session()
-        if given is not None and tables != table_extents.NONE and synthetic is None
-        else None
+        _lift_session() if given is not None and tables != NO_TABLES and synthetic is None else None
     )
     unproven = frozenset()
     prog = timed("native", entries_lift, given)
@@ -409,7 +408,7 @@ def prologue_name(p):
 
 def _fields(layout):
     """``[(address, field)]``: each byte of each field DI memory adapter finds in the facts of
-    ``layout`` (:func:`deity_informant.memory_adapter.cells.cells` over all bytes),
+    ``layout`` (:func:`deity_informant_memory.cells.cells` over all bytes),
     and each scalar cell it decides, a field of its own, the fields numbered: the copies a
     lift folds keep their cells in one field, so copies whose cell is a scalar in one and
     no cell in another do not fold."""
