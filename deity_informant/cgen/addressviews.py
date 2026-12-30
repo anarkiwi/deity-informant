@@ -27,7 +27,7 @@ def _descriptor(name, region, start, base, stop, targets):
     return storage
 
 
-def _streams(mod, names):
+def streams_of(mod, names):
     """Block readers carry their registered stream identifier instead of an origin."""
     for b, (extents, _) in mod.block_objs.items():
         start, end = mod.mem.blocks[b]
@@ -98,7 +98,7 @@ def _evidence(mod, obj, pcs):
     return targets
 
 
-def _rows(mod, site, offsets):
+def rows_of(mod, site, offsets):
     """Match each instruction copy to its own displacement and data-slot indices."""
     if site.slot != "data" or len(site.pcs) != len(offsets) or not site.targets:
         return None
@@ -137,7 +137,7 @@ def _displaced(mod, obj, address, region, tables, spans):
     if not isinstance(anchor.coord, cn.Prov) or anchor.coord.word_kind != "relocated":
         return None
     site = origins[0]
-    known = _rows(mod, site, tables.get(table, ()))
+    known = rows_of(mod, site, tables.get(table, ()))
     if not known:
         return None
     base, rows = known
@@ -168,7 +168,7 @@ def bind(nodes, mod):
     if not reads:
         return {}
     regions = {r for r, _ in reads.values()}
-    streams = dict(_streams(mod, regions))
+    streams = dict(streams_of(mod, regions))
     owners, descriptors = _objects(mod, regions)
     result = {}
     tables = {name: values for (width, values), name in mod.tables.items() if width in (8, 16)}

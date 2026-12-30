@@ -555,6 +555,7 @@ def _recover(fn, candidates, rows, pairs, analyse, resolve, local_indices, origi
                     "recovered": recovered,
                     "reason": "" if recovered else reason,
                     "pair_rejection": reason,
+                    **cn.view_identity(node),
                     "low": sources[0] if sources else lo.name if lo else None,
                     "high": sources[1] if sources else hi.name if hi else None,
                     "index": index,

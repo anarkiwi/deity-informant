@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from deity_informant.cgen import cfunc, cnodes as cn, mlir, updates
+from deity_informant.cgen import bus, cnodes as cn, mlir, updates
 from deity_informant.cgen.access import AccessFacts
 
 
@@ -23,7 +23,7 @@ def _indirect(interval, data, region=None):
     load = mlir.Op("memref.load", ["%v"], ["%m", "%a"], "", [])
     sink = mlir.Op("func.return", [], ["%v"], "", [])
     fn = SimpleNamespace(mod=mod, users={"%v": [sink]}, dropped=set(), sinks={})
-    return cfunc._origin(fn, load, (0,), interval, region)
+    return bus.origin(fn, load, (0,), interval, region)
 
 
 @pytest.mark.parametrize(
@@ -53,7 +53,7 @@ def test_compound_keeps_both_accesses():
         own_accesses=lambda pc, write: {256, 257} if write else set(),
     )
     fn = SimpleNamespace(mod=mod, arg_src={}, defs={})
-    write = cfunc._origin(fn, store, (7, None, 9), (256, 257))
+    write = bus.origin(fn, store, (7, None, 9), (256, 257))
     assert write.targets == {256, 257} and write.role == "parameter_store"
     read, place = (cn.index("R0", cn.ident("i")) for _ in range(2))
     for node, origin in ((read, load), (place, write)):
@@ -74,7 +74,7 @@ def test_indirect_unattributed_slots_are_retained():
         accesses={(0, False): {240, 241, 256, 512, 768}},
     )
     mod = SimpleNamespace(proof=proof, access=access, modes=access.modes)
-    assert list(cfunc._slots(mod, 0, False)) == [
+    assert list(bus.bus_slots(mod, 0, False)) == [
         ("pointer_low", {240}),
         ("pointer_high", {241}),
         ("unknown", {256}),

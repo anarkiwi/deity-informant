@@ -202,6 +202,7 @@ def _reads(fn, body, tables, lanes, arrays):
         yield {
             "function": fn,
             "object": args[0].name,
+            **cn.view_identity(args[0]),
             **({"storage": storage} if storage else {}),
             "table": source,
             "kind": kind,

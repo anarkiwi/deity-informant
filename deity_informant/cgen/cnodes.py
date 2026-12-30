@@ -85,6 +85,13 @@ class Prov(Coord):
     origin: Origin | None = None
     companions: tuple[Origin, ...] = ()
     rejection: str = ""
+    view_id: int | None = None
+
+
+def view_identity(node):
+    """The pre-partition operation a planned construct implements, when captured."""
+    identity = getattr(node.coord, "view_id", None)
+    return {} if identity is None else {"view_id": identity}
 
 
 def prov(node):
@@ -105,7 +112,9 @@ def marked(node, rec):
     for k in node.__slots__[:-1]:
         setattr(out, k, getattr(node, k))
     at = node.coord
-    if isinstance(at, Prov) and (at.origin or at.halves or at.word_sources or at.word_kind):
+    if isinstance(at, Prov) and (
+        any((at.origin, at.halves, at.word_sources, at.word_kind, at.view_id is not None))
+    ):
         out.coord = replace(at, rec=rec, inner=at.rec)
     else:
         out.coord = Prov("", 0, rec=rec, inner=rec_of(node))

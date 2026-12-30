@@ -6,7 +6,7 @@ from functools import cached_property
 from pycparser import c_ast as c
 from wayward_eagle.c import flow, ints, query, text
 
-from . import cnodes as cn, lookaside, returnpairs, stateviews
+from . import cnodes as cn, composition, lookaside, returnpairs, stateviews
 
 
 def _load(expr):
@@ -47,42 +47,6 @@ def _producer(expr, globals_, names):
             if (mask := ints.literal(expr.right, 16)) and 0 < mask[0] < 255:
                 return {"kind": "mask", "mask": mask[0]}
     return None
-
-
-def _kind(low, high):
-    """Classify only exhaustive producer sets, independently of storage pairing."""
-    a, b = ({x["kind"] for x in half} for half in (low, high))
-    if not a or not b or "unresolved" in a | b:
-        return "unknown"
-    if a == b == {"constant"}:
-        return "constant_bytes"
-    if a == b == {"load"}:
-        return "indexed_bytes"
-    if a == b == {"state"}:
-        return "state_bytes"
-    if b <= {"predicate", "constant"} and "predicate" in b:
-        return "selected_high"
-    if a == {"constant"}:
-        return "fixed_low" if len({x["value"] for x in low}) == 1 else "selected_low"
-    if b == {"constant"}:
-        return "fixed_high" if len({x["value"] for x in high}) == 1 else "selected_high"
-    if a == {"state"} or b == {"state"}:
-        return "state_low" if a == {"state"} else "state_high"
-    if a == {"load"} and b == {"constant", "load"}:
-        return "selected_high"
-    if {"mask", "bitwise"} & (a | b):
-        return "packed_bits"
-    if a | b <= {"arithmetic", "constant"} and "arithmetic" in a & b:
-        return "arithmetic"
-    if a == {"load"} and b == {"arithmetic"}:
-        operators = {x["operator"] for x in high}
-        if operators == {">>"}:
-            return "shifted_high"
-        if operators == {"+"}:
-            return "added_high"
-    if any({"arithmetic", "load"} <= kinds for kinds in (a, b)):
-        return "loaded_or_updated"
-    return "unknown"
 
 
 def _prestore(st, touched):
@@ -256,4 +220,4 @@ class Origins:
         ):
             evidence["writes_at_use"] = sorted(touched)
             return "unknown", evidence
-        return _kind(a, b), evidence
+        return composition.classify(a, b), evidence

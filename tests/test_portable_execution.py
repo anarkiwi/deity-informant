@@ -131,3 +131,45 @@ def test_mixed_io_and_constant_check(prefix):
     assert "memref<1xi8>" in text and "memref<257xi8>" not in text
     assert all(s not in text for s in ("@M", "@G", "@codechk", "cgen.", "arith.kfam"))
     assert _writes(prefix, text, ["init", "play"]) == [(256, v) for v in (3, 4, 201, 42, 1)]
+
+
+def test_indexed_word_wraps_before_storage_offset(prefix):
+    src = """module {
+      memref.global "private" @M : memref<65536xi8>
+      func.func private @io_write(i16, i8)
+      func.func @word_join(%lo: i8, %hi: i8) -> i16 {
+        %a = arith.extui %lo : i8 to i16
+        %b = arith.extui %hi : i8 to i16
+        %n = arith.constant 8 : i16
+        %h = arith.shli %b, %n : i16
+        %v = arith.ori %a, %h : i16
+        return %v : i16
+      }
+      func.func @play(%arg: i8, %p: i8) {
+        %m = memref.get_global @M : memref<65536xi8>
+        %lo = arith.constant 254 : i8
+        %hi = arith.constant 255 : i8
+        %base = func.call @word_join(%lo, %hi) : (i8,i8) -> i16
+        %k = arith.constant 4 : i8
+        %inc = arith.addi %arg, %k : i8
+        %offset = arith.extui %inc : i8 to i16
+        %addr = arith.addi %base, %offset : i16
+        %i = arith.index_castui %addr : i16 to index
+        %v = memref.load %m[%i] : memref<65536xi8> loc("0x1000"("0:0"))
+        %port = arith.constant 256 : i16
+        func.call @io_write(%port, %v) : (i16, i8) -> ()
+        memref.store %lo, %m[%i] : memref<65536xi8> loc("0x1001"("0:1"))
+        return
+      }
+    }"""
+    image = bytearray(65536)
+    image[2] = 51
+    mem = regions.Memory(image, masks.mask(), [(256, 257)], (0, 3))
+    mod = printer.Module(mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)), mem)
+    mod.prefix = prefix
+    mod.addr_sets = {(0x1000, False): [(2, 3)], (0x1001, True): [(2, 3)]}
+    text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
+    assert "callee = @word_join_" in text
+    assert "callee = @read_data_0002_at" in text
+    assert "callee = @store_data_0002_at" in text
+    assert _writes(prefix, text, ["play", "play"]) == [(256, 51), (256, 254)]

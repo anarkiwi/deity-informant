@@ -20,6 +20,7 @@ from . import constructs, infojson, structure
 from .layout import Layout
 from .infojson import info_json
 from .program import Program, code_facts, jump_facts, lift, prologue_name
+from .portable_units import render_portable
 from .rendering import portable_modules, render
 
 __all__ = [
@@ -30,6 +31,7 @@ __all__ = [
     "jump_facts",
     "lift",
     "render",
+    "render_portable",
     "translate",
     "translate_portable",
 ]

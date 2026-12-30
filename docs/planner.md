@@ -470,6 +470,28 @@ For multiple initial states use `cgen.translate_portable` with the same
 Compile these alternatives separately as they define the same entry symbols.
 Inspect `diagnostics` for compiler decisions such as refining poison values.
 
+For one common implementation and separate initialized headers, call
+`cgen.render_portable(program, "lift.h", split=True)` on the program from
+`cgen.lift`. The result contains C files by filename, headers by state label
+and source maps by code filename. Write the selected header as `lift.h` and
+compile all the C files together. The state unit owns the globals and replay
+prologue. With `split=False`, the first result is a single string and the
+source map uses the key `None`. The renderer rejects states that require
+different executable bodies.
+
+To compare the executable module against a fresh boundary checkpoint, use
+
+```sh
+python -m deity_informant.cgen.planner build/boundary.json --view-coverage
+```
+
+The report lists zero-based indices into the semantic word and table rows.
+It checks emitted locations, follows both byte producers through branch and
+call edges, and checks table allocations and logical footprints. Role changes
+are reported separately from offsets, sparse indices and displaced rows.
+Locations identify the originating SSA operation even when the structured
+printer duplicates a use.
+
 DI applies the machine model, proof and device information before handing
 each initialized MLIR module to the compiler. This path bypasses the C
 printer and its word and table recovery, storage layout, split output and

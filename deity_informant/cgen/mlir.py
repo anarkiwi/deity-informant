@@ -125,6 +125,7 @@ class Op:  # pylint: disable=too-many-instance-attributes
     where: str = ""
     #: The discardable attributes, as printed (``props`` holds them too, after its own).
     attrs: str = ""
+    view_id: int | None = None
 
     def prop(self, key):
         """The text of property ``key`` (quotes stripped), or None."""

@@ -101,3 +101,52 @@ end:
     lines = src.read_text().splitlines()
     locations = json.loads(mapping.read_text())
     assert locations and all(lines[int(k) - 1].strip() for k in locations)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_common_code_with_state_headers(tmp_path, split):
+    image, labels, loaded = cg.assemble(cg.SHAREDOUT)
+    entries, states, name = cg.starts(image, labels, ("init", "play", "poke"), 0, range(2))
+    program, _ = cgen.lift(image, entries, [cg.W.IO], None, loaded, (), states, name)
+    code, headers, maps = cgen.render_portable(program, "lift.h", split=split)
+    assert set(headers) == {0, 1} and headers[0] != headers[1]
+    files = code if split else {None: code}
+    assert set(maps) == set(files) - {"lift_state.c"}
+    assert "void play(uint8_t);" in "".join(files.values())
+    sources = []
+    for filename, body in files.items():
+        path = tmp_path / (filename or "lift.c")
+        path.write_text(body)
+        sources.append(path)
+    for state, header in headers.items():
+        (tmp_path / "lift.h").write_text(header)
+        lib = harness.build(sources, tmp_path / f"test{state}.so")
+        calls = [("init", state), ("play", 0), ("poke", 0), ("play", 0)]
+        assert harness.replay(
+            lib,
+            image,
+            {"init": labels["init"], **{n: p for p, n in entries}},
+            calls,
+            [cg.W.IO],
+            noarg={"init"},
+        ) == len(calls)
+
+
+def test_common_code_keeps_live_status(tmp_path):
+    image, labels, loaded = cg.assemble("""
+entry:  ADC #1
+        STA $c000
+        RTS
+end:
+""")
+    program, _ = cgen.lift(image, [(labels["entry"], "entry")], [cg.W.IO], loaded=loaded)
+    source, headers, _ = cgen.render_portable(program, "lift.h")
+    assert "void entry(uint8_t, uint8_t);" in source
+    (tmp_path / "lift.h").write_text(headers[None])
+    path = tmp_path / "lift.c"
+    path.write_text(source)
+    lib = harness.build(path, tmp_path / "lift.so")
+    calls = [("entry", a) for a in (0, 127, 255)]
+    assert harness.replay(
+        lib, image, {"entry": labels["entry"]}, calls, [cg.W.IO], status={"entry"}
+    ) == len(calls)

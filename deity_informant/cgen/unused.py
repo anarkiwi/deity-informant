@@ -72,11 +72,11 @@ def marked(funcs):
     for f in funcs:
         for o in f.walk():
             what = f.promoted.get(id(o)), id(o) in f.dropped, id(o) in f.aware
-            if any(what):
+            if any(what) or o.view_id is not None:
                 mark = f"{HELD} = {len(kept)} : i64"
                 o.props = ", ".join(filter(None, (o.props, mark)))
                 o.attrs = ", ".join(filter(None, (o.attrs, mark)))
-                kept.append(what)
+                kept.append((what, o.view_id))
     return kept
 
 
@@ -84,7 +84,7 @@ def unmarked(f, kept):
     """``(operation, what was held of it)`` of the operations :func:`marked` marked."""
     for o in f.walk():
         if o.prop(HELD) is not None:
-            what = kept[o.int_prop(HELD)]
+            what, o.view_id = kept[o.int_prop(HELD)]
             o.props, o.attrs = (_HELD.sub("", x) for x in (o.props, o.attrs))
             yield o, what
 

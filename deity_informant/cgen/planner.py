@@ -19,6 +19,8 @@ from . import (
     evidence,
     infojson,
     inventory,
+    portable_views,
+    portable_origins,
     selection,
     templates,
 )
@@ -275,6 +277,26 @@ def replay(checkpoint):
     return source, headers
 
 
+def view_coverage(checkpoint):
+    """Match each recovered construct to an emitted MLIR operation per state."""
+    from deity_informant_emitc import emit  # pylint: disable=import-outside-toplevel
+
+    verify(checkpoint)
+    modules = checkpoint.get("boundary", {}).get("portable")
+    if not modules:
+        raise ValueError("missing portable modules")
+    return [
+        {
+            "state": item["state"],
+            **portable_views.coverage(checkpoint["semantic"], emit(item["module"])),
+            **portable_origins.compare(
+                checkpoint["semantic"], item["module"], checkpoint["boundary"]["logical_storage"]
+            ),
+        }
+        for item in modules
+    ]
+
+
 def main(argv=None):
     """Verify and query a JSON checkpoint."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -283,6 +305,7 @@ def main(argv=None):
     parser.add_argument("--address", type=lambda s: int(s, 0))
     parser.add_argument("--name")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--view-coverage", action="store_true")
     mode.add_argument("--templates", action="store_true")
     mode.add_argument("--replay", action="store_true")
     mode.add_argument(
@@ -296,6 +319,9 @@ def main(argv=None):
         if not 0 <= args.portable < len(modules):
             parser.error("no portable module at that index")
         print(modules[args.portable]["module"], end="")
+        return
+    if args.view_coverage:
+        print(json.dumps(view_coverage(data)))
         return
     if args.replay:
         replay(data)
