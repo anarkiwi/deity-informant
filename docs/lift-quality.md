@@ -57,7 +57,11 @@ and values. Counts report the workload once across instrumentation modes.
   `access_runs` of dense objects, explicit lane addresses, window origins
   and member offsets from the [inventory](portable-inventory.md).
   A gap inside an object's bounds can belong to another object.
-  Unmapped live addresses fail the workload.
+  Unmapped live addresses fail the workload. The measurement row lists
+  them under `unmapped_live_addresses`. The summary groups failures under
+  `failure_counts`, distinguishing `unmapped_live`, `missing_symbol`,
+  `ram_mismatch` and external tool failures. An incomplete mapping alone
+  does not establish a value mismatch.
 * `blocks` and `edges` are GCC's blocks and reported branch edges for the
   optimized C source file. Only the lift is instrumented. Header code and
   the harness are excluded from these totals. Covered blocks executed at

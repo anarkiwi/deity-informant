@@ -66,11 +66,13 @@ def test_incomplete_rows(tmp_path):
     row["metrics"].update(checked_calls=3, unmapped_live_bytes=1)
     with pytest.raises(ValueError, match="incomplete"):
         scorecard.summarize([row])
-    row.update(error="state mismatch")
+    row.update(error="state mismatch", failure="ram_mismatch", songs=3)
     saved = tmp_path / "saved.jsonl"
     saved.write_text(json.dumps(row))
     assert scorecard.main(["--input", str(saved), "--out", str(tmp_path)]) == 1
     data = json.loads((tmp_path / "summary.json").read_text())
+    assert data["failure_counts"] == {"ram_mismatch": 1}
+    assert data["states_checked"] == data["passed"] == 0
     assert data["failed"] == [["a", 1, 2]] and not data["metrics"]
 
 
@@ -101,13 +103,18 @@ def test_overlap_live_check(tmp_path):
         "dense": dict(member, access_runs=[(10, 11), (12, 14)], padding=[(13, 13)]),
         "packed": dict(member, addresses=[11, 15], offset=4),
         "data": {"kind": "struct", "mutable": True, "bytes": 6},
+        "fixed": dict(member, mutable=False, backing="fixed", bytes=2, runs=[(10, 12)]),
     }
     bindings, stats = audit.bindings(storage, {10, 11, 12, 13, 15})
     assert stats["checked_live_bytes"] == 4 and stats["unmapped_live_bytes"] == 1
     assert stats["classified_live_bytes"] == 1
+    assert stats["immutable_live_bytes"] == 2
     source = tmp_path / "live.c"
-    source.write_text("unsigned char data[6]={1,99,3,42,2,4};")
+    source.write_text("unsigned char data[6]={1,99,3,42,2,4}; const unsigned char fixed[2]={1,2};")
     lib = harness.build(source, tmp_path / "live.so")
+    with pytest.raises(audit.AuditError, match="missing") as absent:
+        audit.Boundaries(lib, {"missing": (1, [(0, 10)])})
+    assert absent.value.category == "missing_symbol"
     observer = audit.Boundaries(lib, bindings)
     memory = bytearray(range(16))
     memory[10:13] = bytes([1, 2, 3])
@@ -200,3 +207,62 @@ def test_schema(tmp_path):
     args.suite.write_text('{"schema":2}')
     with pytest.raises(ValueError, match="schema"):
         list(scorecard._jobs(args))
+
+
+def test_instrumented_failure(tmp_path):
+    source = tmp_path / "incorrect.c"
+    source.write_text(
+        "#include <stdint.h>\nuint8_t data;\nvoid init(void) {}\n"
+        "void play(uint8_t a) { data = a + 1; }\n"
+    )
+    cell = {
+        "kind": "scalar",
+        "mutable": True,
+        "address": 32,
+        "bytes": 1,
+        "backing": "data",
+        "offset": 0,
+        "access_runs": [(32, 33)],
+    }
+    layout = {"storage": {"data": cell}}
+    result = SimpleNamespace(path=source, info={"status": [], "inventory": {"layouts": [layout]}})
+    proof = Facts(certificates=({"own": {"live": [32, 33]}},))
+    image, labels = assemble("init: RTS\nplay: RTS\n")
+    with pytest.raises(audit.AuditError, match=r"call 1, RAM \$0020") as mismatch:
+        audit.replay(
+            result,
+            image,
+            [(labels[name], name) for name in ("init", "play")],
+            [("init", 0), ("play", 0)],
+            [],
+            proof,
+            [],
+            set(),
+        )
+    assert mismatch.value.category == "ram_mismatch"
+    assert result.info["inventory"]["unmapped_live_addresses"] == [33]
+
+
+def test_coverage_excludes_headers(tmp_path):
+    src = tmp_path / "lift.c"
+    files = [
+        {"file": str(tmp_path / "lift.h")},
+        {
+            "file": str(src),
+            "functions": [{"blocks": 4, "blocks_executed": 3}],
+            "lines": [
+                {"line_number": 6, "count": 3, "branches": [{"count": 3}, {"count": 0}]},
+                {"line_number": 9, "count": 0, "branches": []},
+            ],
+        },
+    ]
+    assert audit.coverage(files, src, {6, 9}) == {
+        "blocks": 4,
+        "blocks_covered": 3,
+        "edges": 2,
+        "edges_covered": 1,
+        "guard_lines": 2,
+        "guard_lines_covered": 1,
+    }
+    with pytest.raises(ValueError, match="gcov"):
+        audit.coverage(files[:1], src, set())

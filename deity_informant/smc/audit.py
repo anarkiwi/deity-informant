@@ -15,6 +15,14 @@ from ..cgen import harness
 from ..cgen.infojson import plain
 
 
+class AuditError(AssertionError):
+    """A replay failure with a stable classification for aggregation."""
+
+    def __init__(self, category, detail):
+        super().__init__(detail)
+        self.category = category
+
+
 def bindings(storage, live):
     """Physical offsets for every copy of a certified live machine byte."""
     locations = defaultdict(list)
@@ -57,7 +65,10 @@ class Boundaries:
     def __init__(self, lib, locations):
         self.views = []
         for name, (size, pairs) in locations.items():
-            raw = (ctypes.c_uint8 * size).in_dll(lib, name)
+            try:
+                raw = (ctypes.c_uint8 * size).in_dll(lib, name)
+            except ValueError as exc:
+                raise AuditError("missing_symbol", str(exc)) from exc
             offsets, addresses = np.asarray(pairs, dtype=np.intp).T
             self.views.append((np.ctypeslib.as_array(raw), offsets, addresses))
         self.visits = Counter()
@@ -71,8 +82,9 @@ class Boundaries:
             got, want = view[offsets], ram[addresses]
             if not np.array_equal(got, want):
                 i = np.argmax(got != want)
-                raise AssertionError(
-                    f"call {n}, RAM ${addresses[i]:04x}: got {got[i]}, expected {want[i]}"
+                raise AuditError(
+                    "ram_mismatch",
+                    f"call {n}, RAM ${addresses[i]:04x}: got {got[i]}, expected {want[i]}",
                 )
         pcs = result["pcs"]
         self.totals["reference_instructions"] += len(pcs)
@@ -118,6 +130,9 @@ def replay(result, image, entries, calls, volatile, proof, sensitive, guards):
         raise ValueError("audit requires one initial state")
     live = set(proof.certificates[0]["own"]["live"])
     locations, state = bindings(result.info["inventory"]["layouts"][0]["storage"], live)
+    if state["unmapped_live_bytes"]:
+        mapped = {a for _, pairs in locations.values() for _, a in pairs}
+        result.info["inventory"]["unmapped_live_addresses"] = sorted(live - mapped)
     src = result.path.resolve()
     with TemporaryDirectory(dir=src.parent) as work:
         obj = Path(work) / "profile.o"
@@ -142,7 +157,10 @@ def replay(result, image, entries, calls, volatile, proof, sensitive, guards):
         )
         if process.returncode:
             raise RuntimeError(f"instrumented replay exited {process.returncode}: {process.stderr}")
-        totals, counts = json.loads(process.stdout)
+        response = json.loads(process.stdout)
+        if "failure" in response:
+            raise AuditError(response["failure"], response["detail"])
+        totals, counts = response
         data = subprocess.check_output(["gcov", "-jbut", obj], text=True)
         measured = coverage(json.loads(data)["files"], src, guards)
     return {**totals, **state, **measured}, Counter({int(k): v for k, v in counts.items()})
@@ -151,4 +169,7 @@ def replay(result, image, entries, calls, volatile, proof, sensitive, guards):
 if __name__ == "__main__":
     request = json.load(sys.stdin)
     request["obj"] = Path(request["obj"])
-    print(json.dumps(_run(**request)))
+    try:
+        print(json.dumps(_run(**request)))
+    except AuditError as error:
+        print(json.dumps({"failure": error.category, "detail": str(error)}))

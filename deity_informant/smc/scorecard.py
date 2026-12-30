@@ -5,7 +5,8 @@ import csv
 import hashlib
 import json
 import multiprocessing
-from collections import defaultdict
+import subprocess
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -164,14 +165,20 @@ def summarize(rows, baseline=None):
             columns[name][key] = value
     if len(players) != len(current):
         players.clear()
-    result = {"attempted": len(current), "failed": failed, "metrics": {}}
+    result = {
+        "attempted": len(current),
+        "passed": len(current) - len(failed),
+        "failed": failed,
+        "failure_counts": dict(Counter(current[k].get("failure", "unknown") for k in failed)),
+        "metrics": {},
+    }
     if prior is not None:
         result["new_failures"] = [k for k in failed if previous[k]]
         result["fixed"] = [k for k in columns.get("plays", {}) if not previous[k]]
     if len(songs) == len({key[0] for key in current}):
         result.update(
             states_available=sum(songs.values()),
-            states_checked=len({key[:2] for key in columns["plays"]}),
+            states_checked=len({key[:2] for key in columns.get("plays", {})}),
         )
     ratios = {**_RATES, **_COSTS}
     for name, column in columns.items():
@@ -235,8 +242,13 @@ def _run(job):
             else _psid(source, row)
         )
         row["metrics"] = report["metrics"]
+        if missing := report.get("unmapped_live_addresses"):
+            row.update(failure="unmapped_live", unmapped_live_addresses=missing)
         _values(row)
+    except subprocess.CalledProcessError as exc:
+        row.update(failure="tool", error=str(exc))
     except Exception as exc:  # pylint: disable=broad-exception-caught
+        row.setdefault("failure", getattr(exc, "category", type(exc).__name__))
         row["error"] = f"{type(exc).__name__}: {exc}"
     return plain(row)
 
