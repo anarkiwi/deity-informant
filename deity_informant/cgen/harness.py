@@ -179,13 +179,16 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     noarg=(),
     status=(),
     bank=None,
+    observe=None,
 ):
     """Make ``calls`` ``[(name, a)]`` of the library on its own memory and the reference at
     ``pcs[name]`` from ``image``; AssertionError at the first call whose log differs. With
     ``trap`` ``(n, k)`` call ``n`` traps with ``k`` and the replay ends there; the entries
     ``noarg`` take no argument in C (a replayed init), the reference's ``A`` still ``a``, and
     those of ``status`` (``info["status"]``) the status byte too, :data:`ENTRY_P`. ``bank``: the
-    bank map the reference sees memory through (:func:`.wholeprog.reference_call`)."""
+    bank map the reference sees memory through (:func:`.wholeprog.reference_call`).
+    With ``observe``, trace instructions and call ``observe(n, ref, result, got)`` at
+    every matching boundary. The reference memory is borrowed for this call only."""
     logs = _bind(lib, image, sensitive)
     fns = {name: ctypes.cast(getattr(lib, name), ctypes.c_void_p) for name in pcs}
     ref, dev = bytearray(image), bytearray(image)
@@ -204,11 +207,14 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
             log=True,
             bank=bank,
             dev=dev,
+            trace=observe is not None,
         )
         log = [(addr, v, w) for addr, v, _c, w in r["log"]]
         want = _wanted(log, keep)
         assert k < 0, (n, name, "trap", k)
         _same(got, want, n, name)
+        if observe is not None:
+            observe(n, ref, r, got)
     return len(calls)
 
 

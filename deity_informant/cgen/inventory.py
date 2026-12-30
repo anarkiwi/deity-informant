@@ -40,6 +40,8 @@ def _table(fn, op, obj, row, words):
         storage["offset"] = obj.lane.rank(direct, obj.low) if obj.lane else direct - obj.low
     elif base:
         storage["base"] = base[0]
+        if kind not in ("cell", "object"):
+            storage["selector"] = base[1]
         if obj.low <= base[0] <= obj.high and not (obj.lane or obj.origins):
             storage["offset"] = base[0] - obj.low
     if obj.lane:
@@ -137,6 +139,10 @@ def _semantic(mod, origins, locations):
 def report(mod, program, info, modules, sites):
     """Join physical storage and MLIR decisions to the emitted C locations."""
     result = portable_inventory.report(mod, program, info, sites=sites)
+    if program.proof is not None:
+        result["address_projection"] = _projection(
+            mod.access, program.proof, program.addr_sets or {}
+        )
     locations = {
         loc.partition("(")[0]
         for unit in info["source_maps"].values()
@@ -191,3 +197,39 @@ def unmirrored(storage, intervals, scalar_writes=None):
         {pc for pc, runs in writes if any((owner[a:b] < 0).any() for a, b in runs)},
         key=lambda v: -1 if v is None else v,
     )
+
+
+def _projection(access, proof, projected):
+    """Compare exported half-open data runs to certified targets at matching PCs."""
+    totals = {
+        "address_sites": 0,
+        "projected_sites": 0,
+        "exact_address_sites": 0,
+        "projected_targets": 0,
+        "certified_targets_compared": 0,
+        "excess_targets": 0,
+        "omitted_targets": 0,
+    }
+    for key in proof.accesses:
+        targets = access.data(proof, *key)
+        if not targets:
+            continue
+        totals["address_sites"] += 1
+        if not (runs := projected.get(key)):
+            continue
+        totals["projected_sites"] += 1
+        size = sum(hi - lo for lo, hi in runs)
+        addresses = np.fromiter(targets, dtype=np.int64)
+        starts, ends = np.asarray(runs).T
+        hits = int(
+            np.count_nonzero(
+                np.searchsorted(starts, addresses, side="right")
+                > np.searchsorted(ends, addresses, side="right")
+            )
+        )
+        totals["exact_address_sites"] += hits == size == len(targets)
+        totals["projected_targets"] += size
+        totals["certified_targets_compared"] += len(targets)
+        totals["excess_targets"] += size - hits
+        totals["omitted_targets"] += len(targets) - hits
+    return totals

@@ -1,0 +1,60 @@
+# Semantic quality counters
+
+Pass the [standalone inventory](portable-inventory.md) collected during
+translation to `deity_informant.smc.semantics.analyze`. Its counters extend
+[`smc.metrics.recovery`](smc-scenarios.md#checking-regressions). Count each
+surviving operation once even when several machine instructions share it.
+Each ratio needs a nonzero population.
+
+| Numerator | Population | Interpretation |
+|---|---|---|
+| `paired_words` | `words_considered` | Emitted joins with proven low and high byte origins. Other emitted joins have composition counters. |
+| `paired_table_accesses` | `tables_considered` | Emitted memory references whose addresses use a paired word. Ordinary storage references also contribute to the population. |
+| `array_views_recovered` | `array_candidates` | Fixed-base byte-indexed operations on array storage with a mapped C site and a complete certified index range or set. |
+| `record_groups_recoverable` | `record_groups_considered` | Parallel fields sharing a selector, as defined below. |
+| `indirect_views_recovered` | `indirect_data_accesses` | Non-raw indirect region references with a fixed offset, paired table or certified array footprint. |
+| `movements_recovered` | `movement_candidates` | Classified updates among surviving memory stores with known targets. |
+| `classified_nonscratch_bytes` | `nonscratch_bytes` | Mutable storage with at least one role after excluding padding and certified scratch. This includes bytes with unknown lifetime. |
+| `ssa_scratch_bytes` | `scratch_bytes` | Distinct scratch addresses held only in SSA among all represented scratch addresses. |
+| `promoted_smc_operands` | `readable_smc_operands` | Mutable instruction operand bytes represented as scalars or fields. Unread operands are separate. |
+
+## Arrays and pointers
+
+`sparse_array_accesses` counts operations whose proven footprint has gaps.
+`strided_array_accesses` counts operations on regularly spaced physical
+lanes. The two can overlap. A group comprises all candidate accesses in
+one function using the same SSA byte selector with at least two different
+bases. Each field needs the same complete logical index set, with at least
+two indices and disjoint physical addresses across fields.
+`record_fields_recoverable` counts distinct bases within qualifying groups.
+This is evidence for a possible record layout. It does not establish the
+original source type or whether C emitted a structure.
+
+An indirect region reference requires indexed-indirect or indirect-indexed
+addressing at every contributing PC. Count the actual data accesses separately
+from `indirect_pointer_reads` and `indirect_unknown_slots`. The population
+excludes scalar, isolated field and device accesses.
+
+## Storage and transitions
+
+Count the first state layout and its immutable windows. `immutable_bytes`
+includes allocated space. `padding_bytes` sums holes across both writable
+and immutable storage, including unused window tails.
+`duplicate_immutable_bytes` counts copies beyond the first of each logical
+machine address across immutable objects, excluding padding.
+
+`movement_*` gives the counter, cursor, flag, latch, accumulator and sweep
+breakdown. `indexed_objects` groups indexed updates by base. Cursor selection
+failures are split by `cursor_rejected_*`. Proven position steps use
+`cursor_step_advance`, `cursor_step_carry` or `cursor_step_carry_trap`.
+`position_reads_without_step` includes ordinary probes. An indexed read
+alone supplies no evidence of an intended advance.
+
+I/O counters distinguish named, group, field, bank, volatile window and raw
+forms. SMC counters separate scalar, field and unread bytes. Unlifted bytes
+are split by family, indexed, pointer and unknown access.
+
+For each promoted operand byte, `operand_sinks` lists distinct SSA consumers.
+`smc_sink_*` counts bytes feeding each category, including predicates, selectors,
+arguments and device writes. A byte may feed several kinds of consumer.
+`smc_operands_without_sink` counts promoted bytes with no known consumer.

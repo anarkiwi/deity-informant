@@ -47,6 +47,7 @@ struct PyBus<'a> {
     boundary_bad: Option<usize>,
     /// Per address, whether the run stored to it (when asked for).
     written: Option<Vec<bool>>,
+    trace: Option<Vec<u16>>,
 }
 
 /// An interrupt entry the machine took inside a call: entry `entry` runs as an interrupt with
@@ -97,6 +98,7 @@ impl<'a> PyBus<'a> {
             taken: 0,
             boundary_bad: None,
             written: None,
+            trace: None,
         }
     }
     /// The call returned: interrupts taken after its last instruction run, any other not yet
@@ -181,6 +183,9 @@ impl Bus for PyBus<'_> {
                 .is_some_and(|n| n.ret.is_some_and(|r| cpu.pc == r.wrapping_add(1)))
         {
             return Some(Halt::Sp);
+        }
+        if let Some(pcs) = self.trace.as_mut() {
+            pcs.push(cpu.pc);
         }
         if self.pending.is_empty() {
             return None;
@@ -1385,8 +1390,9 @@ fn devices(banked: bool, mem: &Bound<'_, PyByteArray>) -> PyResult<Option<Box<[u
 /// ``Program.call``, ``ret`` and ``irq`` as ``Program.call``; ``written=True`` also gives
 /// ``written``, the addresses the run stored to, ascending. With ``bank``, ``dev`` holds the
 /// devices' bytes from call to call; without it they start as ``mem``.
+/// With ``trace=True``, ``pcs`` lists the instruction addresses in execution order.
 #[pyfunction]
-#[pyo3(signature = (mem, pc, a=0, reg=None, cycles=0, max_cycles=10_000_000, volatile=vec![], log=false, synth=false, clocked=true, bank=None, reads=None, ret=None, irq=false, nested=None, written=false, dev=None))]
+#[pyo3(signature = (mem, pc, a=0, reg=None, cycles=0, max_cycles=10_000_000, volatile=vec![], log=false, synth=false, clocked=true, bank=None, reads=None, ret=None, irq=false, nested=None, written=false, dev=None, trace=false))]
 #[allow(clippy::too_many_arguments)]
 pub fn reference_call<'py>(
     py: Python<'py>,
@@ -1407,16 +1413,18 @@ pub fn reference_call<'py>(
     nested: Option<Vec<NestedArg>>,
     written: bool,
     dev: Option<&Bound<'py, PyByteArray>>,
+    trace: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let reads: Option<Replay> = reads.map(Into::into);
     let mut cpu = cpu_of(reg, cycles);
     let bank = bank_of(bank)?;
     let held = devices(bank.is_some(), dev.unwrap_or(mem))?;
-    let (h, lg, bad, w, held) = with_mem(mem, |m| {
+    let (h, lg, bad, w, held, pcs) = with_mem(mem, |m| {
         let mut bus = PyBus::new(m, &volatile, log, synth);
         bus.now = cycles;
         bus.dev = held;
         bus.replay(&reads);
+        bus.trace = trace.then(Vec::new);
         bus.written = written.then(|| vec![false; 0x10000]);
         bus.pending = interrupts_of(nested);
         if !bus.pending.is_empty() {
@@ -1455,7 +1463,7 @@ pub fn reference_call<'py>(
                 .map(|a| a as u16)
                 .collect()
         });
-        (h, bus.log, bus.boundary_bad, w, bus.dev)
+        (h, bus.log, bus.boundary_bad, w, bus.dev, bus.trace)
     })?;
     if let (Some(dev), Some(held)) = (dev, held) {
         with_mem(dev, |d| *d = *held)?;
@@ -1463,6 +1471,9 @@ pub fn reference_call<'py>(
     let d = result(py, &cpu, h, None, lg)?;
     d.set_item("boundary", bad)?;
     d.set_item("written", w)?;
+    if let Some(pcs) = pcs {
+        d.set_item("pcs", pcs)?;
+    }
     Ok(d)
 }
 
