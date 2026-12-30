@@ -5,7 +5,7 @@ import ctypes
 import tempfile
 from pathlib import Path
 
-from awhbitahl import provenance, runfacts, synth
+from deity_informant_evidence import provenance, runfacts, synth
 
 from deity_informant import cgen, underlay, wholeprog
 from deity_informant.cgen import harness

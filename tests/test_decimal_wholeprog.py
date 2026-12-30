@@ -7,7 +7,7 @@ from functools import partial
 
 import pytest
 
-from cloudchaymber import alu
+from deity_informant_6502 import alu
 from test_wholeprog import differential, facts_for
 from wholeprog_progs import IO, assemble
 from deity_informant import NATIVE, wholeprog

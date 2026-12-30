@@ -13,7 +13,7 @@ from test_certified import lifted
 from test_cgen import fixture_prefix  # pylint: disable=unused-import
 from test_extents import RELOAD
 from test_overlaid import COUNTS, PATCHES, overlaid
-from awhbitahl import trace
+from deity_informant_evidence import trace
 from deity_informant import NATIVE, _native, cgen, wholeprog
 from deity_informant.cgen import program
 

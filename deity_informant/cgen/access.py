@@ -1,6 +1,6 @@
 """Instruction-level memory facts shared by scratch, optimization and emission."""
 
-from cloudchaymber.isa import OPCODES
+from deity_informant_6502.isa import OPCODES
 
 
 class AccessFacts:

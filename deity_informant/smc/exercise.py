@@ -3,7 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from awhbitahl import provenance, runfacts
+from deity_informant_evidence import provenance, runfacts
 
 from ..cgen import Translation, harness
 from . import metrics

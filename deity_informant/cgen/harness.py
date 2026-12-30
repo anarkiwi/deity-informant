@@ -15,9 +15,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from cloudchaymber.isa import lift
-from cloudchaymber.masks import within
-from cloudchaymber.vm import PcodeVM, run_sub
+from deity_informant_6502.isa import lift
+from deity_informant_6502.vm import PcodeVM, run_sub
+from deity_informant_analysis.masks import within
 from tqdm import tqdm
 
 from .. import wholeprog
@@ -78,18 +78,27 @@ def entry_regs(a):
 class Answered(PcodeVM):
     """Log volatile writes and reads of sensitive inputs supplied by the host."""
 
-    __slots__ = ("io", "inputs", "answer", "log")
+    __slots__ = ("io", "inputs", "answer", "log", "at", "dropped", "unsure")
 
-    def __init__(self, image, volatile, inputs, answer):
+    def __init__(self, image, volatile, inputs, answer, *, reads=None):
         super().__init__(image)
         self.io, self.inputs, self.answer = volatile, inputs, answer
         self.log = []
+        self.at = None
+        self.dropped = frozenset(reads["dropped"]) if reads else frozenset()
+        self.unsure = frozenset(reads["unsure"]) if reads else frozenset()
+
+    def step(self, pc, cache, lifter):
+        self.at = pc
+        return super().step(pc, cache, lifter)
 
     def read(self, a):
         if not within(a, self.inputs):
             return self.mem[a]
+        assert self.at not in self.unsure, f"${self.at:04X}: a read dropped in places"
         b = self.answer(a) & 0xFF
-        self.log.append((a, b, 0))
+        if self.at not in self.dropped:
+            self.log.append((a, b, 0))
         return b
 
     def _rd(self, addr, sz):
@@ -120,10 +129,10 @@ def _bind(lib, image, sensitive):
         (ctypes.c_uint8 * (1 << 20)).in_dll(lib, "logv"),
         (ctypes.c_uint8 * (1 << 20)).in_dll(lib, "logw"),
     )
-    sens = (ctypes.c_uint16 * 64).in_dll(lib, "sensitive")
-    for i, a in enumerate(sensitive):
-        sens[i] = a
-    ctypes.c_int.in_dll(lib, "nsensitive").value = len(sensitive)
+    sens = (ctypes.c_uint8 * 0x10000).in_dll(lib, "sensitive")
+    ctypes.memset(sens, 0, ctypes.sizeof(sens))
+    for address in sensitive:
+        sens[address] = 1
     lib.call.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
     lib.call2.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8]
     lib.call0.argtypes = [ctypes.c_void_p]
@@ -204,19 +213,19 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
 
 
 def replay_answers(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    lib, image, pcs, calls, volatile, inputs, answer, *, status=(), progress=False
+    lib, image, pcs, calls, volatile, inputs, answer, *, reads=None, status=(), progress=False
 ):
     """Make ``calls`` ``[(name, a)]`` of the original (:class:`Answered`) and of the library,
     whose reads of ``inputs`` answer in order what the original's did; the number of calls,
     AssertionError at the first whose reads and writes differ in address, value or order.
-    Every input must be sensitive in the translation."""
+    Pass info["reads"] for inputs whose unused reads may be dropped."""
     logs = _bind(lib, image, ())
     spans = [a for lo, hi in inputs for a in range(lo, hi)]
     recorded = (ctypes.c_uint8 * 0x10000).in_dll(lib, "recorded")
     values = (ctypes.c_uint8 * (1 << 16)).in_dll(lib, "answerv")
     given, taken = (ctypes.c_uint32.in_dll(lib, name) for name in ("answern", "answered"))
     fns = {name: ctypes.cast(getattr(lib, name), ctypes.c_void_p) for name in pcs}
-    original = Answered(image, volatile, inputs, answer)
+    original = Answered(image, volatile, inputs, answer, reads=reads)
     for a in spans:
         recorded[a] = 1
     try:

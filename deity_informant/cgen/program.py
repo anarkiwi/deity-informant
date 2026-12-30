@@ -1,5 +1,5 @@
 """The static lift of a program as a :class:`Program`: the native lift along the certified runs,
-darc-cyty's table layout of them, and the synthetic runs' paths joined."""
+DI memory adapter's table layout of them, and the synthetic runs' paths joined."""
 
 from __future__ import annotations
 
@@ -10,14 +10,14 @@ from types import SimpleNamespace
 from typing import Callable
 
 import numpy as np
-from awhbitahl import facts as certified, synth
-from awhbitahl.provenance import gather
-from awhbitahl.trace import Facts
-from cloudchaymber import frontier, masks, ranges
-from cloudchaymber.flow.graph import STOPS
-from cloudchaymber.isa import OPCODES
-from darc_cyty import extents as table_extents
-from darc_cyty.cells import cells as decide_cells
+from deity_informant_evidence import facts as certified, synth
+from deity_informant_evidence.provenance import gather
+from deity_informant_evidence.trace import Facts
+from deity_informant_analysis import frontier, masks, ranges
+from deity_informant_analysis.flow.graph import STOPS
+from deity_informant_6502.isa import OPCODES
+from deity_informant.memory_adapter import extents as table_extents
+from deity_informant.memory_adapter.cells import cells as decide_cells
 
 from .. import underlay, wholeprog
 from . import emit, traps as trapinfo
@@ -87,12 +87,13 @@ class Program:  # pylint: disable=too-many-instance-attributes
     proven: dict | None = None
     #: Per access of no one address its hull and its base's (``Program.bases``).
     bases: dict | None = None
-    #: The song set's certified run facts the caller gave (:class:`awhbitahl.facts.Facts`).
+    #: The song set's certified run facts the caller gave
+    #: (:class:`deity_informant_evidence.facts.Facts`).
     proof: certified.Facts | None = None
     #: The facts the code's paths take: :attr:`proof` joined with the synthetic facts
-    #: (``awhbitahl.synth.join``), else :attr:`proof`.
+    #: (``deity_informant_evidence.synth.join``), else :attr:`proof`.
     paths: certified.Facts | None = None
-    #: The table extents the run facts prove (:func:`darc_cyty.extents.layout`), with them.
+    #: The proven table extents (:func:`deity_informant.memory_adapter.extents.layout`), with them.
     extents: table_extents.Layout | None = None
     #: Per indexed instruction the code's index range (:func:`.ranges.index_ranges`), a
     #: check of the run facts.
@@ -105,10 +106,10 @@ class Program:  # pylint: disable=too-many-instance-attributes
     class_run: list = ()
     #: ``[(entries, rule, nodes)]``: every set of copies the fold considered (``Program.classes``).
     classes: list = ()
-    #: The synthetic facts the paths join (``awhbitahl.synth.Synthesized``), if any.
+    #: The synthetic facts the paths join (``deity_informant_evidence.synth.Synthesized``), if any.
     synthetic: object = None
     #: ``{(branch, target): why}`` of the branch sides the synthetic facts find unreachable
-    #: (``awhbitahl.synth.Synthesized.sides``), lifted as no deopt.
+    #: (``deity_informant_evidence.synth.Synthesized.sides``), lifted as no deopt.
     unreachable: dict | None = None
     regs: dict | None = None
     bounded: dict | None = None
@@ -187,20 +188,21 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     synthetic=None,
     under=None,
 ):
-    """The static lift of ``entries`` as a :class:`Program` and its ``stats``; ``facts``
-    give computed-jump targets only, ``loaded`` the ``(lo, hi)`` the program was loaded to,
-    ``sensitive`` the volatile addresses whose throw-away reads are kept and ``devices`` what
-    they answer (:mod:`deity_informant.devices`, None: any byte). With ``states``
-    (:class:`awhbitahl.provenance.State`; none: from ``image``) the entries are lifted from
-    every one, every byte their runs stored a variable but those the lift holds constant
-    (``hold`` of :func:`.wholeprog.lift`: of one value in every state, written by no store), and
-    (*Init*); ``prologue`` names the function replaying a state's volatile accesses.
-    ``proof``, the run facts of every start state
-    (:class:`awhbitahl.facts.Facts`), is held, its table extents those ``tables`` gives
-    (:func:`translate`); ``synthetic`` (:class:`awhbitahl.synth.Synthesized`, or a callable
-    of the table layout of the lift along the proof's runs alone giving one) joins its facts
-    to the proof's for the code's paths and folds the sides it finds unreachable. ``under``
-    (:class:`.underlay.Under`) tells the devices from the RAM below them."""
+    """Lift ``entries`` into a :class:`Program` and report its statistics.
+
+    ``facts`` supplies computed-jump targets. ``loaded`` bounds the loaded image.
+    ``sensitive`` preserves volatile reads, including discarded reads. ``devices``
+    models their responses and ``under`` distinguishes device registers from RAM.
+
+    Lift each supplied initialization state, defaulting to ``image``. Bytes written
+    during initialization remain variable unless :func:`.wholeprog.lift` proves
+    them constant. ``prologue`` names the function replaying volatile accesses.
+
+    ``proof`` combines certified facts across start states. ``tables`` supplies
+    table extents. ``synthetic`` accepts a :class:`deity_informant_evidence.synth.Synthesized`
+    or a function of the certified table layout. Its facts extend path coverage
+    and identify unreachable branch sides.
+    """
     if under is not None and proof is None:
         raise ValueError("run facts show what a bank port maps: it needs proof")
     if proof is None and tables not in (None, table_extents.NONE):
@@ -405,8 +407,8 @@ def prologue_name(p):
 
 
 def _fields(layout):
-    """``[(address, field)]``: each byte of each field darc-cyty finds in the facts of
-    ``layout`` (:func:`darc_cyty.cells.cells` over every byte, as it bounds synthetic runs),
+    """``[(address, field)]``: each byte of each field DI memory adapter finds in the facts of
+    ``layout`` (:func:`deity_informant.memory_adapter.cells.cells` over all bytes),
     and each scalar cell it decides, a field of its own, the fields numbered: the copies a
     lift folds keep their cells in one field, so copies whose cell is a scalar in one and
     no cell in another do not fold."""
@@ -419,7 +421,7 @@ def _fields(layout):
 def _unproven(given, synthetic, paths):
     """The store instructions only synthetic runs make (``synthetic``'s facts, none of the
     song set's facts ``given`` run) whose stores ``paths``, the joined facts, prove at no
-    address (awhbitahl's ``synth.unproven``): each is lowered as unrun, so a path to it deopts
+    address (see ``synth.unproven``): each is lowered as unrun, so a path to it deopts
     and it stores no byte, but where the lift folds it as a copy of one the song set runs."""
     if synthetic is None or paths is given:
         return frozenset()
@@ -481,7 +483,7 @@ def _state_accesses(given):
 
 def _pointed(paths):
     """``[(pc, addresses)]``: the data addresses of each load of ``paths`` through a pointer, its
-    access after the pointer's two (:attr:`awhbitahl.facts.Facts.slots`)."""
+    access after the pointer's two (:attr:`deity_informant_evidence.facts.Facts.slots`)."""
     return [(pc, at) for (pc, store, i), at in (paths.slots or {}).items() if i == 2 and not store]
 
 
@@ -525,7 +527,7 @@ def code_facts(p):
 
 
 def unrun_code(p):
-    """The instruction bytes of the code no run of ``p``'s paths takes (cloudchaymber's
+    """The instruction bytes of the code no run of ``p``'s paths takes (deity_informant_6502's
     ``frontier``) that no access of them takes and the start states hold alike: code,
     constant, though never lifted."""
     paths = code_facts(p)

@@ -1,4 +1,5 @@
-"""Lifts over declared tables (darc-cyty's ``docs/extents.md``, *Declared tables*): a layout
+"""Lifts over declared tables (deity-informant-memory's ``docs/extents.md``, *Declared tables*):
+a layout
 given from outside in place of the detected one lifting as detection's does, and the lift with no
 table detection at all."""
 
@@ -8,7 +9,7 @@ import test_cgen as T
 import test_extents as TE
 from test_certified import lifted, plays, translated
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from darc_cyty import extents
+from deity_informant.memory_adapter import extents
 from deity_informant import cgen
 
 pytestmark = T.pytestmark

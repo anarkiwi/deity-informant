@@ -1,8 +1,10 @@
 # DI library migration plan
 
-**Start with a deterministic comparison harness in DI. Then extract the IR and the 6502 implementation.** Leave cloudchaymber, awhbitahl and darc-cyty unchanged. Port their required behavior into new DI-family repositories, switch each consumer independently and retire old dependencies only after verifying the installed products.
+DI 0.102 uses the [standalone providers](stack.md). The plan below records
+the extraction boundaries and validation sequence. Track downstream cutovers
+separately using the [retirement checklist](architecture-retirement.md).
 
-This is a proposed build order. [The current stack](stack.md) describes released interfaces. The [analysis study](architecture-analysis.md) compares algorithms and implementation seams. The [measurements](architecture-measurements.md) identify costs and a loss of table precision. The [evidence and memory work orders](architecture-evidence.md) map the source APIs to their replacements. The [retirement inventory](architecture-retirement.md) covers consumers outside DI.
+The [analysis study](architecture-analysis.md) compares algorithms and implementation seams. The [measurements](architecture-measurements.md) identify costs and a loss of table precision. The [evidence and memory work orders](architecture-evidence.md) map the source APIs to their replacements. The [retirement inventory](architecture-retirement.md) covers consumers outside DI.
 
 ## Architecture decisions
 

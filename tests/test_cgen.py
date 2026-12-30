@@ -11,7 +11,7 @@ import wholeprog_progs as W
 import test_pointer_walks as TO
 from test_pcode2mlir import OPS, UNARY, VALUES, op_function
 from _common import locked
-from awhbitahl import provenance, trace
+from deity_informant_evidence import provenance, trace
 from deity_informant import NATIVE, cgen, wholeprog
 from deity_informant.cgen import harness, mlir
 
@@ -1133,7 +1133,7 @@ fx1:    LDX #$00
         STA ptr
         LDA thi,Y
         STA ptr+1
-        JMP (ptr)
+dispatch: JMP (ptr)
 fx2:    LDX #$01
         STX $C010
         LDA tlo,Y
@@ -2707,13 +2707,14 @@ def test_program_lifted_from_init_state_matches_the_reference():
         assert mem[0x200:] == ref[0x200:] and mem[:0x100] == ref[:0x100]
 
 
-def test_sensitive_reads_are_kept(prefix, tmp_path):
+@pytest.mark.parametrize("sensitive", [(0xC005, 0xC000), tuple(range(0xC000, 0xC100))])
+def test_sensitive_reads_are_kept(prefix, tmp_path, sensitive):
     img, labels, loaded = assemble(SENS)
     calls = entry_calls([0x15, 0x02, 0x20, 0x15])
     plain, _, _ = translate(prefix, img, labels, loaded)
-    c, h, _ = translate(prefix, img, labels, loaded, sensitive=[0xC005, 0xC000])
+    c, h, _ = translate(prefix, img, labels, loaded, sensitive=sensitive)
     assert plain.count("io_read") < c.count("io_read")
-    play(tmp_path, c, h, img, labels, calls, [0xC005, 0xC000])
+    play(tmp_path, c, h, img, labels, calls, sensitive)
 
 
 @pytest.mark.parametrize("mode", [*MODES, "zpx"])

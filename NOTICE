@@ -1,0 +1,4 @@
+The memory adapter and its tests include code adapted from darc-cyty
+(https://github.com/anarkiwi/darc-cyty, revision 5ee378ff2b5c2b1a321503260b9167542a747a6a).
+The program, mapped memory, pointer and display modules are derived from
+work by Josh Bailey, licensed under the Apache License, Version 2.0.

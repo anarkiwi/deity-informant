@@ -5,7 +5,7 @@ import pytest
 
 import wholeprog_progs as W
 from test_wholeprog import differential
-from awhbitahl import provenance
+from deity_informant_evidence import provenance
 from deity_informant import NATIVE, devices, wholeprog
 
 ProcessPool = pytest.importorskip("pebble").ProcessPool

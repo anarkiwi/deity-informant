@@ -5,7 +5,6 @@
 import json
 import types
 
-from importlib.metadata import version
 
 import numpy as np
 import pytest
@@ -14,7 +13,7 @@ import folds as tool
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from test_certified import COUNTERS, VOICES, proof, started
-from awhbitahl import synth
+from deity_informant_evidence import synth
 from deity_informant import cgen
 from deity_informant.cgen import folds, infojson
 
@@ -53,11 +52,6 @@ def test_song_facts_keep_voices_apart_by_the_one_voice_that_counts(prefix, tmp_p
     assert f"copy ${labels['v0']:04X} runs ${labels['i0']:04X}, by song" in rec["why"]
 
 
-#: Synthesis closing the voices' sides (awhbitahl 0.8.0).
-CLOSES = tuple(map(int, version("awhbitahl").split(".")[:2])) >= (0, 8)
-
-
-@pytest.mark.skipif(not CLOSES, reason="awhbitahl's synthesis before 0.8.0 leaves the sides open")
 def test_synthetic_facts_fold_voices_and_the_diff_names_each_voices_run(prefix, tmp_path, capsys):
     """Joined with the synthetic facts the voices fold; the diff from the song-only lift names
     the change and, per voice, the side a synthetic run closed."""

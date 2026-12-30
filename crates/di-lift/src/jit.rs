@@ -21,6 +21,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Module};
+use di_pcode::OpcodeExt;
 use di_pcode::{reg as R, Bus, Opc};
 use rustc_hash::FxHashMap;
 use std::mem::offset_of;

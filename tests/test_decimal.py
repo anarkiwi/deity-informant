@@ -1,6 +1,7 @@
 """ADC, SBC, ARR, RRA and ISC in binary and decimal mode, exhaustively, on every engine.
 
-The reference is :mod:`cloudchaymber.alu` (Bruce Clark's tutorial): every accumulator, operand and
+The reference is :mod:`deity_informant_6502.alu` (Bruce Clark's tutorial): every accumulator,
+operand and
 carry with the decimal flag set (invalid BCD included), and the binary forms with it clear.
 """
 
@@ -8,9 +9,9 @@ from functools import partial
 
 import pytest
 
-from cloudchaymber import alu
-from cloudchaymber.isa import lift
-from cloudchaymber.vm import PcodeVM
+from deity_informant_6502 import alu
+from deity_informant_6502.isa import lift
+from deity_informant_6502.vm import PcodeVM
 
 native = pytest.importorskip("deity_informant._native")
 

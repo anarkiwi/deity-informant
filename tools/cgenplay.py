@@ -4,8 +4,10 @@
 [--calls NAME:A*N,...] [--proof] [-o DIR]``: the command line of
 :func:`deity_informant.cgen.harness.translate_and_replay`, with the ``.c``'s metrics
 (``tools/cmetrics.py``) and the translation's timings. The init's start states
-(awhbitahl's ``provenance.starts``) and, with ``--proof``, the other entries' certified run facts
-(awhbitahl's ``runfacts.certify``, their union) are made here and given to the harness.
+(deity_informant_evidence's ``provenance.starts``) and, with ``--proof``, the other entries'
+certified run facts
+(deity_informant_evidence's ``runfacts.certify``, their union) are made here and given to the
+harness.
 """
 
 import argparse
@@ -14,7 +16,7 @@ import sys
 from pathlib import Path
 
 import cmetrics
-from awhbitahl import facts, provenance, runfacts
+from deity_informant_evidence import facts, provenance, runfacts
 from deity_informant.cgen import Translation, harness
 from deity_informant.cgen.__main__ import addr_range
 
@@ -25,7 +27,7 @@ def start(  # pylint: disable=too-many-arguments
     """``(states, facts)``: the start states ``init`` leaves for the one value of ``A`` the
     ``calls`` give it (none without ``init``) and, with ``proof``, the union of the other
     entries' run facts certified from them (else from ``image``), for ``length`` calls of each
-    (awhbitahl's ``certify(calls=)``; None: every call); None without ``proof``."""
+    (deity_informant_evidence's ``certify(calls=)``; None: every call); None without ``proof``."""
     pcs = {name: pc for pc, name in entries}
     states = ()
     if init:

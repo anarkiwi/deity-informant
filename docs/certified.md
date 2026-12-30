@@ -12,22 +12,22 @@ c, header, info = cgen.translate(image, entries, volatile, translation=inputs)
 ```
 
 The lower-level `cgen.lift` takes `proof` and `states` directly and returns a
-`Program` and native statistics. The caller obtains the proof from awhbitahl.
+`Program` and native statistics. The caller obtains the proof from deity-informant-evidence.
 The optional positional `facts` argument of `translate` supplies computed-jump
 targets only.
 
 ## What is given
 
-`proof` is one `awhbitahl.facts.Facts`
-([facts](https://github.com/anarkiwi/awhbitahl/blob/main/docs/facts.md)): the union of
-`awhbitahl.runfacts.certify` over the played entries from every start state of the song set,
-each certified from init's runs (`awhbitahl.provenance.starts`). Its `states` hold each start
+`proof` is one `deity_informant_evidence.facts.Facts`
+([facts](https://github.com/anarkiwi/deity-informant-evidence/blob/main/docs/facts.md)): the union of
+`deity_informant_evidence.runfacts.certify` over the played entries from every start state of the song set,
+each certified from init's runs (`deity_informant_evidence.provenance.starts`). Its `states` hold each start
 state's own accesses, in order. The lift checks that the number of states
 agrees with the proof. The caller is responsible for the proof's scope.
 For example, `certify(..., calls=N)` covers the specified call count. Inspect
 `facts.summary()` for the producer's records.
 
-Pass [`awhbitahl.synth.Synthesized`](https://github.com/anarkiwi/awhbitahl/blob/main/docs/synth.md)
+Pass [`deity_informant_evidence.synth.Synthesized`](https://github.com/anarkiwi/deity-informant-evidence/blob/main/docs/synth.md)
 as `Translation.synthetic` to add paths at the frontier. The joined facts
 (`synth.join`) determine which instructions, transfers and accesses to lift.
 Table detection uses the original certified facts. Initial memory comes
@@ -61,7 +61,7 @@ declared and memory is not banked:
 - a store through a pointer or a patched operand with a volatile or stack address among its
   addresses takes that page as meant: no zone check;
 - an opcode byte the runs store has the opcodes they fetch there as its variants, any other
-  a deopt; where the facts give stack `heights` (awhbitahl's length mode), an instruction is
+  a deopt; where the facts give stack `heights` (deity-informant-evidence's length mode), an instruction is
   planned at each height it ran at, and a stack no plan bounds lies above the lowest;
 - an access through a pointer or a patched operand has its addresses as its address set, and
   is served by the data block where that holds them all: it has no `zone` check;
@@ -88,7 +88,7 @@ and results if neither byte is also a data target.
 ## Song data
 
 `info["song_data"]` lists inclusive address ranges from
-`awhbitahl.facts.song_data`. The start states supply the initialized bytes.
+`deity_informant_evidence.facts.song_data`. The start states supply the initialized bytes.
 `info["paths"]` records the executed addresses and transfers used to lift code.
 
 - **Unobserved paths.** Reaching an instruction outside the joined paths
@@ -105,7 +105,7 @@ and results if neither byte is also a data target.
   `unrun` exit at the store. Copies that fold into a common function share
   the facts of the executed members.
 - **Table boundaries describe the proof.** `Translation.tables` accepts a
-  [darc-cyty declaration](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md).
+  [deity-informant-memory declaration](https://github.com/anarkiwi/deity-informant-memory/blob/main/docs/extents.md).
   The default detects extents. `darc_cyty.extents.NONE` disables detection.
   To inspect the objects and accesses past their boundaries, use
   `program.extents.objects` and `program.extents.overruns()` when a layout is

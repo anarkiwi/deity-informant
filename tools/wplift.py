@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from awhbitahl import trace
+from deity_informant_evidence import trace
 from deity_informant import wholeprog
 
 

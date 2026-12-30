@@ -11,15 +11,15 @@ hand-computed NMS semantics.
 import numpy as np
 import pytest
 
-from cloudchaymber.isa import lift
-from cloudchaymber.vm import PcodeVM
+from deity_informant_6502.isa import lift
+from deity_informant_6502.vm import PcodeVM
 
 import _common as H
 
 py65 = pytest.importorskip("py65.devices.mpu6502")
 
 PC = H.PC
-#: NMS's ANE ($8B) and LXA ($AB) magic constant, the one cloudchaymber's templates use.
+#: NMS's ANE ($8B) and LXA ($AB) magic constant, the one deity_informant_6502's templates use.
 MAGIC = 0xEE
 ZP = 0x50  # a zero-page cell clear of I/O
 

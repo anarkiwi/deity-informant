@@ -95,6 +95,10 @@ def test_structuring_copies_count_each_printing(prefix):
     """The report counts each emitted store at its instruction location."""
     c, _, info, labels = lift(prefix, FXSHARE)
     copies = info["emission"]["copies"]
+    dispatch = labels["dispatch"]
+    locations = info["source_maps"][None].values()
+    assert sum(any(f'"0x{dispatch:x}"' in loc for loc in row) for row in locations) > 1
+    assert copies[dispatch] == 1
     for label in ("t1", "t2"):
         pc = labels[label]
         sites = [

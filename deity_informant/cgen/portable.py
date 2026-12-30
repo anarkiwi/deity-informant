@@ -4,7 +4,7 @@ import hashlib
 from dataclasses import dataclass, replace
 from itertools import count
 
-from cloudchaymber import masks
+from deity_informant_analysis import masks
 
 from ..underlay import Unmapped
 from . import emit, mlir, portable_tables, portable_views, regions

@@ -1,8 +1,8 @@
 """The SMC overlay's constructors, translated by pypcode under each context bit and run by
-:mod:`pcode_eval`, against cloudchaymber's templates (``_native.Cpu``), a step each.
+:mod:`pcode_eval`, against deity_informant_6502's templates (``_native.Cpu``), a step each.
 
 A twin reads its operand, and a ``smc_var`` twin its opcode, from memory, so lanes whose opcode
-byte is ``RTS`` take the guard. Every disagreement must be cloudchaymber's documented one.
+byte is ``RTS`` take the guard. Every disagreement must be deity_informant_6502's documented one.
 """
 
 import random
@@ -14,8 +14,8 @@ from pcode_eval import Image, Machine
 from deity_informant.sleigh import LANGUAGE
 
 pypcode = pytest.importorskip("pypcode")
-_native = pytest.importorskip("cloudchaymber._native")
-JAM = pytest.importorskip("cloudchaymber.vm").JAM
+_native = pytest.importorskip("deity_informant_6502._native")
+JAM = pytest.importorskip("deity_informant_6502.vm").JAM
 
 CONTEXTS = ("smc_imm", "smc_addr", "smc_ctrl", "smc_var")
 #: Operand pairs sampled per opcode, and machine states per pair.
@@ -24,9 +24,10 @@ EDGES = (0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF)
 #: Where sampled instructions start: above the zero page and stack, below the vectors' page.
 PCS = (0x0200, 0xFF00)
 REGS = ("A", "X", "Y")
-#: Each flag's index in cloudchaymber's register file.
+#: Each flag's index in deity_informant_6502's register file.
 FLAGS = {"N": 14, "V": 13, "D": 11, "I": 10, "Z": 9, "C": 8}
-#: The address-high stores and the register indexing each: cloudchaymber's documented page cross.
+#: The address-high stores and the register indexing each: deity_informant_6502's documented page
+#: cross.
 ADDRESS_HIGH = {0x93: 2, 0x9B: 2, 0x9C: 1, 0x9E: 2, 0x9F: 2}
 RTS = 0x60
 

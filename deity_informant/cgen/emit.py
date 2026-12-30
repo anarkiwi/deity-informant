@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import Counter
 from functools import partial
 
-from cloudchaymber import masks
+from deity_informant_analysis import masks
 
 from .._native import NREG  # pylint: disable=import-error
 
@@ -186,7 +186,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
         pulled = self.op(f"arith.xori {at[1]}, {self.const(0xFF, 1)} : i8")
         value = self.op(f"arith.ori {at[0]}, {pulled} : i8")
         value = self.op(f"arith.andi {value}, {self.const(port.mask, 1)} : i8")
-        return self.within(value, 1, masks.runs(masks.mask(at=sorted(port.io))))
+        return self.within(value, 1, masks.runs(masks.mask(at=sorted(port.io), size=65536)))
 
     def either(self, device, ram, res=""):
         """``device()`` where the port maps the devices in, else ``ram()``: one value of type

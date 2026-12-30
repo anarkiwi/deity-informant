@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
-from cloudchaymber.flow.graph import instruction_bytes
+from deity_informant_analysis.flow.graph import instruction_bytes
 from elftools.elf.elffile import ELFFile
 
 ORIGINS = ("trap", "dispatch", "cell", "arith16", "other")
@@ -36,8 +36,10 @@ def line_rows(elf, source):
             st = e.state
             if st is None:
                 continue
-            if prev is not None and st.address > prev[0]:
-                out.append((prev[0], st.address, prev[1]))
+            if prev is not None:
+                start, owner = prev
+                if st.address > start:
+                    out.append((start, st.address, owner))
             # DWARF 5 numbers files from 0, earlier versions from 1.
             idx = st.file if prog.header.version >= 5 else st.file - 1
             mine = 0 <= idx < len(files) and files[idx] == Path(source).name

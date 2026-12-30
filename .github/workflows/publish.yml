@@ -34,7 +34,8 @@ jobs:
           python -m venv /tmp/smoke
           /tmp/smoke/bin/pip install dist/*.whl
           cd "$RUNNER_TEMP"
-          /tmp/smoke/bin/python -c "import deity_informant as d; assert d.NATIVE"
+          /tmp/smoke/bin/python -m pip check
+          /tmp/smoke/bin/python -I "$GITHUB_WORKSPACE/tools/check_install.py" wheel
       - uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.os }}-${{ matrix.target }}

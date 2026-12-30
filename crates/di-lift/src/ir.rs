@@ -1,6 +1,7 @@
 //! Lifted-program IR: functions of basic blocks of P-Code ops over di-pcode varnodes.
 
-use di_pcode::{binop, Opc, Space, Vn};
+use di_pcode::OpcodeExt;
+use di_pcode::{Opc, Space, Vn};
 use fixedbitset::FixedBitSet;
 
 /// Exit threshold: the entry returns once `SP >= E` (2 bytes).
@@ -50,14 +51,7 @@ pub const fn cy() -> Vn {
     reg(CY, 4)
 }
 
-/// All-ones mask of `size` bytes.
-pub const fn mask(size: u32) -> u32 {
-    if size >= 4 {
-        !0
-    } else {
-        (1u32 << (8 * size)) - 1
-    }
-}
+pub use di_analysis::known::mask;
 
 /// `CALLOTHER` operations.
 pub mod other {
@@ -179,14 +173,7 @@ impl LOp {
     }
 }
 
-/// `opc(a, b)` over inputs masked to their sizes, into `size` bytes; `size0` is input 0's.
-pub fn fold(opc: Opc, a: u32, b: u32, size: u32, size0: u32) -> u32 {
-    let m = mask(size);
-    match opc {
-        Opc::Copy | Opc::IntZext => a & m,
-        o => binop(o, a, b, mask(size0)) & m,
-    }
-}
+pub use di_analysis::nmos::discovery::ir::fold;
 
 /// Evaluate a value op over known inputs.
 pub fn eval(op: &LOp, a: u32, b: u32) -> u32 {

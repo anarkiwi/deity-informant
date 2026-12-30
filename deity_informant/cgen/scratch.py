@@ -6,9 +6,9 @@ from collections import Counter, defaultdict, deque
 
 import networkx as nx
 import numpy as np
-from cloudchaymber.flow.graph import Graph
-from cloudchaymber.flow.lattice import MustSet
-from cloudchaymber.flow.solve import solve
+from deity_informant_analysis.flow.graph import Graph
+from deity_informant_analysis.lattice import MustSet
+from deity_informant_analysis.solve import solve
 
 from . import emit
 from .access import AccessFacts

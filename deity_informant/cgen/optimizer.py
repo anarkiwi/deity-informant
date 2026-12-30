@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections import Counter
 
 import numpy as np
-from cloudchaymber import masks
-from cloudchaymber.flow import semantics
-from cloudchaymber.isa import OPCODES as OPS
+from deity_informant_analysis import masks
+from deity_informant_analysis.flow import semantics
+from deity_informant_6502.isa import OPCODES as OPS
 
 from .access import AccessFacts
 from . import (
@@ -25,7 +25,8 @@ from .func import Found, Func, held_runs, indexed_base, is_write
 
 def loaded_register(op):
     """The register-file index (``A`` 0, ``X`` 1, ``Y`` 2) opcode ``op`` loads the byte it
-    reads from memory into (``LAX``: ``X``), from its cloudchaymber role; None for another."""
+    reads from memory into (``LAX``: ``X``), from its deity_informant_6502 role; None for another.
+    """
     r = semantics.role(op)
     name = "X" if r.value == "lax" else r.arg if r.value == "load" else None
     return "AXY".index(name) if r.loads and name in ("A", "X", "Y") else None
@@ -116,7 +117,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.paths = None
         self.access = AccessFacts(mem.image)
         self.init_stored, self.free = np.zeros(0x10000, dtype=bool), None
-        self.dropped_reads = set()
+        self.read_pcs, self.dropped_reads = set(), set()
         self.allocations = {}
         self.below = None
         self.extents = None
@@ -162,6 +163,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """Take the functions after LLVM's passes, its tools run under ``prefix``, the results
         they forward read as the arguments first (:meth:`forward`)."""
         self.prefix = prefix
+        self.read_pcs = set(self.io_reads())
         self.forward()
         self.calls()
         for f in self.funcs:
@@ -332,7 +334,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
     def clamped(self, f, o):
         """Whether indexed access ``o`` of function ``f`` (:func:`indexed_base`) is made in its
         table object's extent (:meth:`site_extent`): a read past it reads its view's overrun
-        entries, a store past it is none. darc-cyty's layout decides it: some copy of its
+        entries, a store past it is none. DI memory adapter's layout decides it: some copy of its
         instruction is an overrun (``Layout.overruns``), its certified runs taking bytes outside
         the ones it indexes."""
         if indexed_base(f, o) is None or self.extents is None or not self.extents.objects:
@@ -352,7 +354,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return any((q, is_write(o)) in self.overrun_sites for q in self.copies_of(f.name, o.pc))
 
     def site_extent(self, f, o):
-        """``(origin, end, reach)`` of the table object (:mod:`darc_cyty.extents`) every
+        """``(origin, end, reach)`` of the table object
+        (:mod:`deity_informant.memory_adapter.extents`) every
         copy of clamped access ``o`` of function ``f`` (:meth:`clamped`) that ran indexes at
         its fixed operand: from its base, or its start above it, to its end (exclusive);
         ``reach`` past the last byte its proven index reaches, its overrun entries from the
@@ -493,6 +496,20 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if o.name == "func.call" and o.prop("callee") == "@io_read"
             for pc in self.copies_of(f.name, o.pc) or [None]
         )
+
+    def reads(self):
+        """Distinguish fully dropped I/O reads from partial or unattributed drops."""
+        kept = self.io_reads().keys()
+        unsure = kept & self.dropped_reads
+        if None in self.dropped_reads:
+            unsure |= self.read_pcs - kept - self.dropped_reads
+        out = {
+            "dropped": sorted(self.dropped_reads - unsure - {None}),
+            "unsure": sorted(unsure - {None}),
+        }
+        if self.read_pcs:
+            out["claim"] = READS_CLAIM
+        return out
 
     def stores(self):
         """The number of stores the functions make."""

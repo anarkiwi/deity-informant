@@ -8,8 +8,8 @@ import contextlib
 import fcntl
 
 import numpy as np
-from cloudchaymber.isa import STATUS_BITS, lift, pack_status, unpack_status
-from cloudchaymber.vm import PcodeVM
+from deity_informant_6502.isa import STATUS_BITS, lift, pack_status, unpack_status
+from deity_informant_6502.vm import PcodeVM
 
 PC = 0x0800  # a code address clear of zero page / I/O for single-step fuzzing
 
@@ -56,7 +56,7 @@ def arch_state(vm):
 
 
 def striped_ram():
-    """A RAM fill as hardware leaves it never written: each 16 KiB quarter alternately 0x00 and
+    """A RAM fill as hardware leaves it never written: each quarter alternately 0x00 and
     0xFF, striped with four opposite bytes every eight from offset 2."""
     x = np.arange(0x10000)
     return (((((x + 2) >> 2) ^ (x >> 14)) & 1) * 0xFF).astype(np.uint8).tobytes()

@@ -1,14 +1,23 @@
 """Execute captured MLIR with stock LLVM tools and observe its I/O calls."""
 
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
-from cloudchaymber import masks
+from deity_informant_analysis import masks
 import test_cgen as cg
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen
-from deity_informant.cgen import mlir, planner, portable, optimizer, regions
+from deity_informant.cgen import (
+    mlir,
+    planner,
+    portable,
+    optimizer,
+    regions,
+    portable_cost,
+    portable_units,
+)
 from deity_informant.smc.exercise import exercise
 from deity_informant.smc.playroutine import cases
 
@@ -121,7 +130,7 @@ MIXED = """module {
 def test_mixed_io_and_constant_check(prefix):
     image = bytearray(65536)
     image[257] = 200
-    mem = regions.Memory(image, masks.mask(at=[257]), [(256, 257)], (255, 512))
+    mem = regions.Memory(image, masks.mask(at=[257], size=65536), [(256, 257)], (255, 512))
     top = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], MIXED))
     mod = optimizer.Module(top, mem)
     mod.symbols = [(0, 201)]
@@ -174,7 +183,7 @@ def test_indexed_word_wraps_before_storage_offset(prefix, monkeypatch, runs, cer
     }"""
     image = bytearray(65536)
     image[2] = 51
-    mem = regions.Memory(image, masks.mask(), [(127, 128), (256, 257)], (0, 3))
+    mem = regions.Memory(image, masks.mask(size=65536), [(127, 128), (256, 257)], (0, 3))
     mod = optimizer.Module(mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)), mem)
     mod.prefix = prefix
     mod.addr_sets = {(0x1000, False): runs, (0x1001, True): runs}
@@ -209,10 +218,48 @@ def test_constant_index_from_an_edge_outside_the_run(prefix):
     }"""
     image = bytearray(65536)
     image[514] = 73
-    mem = regions.Memory(image, masks.mask(), [(256, 257)], (512, 515))
+    mem = regions.Memory(image, masks.mask(size=65536), [(256, 257)], (512, 515))
     mod = optimizer.Module(mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)), mem)
     mod.prefix = prefix
     mod.addr_sets = {(0x1000, False): [(512, 514)]}
     text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
     assert "memref<3xi8>" in text
     assert _writes(prefix, text, ["play"]) == [(256, 73)]
+
+
+def test_shared_code_compares_definitions_and_uses_across_initializers(prefix):
+    """Changing local names preserves sharing, changing a subtraction operand breaks it."""
+    src = """module {
+      func.func private @io_write(i16, i8)
+      func.func @play(%arg: i8, %p: i8) {
+        %port = arith.constant 256 : i16
+        %one = arith.constant 1 : i8
+        %v = arith.subi %arg, %one : i8
+        func.call @io_write(%port, %v)
+          {arg_attrs = [{llvm.zeroext}, {llvm.zeroext}]} : (i16, i8) -> ()
+        return
+      }
+    }"""
+    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)
+
+    def compile_pair(other):
+        modules = [{"module": module, "state": k} for k, module in enumerate([text, other])]
+        return portable_units.compile_units(
+            modules,
+            ["play"],
+            None,
+            "t.h",
+            False,
+            portable_cost.Sites(SimpleNamespace(marks=None)),
+        )
+
+    renamed = text.replace("%", "%local")
+    assert _writes(prefix, renamed, ["play"]) == [(256, 255)]
+    files, headers, _ = compile_pair(renamed)
+    assert "play(" in files[None] and set(headers) == {0, 1}
+    changed = mlir.invoke(
+        prefix, ["mlir-opt", *mlir.PRINT], src.replace("subi %arg, %one", "subi %one, %arg")
+    )
+    assert _writes(prefix, changed, ["play"]) == [(256, 1)]
+    with pytest.raises(ValueError, match="initial state changes executable code"):
+        compile_pair(changed)

@@ -7,7 +7,7 @@ from itertools import product
 import numpy as np
 import pytest
 
-from cloudchaymber import alu
+from deity_informant_6502 import alu
 from pcode_eval import Machine
 from deity_informant.sleigh import build
 

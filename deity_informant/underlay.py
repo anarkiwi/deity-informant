@@ -8,8 +8,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 
 import numpy as np
-from awhbitahl import banked, runfacts
-from cloudchaymber import isa, masks
+from deity_informant_evidence import banked, runfacts
+from deity_informant_6502 import isa
+from deity_informant_analysis import masks
 
 _PHP, _PLP, _LDA, _STA, _JMP = 0x08, 0x28, 0xA9, 0x85, 0x4C
 #: What the read-modify-writes add to the port.
@@ -43,9 +44,10 @@ class Port:
         return set(range(self.mask + 1))
 
     def machine(self, volatile=()):
-        """The memory map awhbitahl runs: the devices at ``volatile``, none for flat memory."""
+        """The memory map deity_informant_evidence runs: the devices at ``volatile``, none for
+        flat memory."""
         if (self.dir, self.data, self.mask) != (0, 1, 7):
-            raise ValueError("awhbitahl maps memory by a three-bit port at $00/$01")
+            raise ValueError("deity_informant_evidence maps memory by a three-bit port at $00/$01")
         return banked.Map(io={(v, lo): hi - lo for v in self.io for lo, hi in volatile})
 
 
@@ -104,7 +106,7 @@ def _run(image, entry, port, calls):
         return facts
     enter = [_PHP, _LDA, image[port.dir], _STA, port.dir, _LDA, image[port.data], _STA, port.data]
     enter = bytes([*enter, _LDA, 0, _PLP, _JMP, *entry.to_bytes(2, "little")])
-    used = masks.mask(at=sorted(set().union(*facts.accesses.values())))
+    used = masks.mask(at=sorted(set().union(*facts.accesses.values())), size=65536)
     used[:0x200] = True
     used[[pc + k & 0xFFFF for pc in facts.executed for k in range(3)]] = True
     free = np.flatnonzero(~np.lib.stride_tricks.sliding_window_view(used, len(enter)).any(axis=1))
@@ -118,7 +120,7 @@ def _run(image, entry, port, calls):
 
 def uses_ram(facts, port, volatile):
     """Whether one of ``facts`` (:func:`runs`) reaches a ``volatile`` address as RAM."""
-    vol = masks.mask(volatile)
+    vol = masks.mask(volatile, size=65536)
     return any(
         value not in port.io and vol[list(at)].any()
         for one in facts
@@ -253,7 +255,7 @@ def below(images, facts, under, volatile, proof=None):
     at every use of the ``volatile`` addresses."""
     if under is None:
         return None
-    port, vol, proof = under.port, masks.mask(volatile), proof or facts
+    port, vol, proof = under.port, masks.mask(volatile, size=65536), proof or facts
     ran = [*under.runs, *([proof] if proof.banks is not None else [])]
     start, mapped = _merged(ran, "banks"), _merged(ran, "bank_accesses")
     for pc, values in under.entered.items():
@@ -272,7 +274,9 @@ def below(images, facts, under, volatile, proof=None):
         if device is not None:
             shown[pc].add(device)
     sees.update((pc, frozenset(devices)) for pc, devices in shown.items())
-    ram = masks.mask(at=sorted(set().union(*(at for (pc, _), at, _ in uses if False in shown[pc]))))
+    ram = masks.mask(
+        at=sorted(set().union(*(at for (pc, _), at, _ in uses if False in shown[pc]))), size=65536
+    )
     return Below(sees, ram, stops, port if facts.banks is not None else None)
 
 
@@ -292,7 +296,7 @@ def memory(facts, found, volatile):
                 out[key] = at
         return out
 
-    left = masks.runs(masks.mask(volatile) & ~found.ram)
+    left = masks.runs(masks.mask(volatile, size=65536) & ~found.ram)
     states = tuple(map(only, facts.states))
     facts = replace(facts, accesses=only(facts.accesses), slots=only(facts.slots), states=states)
     return facts, [(lo, lo + n) for lo, n in left]

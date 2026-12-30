@@ -42,28 +42,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "cloudchaymber-flow"
-version = "0.22.0"
-source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.22.0#3ffbbc8a871f4cb73f08f26814392cd0934121ae"
-dependencies = [
- "rustc-hash",
-]
-
-[[package]]
-name = "cloudchaymber-pcode"
-version = "0.22.0"
-source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.22.0#3ffbbc8a871f4cb73f08f26814392cd0934121ae"
-
-[[package]]
-name = "cloudchaymber-sem"
-version = "0.22.0"
-source = "git+https://github.com/anarkiwi/cloudchaymber?tag=v0.22.0#3ffbbc8a871f4cb73f08f26814392cd0934121ae"
-dependencies = [
- "cloudchaymber-pcode",
- "rustc-hash",
-]
-
-[[package]]
 name = "console"
 version = "0.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -272,17 +250,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
-name = "di-lift"
-version = "0.101.0"
+name = "deity-informant-6502"
+version = "0.2.0"
+source = "git+https://github.com/anarkiwi/deity-informant-6502?tag=v0.2.0#7c1b731ff158eabbc123559977a5b6d3c5d544b6"
 dependencies = [
- "cloudchaymber-flow",
- "cloudchaymber-pcode",
- "cloudchaymber-sem",
+ "deity-informant-ir",
+]
+
+[[package]]
+name = "deity-informant-analysis"
+version = "0.2.0"
+source = "git+https://github.com/anarkiwi/deity-informant-analysis?tag=v0.2.0#2a927d3616f08cf348da32c40e2627a7572d6cdb"
+dependencies = [
+ "deity-informant-6502",
+ "deity-informant-ir",
+ "fixedbitset",
+ "petgraph",
+ "rustc-hash",
+]
+
+[[package]]
+name = "deity-informant-ir"
+version = "0.1.0"
+source = "git+https://github.com/anarkiwi/deity-informant-ir?tag=v0.1.0#5d397ad816ce7fef742d29cd3071a6a4be2be553"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "di-lift"
+version = "0.102.0"
+dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "deity-informant-6502",
+ "deity-informant-analysis",
  "fixedbitset",
  "petgraph",
  "rayon",
@@ -291,9 +297,9 @@ dependencies = [
 
 [[package]]
 name = "di-py"
-version = "0.101.0"
+version = "0.102.0"
 dependencies = [
- "cloudchaymber-pcode",
+ "deity-informant-6502",
  "di-lift",
  "indicatif",
  "pyo3",
@@ -431,6 +437,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "itoa"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -473,6 +485,12 @@ name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "memchr"
+version = "2.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memmap2"
@@ -652,6 +670,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -672,6 +691,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "serde_json"
+version = "1.0.157"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
 ]
 
 [[package]]
@@ -889,3 +921,9 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"

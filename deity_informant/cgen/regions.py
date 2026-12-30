@@ -4,8 +4,8 @@ from __future__ import annotations
 
 
 import numpy as np
-from cloudchaymber import masks
-from cloudchaymber.flow import graph as cfg
+from deity_informant_analysis import masks
+from deity_informant_analysis.flow import graph as cfg
 
 from .. import _native
 
@@ -68,7 +68,7 @@ class Memory:
     ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self.image, self.code, self.pairs = bytes(image), code, pairs or {}
         self.written = list(written)
-        self.io = masks.mask(volatile)
+        self.io = masks.mask(volatile, size=65536)
         self.vol = self.io.copy()
         self.loaded, self.sensitive = loaded, sorted(sensitive)
         self.constant = code if tables is None else code | tables

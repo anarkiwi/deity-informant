@@ -1,15 +1,9 @@
 # deity-informant
 
-An NMOS 6510 toolkit on cloudchaymber's P-Code, which covers every documented illegal opcode
-and comes with its VM and SLEIGH module for Ghidra. It lifts whole programs to native code and translates
-6502 machine code to C99 through executable MLIR and the standalone
-`deity-informant-emitc` compiler.
-It builds on [jennings](https://github.com/anarkiwi/jennings) (emulator, assembler),
-[cloudchaymber](https://github.com/anarkiwi/cloudchaymber) (P-Code semantics, VM, dataflow),
-[awhbitahl](https://github.com/anarkiwi/awhbitahl) (orbit and certified run facts) and
-[darc-cyty](https://github.com/anarkiwi/darc-cyty) (table extents and overruns, [extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md)).
-The [stack guide](docs/stack.md) describes the library interfaces.
-See the [library migration plan](docs/architecture.md) for proposed extraction boundaries and verification.
+A whole-program NMOS 6510 lifter. It translates machine code to native code
+and executable MLIR, then compiles MLIR to C99 with `deity-informant-emitc`.
+The [stack guide](docs/stack.md) covers the CPU, analysis, evidence and memory
+providers, Jennings replay and DI's Ghidra SLEIGH overlay.
 
 ## Install
 
@@ -48,13 +42,13 @@ c, h, info = cgen.translate(
 
 | Component | What it is | Doc |
 |---|---|---|
-| `cli`, `sleigh/` | console script and SLEIGH overlay over cloudchaymber's instruction lifter (`cloudchaymber.isa`), VM and SLEIGH module | [lifter](docs/lifter.md) |
-| `crates/`, `_native` | the whole-program lifter and the Python binding of cloudchaymber's P-Code IR | [native](docs/native.md) |
+| `cli`, `sleigh/` | console script and SLEIGH overlay over deity-informant-6502's instruction lifter (`deity_informant_6502.isa`), VM and SLEIGH module | [lifter](docs/lifter.md) |
+| `crates/`, `_native` | the whole-program lifter and the Python binding of deity-informant-6502's P-Code IR | [native](docs/native.md) |
 | `wholeprog` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |
 | `cgen/` | machine code to executable MLIR and C99 | [cgen](docs/cgen.md) |
 | `cgen.planner` | capture and inspect the MLIR modules passed to the standalone compiler | [planner](docs/planner.md) |
-| `cgen.Translation` | the certified and synthetic run facts (awhbitahl's) the C generator is given | [certified](docs/certified.md) |
+| `cgen.Translation` | the certified and synthetic run facts (deity-informant-evidence's) the C generator is given | [certified](docs/certified.md) |
 | `underlay` | which accesses reach a device and which the RAM below it, by a bank port | [underlay](docs/underlay.md) |
 | `cgen.arithmetic` | byte arithmetic joined by a carry as word arithmetic | [arithmetic](docs/arithmetic.md) |
 | `cgen.folds`, `tools/folds.py` | why copies folded or not, and the fact behind each difference | [folds](docs/folds.md) |

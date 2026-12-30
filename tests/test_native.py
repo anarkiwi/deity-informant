@@ -5,10 +5,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cloudchaymber.vm import PcodeVM
-from cloudchaymber.isa import OPCODES as OPS
+from deity_informant_6502.vm import PcodeVM
+from deity_informant_6502.isa import OPCODES as OPS
 
-from cloudchaymber.isa import lift
+from deity_informant_6502.isa import lift
 from deity_informant.hello_world import EXPECTED, ORG, PROGRAM
 
 native = pytest.importorskip("deity_informant._native")

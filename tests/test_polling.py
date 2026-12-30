@@ -6,20 +6,21 @@ from jennings.memory import NativeMemory
 
 import synthdev as D
 import wholeprog_progs as W
-from awhbitahl import provenance
+from deity_informant_evidence import provenance
 from deity_informant import NATIVE, cgen
 
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 
 #: The I/O ranges: the test device and the synthetic display, its line counter beamed by the
 #: jennings core.
-VOLATILE = [W.IO, (D.DISP, D.DISP + 0x100)]
-#: The 4 KiB I/O block the core maps for both.
+VOLATILE = (W.IO, (D.DISP, D.DISP + 0x100))
+#: The I/O block the core maps for both.
 IO_BLOCK = (0xC000, 0xD000)
 
 
 def machine(count=3, flag=0xC1, addr=0xC00D, volatile=VOLATILE):
-    """An :mod:`awhbitahl.provenance` machine on the jennings core with the display's line
+    """An :mod:`deity_informant_evidence.provenance` machine on the jennings core with the
+    display's line
     counter, ``addr`` answering 0 to its first ``count`` reads, then ``flag``; ``volatile``
     accesses logged ``(addr, value, write)``."""
 

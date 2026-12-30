@@ -2,6 +2,7 @@
 
 use di_lift::ir::{k, other, reg, tmp, Block, Function, LOp, Program};
 use di_lift::{Backend, Exec, Runner};
+use di_pcode::OpcodeExt;
 use di_pcode::{Cpu, Opc, Vn};
 
 const VALUE_OPS: [Opc; 14] = [

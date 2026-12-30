@@ -4,6 +4,7 @@ mod discovery;
 mod records;
 mod wholeprog;
 
+use di_pcode::OpcodeExt;
 use di_pcode::{instantiate_bytes, Ctrl, Insn, Op, Pen, Slot, Space, Vn};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::intern;

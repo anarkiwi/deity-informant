@@ -9,7 +9,7 @@ import pytest
 
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from awhbitahl import facts as cfacts, provenance, runfacts, synth
+from deity_informant_evidence import facts as cfacts, provenance, runfacts, synth
 from deity_informant import cgen
 from deity_informant.cgen import program
 

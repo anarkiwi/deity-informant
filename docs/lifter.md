@@ -1,14 +1,14 @@
 # Lifter, VM and SLEIGH
 
-The instruction-level core: a 6510 to raw-P-Code lifter with all 105 documented illegal
-opcodes first-class, a pure-Python P-Code VM, and a `6510` SLEIGH processor module for
-Ghidra and pypcode, all of them cloudchaymber's, as is the opcode table. The `jennings` package
-supplies the assembler and disassembler, and its py65-compatible `MPU` executes on this lifter and VM. Machine models
-(memory maps, devices, interrupt sources) live in the packages that use this one.
+The [6502 provider](https://github.com/anarkiwi/deity-informant-6502) supplies
+the instruction lifter, opcode table, P-Code VM and SLEIGH module, including
+the 105 documented illegal opcodes. DI adds 6510 self-modification support.
+Jennings supplies the assembler and native execution core. Dejennings supplies
+the disassembler. Hosts supply the memory map, devices and interrupt sources.
 
 ## Lifter
 
-`cloudchaymber.isa`:
+`deity_informant_6502.isa`:
 
 - `lift(mem, pc)` gives `{"ops", "len", "cyc", "pen", "ctrl", "prov", "stk"}`, the raw P-Code
   of one instruction;
@@ -16,13 +16,13 @@ supplies the assembler and disassembler, and its py65-compatible `MPU` executes 
   operand-bound constants;
 - `pack_status`/`unpack_status` convert between the register file's flags and P.
 
-The templates' source, cloudchaymber's `tools/lifter.py`, and their generation are described in
-cloudchaymber's [isa](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/isa.md). The Rust
+The templates' source, deity-informant-6502's `tools/lifter.py`, and their generation are described in
+deity-informant-6502's [isa](https://github.com/anarkiwi/deity-informant-6502/blob/main/docs/provider.md). The Rust
 build is [native](native.md).
 
 ## VM
 
-`cloudchaymber.vm`: `PcodeVM` interprets P-Code over a flat 64 KiB image: every access
+`deity_informant_6502.vm`: `PcodeVM` interprets P-Code over a flat 64 KiB image: every access
 goes to `mem` through `_rd`/`_wr`, which a subclass (or a `mem` object with its own
 `__getitem__`/`__setitem__`) turns into a machine's memory map and devices. The drivers are
 `run_sub`, `run_irq` and `run_irq_driven`; the handler is fixed, or resolved per entry through
@@ -32,8 +32,8 @@ goes to `mem` through `_rd`/`_wr`, which a subclass (or a `mem` object with its 
 write. A machine that places them on its own cycles clears it, so the bus sees each once.
 
 ```python
-from cloudchaymber.isa import lift
-from cloudchaymber.vm import PcodeVM, run_sub
+from deity_informant_6502.isa import lift
+from deity_informant_6502.vm import PcodeVM, run_sub
 
 vm = PcodeVM(mem)
 run_sub(vm, entry, {}, lift)   # execute a subroutine to its RTS
@@ -54,15 +54,15 @@ deity-informant emit-sleigh [-o DIR] [--magic 0xEE] [--volatile START-END]  # bu
 
 ## SLEIGH and Ghidra
 
-The 6510 SLEIGH module is cloudchaymber's (`cloudchaymber.sleigh`, its docs/sleigh.md).
+The 6510 SLEIGH module is deity-informant-6502's (`deity_informant_6502.sleigh`, its docs/sleigh.md).
 `deity_informant/sleigh/` layers deity-informant's self-modifying-code constructors on it:
 
 - `smc.py`: the SMC context and overlay constructors. Its stack accesses use the module's
   `push8`/`pull8`, and its `JMP (ind)` reads its pointer within one page, as the module does.
   `tests/test_smc_sleigh.py` translates each opcode with pypcode under every context bit and
-  runs it against cloudchaymber's templates. The only disagreement it allows is the module's
+  runs it against deity-informant-6502's templates. The only disagreement it allows is the module's
   documented address-high page cross;
-- `build.py`: cloudchaymber's build with them included;
+- `build.py`: deity-informant-6502's build with them included;
 - `pypcode_context()`: a loaded pypcode `Context` for the 6510.
 
 ```bash
@@ -70,7 +70,7 @@ deity-informant emit-sleigh -o "$GHIDRA_INSTALL_DIR/Ghidra/Processors/6510/data/
 ```
 
 This resolves the stock `6502.slaspec` and SLEIGH compiler from `$GHIDRA_INSTALL_DIR` or a
-`pypcode` install; cloudchaymber patches the stock spec to the hardware's stack, return
+`pypcode` install; deity-informant-6502 patches the stock spec to the hardware's stack, return
 addresses, pointers, pushed B bit and `SBC` borrow. The module's processor spec declares no volatile memory: each `--volatile
 START-END` (inclusive, repeatable) adds a `<volatile>` range, a machine's I/O, to the installed
 `6510.pspec`. Import an image as Raw Binary, language `6510:LE:16:default`.

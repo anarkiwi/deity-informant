@@ -27,8 +27,8 @@ c, header, info = cgen.translate(image, [(entry, "play")], volatile, translation
 
 | name | meaning |
 |---|---|
-| `Port(io, dir=0, data=1, mask=7)` | the port `(data \| ~dir) & mask` of its two cells, and its values `io` that map the devices in; awhbitahl maps memory by the default cells and mask only |
-| `runs(images, entry, port, calls)` | awhbitahl's banked run facts of flat memory, each call entered with its image's port |
+| `Port(io, dir=0, data=1, mask=7)` | the port `(data \| ~dir) & mask` of its two cells, and its values `io` that map the devices in; deity-informant-evidence maps memory by the default cells and mask only |
+| `runs(images, entry, port, calls)` | deity-informant-evidence's banked run facts of flat memory, each call entered with its image's port |
 | `uses_ram(ran, port, volatile)` | whether they reach a volatile address as RAM |
 | `certify(images, entry, volatile, port, calls)` | the run facts of memory mapped by the port, for a program that does; its entry sets the port itself where it stores to it |
 | `Under(port, entered, runs)` | the `under` field of `cgen.Translation` holds the port's values where the program is entered, and the `runs` |

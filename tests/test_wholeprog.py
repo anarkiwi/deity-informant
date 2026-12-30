@@ -24,7 +24,7 @@ from wholeprog_progs import (
     hi,
     lo,
 )
-from awhbitahl import trace
+from deity_informant_evidence import trace
 from deity_informant import NATIVE, wholeprog
 from deity_informant.smc import banked, machines
 from deity_informant.smc.witnesses import base_image
