@@ -58,13 +58,17 @@ def _binary(op, left, right, bits):
     return None
 
 
-def _offset(expr):
+def offset(expr):
+    """A variable and its signed constant displacement."""
     if isinstance(expr, c.ID):
         return expr.name, 0
     if isinstance(expr, c.BinaryOp) and expr.op in ("+", "-"):
-        if isinstance(expr.left, c.ID) and isinstance(expr.right, c.Constant):
-            if term := ints.literal(expr.right, 16):
-                return expr.left.name, term[0] if expr.op == "+" else -term[0]
+        var, constant = expr.left, expr.right
+        if expr.op == "+" and isinstance(var, c.Constant):
+            var, constant = constant, var
+        if isinstance(var, c.ID) and isinstance(constant, c.Constant):
+            if term := ints.literal(constant, 16):
+                return var.name, term[0] if expr.op == "+" else -term[0]
     return None
 
 
@@ -125,9 +129,9 @@ class Indices:
         """Low bit cleared by a mask, shift or even displacement."""
         if cn.cast_type(expr) in ("uint8_t", "uint16_t"):
             return self.even(vertex, expr.expr)
-        if pair := _offset(expr):
-            name, offset = pair
-            return not offset % 2 and bool(self.zero_bits(vertex, name) & 1)
+        if pair := offset(expr):
+            name, delta = pair
+            return not delta % 2 and bool(self.zero_bits(vertex, name) & 1)
         return bool(_zero_bits(expr) & 1)
 
     def bounds(self, vertex, expr):
@@ -163,7 +167,7 @@ class Indices:
         typ = cn.cast_type(low_subscript)
         if typ not in ("uint8_t", "uint16_t") or cn.cast_type(high_subscript) != typ:
             return False
-        low, high = _offset(low_subscript.expr), _offset(high_subscript.expr)
+        low, high = offset(low_subscript.expr), offset(high_subscript.expr)
         if not low or not high or high != (low[0], low[1] + 1):
             return False
         wrap = -high[1] % (1 << cn.BITS[typ])

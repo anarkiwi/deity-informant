@@ -11,12 +11,13 @@ from . import cnodes as cn, cursorsteps, cursorviews, lookaside, wordviews
 AT = "sequence_at"
 INDEXED = "indexed_at"
 STATE = "state_at"
+LOOKUP = "lookup_at"
 MACROS = {
     **wordviews.MACROS,
     **cursorviews.MACROS,
     **{
         name: f"#define {name}(o, base, pos) (o[(uint16_t)((base) + (pos) - o##_ORG)])"
-        for name in (AT, INDEXED, STATE)
+        for name in (AT, INDEXED, STATE, LOOKUP)
     },
 }
 
@@ -184,7 +185,10 @@ def _reads(fn, body, tables, lanes, arrays):
         storage = arrays.get(args[0]) if kind == "fixed" else None
         if source and len(bases) == 2:
             i = matches[0]
-            call.name.name = STATE if storage else AT if kind == "table" else INDEXED
+            if storage:
+                call.name.name = LOOKUP if storage.get("kind") == "lookup" else STATE
+            else:
+                call.name.name = AT if kind == "table" else INDEXED
             args[1:] = [bases[i], bases[1 - i]]
         yield {
             "function": fn,

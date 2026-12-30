@@ -46,8 +46,11 @@ def recovery(report):
     ]
     arrays = [row["storage"] for row in indexed if row.get("storage")]
     coverage["indexed_accesses_without_table_identity"] = len(indexed)
-    coverage["mutable_indexed_accesses"] = len(arrays)
-    coverage["logical_state_arrays"] = len({(a["region"], a["offset"]) for a in arrays})
+    for kind, metric in (("state", "mutable_indexed_accesses"), ("lookup", "lookup_accesses")):
+        group = [a for a in arrays if a.get("kind", "state") == kind]
+        coverage[metric] = len(group)
+        coverage[f"logical_{kind}_arrays"] = len({(a["region"], a["offset"]) for a in group})
+    coverage["sparse_lookup_accesses"] = sum("indices" in a for a in arrays)
     coverage["indexed_accesses_without_storage_identity"] = len(indexed) - len(arrays)
     if "position_reads" in decisions:
         reads = decisions["position_reads"]

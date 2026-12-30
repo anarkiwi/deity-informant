@@ -19,7 +19,7 @@ def _loads(analysis, i, low, high):
     if lo.matches(hi, held) and not changed[i] & (
         query.reads(x) | query.reads(y) | query.reads(lo.subscript)
     ):
-        return lo.name, hi.name
+        return lo.sources(hi)
     return None
 
 

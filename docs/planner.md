@@ -245,8 +245,11 @@ known sentinel and an unknown source table, so the categories overlap.
 `word_join` combines the original operands. Each byte read stays on its
 original path. Pair evidence can come from known scalar pairs, two arrays
 at the same index, adjacent bytes of one array or distinct fields of one
-row. Held bytes must reach the join with their indices unchanged. When the
-expression itself establishes a computed word, the planner can emit the join
+row. The selector must remain stable between the two reads. Once both
+loads complete, an ordered pair of locals retains the identity of its
+columns until either byte changes. A merge retains only pairs proved on
+every incoming edge, including loop entry and back edges. Different paths
+may select different rows. When the expression itself establishes a computed word, the planner can emit the join
 without proving a pair. `pair_rejection` records why the pair check failed.
 
 For private helpers, the planner traces the two byte arguments together
@@ -262,6 +265,19 @@ actual byte argument. The other byte must use that same index in a parallel
 array or at the adjacent position. An unaliased scalar index remains usable
 until a write or a call with unknown effects. For cast indices, a reaching
 assignment must rule out the residue where the second subscript wraps.
+
+For displaced columns, DI subtracts the physical view origin and signed
+index displacement from each certified address. Two reads must use the
+same byte selector and cover identical sets of at least two selector
+values, with disjoint physical targets and no index wrap. The source names
+retain the relative column displacement, so branches and callers must
+agree on the alignment. The original C subscripts are preserved.
+
+A downstream join of arithmetic bytes can trace back through a loop.
+Both halves must derive from a shared arithmetic producer on each incoming
+route, including the one that skips the loop. An update must feed the
+same pair back. Partial writes and unproved initial values block this
+classification.
 
 A returned record can carry two bytes if every return agrees on the same
 ordered sources. Copies must select both fields of one invocation. The pair
@@ -286,6 +302,14 @@ An address claimed by another fixed base disqualifies both groups.
 The descriptor records the backing region, byte offset, first index and
 length of the certified footprint.
 
+A fixed lookup also needs at least two certified data addresses in one
+backing and no competing fixed base. Every target must be nonvolatile
+and free of writes in the certified execution. The lookup descriptor
+records the first index and the enclosing span length. For a sparse
+footprint, `indices` lists exactly the certified offsets from the fixed
+base. Gaps remain unclaimed. Lookup identity makes no guarantee of
+immutability in other executions.
+
 A paired word plus a fixed displacement retains both the source pair and
 the displacement in its identity. A sum of two word reads can identify
 a table and a position when both halves of one word are held and the
@@ -295,9 +319,9 @@ addition does not affect the recorded identity.
 The planner propagates base identities through reaching definitions, copies
 and helper arguments to a fixed point. For an additive read it must identify
 one base operand unambiguously. A known table yields `sequence_at`. A proven
-mutable array yields `state_at`. Other known bases yield `indexed_at`.
-All three retain the original
-object, address arithmetic and byte storage. Cursor probes keep `cursor_next`
+mutable array yields `state_at`, and a lookup yields `lookup_at`. Other
+known bases yield `indexed_at`. All retain the original object, address
+arithmetic and byte storage. Cursor probes keep `cursor_next`
 regardless of base classification. The accessor preserves the candidate
 expression's promotions and evaluates the reset only on a sentinel match.
 
@@ -313,7 +337,9 @@ unresolved candidates and do not affect policy selection.
 * `indexed_accesses_without_table_identity` counts recovered `tables` rows
   with an explicit `kind` of `computed`, `fixed`, `displaced`, `relocated`
   or `page`, including cursor probes.
-* `mutable_indexed_accesses` counts sites in that second group with
-  a storage descriptor. `logical_state_arrays` counts distinct backing
-  regions and offsets among those sites. The remaining sites contribute
+* `mutable_indexed_accesses` and `lookup_accesses` count sites in that
+  second group with state and lookup descriptors respectively.
+  `sparse_lookup_accesses` counts the subset with explicit index sets.
+  `logical_state_arrays` and `logical_lookup_arrays` count distinct backing
+  regions and offsets for each category. The remaining sites contribute
   to `indexed_accesses_without_storage_identity`.

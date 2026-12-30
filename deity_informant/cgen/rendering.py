@@ -320,7 +320,7 @@ def _text(p, mod, header):
         {name: spans[a["region"]] for name, a in mod.access_aliases.items() if a.get("absolute")}
     )
     lanes, arrays = fixedviews.bind(
-        fns, mod.konsts, spans, mod.access_aliases, scalars, stateviews.word_roles(mod)
+        fns, mod.konsts, spans, mod.access_aliases, scalars, stateviews.word_roles(mod), module=mod
     )
     fns, mod.prov["semantic"] = semantic.recover(
         fns,
