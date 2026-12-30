@@ -100,3 +100,22 @@ def test_fixture_checks():
         boundary.render(
             {"schema": 1, "records": [], "lines": None, "files": [[None, [{"node": "Bogus"}]]]}
         )
+
+
+def test_portable_export(prefix, tmp_path, capsys):
+    with planner.capture(boundary=True) as results:
+        reach.lifted(prefix, reach.patched_operand(["arg+1"]))
+    record = results[0]
+    modules = record["boundary"]["portable"]
+    path = tmp_path / "checkpoint.json"
+    path.write_text(json.dumps(record))
+    planner.main([str(path), "--portable", "1"])
+    assert capsys.readouterr().out == modules[1]["module"]
+    with pytest.raises(SystemExit):
+        planner.main([str(path), "--portable", "-1"])
+    modules[1]["module"] += "\n"
+    with pytest.raises(ValueError, match="portable module differs"):
+        planner.verify(record)
+    modules.pop()
+    with pytest.raises(ValueError, match="portable state mismatch"):
+        planner.verify(record)

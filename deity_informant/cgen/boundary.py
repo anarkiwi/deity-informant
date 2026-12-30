@@ -1,5 +1,7 @@
 """Private compiler fixtures for auditing the gap between MLIR and C emission."""
 
+import hashlib
+
 from pycparser import c_ast
 
 from . import cnodes as cn, infojson, mlirprofile
@@ -69,12 +71,13 @@ def render(data):
     return files[None] if None in files else files, headers
 
 
-def evidence(profile, plan, fixture):
+def evidence(profile, plan, fixture, modules):
     """Pair the optimizer and printer inputs for offline diagnostics."""
     return {
         "optimizer": profile.plain(),
         "storage_plan": infojson.plain(plan),
         "printer": fixture,
+        "portable": infojson.plain(modules),
     }
 
 
@@ -82,6 +85,13 @@ def verify(data, accesses):
     """Check each initial access belongs to the recorded optimizer module."""
     module = data["optimizer"]
     mlirprofile.verify(module)
+    if "portable" in data:
+        states = data["portable"]
+        if [m["state"] for m in states] != [k for k, _ in data["printer"]["headers"]]:
+            raise ValueError("portable state mismatch")
+        for state in states:
+            if hashlib.sha256(state["module"].encode()).hexdigest() != state["sha256"]:
+                raise ValueError("portable module differs")
     names = {op["id"]: op["name"] for op in module["operations"]}
     seen = set()
     for row in accesses:

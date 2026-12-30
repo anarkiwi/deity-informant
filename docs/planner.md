@@ -87,9 +87,40 @@ python -m deity_informant.cgen.planner build/boundary.json --replay
 Replay verifies the checkpoint, reparses the optimizer input, regenerates
 the C units and state headers from the printer fixture, and compares their
 combined digest. It requires the DI development environment and formatter.
-The MLIR alone still requires DI to choose storage, lower machine effects
-and recover words and cursors. The checkpoint is internal to DI and does
-not define a downstream compiler interface.
+
+## Portable MLIR
+
+A boundary capture also contains one verified MLIR module for each initial
+state in header order. Export by zero-based ordinal. The state label and
+SHA-256 digest accompany the module in `boundary.portable`. Older checkpoints
+without these modules still support printer replay.
+
+```sh
+python -m deity_informant.cgen.planner build/boundary.json --portable 0 > build/state.mlir
+mlir-opt build/state.mlir --convert-to-llvm --reconcile-unrealized-casts |
+  mlir-translate --mlir-to-llvmir > build/state.ll
+```
+
+The exported file is the complete compiler input. DI emits it after signature
+pruning and arithmetic recovery, while memory operands still denote byte
+addresses. Overlapping access ranges share an initialized global, including
+aliases across functions. The lift's address sets and proven hulls bound
+indexed accesses. A wide unresolved interval can keep a large backing array.
+Instance lookups use immutable typed tables. These modules inherit the original
+translation's assumptions about valid entry calls and reachable addresses.
+
+Public entries take two bytes (accumulator and status) and return nothing.
+When init was replayed, its zero-argument prologue performs the ordered device
+effects once. The globals already contain the post-init memory. A host supplies
+the declared external functions it uses, with unsigned C types
+`uint8_t io_read(uint16_t)`, `void io_write(uint16_t, uint8_t)` and
+`void trap(uint16_t)`. The module implements mixed RAM/device dispatch and
+constant-byte checks. Source locations are opaque to downstream compilers.
+
+This is a private execution fixture. The production C path still chooses
+record layouts, packing and names, recovers word and cursor expressions,
+and uses the existing C printer. The module does not encode those C
+presentation decisions or establish a public library API.
 
 ## Contract
 

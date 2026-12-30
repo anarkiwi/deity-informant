@@ -33,6 +33,7 @@ from . import (
     lookaside,
     mlir,
     packing,
+    portable,
     playloop,
     printer,
     semantic,
@@ -705,6 +706,19 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if stages is not None:
         stages["llvm"] = observer.operations(mod)
     mod.prune()
+    if p.init is None:
+        states = {None: (0, p.image, None)}
+    else:
+        st = p.init[1]
+        states = {
+            a: (k, st.states[k], io_rows(st, k, p.sensitive)) for k, a in enumerate(st.labels)
+        }
+    if capture:
+        modules = portable.materialize(
+            mod,
+            ((key, _held(p, image), rows) for key, (_, image, rows) in states.items()),
+            prologue_name(p),
+        )
     mod.partition()
     if stages is not None:
         stages["partition"] = observer.operations(mod)
@@ -731,13 +745,6 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if split:
         parts, head = units.split(c, entries, unit_of)
         extern = ["CGEN_EXTERN", *(cn.Printer(mod.marks.recs).visit(d) + ";" for d in head)]
-    if p.init is None:
-        states = {None: (0, p.image, None)}
-    else:
-        st = p.init[1]
-        states = {
-            a: (k, st.states[k], io_rows(st, k, p.sensitive)) for k, a in enumerate(st.labels)
-        }
     trap_pcs = [key[1] for key in traps]
     made = {
         a: _header_of(p, mod, text, plan, x, named=named, extern=extern, traps=trap_pcs)
@@ -795,7 +802,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
                 mod.marks.recs,
                 line_map,
             )
-            sample = boundary.evidence(profile, plan, fixture)
+            sample = boundary.evidence(profile, plan, fixture, modules)
         observer.record(p, mod, stages, accesses, info, files if split else c_text, sample)
     if named is not None:
         info = named.info(info)
