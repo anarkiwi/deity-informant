@@ -7,7 +7,7 @@ from itertools import count
 from cloudchaymber import masks
 
 from ..underlay import Unmapped
-from . import emit, mlir, portable_tables, portable_views
+from . import emit, mlir, portable_tables, portable_views, regions
 
 # Narrow C parameters and results require extension at both ends of the LLVM ABI.
 _HOST = {
@@ -191,8 +191,20 @@ def _ranges(mod, f, op):
     return [(lo, hi + 1)]
 
 
+def _edge_addresses(f, op):
+    """Keep constant indices on emitted CFG edges even outside a certified run."""
+    if pair := f.byte_index(op):
+        base, index = pair
+        for branch, pos, _ in f.arg_src.get(index, ()):
+            if (value := f.const_of(branch.args[pos])) is not None:
+                address = (base + (value & 0xFF)) & 0xFFFF
+                yield address, address + 1
+
+
 def _ram_bounds(mod, f, op, mixed):
     runs = _ranges(mod, f, op)
+    if edges := list(_edge_addresses(f, op)):
+        runs = regions.union([*runs, *edges])
     lo, hi = runs[0][0], runs[-1][1] - 1
     if mod.below is None:
         if any(mod.mem.io[a:b].any() for a, b in runs):

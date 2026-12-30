@@ -184,3 +184,35 @@ def test_indexed_word_wraps_before_storage_offset(prefix, monkeypatch, runs, cer
     assert "callee = @read_data_0002_at" in text
     assert "callee = @store_data_0002_at" in text
     assert _writes(prefix, text, ["play", "play"]) == [(256, 51), (256, 254)]
+
+
+def test_constant_index_from_an_edge_outside_the_run(prefix):
+    src = """module {
+      memref.global "private" @M : memref<65536xi8>
+      func.func private @io_write(i16, i8)
+      func.func @play(%arg: i8, %p: i8) {
+        %zero = arith.constant 0 : i8
+        %two = arith.constant 2 : i8
+        %take = arith.cmpi eq, %arg, %zero : i8
+        cf.cond_br %take, ^join(%two : i8), ^join(%arg : i8)
+      ^join(%index: i8):
+        %m = memref.get_global @M : memref<65536xi8>
+        %base = arith.constant 512 : i16
+        %offset = arith.extui %index : i8 to i16
+        %addr = arith.addi %base, %offset : i16
+        %i = arith.index_castui %addr : i16 to index
+        %v = memref.load %m[%i] : memref<65536xi8> loc("0x1000"("0:0"))
+        %port = arith.constant 256 : i16
+        func.call @io_write(%port, %v) : (i16, i8) -> ()
+        return
+      }
+    }"""
+    image = bytearray(65536)
+    image[514] = 73
+    mem = regions.Memory(image, masks.mask(), [(256, 257)], (512, 515))
+    mod = optimizer.Module(mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)), mem)
+    mod.prefix = prefix
+    mod.addr_sets = {(0x1000, False): [(512, 514)]}
+    text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
+    assert "memref<3xi8>" in text
+    assert _writes(prefix, text, ["play"]) == [(256, 73)]
