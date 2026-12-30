@@ -10,7 +10,7 @@ use indicatif::{ProgressBar, ProgressStyle};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -379,7 +379,7 @@ fn facts(d: Option<&Bound<'_, PyDict>>) -> PyResult<Facts> {
     }
     if let Some(w) = get("writes")? {
         f.writes = match w.cast::<PyDict>() {
-            Ok(m) => m.extract::<HashMap<u16, Vec<u8>>>()?.into_iter().collect(),
+            Ok(m) => m.extract::<BTreeMap<u16, Vec<u8>>>()?.into_iter().collect(),
             Err(_) => w.extract()?,
         };
     }
@@ -1552,6 +1552,37 @@ pub struct Options {
     checked: bool,
 }
 
+/// VSA memo for the native calls of one field refinement.
+#[pyclass(module = "deity_informant._native")]
+pub struct LiftSession(di_lift::LiftSession);
+
+#[pymethods]
+impl LiftSession {
+    #[new]
+    #[pyo3(signature=(*,verify=false))]
+    fn new(verify: bool) -> Self {
+        Self(di_lift::LiftSession::new(verify))
+    }
+
+    /// Cumulative lookup counts, current occupancy and key construction nanoseconds.
+    #[getter]
+    fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let s = self.0.stats();
+        let d = PyDict::new(py);
+        d.set_item("lifts", s.lifts)?;
+        d.set_item("invalidations", s.invalidations)?;
+        d.set_item("attempts", s.hits + s.misses)?;
+        d.set_item("hits", s.hits)?;
+        d.set_item("reused", s.reused)?;
+        d.set_item("misses", s.misses)?;
+        d.set_item("recomputations", s.recomputations)?;
+        d.set_item("evictions", s.evictions)?;
+        d.set_item("retained", s.retained)?;
+        d.set_item("key_ns", s.key_ns)?;
+        Ok(d)
+    }
+}
+
 /// Lift ``entries`` of the program in ``image`` (the whole address space at entry): ``entries`` as
 /// ``[(pc, [(reg, values)])]``, ``volatile`` as ``[(lo, hi)]``, ``facts`` as a dict with
 /// ``starts``, ``edges``, ``writes``, ``page1`` and ``heights``; ``optimize=False`` keeps the emitted
@@ -1595,9 +1626,10 @@ pub struct Options {
 /// cells, ``mask`` and ``pull`` bits, ``lut`` (configuration per effective port value),
 /// ``configs`` (per configuration 256 page kinds: 0 RAM, 1 ROM, 2 I/O) and ``rom``.
 /// ``capture=True`` stores pre-layout graphs in ``Program.discovery`` for parity tests.
+/// ``session`` retains equal VSA solves across field changes within a lift.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature=(image,entries,volatile,facts,runs,host,options,*,capture=false))]
+#[pyo3(signature=(image,entries,volatile,facts,runs,host,options,*,capture=false,session=None))]
 pub fn lift_program(
     image: &Bound<'_, PyBytes>,
     entries: Vec<PyEntry>,
@@ -1607,6 +1639,7 @@ pub fn lift_program(
     host: Host<'_>,
     options: Options,
     capture: bool,
+    session: Option<&mut LiftSession>,
 ) -> PyResult<Program> {
     let py = image.py();
     let img = self::image(image.as_bytes())?;
@@ -1644,15 +1677,22 @@ pub fn lift_program(
     };
     let mut records = Vec::new();
     let mut program = Program::new(py.detach(|| {
-        di_lift::lift_observed(
-            &img,
-            &es,
-            &volatile,
-            &f,
-            opts,
-            bank.as_ref(),
-            capture.then_some(&mut records),
-        )
+        let checkpoints = capture.then_some(&mut records);
+        if let Some(session) = session {
+            session.0.lift(
+                Job {
+                    img,
+                    entries: es,
+                    volatile,
+                    facts: f,
+                },
+                bank,
+                opts,
+                checkpoints,
+            )
+        } else {
+            di_lift::lift_observed(&img, &es, &volatile, &f, opts, bank.as_ref(), checkpoints)
+        }
     }));
     program.discovery = records;
     Ok(program)

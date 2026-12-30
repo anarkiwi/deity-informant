@@ -58,6 +58,7 @@ def wrap(native, out):
 
     def one(*a, **kw):
         p = inner["lift_program"](*a, **kw)
+        kw.pop("session", None)
         write(out, ("lift_program", a, kw), [p])
         return p
 

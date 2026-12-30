@@ -431,7 +431,10 @@ fn solve(
 ) -> Arc<Solved> {
     let run = || work(code, vars, entries, sh, disp, thr, collect);
     let got = match code.solves {
-        Some(m) => m.get(Asked::new(code, vars, entries, sh, disp, thr, collect), run),
+        Some(m) => m.get(
+            || Asked::new(code, vars, entries, sh, disp, thr, collect),
+            run,
+        ),
         None => Arc::new(run()),
     };
     code.meets.lock().extend(&got.meets);

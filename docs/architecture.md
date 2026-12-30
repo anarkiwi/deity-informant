@@ -95,9 +95,9 @@ The capture uses a context-local observer. Normal lifts skip graph copies. Versi
 3. Capture the final executable modules with `cgen.planner.capture`, then compare source correspondence, generated ABI and observable execution. Validate every expected identity or its explicit merged successor. Preserve headers per state. Identical formatting alone cannot establish parity.
 4. Include one fixture each for masked indices, lookup tables, pointer pairing across calls, unknown stores, patched opcodes, banked RAM, guard failure, a retained branch beyond a certified range, and an unreachable branch. Change one input at a time to test scope rejection. Keep the comparator in DI until the libraries all consume the same record definitions.
 
-## Optional performance change after B0
+## Solver reuse after B0
 
-Before A2 moves the solver, record hit opportunities in DI and run the [session reuse experiment](architecture-measurements.md#first-optimization-experiment-after-baseline-capture) as its own PR. If it passes, freeze a new baseline with identical semantic records. Keep the migration independent of whether the experiment helps.
+DI can [reuse equal value-set queries](wholeprog.md#reusing-solver-results-during-table-refinement) during field refinement. Preserve the cold path and the [session validation procedure](architecture-measurements.md#first-optimization-experiment-after-baseline-capture) when moving the solver in A2. Reuse must leave the B0 semantic records unchanged.
 
 ## Validation and rollback
 

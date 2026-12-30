@@ -226,6 +226,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Cpu>()?;
     m.add_class::<wholeprog::Program>()?;
     m.add_class::<wholeprog::Session>()?;
+    m.add_class::<wholeprog::LiftSession>()?;
     m.add_function(wrap_pyfunction!(wholeprog::lift_program, m)?)?;
     m.add_function(wrap_pyfunction!(wholeprog::lift_many, m)?)?;
     m.add_function(wrap_pyfunction!(wholeprog::reference_call, m)?)?;
