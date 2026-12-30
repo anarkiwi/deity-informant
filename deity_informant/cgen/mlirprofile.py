@@ -25,30 +25,28 @@ def operation_ids(top):
     return dict(_walk(top, "0"))
 
 
-def _closers(text, ids):
-    """Locations and discardable attributes printed at the end of a region operation."""
-    pending, closers = [], {}
+def _check_order(text, ids):
+    """Check that a supplied tree has the optimizer output's operation order."""
     heads = iter(ids)
+    depth = 0
     for line in text.splitlines():
         line = line.strip()
-        if not line or line.startswith(("//", "#", "^", "}, {")):
-            continue
         if line.startswith("})"):
-            rest, _, _, location = mlir.strip_locs(line[2:])
-            attrs = mlir.ATTRS.match(rest)
-            closers[pending.pop()] = location, attrs[1] if attrs else ""
+            depth -= 1
+            if depth < 0:
+                raise ValueError("unexpected MLIR region end")
+            continue
+        if not line or line.startswith(("//", "#", "^", "}, {")):
             continue
         op = next(heads, None)
         if op is None or f'"{op.name}"(' not in line:
             raise ValueError("MLIR operation order mismatch")
-        if op.regions:
-            pending.append(op)
-    if pending or next(heads, None) is not None:
+        depth += bool(op.regions)
+    if depth or next(heads, None) is not None:
         raise ValueError("incomplete MLIR module")
-    return closers
 
 
-def _residues(op, attrs):
+def _residues(op):
     """Explicit lift conventions, excluding strings in locations and attribute values."""
     if op.name.startswith(("di.", "cgen.")) or op.name == "arith.kfam":
         yield op.name
@@ -58,7 +56,7 @@ def _residues(op, attrs):
                 symbol = "@" + symbol
             if _SYMBOL.fullmatch(symbol):
                 yield symbol
-    for name in mlir._props(attrs).keys() | mlir._props(op.props).keys():
+    for name in op.properties:
         name = name.strip('"')
         if name == "site" or name.startswith(("di.", "cgen.")):
             yield name
@@ -112,22 +110,23 @@ class Profile:
 def capture(text, top=None):
     """Freeze the optimizer's generic-form output, optionally reusing its freshly parsed tree."""
     try:
-        if top is None:
+        supplied = top is not None
+        if not supplied:
             top = mlir.parse(text)
         if top is None or top.name != "builtin.module" or len(top.regions) != 1:
             raise ValueError("expected one builtin.module")
         ids = operation_ids(top)
-        closers = _closers(text, ids)
+        if supplied:
+            _check_order(text, ids)
         operations = []
         for op, path in ids.items():
             if len(op.args) != len(op.types[0]) or len(op.res) != len(op.types[1]):
                 raise ValueError(f"MLIR operand or result arity mismatch at {path}")
-            location, attrs = closers.get(op, (op.where, op.attrs))
             types = tuple(op.types[1]) + tuple(
                 typ for region in op.regions for block in region for _, typ in block.args
             )
             operations.append(
-                Operation(path, op.name, location, types, tuple(sorted(_residues(op, attrs))))
+                Operation(path, op.name, op.where, types, tuple(sorted(_residues(op))))
             )
         return Profile(text, tuple(operations))
     except (AssertionError, IndexError) as exc:

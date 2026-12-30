@@ -11,10 +11,10 @@ import networkx as nx
 import numpy as np
 from deity_informant_analysis import strided
 from deity_informant_6502.isa import OPCODES as OPS
+from deity_informant_emitc.ir import type_list
 
 from . import mlir, regions
-
-from .mlir import Op, type_list
+from .mlir import Op
 
 BINOP = {
     "arith.addi": "+",

@@ -16,6 +16,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 
 import networkx as nx
+from deity_informant_emitc.ir import type_list
 
 from . import mlir
 
@@ -224,7 +225,7 @@ class Table:  # pylint: disable=too-many-instance-attributes
 def _mem_call(kind, args, types, res, gets, r=None, tag=""):  # pylint: disable=too-many-arguments
     """The ``func.call`` text replacing a ``memref.load`` (of interval ``r``, called as
     ``@__ld.G.rLO_HI``) or ``memref.store``, ``tag`` after its name."""
-    args, types = [a.strip() for a in args.split(",")], mlir.type_list(types)
+    args, types = [a.strip() for a in args.split(",")], type_list(types)
     if kind == "load":
         g = gets[args[0]] + (f".r{r[0]}_{r[1]}" if _range(res, r) else "") + tag
         return f'"func.call"({args[1]}) <{{callee = @__ld.{g}}}> : (index) -> {res}'
@@ -364,13 +365,13 @@ def _struct(t):
     """The field types of ``!llvm.struct<(...)>`` ``t``, or None."""
     if not t.startswith("!llvm.struct<"):
         return None
-    return [_ty(x) for x in mlir.type_list(t[len("!llvm.struct<") : -1])]
+    return [_ty(x) for x in type_list(t[len("!llvm.struct<") : -1])]
 
 
 def result_names(head):
     """The result types of the ``func.func`` whose first line is ``head``."""
     m = _FTYPE.search(head)
-    return mlir.type_list(m.group(2)) if m else []
+    return type_list(m.group(2)) if m else []
 
 
 def number(o):

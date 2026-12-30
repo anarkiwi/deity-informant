@@ -102,6 +102,8 @@ def test_other_module_and_damaged_evidence():
     saved = mlirprofile.capture(GENERIC).plain()
     with pytest.raises(ValueError):
         mlirprofile.verify(saved, GENERIC.replace("argument", "changed"))
+    with pytest.raises(ValueError):
+        mlirprofile.capture(GENERIC.rsplit("})", 1)[0], mlir.parse(GENERIC))
     saved["dialects"]["cf"] = 0
     with pytest.raises(ValueError):
         mlirprofile.verify(saved)
@@ -125,3 +127,26 @@ def test_other_module_and_damaged_evidence():
 def test_incomplete_or_inconsistent_generic_form(src):
     with pytest.raises(ValueError):
         mlirprofile.capture(src)
+
+
+def test_region_metadata_survives_round_trip():
+    text = GENERIC.replace(
+        '}) : () -> () loc("signature")', '}) {di.note = "x, y -> z"} : () -> () loc("signature")'
+    )
+    top = mlir.parse(mlir.generic(mlir.parse(text)))
+    fn = top.regions[0][0].ops[0]
+    assert fn.prop("di.note") == "x, y -> z"
+    assert fn.prop("function_type") == "(i8) -> i8"
+    assert fn.where == '"signature"'
+    assert top.where == '"module"'
+
+
+def test_rewritten_branch_uses_current_segments():
+    branch = mlir.parse(
+        '"cf.cond_br"(%c, %v)[^yes, ^no] <{operandSegmentSizes = array<i32: 1, 1, 0>}>'
+        ' : (i1, i8) -> () loc("0x1234"("test"))'
+    )
+    assert branch.edges() == [("yes", [1], True), ("no", [], False)]
+    branch.props = "operandSegmentSizes = array<i32: 1, 0, 1>"
+    assert branch.edges() == [("yes", [], True), ("no", [1], False)]
+    assert branch.loc == ((0x1234, "test"),)

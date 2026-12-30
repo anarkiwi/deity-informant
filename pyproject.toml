@@ -22,6 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "jennings>=0.59.0",
+    "deity-informant-ir>=0.1.0,<0.2",
     "deity-informant-6502>=0.2.0,<0.3",
     "deity-informant-analysis[nmos]>=0.2.0,<0.3",
     "deity-informant-evidence[cpu]>=0.1.0,<0.2",
@@ -79,7 +80,7 @@ line-length = 100
 [tool.pylint.main]
 jobs = 0
 init-hook = "import sys; sys.path.insert(0, 'tools')"
-extension-pkg-allow-list = ["deity_informant._native"]
+extension-pkg-allow-list = ["deity_informant._native", "deity_informant_6502._native"]
 
 [tool.pylint.format]
 max-line-length = 100

@@ -5,15 +5,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from deity_informant_6502 import _native as native
+from deity_informant_6502.isa import CYCLES, OPCODES, length, lift, s8
 from deity_informant_6502.vm import PcodeVM
-from deity_informant_6502.isa import OPCODES as OPS
 
-from deity_informant_6502.isa import lift
 from deity_informant.hello_world import EXPECTED, ORG, PROGRAM
 
-native = pytest.importorskip("deity_informant._native")
-
-JAM = np.array([OPS[o][0] == "JAM" for o in range(256)])
+JAM = np.array([OPCODES[o][0] == "JAM" for o in range(256)])
 FLAGS = (8, 9, 10, 11, 12, 13, 14)
 BSORT = Path(__file__).resolve().parent / "fixtures" / "bsort.hex"
 
@@ -84,12 +82,17 @@ def lockstep(mem, pc, steps, reg=None, until=None):
 
 
 @pytest.mark.parametrize("op", range(256))
-def test_instantiate_matches_lift(op):
+def test_lift_opcode_metadata(op):
     rng = np.random.default_rng(op)
     for pc in [0xFFFE, 0xFFFF] + [int(p) for p in rng.integers(0, 0x10000, 24)]:
         mem = rand_image(rng)
         mem[pc] = op
-        assert native.lift(mem, pc) == lift(mem, pc)
+        rec = lift(mem, pc)
+        assert (rec["len"], rec["cyc"]) == (length(op), CYCLES[op])
+        if OPCODES[op][1] == "rel":
+            fall = (pc + 2) & 0xFFFF
+            target = (fall + s8(mem[(pc + 1) & 0xFFFF])) & 0xFFFF
+            assert rec["ctrl"][3:] == (target, fall)
 
 
 @pytest.mark.parametrize("op", range(256))
@@ -148,11 +151,10 @@ def test_cpu_api():
 
 def test_lift_accepts_any_indexable():
     prog = [0x20, 0x34, 0x12]
-    want = lift(prog + [0] * 0xFFFD, 0)
-    assert native.lift(prog + [0] * 0xFFFD, 0) == want
-    assert native.lift(bytes(prog), 0) == lift(bytes(prog), 0) == want
+    assert lift(prog, 0)["ctrl"] == ("jsr", 0x1234)
+    assert lift(bytes(prog), 0) == lift(prog, 0)
     with pytest.raises(IndexError):
-        native.lift(bytes(prog[:1]), 0)
+        lift(bytes(prog[:1]), 0)
     assert native.UNIQUE_SIZE == max(
         vn[1] + vn[2]
         for op in range(256)

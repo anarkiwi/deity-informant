@@ -2,13 +2,13 @@
 //! and the reference `reference_call` with the same bus.
 
 use crate::records::{mismatch, Bad, Records, REGS};
-use crate::vn;
 use di_lift::ir::{mem, other, Program as LProgram};
 use di_lift::{Back, Backend, BankMap, Entry, Exec, Facts, Job, Opts, Outcome, Runner};
 use di_pcode::OpcodeExt;
-use di_pcode::{reg as R, Bus, Cpu, Halt, Lead, Opc, RETURN};
+use di_pcode::{reg as R, Bus, Cpu, Halt, Lead, Opc, Space, Vn, RETURN};
 use indicatif::{ProgressBar, ProgressStyle};
 use pyo3::exceptions::PyValueError;
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -589,7 +589,23 @@ pub(crate) fn start_reg(r: &[u8]) -> [u8; 16] {
     c.reg()
 }
 
-pub(crate) fn cpu_of(reg: Option<[u8; 16]>, cycles: u64) -> Cpu {
+fn vn<'py>(py: Python<'py>, v: Vn) -> PyResult<Bound<'py, PyAny>> {
+    if v.is_none() {
+        return Ok(py.None().into_bound(py));
+    }
+    let sp = match v.space() {
+        Space::Const => intern!(py, "c"),
+        Space::Reg => intern!(py, "r"),
+        Space::Unique => intern!(py, "u"),
+        Space::Ram => intern!(py, "m"),
+    };
+    Ok((sp, v.off(), v.size())
+        .into_pyobject(py)?
+        .to_list()
+        .into_any())
+}
+
+fn cpu_of(reg: Option<[u8; 16]>, cycles: u64) -> Cpu {
     let mut c = Cpu::new();
     if let Some(r) = reg {
         c.set_reg(r);
@@ -598,7 +614,7 @@ pub(crate) fn cpu_of(reg: Option<[u8; 16]>, cycles: u64) -> Cpu {
     c
 }
 
-pub(crate) fn with_mem<R>(
+fn with_mem<R>(
     mem: &Bound<'_, PyByteArray>,
     f: impl FnOnce(&mut [u8; 0x10000]) -> R,
 ) -> PyResult<R> {

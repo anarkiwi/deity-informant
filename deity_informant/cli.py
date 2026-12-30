@@ -11,8 +11,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from deity_informant_6502.isa import ILLEGAL_OPCODES, MODE_LEN, OPCODES as OPS, lift
-from dejennings import insn_text
+from deity_informant_6502.isa import ILLEGAL_OPCODES, lift
+from dejennings import Image, insn_text
 
 from .sleigh import build
 
@@ -20,24 +20,26 @@ from .sleigh import build
 def format_insn(mem, pc):
     """Return ``(length, text)`` for the instruction at ``pc`` (dejennings' text)."""
     op = mem[pc]
-    _length, text = insn_text(mem, pc)
+    length, text = insn_text(mem, pc)
     tag = "  ; illegal" if op in ILLEGAL_OPCODES else ""
-    return MODE_LEN[OPS[op][1]], "$%04X: %02X  %s%s" % (pc, op, text, tag)
+    return length, "$%04X: %02X  %s%s" % (pc, op, text, tag)
 
 
 def _load(path, org):
     data = Path(path).read_bytes()
-    mem = bytearray(0x10000)
-    mem[org : org + len(data)] = data[: 0x10000 - org]
-    return mem, len(data)
+    return Image().place(org, data).mem, len(data)
 
 
 def cmd_disasm(args):
     mem, n = _load(args.file, args.org)
     pc = args.start if args.start is not None else args.org
-    end = pc + args.count if args.count else args.org + n
+    end = args.org + n
+    if pc < args.org and end > 0x10000:
+        pc += 0x10000
+    if args.count:
+        end = pc + args.count
     while pc < end:
-        length, text = format_insn(mem, pc)
+        length, text = format_insn(mem, pc & 0xFFFF)
         print(text)
         pc += length
     return 0

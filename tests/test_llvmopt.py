@@ -5,6 +5,7 @@ import re
 
 import numpy as np
 import pytest
+from deity_informant_emitc.ir import Block
 
 from deity_informant.cgen import func, llvmopt, mlir
 
@@ -517,7 +518,7 @@ def test_operations_are_equal_to_themselves_alone():
     """Two of one text differ, and comparing those of blocks that hold each other ends."""
 
     def loop():
-        block = mlir.Block(name="b")
+        block = Block(name="b")
         block.ops.append(mlir.Op("cf.br", [], [], "", [], parent=block, succs=["b"]))
         return block
 

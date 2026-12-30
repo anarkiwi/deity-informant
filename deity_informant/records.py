@@ -66,29 +66,30 @@ def pack(origin, records):
     """The :class:`Records` of ``records`` (dicts with ``phase``, ``halt``, ``reg`` a
     ``Program.call`` register file, ``log`` ``[(addr, value, write)]`` and ``ram`` the memory
     after the record) run from RAM ``origin``."""
-    prev = np.frombuffer(bytes(origin), np.uint8)
-    meta, logs, ends, idx, vals, dends = [], [], [], [], [], []
+    origin = bytes(origin)
+    prev = np.frombuffer(origin, np.uint8)
+    meta, ends, dends = [], [], []
+    logs, idx, vals = bytearray(), bytearray(), bytearray()
     for rec in records:
         r = rec["reg"]
         meta.append(
             (PHASES.index(rec["phase"]), HALTS.index(rec["halt"]), *r[:4], pack_status(r, 0x20))
         )
-        lg = np.array([tuple(e) for e in rec["log"]], _LOG).reshape(-1)
-        logs.append(lg)
-        ends.append(sum(len(x) for x in logs))
+        logs.extend(np.fromiter(map(tuple, rec["log"]), _LOG))
+        ends.append(len(logs) // _LOG.itemsize)
         ram = np.frombuffer(bytes(rec["ram"]), np.uint8)
         changed = np.flatnonzero(ram != prev).astype("<u2")
-        idx.append(changed)
-        vals.append(ram[changed])
-        dends.append(sum(len(x) for x in idx))
+        idx.extend(changed)
+        vals.extend(ram[changed])
+        dends.append(len(vals))
         prev = ram
     return Records(
-        bytes(origin),
-        np.array(meta, np.uint8).reshape(-1, 7).tobytes(),
-        np.concatenate(logs or [np.zeros(0, _LOG)]).tobytes(),
+        origin,
+        np.array(meta, np.uint8).tobytes(),
+        bytes(logs),
         np.array(ends, "<u8").tobytes(),
-        np.concatenate(idx or [np.zeros(0, "<u2")]).tobytes(),
-        np.concatenate(vals or [np.zeros(0, np.uint8)]).tobytes(),
+        bytes(idx),
+        bytes(vals),
         np.array(dends, "<u8").tobytes(),
     )
 
@@ -128,13 +129,13 @@ def first_call(records):
 
 def starts(rows):
     """``Program.check``'s ``starts`` bytes of ``rows`` ``[(entry, a, x, y, sp, p)]``."""
-    return np.array([tuple(r) for r in rows], START).tobytes()
+    return np.fromiter(map(tuple, rows), START).tobytes()
 
 
 def nested(rows):
     """``Program.check``'s ``nested`` bytes of ``rows`` ``[(record, icount, pos, entry, a, x,
     y, sp, p, depth)]``, ``entry`` an index into the program's entries."""
-    return np.array([tuple(r) for r in rows], NESTED).tobytes()
+    return np.fromiter(map(tuple, rows), NESTED).tobytes()
 
 
 def check(prog, image, reg, records, port=None, max_cycles=2_000_000, accs=(), ret=None):

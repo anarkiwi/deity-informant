@@ -26,6 +26,19 @@ def test_disasm_flags_illegals(tmp_path, capsys):
     assert out.count("; illegal") == 2
 
 
+def test_disasm_wraps_operands_and_instruction_addresses(tmp_path, capsys):
+    program = tmp_path / "wrap.bin"
+    program.write_bytes(bytes.fromhex("a9 42 60"))
+    args = ["disasm", str(program), "--org", "0xffff"]
+    assert cli.main(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == ["$FFFF: A9  LDA #$42", "$0001: 60  RTS"]
+    assert cli.main([*args, "--start", "1"]) == 0
+    assert capsys.readouterr().out.splitlines() == lines[1:]
+    assert cli.main([*args, "--count", "2"]) == 0
+    assert capsys.readouterr().out.splitlines() == lines[:1]
+
+
 def test_pcode_dump(tmp_path, capsys):
     rc = cli.main(["pcode", _prg(tmp_path), "--org", "0x1000", "--at", "0x1005"])
     out = capsys.readouterr().out

@@ -1,12 +1,11 @@
 # Native P-Code IR
 
-`deity_informant._native` is a Rust build of deity-informant-6502's templates: every opcode's P-Code as a
-compact, allocation-free template, instantiation of an instruction into a caller-owned
-arena, and a reference interpreter step-for-step equal to `PcodeVM`. Wheels ship it; an
-sdist install (no Rust toolchain) has the pure-Python package only and
-`deity_informant.NATIVE` is false (the lifter and the VM work; the dataflow solver, whole-program
-lifting and the C generator need the extension). Nothing in it knows a host: memory behaviour is the
-caller's `Bus`.
+The `deity_informant._native` extension provides whole-program lifting and replay.
+It uses the CPU templates and interpreter from `deity-informant-6502`. The CPU
+package also provides its own Python bindings for single instructions.
+Wheels include the whole-program extension. With an sdist install,
+`deity_informant.NATIVE` is false and whole-program lifting and C generation
+are unavailable.
 
 ## Layout
 
@@ -15,7 +14,7 @@ caller's `Bus`.
 | `deity-informant-6502` (crate `di-pcode`) | Opcode templates, decoding and execution over shared IR types. |
 | `deity-informant-analysis` (crate `di-analysis`, feature `nmos`) | Worklists, fixpoints, register and memory facts, and NMOS analysis. |
 | `crates/di-lift` | Whole-program lifting to optimized, executable P-Code; see [wholeprog.md](wholeprog.md). |
-| `crates/di-py` | PyO3 extension `deity_informant._native` (abi3): `lift`, `Cpu`, `lift_program`, `lift_many`, `reference_call`. |
+| `crates/di-py` | PyO3 extension `deity_informant._native` (abi3) exposing `lift_program`, `lift_many`, `reference_call`. |
 | `tests/fixtures/bsort.hex` | Host-neutral bubble-sort workload shared by the trajectory test. |
 
 Build a wheel with `maturin build --release`, or `maturin develop --release` into a
@@ -108,15 +107,17 @@ reads of those two bytes are volatile.
 ## Python
 
 ```python
-from deity_informant import _native
-rec = _native.lift(mem, pc)               # == deity_informant_6502.isa.lift(mem, pc)
-cpu = _native.Cpu(reg=vm.reg, pc=pc, cycles=0)
+from deity_informant_6502._native import Cpu
+from deity_informant_6502.isa import lift
+
+rec = lift(mem, pc)
+cpu = Cpu(reg=vm.reg, pc=pc, cycles=0)
 cpu.step(mem)                             # mem: 65536-byte bytearray; JAM raises RuntimeError
 n, jammed = cpu.run(mem, 1_000_000)
 cpu.reg, cpu.pc, cpu.cycles, cpu.status()
 ```
 
-`tests/test_native.py` checks `lift` equality for every opcode over random operands and
-memory, single steps against `PcodeVM` (with `volatile = False`) from random states, and full
+`tests/test_native.py` checks lengths, base cycles and relative targets over random
+operands and memory, single steps against `PcodeVM` (with `volatile = False`) from random states, and full
 register, memory and cycle trajectories over random JAM-free images, the bubble-sort fixture
 and `hello_world`.

@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from itertools import count, groupby
 
 from deity_informant_analysis import masks
+from deity_informant_emitc.ir import type_list
 
 from ..underlay import Unmapped
 from .func import held_runs
@@ -13,7 +14,7 @@ from . import emit, mlir, portable_storage, portable_tables, portable_views, reg
 
 # Narrow C parameters and results require extension at both ends of the LLVM ABI.
 _HOST = {
-    "@" + name: tuple(map(mlir.type_list, signature.split(" -> ")))
+    "@" + name: tuple(map(type_list, signature.split(" -> ")))
     for name, signature in emit.EXTERNS.items()
     if name != "codechk"
 }

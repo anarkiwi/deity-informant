@@ -43,7 +43,7 @@ c, h, info = cgen.translate(
 | Component | What it is | Doc |
 |---|---|---|
 | `cli`, `sleigh/` | console script and SLEIGH overlay over deity-informant-6502's instruction lifter (`deity_informant_6502.isa`), VM and SLEIGH module | [lifter](docs/lifter.md) |
-| `crates/`, `_native` | the whole-program lifter and the Python binding of deity-informant-6502's P-Code IR | [native](docs/native.md) |
+| `crates/`, `_native` | whole-program lifting and replay over deity-informant-6502's P-Code IR | [native](docs/native.md) |
 | `wholeprog` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |
 | `cgen/` | machine code to executable MLIR and C99 | [cgen](docs/cgen.md) |
