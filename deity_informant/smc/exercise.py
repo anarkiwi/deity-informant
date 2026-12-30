@@ -10,7 +10,7 @@ from ..devices import Model, Named
 from . import metrics
 from .asm import assemble
 
-_VOLATILE = [(0xD400, 0xD420)]
+_VOLATILE = ((0xD400, 0xD420),)
 
 
 def _register(addr):
@@ -23,33 +23,63 @@ def _register(addr):
     return None
 
 
-def exercise(case, *, timed=False):
+def exercise(case, *, timed=False, score=False):
     """Certified accesses and host costs after init and every play match the reference."""
     image, labels = assemble(case.source, case.origin)
-    init, play = labels["init"], labels["play"]
-    states = provenance.starts(bytes(image), init, _VOLATILE, [0])
-    proof = runfacts.certify([s.memory for s in states], play, _VOLATILE, calls=case.plays)
+    return program(
+        image,
+        labels["init"],
+        labels["play"],
+        (labels["init"], labels["end"]),
+        case.plays,
+        timed=timed,
+        score=score,
+    )
+
+
+def program(
+    image,
+    init,
+    play,
+    loaded,
+    plays,
+    *,
+    initial=0,
+    volatile=_VOLATILE,
+    devices=None,
+    timed=False,
+    score=False,
+):
+    """Certify and replay a single init argument with a fixed number of play calls."""
+    if score and not __debug__:
+        raise RuntimeError("checked replay requires Python assertions")
+    if plays < 1 or not 0 <= initial <= 255:
+        raise ValueError("expected positive play count and byte init argument")
+    sensitive = [a for lo, hi in volatile for a in range(lo, hi)] if score else ()
+    states = provenance.starts(bytes(image), init, volatile, [initial])
+    proof = runfacts.certify([s.memory for s in states], play, volatile, calls=plays)
     entries = [(init, "init"), (play, "play")]
-    calls = [("init", 0)] + [("play", 0)] * case.plays
+    calls = [("init", initial)] + [("play", 0)] * plays
     with TemporaryDirectory() as tmp, inventory.collect():
         result = harness.translate_and_replay(
             image,
             entries,
-            _VOLATILE,
+            volatile,
             calls,
             Path(tmp) / "lift",
             translation=Translation(
-                loaded=(init, labels["end"]),
+                loaded=loaded,
                 states=states,
                 proof=proof,
                 prologue="init",
-                devices=Model({}, names=_register),
+                devices=devices or Model({}, names=_register),
             ),
+            sensitive=sensitive,
             progress=False,
         )
         if result.calls != len(calls):
-            raise AssertionError(f"{case.name} replayed {result.calls} of {len(calls)} calls")
-        machine = metrics.machine(proof, states[0].memory, _VOLATILE)
+            raise AssertionError(f"{play:#x} replayed {result.calls} of {len(calls)} calls")
+        machine = metrics.machine(proof, states[0].memory, volatile)
         report = result.info["inventory"]
         report["smc"].update(machine["smc"])
         report["signatures"] = sorted(set(report["signatures"]).union(machine["signatures"]))
@@ -58,7 +88,13 @@ def exercise(case, *, timed=False):
         report["metrics"]["certified_io_sites"] = report["metrics"].pop("io_sites")
         report["smc"]["promotion"] = result.info["state"]["smc_operands"]
         report["memory"] = result.info["memory"]
-        report["metrics"].update(metrics.measure(result, image, entries, calls, _VOLATILE))
-        if timed:
-            report["metrics"]["cpu_ns"] = metrics.play_time(result, image, case.plays)
+        report["metrics"].update(metrics.measure(result, image, entries, calls, volatile))
+        if score:
+            from . import quality  # pylint: disable=import-outside-toplevel
+
+            report["metrics"].update(
+                quality.measure(result, image, entries, calls, volatile, proof, sensitive=sensitive)
+            )
+        elif timed:
+            report["metrics"]["cpu_ns"] = metrics.play_time(result, image, plays)
         return report

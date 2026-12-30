@@ -250,3 +250,6 @@ inclusive intervals. Memory totals include gaps within an interval.
 The host measurements depend on compiler, flags and architecture.
 [MLIR experiments](mlir-experiments.md) can also collect `cpu_ns` for an
 uninstrumented sequence of play calls, excluding init.
+
+Use the [lift quality scorecard](lift-quality.md) for paired distributions,
+live RAM checks, branch coverage, semantic detail and generated C structure.

@@ -5,7 +5,7 @@ from collections import defaultdict
 from deity_informant_6502.isa import OPCODES
 from deity_informant_analysis import masks
 
-from . import portable_roles, portable_storage
+from . import portable_roles, portable_storage, regions
 from .emit import SCRATCH
 from .func import is_write
 
@@ -265,8 +265,14 @@ def _stacks(mod, accesses):
 
 def _layout(mod, state, owners, evidence, roles, signatures, stacks):
     rows, mutable = {}, []
+    bounds = defaultdict(list)
+    for op, obj in mod.storage.items():
+        if not obj.lane and not obj.origins:
+            bounds[obj.name].extend(mod.backing_intervals[op])
     for obj in dict.fromkeys(mod.storage.values()):
         row = rows[obj.name] = _row(obj, state, mod)
+        if obj.name in bounds:
+            row["access_runs"] = regions.union(bounds[obj.name])
         if row["mutable"]:
             mutable.append(row)
             _describe(row, evidence, roles, owners[obj.name])
@@ -337,6 +343,10 @@ def _regions(mod, accesses, roles, local):
                 "role": local[op],
                 "targets": list(at),
             }
+            if origin["pcs"] and all(
+                pc is not None and mod.modes(pc) <= {"indx", "indy"} for pc in origin["pcs"]
+            ):
+                origin.update(indirect=True, view_id=getattr(op, "view_id", None))
             row = {"function": fn.name, "name": obj.name, "index": index, "origins": [origin]}
             known = {roles.get(a) for a in at}
             common = next(iter(known), None) if len(known) == 1 else None
@@ -402,10 +412,10 @@ def _indexed(accesses, changes, evidence, signatures, flows):
 def report(mod, program, info, *, sites=None):
     """One physical layout per state and shared operation evidence for executable code."""
     owners, accesses, io = _collect(mod, program, sites)
-    roles, local, selectors = portable_roles.classify(mod, accesses)
-    regions = list(_regions(mod, accesses, roles, local))
+    roles, local, selectors, operands = portable_roles.classify(mod, accesses)
+    uses = list(_regions(mod, accesses, roles, local))
     signatures = {"io/" + r["form"] for r in io}
-    signatures.update("region/rejected/" + r["rejection"] for r in regions if r["raw"])
+    signatures.update("region/rejected/" + r["rejection"] for r in uses if r["raw"])
     scratch = [a - SCRATCH for a in mod.regfile if a >= SCRATCH]
     if scratch:
         signatures.add("ssa/scratch")
@@ -428,10 +438,16 @@ def report(mod, program, info, *, sites=None):
         "layouts": layouts,
         "ssa_scratch": scratch,
         "frame_scratch": [],
+        "movement_candidates": sum(
+            op.name == "memref.store" and bool(targets)
+            for rows in accesses.values()
+            for op, targets in rows
+        ),
         "movements": changes,
+        "operand_sinks": operands,
         "indexed_objects": list(_indexed(accesses, changes, evidence, signatures, roles)),
         "io": io,
-        "region_uses": regions,
+        "region_uses": uses,
         "helpers": sorted({name for name, _ in _emitted(mod, sites) if name not in mod.by_name}),
         "signatures": sorted(signatures),
     }

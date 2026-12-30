@@ -93,7 +93,9 @@ def classify(mod, accesses):
                     feeds[int(a)].add("pointer")
     roles = {a: _role(v, True) for a, v in inputs.items() if v}
     roles.update((a, _role(v, False)) for a, v in feeds.items() if v)
-    return roles, local, {a for a, v in feeds.items() if "selector" in v}
+    promoted = set(mod.scalars.values()).union(*mod.fields.values())
+    operands = {int(a): sorted(feeds.get(a, ())) for a in sorted(promoted) if mod.operand_cells[a]}
+    return roles, local, {a for a, v in feeds.items() if "selector" in v}, operands
 
 
 def _arms(fn, value, *, selects=True):
