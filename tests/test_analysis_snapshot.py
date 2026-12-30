@@ -17,7 +17,7 @@ def fixture_reference(prefix, tmp_path_factory):
     path = tmp_path_factory.mktemp("snapshots") / "baseline"
     cases = path.with_suffix(".json")
     cases.write_text(json.dumps(["lookup_tables", "patched_opcodes"]))
-    snapshot.main(["capture", str(path), "--manifest", str(cases)])
+    snapshot.main(["capture", str(path), "--manifest", str(cases), "--workers", "1"])
     return path
 
 
@@ -37,10 +37,20 @@ def test_repeat(reference, tmp_path):
     selected = ["lookup_tables", "patched_opcodes"]
     manifest.write_text(json.dumps(selected))
     sample = tmp_path / "sample"
-    command = ["capture", str(sample), "--manifest", str(manifest)]
+    command = [
+        "capture",
+        str(sample),
+        "--manifest",
+        str(manifest),
+        "--workers",
+        "2",
+        "--window",
+        "2",
+    ]
     snapshot.main(command)
     assert read(sample) == [r for name in selected for r in rows if r["case"] == name]
     snapshot.main(["compare", str(reference), str(sample)])
+    assert sample.read_bytes() == reference.read_bytes()
     with pytest.raises(FileExistsError):
         snapshot.main(command)
     manifest.write_text(json.dumps(selected * 2))
@@ -55,7 +65,7 @@ def test_failure_resets_observer(tmp_path, monkeypatch):
     monkeypatch.setattr(snapshot.cgen, "translate", fail)
     path = tmp_path / "out"
     with pytest.raises(RuntimeError, match="lift failed"):
-        snapshot.main(["capture", str(path)])
+        snapshot.main(["capture", str(path), "--workers", "1"])
     assert wholeprog._observer.get() is None and not path.exists()
 
 

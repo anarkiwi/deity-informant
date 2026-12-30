@@ -13,11 +13,10 @@ import json
 import sys
 from pathlib import Path
 
-from tqdm import tqdm
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 # pylint: disable=wrong-import-position
+from deity_informant import batch
 from deity_informant.smc import generate  # noqa: E402
 from deity_informant.smc.expect import feasible_sids, gap_reason, lift_reason  # noqa: E402
 from deity_informant.smc.machines import MACHINES  # noqa: E402
@@ -55,12 +54,12 @@ def table(machine, kept, outcomes):
     return expect
 
 
-def build(seed, fuzz_rounds, progress=True):
+def build(seed, fuzz_rounds, progress=True, *, args=None):
     """The corpus (kept programs with outcomes) and the expectation tables by machine."""
     kept, _, _ = generate.generate(seed, fuzz_rounds, progress=progress)
     corpus, outcomes = [], []
-    for prog in tqdm(kept, desc="classify", unit="prog", disable=not progress):
-        outcome, deopts = classify(prog)
+    results = batch.run(classify, kept, args=args, unit="prog", progress=progress)
+    for prog, (outcome, deopts) in zip(kept, results, strict=True):
         rec = prog.to_dict()
         rec["outcome"] = outcome
         rec["deopts"] = deopts
@@ -74,8 +73,9 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--fuzz", type=int, default=400)
     ap.add_argument("--out-dir", default=str(Path(__file__).resolve().parent.parent / "tests"))
+    batch.add_arguments(ap)
     args = ap.parse_args(argv)
-    corpus, expect = build(args.seed, args.fuzz)
+    corpus, expect = build(args.seed, args.fuzz, args=args)
     out = Path(args.out_dir)
     (out / "smc_corpus.json").write_text(json.dumps(corpus, indent=1), encoding="utf-8")
     (out / "smc_expect.json").write_text(json.dumps(expect, indent=1), encoding="utf-8")

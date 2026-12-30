@@ -7,9 +7,12 @@ the control variables ``lift-cf-to-scf`` introduces (lifted values are 8 and 16 
 when there is one.
 """
 
+import argparse
 import re
 import sys
 from pathlib import Path
+
+from deity_informant import batch
 
 GOTO = re.compile(r"\bgoto\s+(\w+)\s*;")
 LABEL = re.compile(r"^\s*(?!default\b)(\w+)\s*:(?!:)", re.M)
@@ -46,25 +49,36 @@ def unlabeled(text):
     return sorted(out)
 
 
-def table(paths):
+def _row(path):
+    m = metrics(Path(path).read_text(encoding="utf-8"))
+    return f"| {Path(path).name} | {' | '.join(str(m[c]) for c in COLUMNS)} |"
+
+
+def _missing(path):
+    return unlabeled(Path(path).read_text(encoding="utf-8"))
+
+
+def table(paths, *, args=None):
     """The Markdown table of the files ``paths``."""
     rows = [f"| file | {' | '.join(COLUMNS)} |", f"|---|{'---|' * len(COLUMNS)}"]
-    for path in paths:
-        m = metrics(Path(path).read_text(encoding="utf-8"))
-        rows.append(f"| {Path(path).name} | {' | '.join(str(m[c]) for c in COLUMNS)} |")
+    rows.extend(batch.run(_row, paths, args=args, unit="file", progress=args is not None))
     return "\n".join(rows)
 
 
 def main(argv=None):
-    """Command line: print the table, or with ``--labels`` the unlabeled gotos."""
-    args = list(sys.argv[1:] if argv is None else argv)
-    if "--labels" not in args:
-        print(table(args))
+    """Print the table, or with ``--labels`` the unlabeled gotos."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("files", nargs="*")
+    parser.add_argument("--labels", action="store_true")
+    batch.add_arguments(parser)
+    args = parser.parse_intermixed_args(argv)
+    if not args.labels:
+        print(table(args.files, args=args))
         return 0
-    args.remove("--labels")
     bad = 0
-    for path in args:
-        for target in unlabeled(Path(path).read_text(encoding="utf-8")):
+    results = batch.run(_missing, args.files, args=args, unit="file")
+    for path, targets in zip(args.files, results, strict=True):
+        for target in targets:
             print(f"{path}: goto {target} has no label")
             bad += 1
     return int(bad > 0)

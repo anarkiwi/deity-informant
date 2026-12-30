@@ -2,13 +2,14 @@
 
 # pylint: disable=no-member,import-error
 
+import json
 import sys
 import types
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-# pylint: disable=wrong-import-position,import-error
-import liftime  # noqa: E402
+import liftime
+import pytest
+
+from deity_informant import NATIVE
 
 
 def test_clock_times_wrapped_functions_and_their_importers(monkeypatch):
@@ -83,3 +84,103 @@ def test_same_writes_each_output_and_compares_all_of_them(tmp_path):
 def test_plain_orders_mappings_and_sets():
     v = {"b": {2, 1}, "a": (frozenset({3}), [{"x": 1}])}
     assert liftime.plain(v) == [["a", [[3], [[["x", 1]]]]], ["b", [1, 2]]]
+
+
+@pytest.mark.skipif(not NATIVE, reason="lift timing needs the native extension")
+def test_batch_profiles_and_compares_in_input_order(tmp_path, monkeypatch, capsys):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "cgenref.py").write_text('raise ImportError("wrong reference tool")\n')
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    (tools / "runscope.py").write_text(
+        "from collections import namedtuple\nAsked = namedtuple('Asked', 'mode calls hvsc')\n"
+    )
+    (tools / "tabletruth.py").write_text("def export(name): return name\n")
+    (tools / "transliterate.py").write_text("""
+def song_states(tables):
+    return tables
+
+def tables_arg(mode):
+    return mode
+
+def transliterate(psid, header, *, tables, scope):
+    mode = song_states(tables)
+    if psid == b"bad":
+        raise ValueError("invalid tune")
+    return f"{psid.decode()}:{mode}:{scope.calls}", header, {"extents": [1, 2]}
+""")
+    (tmp_path / "x").write_bytes(b"ok")
+    (tmp_path / "y").write_bytes(b"bad")
+    out, profiles, result = tmp_path / "out", tmp_path / "profiles", tmp_path / "result.json"
+    argv = [
+        str(tmp_path),
+        f"y={tmp_path / 'y'}",
+        f"x={tmp_path / 'x'}",
+        "--jobs",
+        "2",
+        "--window",
+        "2",
+        "--modes",
+        "none,oracle",
+        "--calls",
+        "17",
+        "--json",
+        str(result),
+    ]
+    liftime.main(argv + ["--out", str(out), "--cprofile", str(profiles)])
+    rows = json.loads(result.read_text())
+    assert list(rows) == ["y/none", "y/oracle", "x/none", "x/oracle"]
+    assert rows["y/none"] == {"error": "ValueError: invalid tune"}
+    assert rows["x/oracle"]["states"]["n"] == rows["x/none"]["states"]["n"] == 1
+    assert (out / "x/oracle/gen.c").read_text() == "ok:x:17"
+    assert (out / "x/none/gen.c").read_text() == "ok:none:17"
+    assert sorted(p.name for p in profiles.iterdir()) == ["x-none.pstats", "x-oracle.pstats"]
+    liftime.main(argv + ["--against", str(out)])
+    assert json.loads(result.read_text())["x/none"]["identical"]
+    output = capsys.readouterr().out
+    assert "| phase | x/none | x/oracle |" in output
+    assert f"identical to {out}: 2/4" in output
+
+
+def test_repeated_destinations_and_sampler_are_serial(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setitem(sys.modules, "runscope", types.SimpleNamespace(Asked=lambda *a: a))
+    monkeypatch.setattr(liftime, "PHASES", ())
+    monkeypatch.setattr(liftime, "native_phases", lambda: {})
+    monkeypatch.setitem(sys.modules, "tabletruth", types.SimpleNamespace())
+    translator = types.SimpleNamespace(
+        tables_arg=str,
+        transliterate=lambda psid, header, **_: (psid.decode(), header, {}),
+    )
+    monkeypatch.setitem(sys.modules, "transliterate", translator)
+    commands = []
+
+    def sample(cmd, **_):
+        commands.append(cmd)
+        return types.SimpleNamespace(returncode=2, stderr=b"unavailable")
+
+    monkeypatch.setattr(liftime.subprocess, "run", sample)
+    (tmp_path / "a").write_bytes(b"first")
+    (tmp_path / "b").write_bytes(b"last")
+    liftime.main(
+        [
+            str(tmp_path),
+            f"song={tmp_path / 'a'}",
+            f"song={tmp_path / 'b'}",
+            "--workers",
+            "2",
+            "--pyspy",
+            str(tmp_path),
+            "--calls",
+            "9",
+            "--out",
+            str(tmp_path),
+        ]
+    )
+    liftime._clock.cache_clear()
+    assert (tmp_path / "song/detected/gen.c").read_text() == "last"
+    assert len(commands) == 2
+    assert all(cmd[-4:] == ["--workers", "1", "--calls", "9"] for cmd in commands)
+    messages = capsys.readouterr()
+    assert "running lifts serially" in messages.err
+    assert "py-spy exited 2: unavailable" in messages.out

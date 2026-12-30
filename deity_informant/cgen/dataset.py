@@ -6,9 +6,8 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from tqdm import tqdm
-
 from . import experiment, mlir
+from .. import batch
 
 
 def _module(text):
@@ -76,15 +75,21 @@ def rows(directories):
             }
 
 
+def _capture(directory):
+    return list(rows([directory]))
+
+
 def main(argv=None):
     """Write one JSON object per captured stage."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directories", nargs="+", type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    batch.add_arguments(parser)
     args = parser.parse_args(argv)
     with args.out.open("w", encoding="utf-8") as stream:
-        for row in rows(tqdm(args.directories, unit="capture")):
-            stream.write(json.dumps(row, sort_keys=True) + "\n")
+        for capture in batch.run(_capture, args.directories, args=args, unit="capture"):
+            for row in capture:
+                stream.write(json.dumps(row, sort_keys=True) + "\n")
 
 
 if __name__ == "__main__":

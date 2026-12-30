@@ -454,7 +454,7 @@ def test_smcgen_writes_a_table_per_machine(tmp_path):
     sys.path.insert(0, str(HERE.parent / "tools"))
     import smcgen  # pylint: disable=import-outside-toplevel
 
-    assert smcgen.main(["--fuzz", "0", "--out-dir", str(tmp_path)]) == 0
+    assert smcgen.main(["--workers", "2", "--fuzz", "0", "--out-dir", str(tmp_path)]) == 0
     expect = json.loads((tmp_path / "smc_expect.json").read_text(encoding="utf-8"))
     assert set(expect) == set(MACHINES)
     for name, m in MACHINES.items():
