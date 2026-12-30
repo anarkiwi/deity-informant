@@ -103,11 +103,11 @@ MIXED = """module {
     %port = arith.constant 256 : i16
     %rom = arith.constant 257 : i16
     %index = arith.constant 255 : index
-    func.call @io_write(%a, %v) : (i16, i8) -> ()
+    func.call @io_write(%a, %v) : (i16, i8) -> () loc("0x1000"("0:0"))
     %x = memref.load %m[%index] : memref<65536xi8>
     func.call @io_write(%port, %x) : (i16, i8) -> ()
     %b = arith.addi %port, %i : i16
-    %y = func.call @io_read(%b) : (i16) -> i8
+    %y = func.call @io_read(%b) : (i16) -> i8 loc("0x1001"("0:1"))
     func.call @io_write(%port, %y) : (i16, i8) -> ()
     %z = func.call @codechk(%rom, %v) : (i16, i8) -> i8
     func.call @io_write(%port, %z) : (i16, i8) -> ()
@@ -124,8 +124,10 @@ def test_mixed_io_and_constant_check(prefix):
     mod = printer.Module(top, mem)
     mod.symbols = [(0, 201)]
     mod.prefix = prefix
+    mod.addr_sets = {(0x1000, True): [(255, 257)], (0x1001, False): [(256, 258)]}
     rows = [(256, 3, True), (256, 42, False), (256, 4, True)]
     state = portable.materialize(mod, [(0, image, rows)], "init")[0]
     text = state["module"]
+    assert "memref<1xi8>" in text and "memref<257xi8>" not in text
     assert all(s not in text for s in ("@M", "@G", "@codechk", "cgen.", "arith.kfam"))
     assert _writes(prefix, text, ["init", "play"]) == [(256, v) for v in (3, 4, 201, 42, 1)]

@@ -127,9 +127,12 @@ def _dispatch(name, callee, obj, mem):
     args = "%a: i16" + (", %v: i8" if check or write else "")
     result = "" if write else " -> i8"
     yield f"func.func private @{name}({args}){result} {{"
-    mask = mem.constant if check else mem.io
-    runs = [(obj.low + int(a), int(n)) for a, n in masks.runs(mask[obj.low : obj.high + 1])]
-    yield from _inside(runs)
+    # Device addresses may lie outside the backing object's RAM interval.
+    if check:
+        runs = masks.runs(mem.constant[obj.low : obj.high + 1])
+        yield from _inside([(obj.low + a, n) for a, n in runs])
+    else:
+        yield from _inside(masks.runs(mem.io))
     yield "^no:" if check else "^yes:"
     if check:
         yield "%zero = arith.constant 0 : i8"
@@ -191,12 +194,12 @@ def _intervals(mod):
                     yield op, _bounds(mod, f, op)
             elif op.name == "func.call":
                 callee = op.prop("callee")
-                if (
-                    callee == "@codechk"
-                    or callee in ("@io_read", "@io_write")
-                    and mod.io_memory(f, op) != []
-                ):
+                if callee == "@codechk":
                     yield op, f.addr_iv(op)
+                elif callee in ("@io_read", "@io_write"):
+                    ram = mod.io_memory(f, op)
+                    if ram != []:
+                        yield op, (ram[0], ram[-1]) if ram else f.addr_iv(op)
 
 
 def _function(f, storage, tables, dispatch):
@@ -244,8 +247,8 @@ def materialize(mod, states, prologue):
             while name in reserved:
                 name += "_"
             dispatch[callee, obj] = name
-    body = [_function(f, storage, tables, dispatch) for f in mod.funcs]
-    body.extend(mlir.generic(o) for o in tables.globals)
+    functions = [_function(f, storage, tables, dispatch) for f in mod.funcs]
+    body = [mlir.generic(o) for o in tables.globals]
     for (callee, obj), name in dispatch.items():
         body.extend(_dispatch(name, callee, obj, mod.mem))
     modules = []
@@ -254,6 +257,7 @@ def materialize(mod, states, prologue):
         lines.extend(_declarations())
         lines.extend(obj.declaration(image) for obj in dict.fromkeys(storage.values()))
         lines.extend(body)
+        lines.extend(functions)
         if prologue is not None:
             lines.extend(_prologue(prologue, rows))
         lines.append("}")
