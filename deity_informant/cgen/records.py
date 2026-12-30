@@ -1,26 +1,11 @@
-"""The number of the record a byte offset selects, passed beside the offset.
-
-An argument of a block or of a private function that takes evenly spaced values, however they
-are passed on, counts records: its value is ``first + step * number``. :meth:`Records.number`
-adds the number as an argument of its own. Once the accesses go by the number, an offset
-nothing else needs is a dead value (:mod:`unused`).
-"""
+"""Infer regular strides of SSA offsets for store liveness."""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from math import gcd
-from os.path import commonprefix
 
 import numpy as np
-from networkx.utils import UnionFind
-
-from .func import Unknown
-from .mlir import Op
-
-#: The place in the register file of a parameter that is no register.
-NOWHERE = 1 << 16
 
 
 @dataclass(frozen=True)
@@ -45,12 +30,7 @@ class Records:
     selects, whose multiples by ``unit`` are whole for every value of ``w``."""
 
     def __init__(self, mod):
-        self.mod, self.found, self.numbers, self.made = mod, {}, {}, {}
-        #: The arguments passing one record's place on, and the names of the registers taken
-        #: by it: ``{(function, argument): names}``.
-        self.same, self.registers = UnionFind(), {}
-        #: The evenly spaced arguments that pass one offset on, and those a routine takes.
-        self.passed, self.taken = UnionFind(), set()
+        self.mod, self.found = mod, {}
 
     def sources(self, f, v):
         """``[(function, op, operand, case)]`` of what passes argument ``v`` of ``f`` a value,
@@ -96,10 +76,6 @@ class Records:
                 bounded &= got.values is not None and got.values[-1] + k <= 0xFF
                 if bounded:
                     seen[got.values + k] = True
-            if u is not None:
-                self.passed.union((f.name, v), (g.name, u))
-            if f.arg_block[v] is f.blocks[0]:
-                self.taken.add((f.name, v))
             sources.append((u, k))
         if not firsts:
             return None
@@ -174,224 +150,6 @@ class Records:
         got = None if v is None else self.spaced(f, v)
         by = got is not None and not k % got.step and not (got.first + off - base) % got.step
         return v if by else None
-
-    def offset(self, f, index):
-        """The offset ``index`` goes by, one for all the arguments passing it on, or None
-        where no routine takes it: known once every index is read (:meth:`argument`)."""
-        v = None if index is None else self.argument(f, index)
-        at = None if v is None else self.passed[f.name, v]
-        return at if at in {self.passed[t] for t in self.taken} else None
-
-    def number(self, f, index, first=0, gap=1):
-        """The value ``first + gap * (w - base) / k`` of ``index``, ``gap`` a multiple of its
-        unit."""
-        w, base, k, _ = index
-        if k == 1:
-            return self._line(f, w, gap, first - base * gap)
-        if (v := self.argument(f, index)) is None:
-            if shift := self._shift(f, w, base, k):
-                return self._line(f, self._above(f, w, shift), gap, first - base // k * gap)
-            return self._line(f, self._divided(f, w, -base, k), gap, first)
-        got = self.spaced(f, v)
-        low, unit = got.first + self._offset(f, w)[1] - base, k // got.step
-        if gap == k:
-            return self._line(f, v, 1, first + low - got.first)
-        n, low = self._number(f, v), low // got.step
-        if gap % unit:
-            return self._line(f, self._divided(f, n, low, unit), gap, first)
-        return self._line(f, n, gap // unit, first + gap // unit * low)
-
-    def _divided(self, f, v, low, k):
-        """``(v + low) / k``."""
-        return self._after(f, v, [("arith.addi", low)] * (low != 0) + [("arith.divui", k)])
-
-    def _above(self, f, w, shift):
-        """The bits of byte ``w`` from ``shift`` up, those below it zero."""
-        d = f.defining(w, "arith.shli", "arith.addi")
-        by = None if d is None else 1 if d.args[0] == d.args[1] else f.const_of(d.args[1])
-        if by == shift and (d.name == "arith.shli" or d.args[0] == d.args[1]):
-            if f.iv(d.args[0])[1] << shift <= 0xFF:
-                return d.args[0]
-        return self._after(f, w, [("arith.shrui", shift)])
-
-    def _number(self, f, v):
-        """The argument added beside ``v`` holding its place among its values."""
-        key = f.name, v
-        if key in self.numbers:
-            return self.numbers[key]
-        self.numbers[key] = e = f"%e{len(self.numbers)}"
-        got, sources, home = self.spaced(f, v), self.sources(f, v), f.arg_block[v]
-        if home is f.blocks[0]:
-            f.takes.append(NOWHERE + len(self.numbers))
-            f.op.props = re.sub(
-                r"function_type = \((.*?)\)",
-                lambda m: f"function_type = ({m[1]}{', ' if m[1] else ''}i8)",
-                f.op.props,
-                count=1,
-            )
-        home.args.append((e, "i8"))
-        f.types[e], f.arg_block[e] = "i8", home
-        for (g, o, _, case), (u, k) in zip(sources, got.sources):
-            if u is None:
-                x = self._after(g, None, [("arith.constant", (k - got.first) // got.step)])
-            else:
-                self.same.union(key, (g.name, u))
-                own = self.spaced(g, u)
-                first = (own.first + k - got.first) // got.step
-                x = self._line(g, self._number(g, u), own.step // got.step, first)
-            g.pass_arg(o, case, x)
-        if home is not f.blocks[0]:
-            f.arg_src[e] = [
-                (o, idx[-1], case)
-                for o in {id(o): o for _, o, _, _ in sources}.values()
-                for succ, idx, case in o.edges()
-                if succ == home.name
-            ]
-        return e
-
-    def _line(self, f, v, times, k):
-        """``v * times + k`` (bytes)."""
-        steps = [("arith.muli", times)] * (times != 1) + [("arith.addi", k & 0xFF)] * bool(k & 0xFF)
-        return self._after(f, v, steps) if steps else v
-
-    def _after(self, f, v, steps):
-        """The value of ``steps`` (``(operation, constant)``, each of the one before, the first
-        of ``v``, None for no value), computed once, where ``v`` is made."""
-        key = f.name, v, *steps
-        if key in self.made:
-            return self.made[key]
-        blk = f.blocks[0] if v is None else f.arg_block.get(v) or f.where[id(f.defs[v])][0]
-        at, ops = 1 + f.where[id(f.defs[v])][1] if v in f.defs else 0, []
-
-        def add(name, args, props=""):
-            res = f"%er{len(f.types)}"
-            f.types[res] = "i8"
-            ops.append(Op(name, [res], args, props, [], (("i8",) * len(args), ("i8",))))
-            return res
-
-        for name, k in steps:
-            c = add("arith.constant", [], f"value = {k & 0xFF} : i8")
-            v = c if name == "arith.constant" else add(name, [v, c])
-        f.insert(blk, ops, at)
-        self.made[key] = v
-        return v
-
-    def register(self, f, o, names):
-        """Address I/O call ``o`` of ``f`` by the number of the group of registers it takes
-        (``names``) where its offset is a record's too."""
-        got = None if names is None else self.access(f, o)
-        if got is None or (f.name, v := self.argument(f, got[1])) not in self.numbers:
-            return
-        (first, *_), step, reg = got[0], got[1][2], names(got[0][0])
-        if reg is None or reg.index is None or reg.stride != step:
-            return
-        self.registers.setdefault((f.name, v), set()).add(reg.name)
-        blk, at = f.where[id(o)]
-        made = []
-
-        def add(name, t, args, props=""):
-            res = f"%er{len(f.types)}"
-            types = tuple(f.types[a] for a in args), (t,)
-            made.append(Op(name, [res], args, props, [], types, parent=blk, pc=o.pc))
-            f.types[res], f.defs[res] = t, made[-1]
-            return res
-
-        k = add("arith.constant", "i8", [], f"value = {step} : i8")
-        by = add("arith.muli", "i8", [self.number(f, got[1]), k])
-        base = add("arith.constant", "i16", [], f"value = {first} : i16")
-        o.args[0] = add("arith.addi", "i16", [add("arith.extui", "i16", [by]), base])
-        blk.ops[at:at] = made
-        for j, y in enumerate(blk.ops):
-            f.where[id(y)] = (blk, j)
-
-    def families(self, taken):
-        """What to call each field of ``taken`` (``{name: {(function, argument)}}``, the
-        arguments its records go by) whose place is one group of registers' too: the group's
-        name before its registers' own, and the field's."""
-        tags = {}
-        for key, names in self.registers.items():
-            tags.setdefault(self.same[key], set()).update(names)
-        out = {}
-        for name, keys in taken.items():
-            stems = {
-                commonprefix(sorted(tags[r])).rpartition("_")[0].lower()
-                for r in {self.same[k] for k in keys} & tags.keys()
-            } - {""}
-            if len(stems) == 1:
-                out[name] = f"{stems.pop()}_state{name[1:]}"
-        return out
-
-    def info(self):
-        """``{place: record}`` of the parameters given a number beside them, by the number's
-        place in :attr:`Func.takes`: the offset's place, its values, their stride and the
-        registers the number takes."""
-        out = {}
-        for n, (name, v) in enumerate(self.numbers, 1):
-            f, got = self.mod.by_name[name], self.found[name, v]
-            params = [a for a, _ in f.blocks[0].args]
-            if v in params:
-                out[NOWHERE + n] = {
-                    "offset": f.takes[params.index(v)],
-                    "stride": got.step,
-                    "inputs": [] if got.values is None else got.values.tolist(),
-                    "registers": sorted(self.registers.get((name, v), ())),
-                }
-        return out
-
-
-def register_index(f, o, rest, step):
-    """Return selector, sign and bias for a byte offset in units of register stride.
-
-    Check every reachable selector of an immutable table or instance family.
-    A wrapped byte product need not identify the same register as its factors.
-    """
-    ext = f.defining(rest, "arith.extui")
-    if not ext or f.width(v := ext.args[0]) != 8 or step <= 0:
-        return None
-    block = f.where[id(o)][0].name
-    if d := f.defining(v, "arith.muli"):
-        w, k = d.args
-        if f.const_of(k) == step and f.iv_at(w, block)[1] * step < 256:
-            return w, 1, 0
-        return None
-    # A byte-offset table avoids a software stride multiply on compact targets.
-    if f.mod.compact:
-        return None
-    if v in f.ktabs:
-        w, domain = f.kparam, f.kvals
-        offsets = f.ktabs[v][domain]
-    elif (d := f.defining(v, "memref.load")) and (index := f.byte_index(d)):
-        w = index[1]
-        lo, hi = f.iv_at(w, block)
-        domain = np.arange(lo, hi + 1)
-        try:
-            offsets = f.evaluate(v, {w: domain}, {}, True)
-        except Unknown:
-            return None
-    else:
-        return None
-    if len(domain) and not np.any(offsets % step):
-        for sign in (1, -1):
-            bias = offsets.astype(np.int64) // step - sign * domain.astype(np.int64)
-            if np.all(bias == bias[0]):
-                return w, sign, int(bias[0])
-    return None
-
-
-def rows(name, takes, names, info):
-    """The provenance of the numbers function ``name`` takes, its parameters at the places
-    ``takes`` named ``names`` (:meth:`Records.info`); ``raw``: the offset is passed too."""
-    return [
-        {
-            "function": name,
-            "parameter": i,
-            "index": names[i],
-            "raw": info[at]["offset"] in takes,
-            **{k: info[at][k] for k in ("stride", "inputs", "registers")},
-        }
-        for i, at in enumerate(takes)
-        if at in info
-    ]
 
 
 def _zeros(f, v):

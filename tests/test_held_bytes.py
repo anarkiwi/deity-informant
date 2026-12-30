@@ -3,8 +3,6 @@ code or the run facts bound them, not the whole program because one address look
 
 # pylint: disable=import-error,redefined-outer-name,unbalanced-tuple-unpacking
 
-import re
-
 import pytest
 
 import test_cgen as T
@@ -131,14 +129,6 @@ from:
 )
 
 
-def arrays(h):
-    """``(first, last + 1)`` of every array header ``h`` places."""
-    return [
-        (int(org, 16), int(org, 16) + int(n))
-        for org, n in re.findall(r"#define \w+_ORG (0x\w+)\n#define \w+_LEN (\d+)", h)
-    ]
-
-
 @pytest.mark.parametrize(
     "src", [COPIES, OPERANDS, PAST, PORT], ids=["copies", "operands", "past", "port"]
 )
@@ -147,9 +137,9 @@ def test_only_reached_bytes_are_held(prefix, tmp_path, src):
     addresses its runs give it, an I/O call the memory of its address set: none holds the
     program's unread bytes."""
     labels, img, (c, _, info) = C.translated(prefix, src, {})
-    for h in info["headers"].values():
-        assert arrays(h)
-        assert not [r for r in arrays(h) if r[0] < labels["end"] and labels["unread"] < r[1]]
+    spans = info["memory"].values()
+    assert spans
+    assert all(hi < labels["unread"] or lo >= labels["end"] for lo, hi in spans)
     C.plays(tmp_path, img, labels, c, info, 20)
 
 

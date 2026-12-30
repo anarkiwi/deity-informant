@@ -3,7 +3,6 @@ what its operations may touch, and the copy index carried through it."""
 
 from __future__ import annotations
 
-import bisect
 import operator
 import re
 from collections import Counter
@@ -13,10 +12,37 @@ import numpy as np
 from cloudchaymber import strided
 from cloudchaymber.isa import OPCODES as OPS
 
-from . import flags, mlir, regions
-from .exprs import BINOP, MINMAX, SIGNED, twos
+from . import mlir, regions
+
 from .mlir import Op, type_list
-from .structure import Conds, Graph
+
+BINOP = {
+    "arith.addi": "+",
+    "arith.subi": "-",
+    "arith.muli": "*",
+    "arith.divui": "/",
+    "arith.remui": "%",
+    "arith.andi": "&",
+    "arith.ori": "|",
+    "arith.xori": "^",
+    "arith.shli": "<<",
+    "arith.shrui": ">>",
+}
+
+
+#: Operations on signed operands, printed on ``intN_t`` casts.
+SIGNED = {"arith.shrsi": ">>", "arith.divsi": "/", "arith.remsi": "%"}
+
+
+#: ``min``/``max``: the predicate under which each picks its first operand.
+MINMAX = {"arith.maxui": 8, "arith.minui": 6, "arith.maxsi": 4, "arith.minsi": 2}
+
+
+def twos(v, width):
+    """``v`` of ``width`` bits read as two's complement."""
+    half = 1 << (width - 1)
+    return (v ^ half) - half
+
 
 #: The lift's checks: calls computing a value with no effect.
 CHECKS = ("@codechk",)
@@ -166,17 +192,9 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         self.op, self.mod = op, mod
         self.name = op.prop("sym_name")
         self.block_of = {b.name: b for b in op.regions[0]}
-        self.dropped = set()
         self.found = Found() if mod is None else mod.found
         self.ivs = self.ivs0 = {}
-        #: The loads printed as their base and index (a block's checked read).
-        self.split_reads = set()
-        #: The selector, sign, bias, register and address bounds of an indexed I/O call.
-        self.io_indices = {}
-        #: Byte index of a machine-stack access, before the page bit is set.
-        self.stack_indices = {}
         self.kparam, self.kvals, self.ktabs, self.kmemo, self.kiv = None, None, {}, {}, {}
-        self.kptrs, self.wide, self.promoted, self.aware = {}, {}, {}, set()
         self.knowns, self.symbols = {}, None
         super().__init__(op.regions[0])
         self.idom = self.dominators()
@@ -184,17 +202,11 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         self.takes, self.gives = (
             list(range(len(x))) for x in (self.blocks[0].args, self.results())
         )
-        self.conds = Conds()
 
     @property
     def private(self):
         """Whether this is a lifted function kept as a call, not an entry."""
         return self.op.prop("sym_visibility") == "private"
-
-    def reads_status(self):
-        """Whether an entry uses its second parameter, the processor status."""
-        args = self.blocks[0].args
-        return len(args) > 1 and bool(self.users.get(args[1][0]))
 
     def yields(self):
         """Make an entry return nothing: its caller takes no register."""
@@ -287,44 +299,6 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             return self.evaluate(v, env, {})
         except (Unknown, IndexError):
             return None
-
-    def carry(self, v):
-        """Whether value ``v`` is a truth value (:meth:`is_flag`) an add or subtract reads as
-        data: a carry or borrow the code leaves for an ``ADC`` or ``SBC``, its own variable."""
-        if self.types.get(v) != "i1" and v not in self.arg_block:
-            return False
-        if self.iv(v) != (0, 1) or not self.is_flag(v, set()):
-            return False
-        work, seen = [v], set()
-        while work:
-            x = work.pop()
-            for u in self.users.get(x, ()):
-                if u.name in ("arith.addi", "arith.subi"):
-                    return True
-                if u.name in ("arith.extui", "arith.xori") and u.res[0] not in seen:
-                    seen.add(u.res[0])
-                    work.append(u.res[0])
-        return False
-
-    def free_values(self, v, seen):
-        """The values ``v`` is computed from through arithmetic: block arguments, loads and
-        results of other operations."""
-        if v in seen:
-            return set()
-        seen.add(v)
-        d = self.defs.get(v)
-        if d is not None and d.name == "arith.constant":
-            return set()
-        if d is None or not d.name.startswith("arith."):
-            return {v}
-        return set().union(*(self.free_values(a, seen) for a in d.args))
-
-    def constant(self, new, t, v, pc, prefix):
-        """The value of a constant ``v`` of type ``t`` among the new operations ``new``, its
-        definition recorded at once."""
-        k = self.kop(new, "arith.constant", [], t, pc, f"value = {v} : {t}", prefix=prefix)
-        self.defs[k] = next(x for x in new.values() if x.res[0] == k)
-        return k
 
     def after(self, a, b):
         """Whether operation ``b`` runs after ``a`` on every path: later in its block, or in a
@@ -540,63 +514,6 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             out[key] = Op(name, [res], list(args), props, [], types, pc=pc)
         return out[key].res[0]
 
-    def kpointers(self):
-        """Address the per-copy state of an instance whose per-copy offsets do not fit 8 bits
-        through per-copy pointers: the accesses at a 16-bit table's offsets from constants, in
-        one region or held span for each copy, are grouped by the table and the array; each
-        group's constants are covered by the fewest windows of 256 bytes, each window a
-        ``arith.kfam`` of the copies' addresses of its least constant (:attr:`kptrs`, a table of
-        pointers into the array) and every access in it that pointer plus a byte, as the
-        6502's ``(zp),Y`` reads a field at a base held per copy."""
-        if self.kparam is None:
-            return
-        groups = {}
-        for o in self.walk():
-            if o.name not in ("memref.load", "memref.store") or id(o) in self.dropped:
-                continue
-            if o.args[-2] not in self.globals or id(o) in self.promoted:
-                continue
-            c, rest = self.split(self.address(o))
-            d = self.defs.get(rest)
-            if d is None or d.name != "arith.kfam" or self.width(rest) != 16:
-                continue
-            place = self.place(o)
-            if place is not None:
-                groups.setdefault((rest, place), []).append((c, o))
-        new = {}
-        for (rest, place), accs in groups.items():
-            starts = []
-            for c in sorted({c for c, _ in accs}):
-                if not starts or c - starts[-1] > 0xFF:
-                    starts.append(c)
-            per = self.ktabs[rest][self.kvals]
-            for c, o in accs:
-                s = starts[bisect.bisect_right(starts, c) - 1]
-                offs = tuple(int(x) for x in (s + per) & 0xFFFF)
-                ptr = self.kop(
-                    new, "arith.kfam", [self.kparam], "i16", o.pc, offs=offs, prefix="%p"
-                )
-                self.kptrs[ptr] = place
-                a = ptr
-                if c != s:
-                    k = self.kop(
-                        new,
-                        "arith.constant",
-                        [],
-                        "i16",
-                        o.pc,
-                        f"value = {c - s} : i16",
-                        prefix="%p",
-                    )
-                    a = self.kop(new, "arith.addi", [ptr, k], "i16", o.pc, prefix="%p")
-                idx = self.defs.get(o.args[-1])
-                if idx is not None and idx.name == "arith.index_castui":
-                    a = self.kop(new, "arith.index_castui", [a], "index", o.pc, prefix="%p")
-                self.uses[o.args[-1]] -= 1
-                o.args[-1] = a
-                self.uses[a] = self.uses.get(a, 0) + 1
-        self.prepend(new)
-
     def substitute(self, sub):
         """Replace every operand ``a`` in ``sub`` by what it resolves to."""
         for o in self.walk():
@@ -805,9 +722,6 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             r = self.iv_joined(v)
         elif o.name == "memref.load" and (k := self.named(o)) is not None and self.exact(o):
             r = (k, k)
-        elif o.name == "memref.load" and isinstance(self.promoted.get(id(o), (None,))[-1], str):
-            # A record number carries no address for a physical byte-value hull.
-            r = full
         elif o.name == "memref.load" and w == 8:
             a = self.address(o)
             pts = self.points(a)
@@ -924,16 +838,6 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             return vals if len(vals) <= POINTS else None
         return None
 
-    def forwarded_args(self, op, value):
-        """Block arguments reached by each distinct operand of a branch."""
-        if op not in self.edge_args:
-            passing = {}
-            for succ, indices, _ in op.edges():
-                for (arg, _), i in zip(self.block_of[succ].args, indices):
-                    passing.setdefault(op.args[i], set()).add(arg)
-            self.edge_args[op] = passing
-        return self.edge_args[op].get(value, ())
-
     def iv_joined(self, v):
         """The interval of a block argument: the hull of what flows into it, where a value
         carried around a loop that stays within its entering interval keeps it."""
@@ -1007,39 +911,6 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             return None
         return None
 
-    def at_number(self, o, e):
-        """Make the byte ``e`` all the address of promoted access ``o``."""
-        blk, at = self.where[id(o)]
-        idx = f"%n{len(self.types)}"
-        self.types[idx] = "index"
-        types = ((self.types[e],), ("index",))
-        blk.ops.insert(at, Op("arith.index_castui", [idx], [e], "", [], types, parent=blk, pc=o.pc))
-        self.defs[idx], o.args[-1] = blk.ops[at], idx
-        for j, y in enumerate(blk.ops):
-            self.where[id(y)] = (blk, j)
-
-    def pass_arg(self, o, case, val):
-        """Append ``val`` to the operands terminator ``o`` passes on its edge ``case``,
-        shifting the operand indices recorded past it."""
-        if o.name in ("cf.br", "func.call"):
-            at = len(o.args)
-        else:
-            k = [c for _, _, c in o.edges()].index(case)
-            sizes = o.ints("operandSegmentSizes")
-            ends = [len(idx) for _, idx, _ in o.edges()]
-            at, sizes[1 + (k > 0)] = 1 + sum(ends[: k + 1]), sizes[1 + (k > 0)] + 1
-            o.props = _segments(o.props, "operandSegmentSizes", sizes)
-            if o.name == "cf.switch" and k:
-                ends[k] += 1
-                o.props = _segments(o.props, "case_operand_segments", ends[1:])
-        self.edge_args.pop(o, None)
-        o.args.insert(at, val)
-        o.types = (tuple(o.types[0][:at]) + ("i8",) + tuple(o.types[0][at:]), o.types[1])
-        for srcs in self.arg_src.values():
-            srcs[:] = [(x, i + (x is o and i >= at), c) for x, i, c in srcs]
-        self.uses[val] = self.uses.get(val, 0) + 1
-        self.users.setdefault(val, []).append(o)
-
     def byte_index(self, o):
         """``(c, w)`` of access ``o`` at a constant ``c`` plus the zero-extended byte ``w``,
         else None."""
@@ -1050,8 +921,8 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         return c, d.args[0]
 
     def physical_load(self, o):
-        """Whether a load still indexes machine memory, before state promotion and numbering."""
-        return o.name == "memref.load" and o.args[-2] in self.globals and id(o) not in self.promoted
+        """Whether this load indexes the physical address space."""
+        return o.name == "memref.load" and o.args[-2] in self.globals
 
     def evaluate(self, v, env, memo, known=False):  # pylint: disable=too-many-branches
         """The values of ``v`` (an array or scalar) for the block arguments ``env``; with
@@ -1197,41 +1068,6 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 return np.array(sorted(vals), dtype=np.int64) if vals else None
         return None
 
-    def field_selector(self, o, cells):
-        """The byte selecting field ``cells`` through known pointer tables, in element order.
-
-        Evaluate the whole address for every possible selector in this block. The value
-        of a selector at the access, including when its producer is a load, is symbolic.
-        """
-        a = self.address(o)
-        indices = {i[1] for d in self.loads_in(a) if (i := self.byte_index(d)) is not None}
-        if len(indices) != 1:
-            return None
-        w = indices.pop()
-        lo, hi = self.iv_at(w, self.where[id(o)][0].name)
-        if hi - lo + 1 != len(cells):
-            return None
-        try:
-            got = self.evaluate(a, {w: np.arange(lo, hi + 1)}, {}, True)
-        except Unknown:
-            return None
-        return (w, lo, 1, 1) if np.array_equal(got, cells) else None
-
-    def addresses(self, a):
-        """The ascending values address ``a`` takes for those of the one byte it is computed
-        from, through loads of bytes holding one value (:meth:`evaluate`); else None."""
-        free = self.free_args(a)
-        v = next(iter(free), None)
-        if len(free) != 1 or self.types.get(v) != "i8":
-            return None
-        if (vals := self.index_values(v, a)) is None:
-            lo, hi = self.iv(v)
-            vals = np.arange(lo, hi + 1)
-        try:
-            return np.unique(self.evaluate(a, {v: vals}, {}, True)).tolist()
-        except Unknown:
-            return None
-
     def loads_in(self, v, seen=None):
         """The loads value ``v`` is computed from."""
         seen = set() if seen is None else seen
@@ -1277,30 +1113,6 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             return None
         return max(lo, h[0]), min(hi, h[1])
 
-    def place(self, o):
-        """``("region", k)`` or ``("held", j)``: the one region (or, for a load or store, held
-        span) access ``o`` lies in, over all its addresses or, in an instance, for each copy's;
-        else None."""
-        mem, a = self.mod.mem, self.address(o)
-        lo, hi = self.addr_iv(o)
-        direct = o.name in ("memref.load", "memref.store")
-        store = o.name != "memref.load"
-        k = mem.region(lo, hi)
-        if k is not None:
-            return ("region", k)
-        j = mem.held_span(lo, hi, store)
-        if j is not None and direct:
-            return ("held", j)
-        per = self.kivs(a)
-        if per:
-            ks = {mem.region(x, y) for x, y in per}
-            js = {mem.held_span(x, y, store) for x, y in per}
-            if len(ks) == 1 and None not in ks:
-                return ("region", ks.pop())
-            if len(js) == 1 and None not in js and direct:
-                return ("held", js.pop())
-        return None
-
     def named(self, o):
         """The value load ``o`` reads when it is of one byte holding one value whenever this
         function runs (:meth:`Module.known`) that the ``.h`` names (:meth:`Module.konst`),
@@ -1337,20 +1149,6 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 continue
             out.append((o, self.addr_iv(o), self.kivs(a)))
         return out
-
-    def pure(self, o):
-        """Whether ``o`` computes a value with no effect."""
-        if o.name in ("memref.load",) or o.name.startswith("arith.") or o.name == "ub.poison":
-            return True
-        return o.name == "func.call" and o.prop("callee") in CHECKS
-
-    def effect(self, o):
-        """Whether ``o`` may write memory or call out."""
-        if id(o) in self.dropped:
-            return False
-        if o.name == "func.call":
-            return o.prop("callee") not in CHECKS
-        return o.name == "memref.store"
 
     def mark_addresses(self):
         """Mark the operand edges ``(op, index)`` through which a value reaches the address
@@ -1389,277 +1187,9 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             return [(d, 1), (d, 2)]
         return []
 
-    def adjacent(self, d, u):
-        """Whether use ``u`` of ``d``'s value is in ``d``'s block with no effect between."""
-        blk, i = self.where[id(d)]
-        ublk, j = self.where[id(u)]
-        return ublk is blk and not any(self.effect(x) for x in blk.ops[i + 1 : j])
-
-    def remat(self, v):
-        """Whether ``v`` is a constant every function can print itself."""
-        return self.defining(v, *REMAT) is not None
-
-    def returns_only(self, b):
-        """Whether block ``b`` does nothing but a ``func.return``: its other operations are
-        dropped."""
-        return b.ops[-1].name == "func.return" and all(id(o) in self.dropped for o in b.ops[:-1])
-
-    def ret_vals(self, ret, sub):
-        """The live values ``[(value, edge)]`` returned by ``ret``, its block's arguments
-        replaced through ``sub``."""
-        return [sub.get(ret.args[j], (ret.args[j], (ret, j))) for j in range(len(ret.args))]
-
-    def lit_key(self, c):
-        """``(key, polarity)`` of branch condition ``c``: an atom ``x == k`` of a comparison
-        with a constant (``x`` with its zero extensions and what it is offset by stripped, but
-        a counter's step, :meth:`updated`; one of an ``i1`` is that value), else the value."""
-        d = self.defs.get(c)
-        if d is not None and d.name == "arith.xori" and self.const_of(d.args[1]) in (1, -1):
-            key, pol = self.lit_key(d.args[0])
-            return key, not pol
-        if d is not None and d.name == "arith.cmpi" and d.int_prop("predicate") in (0, 1):
-            x, k = d.args
-            if self.const_of(k) is not None and self.const_of(x) is None:
-                k = self.const_of(k) & (1 << self.width(x)) - 1
-                while (dx := self.defs.get(x)) is not None:
-                    c = self.const_of(dx.args[1]) if dx.name in OFFSETS else None
-                    if dx.name in ("arith.extui", "arith.index_castui"):
-                        if k >> self.width(dx.args[0]):
-                            break
-                    elif c is None or self.updated(dx):
-                        break
-                    else:
-                        k = OFFSETS[dx.name](k, c) & (1 << self.width(x)) - 1
-                    x = dx.args[0]
-                eq = d.int_prop("predicate") == 0
-                if self.width(x) == 1:
-                    key, pol = self.lit_key(x)
-                    return key, pol == (eq == (k == 1))
-                return ("e", x, k), eq
-        return ("c", c), True
-
-    def graph(self, ids):  # pylint: disable=too-many-locals,too-many-branches
-        """The blocks as a :class:`structure.Graph`: a branch's edges carrying block
-        arguments get a node of copies, an edge to a block that only returns a return."""
-        g = Graph(self.conds, ids)
-        node = {}
-        for b in self.blocks:
-            if b is self.blocks[0] or not self.returns_only(b):
-                node[b.name] = g.add([("ops", b)])
-        g.entry = node[self.blocks[0].name]
-        for b in self.blocks:
-            if b.name not in node:
-                continue
-            n, term = node[b.name], b.ops[-1]
-            if self.traps(b):
-                g.items[n].append(("halt",))
-                continue
-            if term.name == "func.return":
-                g.items[n].append(("return", self.ret_vals(term, {})))
-                continue
-            edges = list(zip(term.edges(), self.edge_keys(term)))
-            for (succ, idx, _), key in edges[::-1] if flags.SWAPPED in term.attrs else edges:
-                tb = self.block_of[succ]
-                if tb.name not in node:
-                    sub = {a: (term.args[i], (term, i)) for (a, _), i in zip(tb.args, idx)}
-                    stmt = ("return", self.ret_vals(tb.ops[-1], sub))
-                    if term.name == "cf.br":
-                        g.items[n].append(stmt)
-                    else:
-                        g.succ[n].append([g.add([stmt]), key])
-                    continue
-                pairs = [
-                    (a, term.args[i], (term, i))
-                    for (a, _), i in zip(tb.args, idx)
-                    if self.uses.get(a)
-                ]
-                if pairs and term.name == "cf.br":
-                    g.items[n].append(("copy", pairs))
-                    g.succ[n].append([node[tb.name], None])
-                elif pairs:
-                    g.succ[n].append([g.add([("copy", pairs)], [[node[tb.name], None]]), key])
-                else:
-                    g.succ[n].append([node[tb.name], key])
-        pre = g.dfs()[0]
-        g.remove(set(g.items) - set(pre))
-        self.declare_families(key for n in pre for _, key in g.succ[n])
-        for n in pre:
-            merged = {}
-            for t, key in g.succ[n]:
-                c = self.bdd_of(key)
-                merged[t] = c if t not in merged else (None if c is None else merged[t] | c)
-            g.succ[n] = [[t, c] for t, c in merged.items()]
-        return g
-
-    def edge_keys(self, term):
-        """The symbolic conditions of a terminator's edges."""
-        if term.name == "cf.br":
-            return [None]
-        if term.name == "cf.cond_br":
-            key, pol = self.lit_key(term.args[0])
-            return [("lit", key, pol), ("lit", key, not pol)]
-        x = term.args[0]
-        mask = (1 << self.width(x)) - 1
-        cases = [("e", x, v & mask) for _, _, v in term.edges()[1:]]
-        return [("none", cases)] + [("lit", k, True) for k in cases]
-
-    def declare_families(self, keys):
-        """Declare the atoms of the edge conditions ``keys`` family by family, in the order the
-        families first appear: each family's atoms adjacent, their exclusions are a chain."""
-        fams = {}
-        for key in keys:
-            if key is None:
-                continue
-            for k in key[1] if key[0] == "none" else [key[1]]:
-                if isinstance(k, tuple) and k[0] == "e":
-                    fams.setdefault(k[1], {})[k] = None
-        for atoms in fams.values():
-            for k in atoms:
-                self.conds.var(k)
-
-    def bdd_of(self, key):
-        """The BDD of a symbolic edge condition."""
-        if key is None:
-            return None
-        if key[0] == "lit":
-            v = self.conds.var(key[1])
-            return v if key[2] else ~v
-        out = self.conds.bdd.true
-        for k in key[1]:
-            out &= ~self.conds.var(k)
-        return out
-
-    @staticmethod
-    def lit_value(key):
-        """The value literal ``key`` reads: the condition, or an atom's selector (which
-        dominates every comparison of it); None for a state's own."""
-        return key[1] if isinstance(key[1], str) else None
-
-    def tested(self, term):
-        """The values terminator ``term`` prints as read, but those it passes on: of a
-        condition a comparison's selector (:meth:`lit_key`), which need not be its operand."""
-        if term.name == "cf.cond_br":
-            return [self.lit_value(self.lit_key(term.args[0])[0])]
-        passed = {i for _, idx, _ in term.edges() for i in idx}
-        return [a for i, a in enumerate(term.args) if i not in passed]
-
-    def quiet(self, items):
-        """Whether statements ``items`` are a block that prints nothing: its operations are
-        pure and only its own operations and branch condition read them."""
-        if len(items) != 1 or items[0][0] != "ops":
-            return False
-        blk = items[0][1]
-        term = blk.ops[-1]
-        passed = {a for i, a in enumerate(term.args) if i or term.name == "cf.br"}
-        for o in blk.ops[:-1]:
-            if not (self.pure(o) or id(o) in self.dropped) and o.name != "memref.get_global":
-                return False
-            for r in o.res:
-                if r in passed or any(u.parent is not blk for u in self.users.get(r, ())):
-                    return False
-        return True
-
-    def hoistable(self, items):
-        """Whether statements ``items`` are a block whose operations have no effect and read
-        no memory but data regions and code, so they may run before the branch leading to
-        them."""
-        if len(items) != 1 or items[0][0] != "ops":
-            return False
-        mem = self.mod.mem
-        for o in items[0][1].ops[:-1]:
-            if id(o) in self.dropped or o.name == "memref.get_global":
-                continue
-            if o.name == "func.call" or not self.pure(o):
-                return False
-            if o.name == "memref.load" and id(o) not in self.promoted and self.named(o) is None:
-                lo, hi = self.iv(self.address(o))
-                if mem.region(lo, hi) is None and not mem.is_code(lo, hi):
-                    return False
-        return True
-
-    def latchable(self, items):
-        """Whether statements ``items`` are one block with no effect."""
-        if len(items) != 1 or items[0][0] != "ops":
-            return False
-        return not any(
-            self.effect(o) or o.name == "func.call"
-            for o in items[0][1].ops[:-1]
-            if id(o) not in self.dropped
-        )
-
-    def exprable(self, items):
-        """Whether statements ``items`` are one block whose effects are stores and I/O
-        accesses and whose values only it reads: C expressions with no declaration."""
-        if len(items) != 1 or items[0][0] != "ops":
-            return False
-        blk = items[0][1]
-        for o in blk.ops[:-1]:
-            if id(o) in self.dropped or o.name == "memref.get_global":
-                continue
-            io = o.name == "func.call" and o.prop("callee") in ("@io_read", "@io_write")
-            if not (self.pure(o) or o.name == "memref.store" or io):
-                return False
-            if any(u.parent is not blk for r in o.res for u in self.users.get(r, ())):
-                return False
-        return True
-
-    def tail(self, items):
-        """Whether statements ``items`` are copies and blocks whose only effects are calls of
-        lifted functions, at least one: a tail call's code."""
-        calls = 0
-        for it in items:
-            if it[0] in ("copy", "return"):
-                continue
-            if it[0] != "ops":
-                return False
-            for o in it[1].ops[:-1]:
-                if id(o) in self.dropped or self.pure(o) or o.name == "memref.get_global":
-                    continue
-                if o.name != "func.call" or o.prop("callee")[1:] not in self.mod.by_name:
-                    return False
-                calls += 1
-        return calls > 0
-
     def traps(self, b):
         """Whether block ``b`` calls ``trap``, which does not return."""
         return any(o.name == "func.call" and o.prop("callee") == "@trap" for o in b.ops)
-
-    def stack_byte(self, a):
-        """``(value, offset)`` of a page-1 address ``(value + offset) | $100``, or None."""
-        d = self.defs.get(a)
-        if d is None or d.name != "arith.ori":
-            return None
-        x, k = d.args if self.const_of(d.args[1]) is not None else d.args[::-1]
-        if self.const_of(k) != 0x100:
-            return None
-        while self.defs.get(x) is not None and self.defs[x].name in CASTS:
-            x = self.defs[x].args[0]
-        d = self.defs.get(x)
-        if d is not None and d.name in ("arith.addi", "arith.subi"):
-            c = self.const_of(d.args[1])
-            if c is not None:
-                return d.args[0], (c if d.name == "arith.addi" else -c) & 0xFF
-        return x, 0
-
-    def updated(self, o):
-        """Whether ``o`` steps by a constant a byte that nothing else reads and that is kept
-        where it was loaded from, one other operation at most reading what it steps to: the
-        update gives it that (:mod:`updates`). One that more read is a value of its own."""
-        d = self.defining(o.args[0], "memref.load") if o.name in STEPS else None
-        if d is None or self.const_of(o.args[1]) is None or self.types[o.res[0]] != "i8":
-            return False
-        users = self.users.get(o.res[0], ())
-        kept = [u for u in users if u.name == "memref.store" and u.args[0] == o.res[0]]
-        alone = self.users[d.res[0]] == [o] and len(users) <= 2 and len(kept) == 1
-        return alone and self.one_place(d, kept[0])
-
-    def one_place(self, d, o):
-        """Whether load ``d`` and store ``o`` are of one byte of memory."""
-        at = self.promoted.get(id(d)), self.promoted.get(id(o))
-        if at != (None, None):
-            return at[0] == at[1]
-        a, b = self.address(d), self.address(o)
-        return a == b or self.split(a) == self.split(b)
 
     def split(self, a):
         """``(constant, rest)`` of an address value: ``rest`` is None or a value."""
@@ -1677,91 +1207,6 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         d = self.defs.get(v)
         byte = d is not None and d.name == "arith.extui" and self.width(d.args[0]) == 8
         return self.width(v) == 16 and not byte
-
-    def stream(self, o):
-        """Where the 16-bit pointer access ``o`` goes through comes from: the constants the
-        loads making it add to their index, and this function's own values it is made of. The
-        bytes added to the pointer, its position, are no part of it."""
-        own, loads = self.origins(o)
-        return frozenset(own | {self.split(self.address(d))[0] for d in loads})
-
-    def origins(self, o):
-        """``(own, loads)``: this function's own values and the loads the pointer access ``o``
-        goes through is made of (:meth:`stream`)."""
-        found, loads, seen, todo = set(), [], set(), [(self.address(o), True)]
-        while todo:
-            v, outer = todo.pop()
-            d = self.defs.get(v)
-            if v in seen or self.const_of(v) is not None:
-                continue
-            seen.add(v)
-            if d is None and self.arg_src.get(v):
-                todo += [(t.args[i], outer) for t, i, _ in self.arg_src[v]]
-            elif d is None or not d.name.startswith(("arith.", "memref.load")):
-                found.add((self.name, v))
-            elif d.name == "memref.load":
-                loads.append(d)
-            elif not (outer and d.name == "arith.extui" and self.types[d.args[0]] == "i8"):
-                outer = outer and d.name in ("arith.addi", "arith.index_castui", "arith.select")
-                todo += [(a, outer) for a in d.args if self.types[a] != "i1"]
-        return found, loads
-
-    def reads(self, o):
-        """The values printing operation ``o`` reads: an access reads its address through
-        :meth:`address` less a constant offset, not the ``index`` value."""
-        addr = None
-        if o.name in ("memref.load", "memref.store") and o.args[-2] in self.globals:
-            addr = len(o.args) - 1
-        elif o.name == "func.call" and o.prop("callee") in ("@io_read", "@io_write", "@codechk"):
-            addr = 0
-        out = []
-        for i, a in enumerate(o.args):
-            if a in self.globals:
-                continue
-            if i == addr and id(o) in self.stack_indices:
-                out.append(self.stack_indices[id(o)])
-                continue
-            if i == addr and id(o) in self.io_indices:
-                out.append(self.io_indices[id(o)][0])
-                continue
-            if i == addr and id(o) in self.promoted:
-                e = self.promoted[id(o)][-1]
-                out.extend([e] if isinstance(e, str) else [])
-                continue
-            split = id(o) in self.wide or id(o) in self.split_reads
-            if i == addr and split and self.base_index(o) is not None:
-                out.extend(self.base_index(o))
-                continue
-            if i == addr:
-                a = self.split(self.address(o) if o.name != "func.call" else a)[1]
-                if a is None:
-                    continue
-            out.append(a)
-        return out
-
-    def base_index(self, o):
-        """``(base, index)`` values of the address of access ``o`` when it is a 16-bit value
-        plus a zero-extended byte, else None."""
-        d = self.defs.get(self.address(o))
-        if d is None or d.name != "arith.addi":
-            return None
-        for b, i in (d.args, d.args[::-1]):
-            e = self.defs.get(i)
-            if e is not None and e.name == "arith.extui" and self.width(e.args[0]) == 8:
-                return b, e.args[0]
-        return None
-
-    def printed(self, o):
-        """Whether operation ``o`` prints: an effect, or a value something uses."""
-        if o.name == "memref.get_global":
-            return False
-        return not self.pure(o) or any(self.uses.get(r) for r in o.res)
-
-
-def _segments(props, key, sizes):
-    """The properties ``props`` with the array ``key`` of ``sizes``."""
-    sizes = ", ".join(map(str, sizes))
-    return re.sub(rf"\b{key} = array<i32(: [^>]*)?>", f"{key} = array<i32: {sizes}>", props)
 
 
 def indexed_base(f, o):

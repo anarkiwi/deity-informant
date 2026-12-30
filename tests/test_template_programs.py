@@ -1,20 +1,9 @@
-"""Template discovery on certified synthetic play loops."""
+"""Execution of certified synthetic play loops."""
 
 import pytest
 
-from test_cgen import fixture_prefix, pytestmark  # noqa: F401  pylint: disable=unused-import
-from deity_informant.cgen import patterns, planner, templates
-from deity_informant.smc.asm import assemble
 from deity_informant.smc.exercise import exercise
 from deity_informant.smc.playroutine import Case
-
-
-def _updates(case):
-    _, labels = assemble(case.source, case.origin)
-    with planner.capture() as checkpoints:
-        exercise(case)
-    assert len(checkpoints) == 1
-    return labels, checkpoints[0]["updates"]
 
 
 def _cursors(steps, origin):
@@ -57,30 +46,14 @@ end:
 )
 
 
-@pytest.mark.usefixtures("prefix")
 @pytest.mark.parametrize("steps,origin", [((1, None, 3), 0x1000), ((None, 3, 1), 0x3800)])
 def test_cursor_family(steps, origin):
-    labels, updates = _updates(_cursors(steps, origin))
-    forms = patterns.recover(updates)
-    cursors = set()
-    for voice, step in enumerate(steps):
-        address = labels[f"pos{voice}"]
-        form = forms[address]
-        if step is not None:
-            assert form.kind == "cursor"
-            assert form.operations == (("step", step, 8),)
-            cursors.add(address)
-        else:
-            assert form.operations == (("toggle", 3),)
-    families = templates.discover(updates)["families"]
-    assert {tuple(f["members"]) for f in families} == {
-        tuple(sorted(cursors)),
-        (labels[f"pos{steps.index(None)}"],),
-    }
+    report = exercise(_cursors(steps, origin))
+    assert report["io_addresses"] == [0xD400, 0xD407, 0xD40E]
+    assert "read/ram/absx/multi-address" in report["signatures"]
 
 
-@pytest.mark.usefixtures("prefix")
 def test_coupled_component():
-    labels, updates = _updates(_COUPLED)
-    components = templates.discover(updates)["components"]
-    assert {labels["accum"], labels["rate"]} in [set(c["members"]) for c in components]
+    report = exercise(_COUPLED)
+    assert report["io_addresses"] == [0xD402, 0xD409, 0xD410]
+    assert report["metrics"]["memory_bytes"] == 3

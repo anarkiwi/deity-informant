@@ -2,10 +2,12 @@
 
 The 6502 has no word operations, so a program spells one byte by byte and passes the carry
 between the bytes. `deity_informant/cgen/arithmetic.py` reads such byte operations as the one
-word operation they are, after LLVM's memory passes and before its scalar ones (`Module.prune`). Output is
-unchanged wherever the proof below does not hold, and `info["idioms"]` counts what was read:
+word operation they are, after LLVM's memory passes and before its scalar ones (`optimizer.Module.prune`).
+The optimizer records its proven operations in `info["idioms"]` before the
+[standalone compiler](cgen.md) emits C. The expressions below illustrate
+their meaning.
 
-| key | idiom | printed as |
+| key | idiom | equivalent operation |
 | --- | --- | --- |
 | `add` | `ADC` chain; `BCC skip; INC hi`; `INC lo; BNE skip; INC hi`; a final carry test | `(hi:lo) + (h:l)`, `sum < operand` |
 | `sub` | `SBC` chain; `BCS skip; DEC hi`; `CMP lo; SBC hi` compare | `(hi:lo) - (h:l)`, `(hi:lo) < (h:l)` |
@@ -13,8 +15,7 @@ unchanged wherever the proof below does not hold, and `info["idioms"]` counts wh
 | `shr` | `LSR hi; ROR lo`, repeated or not, of bytes or of a word already read | `(hi:lo) >> n` |
 | `store` | a store another overwrites before anything reads it (`INC x; INC x`), dropped by LLVM | the last store |
 
-A word counts once however many of its bytes and tests read it. `compact` output keeps the
-bytes of everything but a chained addition, whose own carry is then a comparison of words.
+A word counts once however many of its bytes and tests read it.
 
 For a low digit of width `n` below eight, the comparison with `2^n` is a carry
 when both addends are in `[0, 2^n)`. Their sum then fits in a byte and crosses the
@@ -27,7 +28,7 @@ sum still see the full byte. The operation counts as one `add`.
 
 LLVM's memory passes run on the lift's bytes: they forward what is stored and what a branch
 decides, and leave a carry as the lift spells it. Once the words are read, its scalar passes
-run on them (`printer.Module.simplify`, `llvmopt.combined`), and stores overwritten before
+run on them (`optimizer.Module.simplify`, `llvmopt.combined`), and stores overwritten before
 anything reads them go (`OVERWRITTEN`): GVN is not run again, since it reads a named constant as
 the value found equal to it. A word joined of the two halves of one is that word (`hide`).
 For that trip each word joined of two bytes of memory is the 16-bit result of a call, and each

@@ -47,12 +47,7 @@ CALLS = [0x00, 0x35, 0xFF, 0x7A]
 #: ``peek``: the byte the C holds at an address, or -1 where it holds none.
 PEEK = """
 int peek(uint16_t a) {{
-  static uint8_t *const at[] = {{CGEN_REGIONS}};
-  static const uint16_t org[] = {{CGEN_REGIONS_ORG}}, len[] = {{CGEN_REGIONS_LEN}};
-  switch (a) {{ {cases} }}
-  for (unsigned i = 0; i < sizeof org / sizeof *org; ++i)
-    if ((uint16_t)(a - org[i]) < len[i])
-      return at[i][(uint16_t)(a - org[i])];
+  {cases}
   return -1;
 }}
 """
@@ -60,7 +55,10 @@ int peek(uint16_t a) {{
 
 def _library(tmp_path, image, entries, **kw):
     c, h, info = cgen.translate(bytes(image), entries, [], header="t.h", **kw)
-    cases = " ".join(f"case {a}: return {v};" for v, a in info["state"]["vars"].items())
+    cases = "\n  ".join(
+        f"if (a >= {lo} && a <= {hi}) return {name}[a - {lo}];"
+        for name, (lo, hi) in info["memory"].items()
+    )
     (tmp_path / "t.c").write_text(c + PEEK.format(cases=cases), encoding="utf-8")
     (tmp_path / "t.h").write_text(h, encoding="utf-8")
     return harness.build(tmp_path / "t.c", tmp_path / "t.so")
@@ -98,7 +96,7 @@ def test_live_on_the_command_line(tmp_path):
     assert cli.main([*args, "-o", out[0]]) == 0
     assert cli.main([*args, "-o", out[1], "--live", "0x4000-0x4001"]) == 0
     plain, live = ((tmp_path / f"{k}.c").read_text() for k in ("plain", "live"))
-    assert "R0[0] = a;" not in plain and "R0[0] = a;" in live
+    assert "memory_0[" not in plain and "memory_0[" in live
 
 
 def test_live_excludes_run_facts():

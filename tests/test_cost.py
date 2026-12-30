@@ -1,7 +1,6 @@
 """Translation cost (docs/cgen.md, *Translation cost*): printed copies of each instruction,
 the checks and their traps, and the ``#line`` markers owning the compiled bytes."""
 
-import re
 import shutil
 import subprocess
 
@@ -93,16 +92,18 @@ def kinds(emission):
 
 
 def test_structuring_copies_count_each_printing(prefix):
-    """Tails the structuring prints in each arm entering them, in each procedure holding
-    them: every printing of their stores is a copy, the rest of the code printed once."""
+    """The report counts each emitted store at its instruction location."""
     c, _, info, labels = lift(prefix, FXSHARE)
     copies = info["emission"]["copies"]
-    t1, t2 = labels["t1"], labels["t2"]
-    assert copies[t1] == len(re.findall(r"io_write\(0xC00[01], ", c)) > 1
-    assert copies[t2] == len(re.findall(r"io_write\(0xC00[45], ", c)) > 1
-    assert {pc for pc, n in copies.items() if n > 1} == {t1, t2}
-    e1 = kinds(info["emission"])["E1"]
-    assert len(e1) == copies[t1] + copies[t2] - 2
+    for label in ("t1", "t2"):
+        pc = labels[label]
+        sites = [
+            n
+            for n, locs in info["source_maps"][None].items()
+            if any(f'"0x{pc:x}"' in loc for loc in locs) and "io_write(" in c.splitlines()[n - 1]
+        ]
+        assert len(sites) == copies[pc] > 0
+    assert len(kinds(info["emission"]).get("E1", [])) == sum(n - 1 for n in copies.values())
 
 
 def test_each_check_past_a_traps_first_is_a_site(prefix):

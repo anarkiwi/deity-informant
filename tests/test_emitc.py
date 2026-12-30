@@ -9,7 +9,7 @@ from deity_informant_emitc import emit
 import test_cgen as cg
 from deity_informant import cgen
 from deity_informant.cgen import __main__ as cli
-from deity_informant.cgen import harness, planner, printer, rendering
+from deity_informant.cgen import harness, planner
 
 pytestmark = [
     cg.pytestmark,
@@ -17,19 +17,14 @@ pytestmark = [
 ]
 
 
-def test_states_and_aliases(tmp_path, monkeypatch):
+def test_states_and_aliases(tmp_path):
     image, labels, loaded = cg.assemble(cg.SHAREDOUT)
     entries, states, name = cg.starts(image, labels, ("init", "play", "poke"), 0, range(2))
     options = cgen.Translation(loaded=loaded, states=states, prologue=name)
-    with planner.capture(boundary=True) as checkpoints:
+    with planner.capture() as checkpoints:
         cgen.translate(image, entries, [cg.W.IO], translation=options)
-    expected = {row["state"]: emit(row["module"]) for row in checkpoints[0]["boundary"]["portable"]}
+    expected = {row["state"]: emit(row["module"]) for row in checkpoints[0]}
 
-    def unexpected(*_args, **_kwargs):
-        pytest.fail("portable emission entered the production C printer")
-
-    monkeypatch.setattr(printer.Module, "partition", unexpected)
-    monkeypatch.setattr(rendering, "_text", unexpected)
     modules = cgen.translate_portable(image, entries, [cg.W.IO], translation=options)
     assert modules == expected and set(modules) == {0, 1}
     for label, unit in modules.items():
@@ -92,8 +87,9 @@ end:
         "--source-map",
         str(mapping),
     ]
-    with pytest.raises(SystemExit):
-        cli.main(args)
+    assert cli.main(args) == 0
+    assert json.loads(mapping.read_text())
+    assert '#include "entry.h"' in src.read_text()
     with pytest.raises(SystemExit):
         cli.main([*args, "--emitc", "--lines"])
     assert cli.main([*args, "--emitc"]) == 0
@@ -150,3 +146,24 @@ end:
     assert harness.replay(
         lib, image, {"entry": labels["entry"]}, calls, [cg.W.IO], status={"entry"}
     ) == len(calls)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_common_code_is_relocatable(tmp_path, split):
+    versions = []
+    for origin in (0x1000, 0x2345):
+        image, labels, loaded = cg.assemble(cg.RELOC, origin)
+        program, _ = cgen.lift(image, [(labels["entry"], "entry")], [cg.W.IO], loaded=loaded)
+        code, headers, _ = cgen.render_portable(program, "lift.h", split=split)
+        versions.append((code, headers[None]))
+        (tmp_path / "lift.h").write_text(headers[None])
+        files = versions[0][0] if split else {"lift.c": versions[0][0]}
+        for name, text in files.items():
+            (tmp_path / name).write_text(text)
+        lib = harness.build([tmp_path / name for name in files], tmp_path / f"{origin}.so")
+        calls = cg.entry_calls([0, 2, 1, 3])
+        assert harness.replay(lib, image, {"entry": labels["entry"]}, calls, [cg.W.IO]) == len(
+            calls
+        )
+    assert versions[0][0] == versions[1][0]
+    assert versions[0][1] != versions[1][1]

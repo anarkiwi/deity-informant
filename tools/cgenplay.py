@@ -15,7 +15,7 @@ from pathlib import Path
 
 import cmetrics
 from awhbitahl import facts, provenance, runfacts
-from deity_informant.cgen import harness
+from deity_informant.cgen import Translation, harness
 from deity_informant.cgen.__main__ import addr_range
 
 
@@ -83,35 +83,22 @@ def main(argv=None):
             args.volatile,
             calls,
             out / Path(args.file).stem,
-            init=args.init,
             sensitive=args.sensitive,
-            loaded=args.loaded or (args.org, args.org + len(body)),
-            states=states,
-            proof=proof,
+            translation=Translation(
+                loaded=args.loaded or (args.org, args.org + len(body)),
+                states=states,
+                proof=proof,
+                prologue=args.init,
+            ),
         )
     except ValueError as e:
         raise SystemExit(str(e)) from e
     info = r.info
     print(cmetrics.table([str(r.path)]))
-    print(f"\n.c bytes {len(r.c)}, .h bytes {len(r.h)}, regions {len(info['regions'])}")
-    jumps = {f"0x{pc:04X}": [f"0x{t:04X}" for t in ts] for pc, ts in sorted(info["jumps"].items())}
-    traps = {k: (key[0], f"0x{key[1]:04X}") for k, key in sorted(info["traps"].items())}
-    print(f"jumps from the code {jumps}; traps {traps}")
-    operands = info["state"]["smc_operands"]
-    print(f"unlifted SMC operand bytes {operands['unlifted']} {operands['bytes']}")
-    print(f"structure {info['structure']}")
+    print(f"\n.c bytes {len(r.c)}, .h bytes {len(r.h)}, traps {len(info['traps'])}")
     stages = ", ".join(f"{k} {v:.3f} s" for k, v in info["times"].items())
     print(f"translate {r.seconds:.3f} s ({stages})", flush=True)
-    phases = ", ".join(f"{k} {v:.3f} s" for k, v in info["phase_times"].items())
-    print(f"lift phases: {phases}", flush=True)
-    if r.attributed is None:
-        print(f"{r.calls} calls identical to the reference")
-        return 0
-    a = r.attributed
-    hits = ", ".join(f"${pc:04X} from call {n}" for pc, n in sorted(a.hits.items()))
-    print(f"{r.calls} calls as the original under the accepted overrun sites' rules ({hits})")
-    print(f"{len(a.differ)} calls differ from the original: {len(a.by_site)} accesses by one site")
-    print(f"alone, {len(a.joint)} by the sites together")
+    print(f"{r.calls} calls identical to the reference")
     return 0
 
 

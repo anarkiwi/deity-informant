@@ -15,7 +15,8 @@ class Tables:
         names = (f"lookup_{i}" for i in count())
         self._names = (name for name in names if name not in taken)
 
-    def _table(self, element, values):
+    def table(self, element, values):
+        """Return the symbol and memref type of a constant vector."""
         key = element, tuple(map(int, values))
         if key not in self._symbols:
             name = next(self._names)
@@ -34,7 +35,7 @@ class Tables:
         """Replace one arith.kfam using the full table indexed by unsigned instance."""
         (result,) = op.res
         inputs, (element,) = op.types
-        name, ref = self._table(element, f.ktabs[result])
+        name, ref = self.table(element, f.ktabs[result])
         table, index = fresh(), fresh()
 
         def make(kind, res, args, types, props=""):

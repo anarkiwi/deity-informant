@@ -1,102 +1,65 @@
-"""Host code costs and semantic coverage for a checked synthetic replay."""
+"""Host code costs and certified machine accesses for a checked synthetic replay."""
 
 import ctypes
-import shutil
 import subprocess
-from collections import Counter
 
+from cloudchaymber.isa import OPCODES
+from cloudchaymber.masks import within
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 
 from ..cgen import harness
 
 
-def recovery(report):
-    """Count physical allocations once and addresses once per allocation across roles."""
-    (layout,) = report["layouts"]
-    physical = [
-        row for name, row in layout["storage"].items() if row["mutable"] and name == row["backing"]
-    ]
-    rejected = Counter(u.get("rejection", "unmarked") for u in report["region_uses"] if u["raw"])
-    decisions = report.get("semantic", {})
-    coverage = {}
-    for kind, remaining in (
-        ("words", "fragmented_words"),
-        ("cursors", "unresolved_cursors"),
-        ("tables", "unresolved_table_reads"),
-    ):
-        rows = decisions.get(kind, ())
-        count = sum(row["recovered"] for row in rows)
-        coverage[kind + "_considered"] = len(rows)
-        coverage[kind + "_recovered"] = count
-        coverage[remaining] = len(rows) - count
-    compositions = Counter(
-        row.get("composition", "unknown")
-        for row in decisions.get("words", ())
-        if row["recovered"] and row.get("computed")
-    )
-    coverage["unpaired_computed_words"] = compositions.total()
-    coverage["repeated_byte_words"] = compositions["repeated"]
-    coverage["arithmetic_words"] = compositions["arithmetic"]
-    kinds = (
-        "added_high",
-        "constant_bytes",
-        "packed_bits",
-        "selected_high",
-        "loaded_or_updated",
-        "state_bytes",
-        "indexed_bytes",
-        "state_low",
-        "state_high",
-        "fixed_low",
-        "fixed_high",
-        "shifted_high",
-        "selected_low",
-    )
-    for kind in kinds:
-        coverage[kind + "_words"] = compositions[kind]
-    coverage["unclassified_computed_words"] = compositions.total() - sum(
-        compositions[k] for k in (*kinds, "arithmetic", "repeated")
-    )
-    indexed = [
-        row
-        for row in decisions.get("tables", ())
-        if row["recovered"] and row.get("kind") not in (None, "table")
-    ]
-    arrays = [row["storage"] for row in indexed if row.get("storage")]
-    coverage["indexed_accesses_without_table_identity"] = len(indexed)
-    for kind, metric in (("state", "mutable_indexed_accesses"), ("lookup", "lookup_accesses")):
-        group = [a for a in arrays if a.get("kind", "state") == kind]
-        coverage[metric] = len(group)
-        coverage[f"logical_{kind}_arrays"] = len({(a["region"], a["offset"]) for a in group})
-    coverage["sparse_lookup_accesses"] = sum(
-        "indices" in a and a.get("kind") == "lookup" for a in arrays
-    )
-    known = coverage["mutable_indexed_accesses"] + coverage["lookup_accesses"]
-    for kind in ("cell", "shared", "store", "object"):
-        coverage[kind + "_accesses"] = sum(a.get("kind") == kind for a in arrays)
-        known += coverage[kind + "_accesses"]
-    coverage["indexed_accesses_without_storage_identity"] = len(indexed) - known
-    if "position_reads" in decisions:
-        reads = decisions["position_reads"]
-        coverage["position_reads"] = len(reads)
-        coverage["cursor_steps"] = sum(row["recovered"] for row in reads)
+def machine(proof, memory, volatile):
+    """Summarize certified play accesses by instruction and direction.
+
+    An indirect read can include pointer bytes alongside its target. A patched opcode
+    has no single addressing mode, so report the complete set for its site.
+    """
+    fetches = proof.fetches or {}
+    opcodes = set(fetches).intersection(proof.executed)
+    operands = set(fetches).difference(opcodes)
+    signatures, io_sites, io_addresses = set(), set(), set()
+    if operands:
+        signatures.add("smc/operand")
+    if opcodes:
+        signatures.add("smc/opcode")
+    for (pc, store), addresses in proof.accesses.items():
+        modes = {OPCODES[op][1] for op in fetches.get(pc, (memory[pc],))}
+        targets = set()
+        for addr in addresses:
+            if within(addr, volatile):
+                io_sites.add(pc)
+                io_addresses.add(addr)
+                targets.add("io")
+            elif addr in opcodes:
+                targets.add("opcode")
+            elif addr in operands:
+                targets.add("operand")
+            else:
+                targets.add("ram")
+        if targets:
+            signatures.add(
+                "/".join(
+                    (
+                        "write" if store else "read",
+                        "+".join(sorted(targets)),
+                        "+".join(sorted(modes)),
+                        "fixed" if len(addresses) == 1 else "multi-address",
+                    )
+                )
+            )
     return {
-        **coverage,
-        "mutable_globals": layout["mutable_globals"],
-        "mutable_bytes": layout["mutable_bytes"],
-        "unclassified_globals": sum(not r["roles"] for r in physical),
-        "unclassified_fields": sum(
-            r.get("kind") == "field" and not r["roles"] for r in layout["storage"].values()
-        ),
-        "classified_bytes": sum(
-            len(set().union(*r.get("role_addresses", {}).values())) for r in physical
-        ),
-        "unlifted_smc_operands": report["smc"]["unlifted"],
-        "raw_region_uses": rejected.total(),
-        **{f"raw_region_rejected_{reason}": n for reason, n in rejected.items()},
-        "io_sites": len(report["io"]),
-        "raw_io_sites": sum(x["form"] == "raw" for x in report["io"]),
+        "signatures": sorted(signatures),
+        "io_addresses": sorted(io_addresses),
+        "smc": {"opcodes": sorted(opcodes), "operands": sorted(operands)},
+        "metrics": {
+            "executed_instructions": len(proof.executed),
+            "io_sites": len(io_sites),
+            "smc_opcodes": len(opcodes),
+            "smc_operands": len(operands),
+        },
     }
 
 
@@ -141,16 +104,16 @@ def measure(result, image, entries, calls, volatile):
         status=result.info["status"],
     )
     return {
-        **recovery(result.info["inventory"]),
+        "memory_regions": len(result.info["memory"]),
+        "memory_bytes": sum(hi - lo + 1 for lo, hi in result.info["memory"].values()),
         "plays": len(calls) - 1,
         "text_bytes": size,
         "block_visits": ctypes.c_uint64.in_dll(lib, "block_visits").value,
     }
 
 
-def timer_library(result):
-    """Build an uninstrumented play timer once per checked source."""
-
+def play_time(result, image, plays):
+    """Measure a fresh uninstrumented instance from its post-init state."""
     src = result.path
     timer = src.with_name("timer.c")
     status = "play" in result.info["status"]
@@ -167,20 +130,7 @@ def timer_library(result):
         " return now() - start; }\n",
         encoding="ascii",
     )
-    return harness.build([src, timer], src.with_suffix(".so"))
-
-
-def play_time(result, image, plays, *, timer=None):
-    """Time a fresh instance so each repetition starts with the same static data."""
-    if timer is None:
-        lib = timer_library(result)
-    else:
-        path = harness.fresh(result.path.with_suffix(".so"))
-        try:
-            shutil.copyfile(timer._name, path)
-            lib = ctypes.CDLL(str(path))
-        finally:
-            path.unlink()
+    lib = harness.build([src, timer], src.with_suffix(".so"))
     ctypes.memmove((ctypes.c_uint8 * len(image)).in_dll(lib, "IO"), bytes(image), len(image))
     lib.init()
     lib.run.restype = ctypes.c_int64

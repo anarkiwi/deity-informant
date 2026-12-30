@@ -1,4 +1,4 @@
-"""Build a reproducible regression corpus from measured lift signatures."""
+"""Build a reproducible regression corpus from certified machine access signatures."""
 
 import argparse
 import json
@@ -21,7 +21,7 @@ def _target(paths):
     wanted = set()
     for path in paths:
         data = _read(path)
-        wanted.update(data.get("inventory", data)["signatures"])
+        wanted.update(data.get("evidence", data)["signatures"])
     return wanted
 
 
@@ -108,13 +108,13 @@ class _Run:
                     {
                         "case": asdict(case),
                         "new": sorted(new),
-                        "inventory": report,
+                        "evidence": report,
                         "source_bytes": selection.size(case),
                     }
                 )
                 seen.update(new)
         return {
-            "schema": 2,
+            "schema": 3,
             "attempted": len(self.history),
             "history": self.history,
             "retained": retained,
@@ -128,8 +128,10 @@ class _Run:
 
 def _replay(run, path):
     old = _read(path)
+    if old.get("schema") != 3:
+        raise ValueError("expected a schema 3 machine access corpus")
     run.wanted.update(old["matched"] + old["missing"])
-    inputs = [(Case(**row["case"]), row["inventory"]) for row in old["retained"]]
+    inputs = [(Case(**row["case"]), row["evidence"]) for row in old["retained"]]
     inputs.extend((Case(**row["case"]), None) for row in old["failed"] if "error" in row)
     for case, expected in tqdm(inputs, unit="routine"):
         run.attempt(case, expected)
@@ -173,7 +175,9 @@ def main(argv=None):
         if args.adaptive:
             run.adapt(args.seed, args.adaptive)
         trials = (
-            run.minimize((run.wanted | {"operand/unlifted"}) & run.covered) if args.minimize else 0
+            run.minimize((run.wanted | {"smc/operand", "smc/opcode"}) & run.covered)
+            if args.minimize
+            else 0
         )
         result = run.output(False)
         result.update(seed=args.seed, rounds=args.rounds, adaptive=args.adaptive, reductions=trials)

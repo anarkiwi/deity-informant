@@ -3,8 +3,8 @@
 Install the development dependencies and the C lift toolchain. Record each
 synthetic routine in a fresh directory. A capture runs the checked routine once.
 The numbered directories hold the input, production output and arguments for
-each direct invocation of `mlir-opt`. LLVM and shell pipelines are outside this
-instrumentation.
+each direct invocation of `mlir-opt` through the lift’s MLIR runner. LLVM, shell pipelines
+and the standalone compiler’s own verification run outside this instrumentation.
 
 ```sh
 for case in timer opcode_dispatch pointer; do
@@ -83,11 +83,11 @@ must reproduce the snapshot. Each alternative runs at the same stage with
 the same input and the same number of play calls. A failed replay excludes the whole challenger from nomination and records the failing case.
 A production failure or changed capture invalidates the comparison.
 
-The protected coordinates cover verification, unclassified globals and fields,
-unlifted operands, raw I/O sites, mutable bytes and globals, classified bytes,
-executable bytes, instrumented block visits and pass count. Classified byte
-coverage is conservative. Eliminating storage can reduce it, so inspect such
-losses before deciding whether the new program is preferable.
+Replay checks verification and compares `memory_regions`, `memory_bytes`,
+`text_bytes`, `block_visits` and pass count. Memory counts describe the lifted
+address intervals, including gaps covered by an indexed access. See
+[SMC measurements](smc-scenarios.md#checking-regressions) for the scope of
+the compiled measurements.
 
 `summary.json` reports nominations and losses per program. `measurements.jsonl`
 records actual measurements and errors. Exact printed output and thread CPU
@@ -126,7 +126,7 @@ calls separately from full checked replays. A proposal that missed an exact
 holdout match is still eligible for the semantic study. Reserve fresh inputs
 for final confirmation.
 
-To search for improved recovery, allow different IR outcomes. The following
+To compare storage and execution costs, allow different IR outcomes. The following
 command replays up to eight distinct training outcomes, including the empty
 sequence if available.
 

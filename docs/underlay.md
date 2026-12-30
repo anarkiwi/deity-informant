@@ -8,16 +8,21 @@ of the device.
 
 ## Interface
 
-What a port value means is the caller's:
+For a program that uses RAM below a device, supply the port mapping and original
+post-init states. This example takes a single play entry and one call count
+per state in `calls`. Use `None` for an unbounded run when the entry reads
+no device.
 
 ```python
-port = underlay.Port(io=frozenset({5, 6, 7}))           # the values that map the devices in
-ran = underlay.runs(images, entry, port, calls)         # what the port maps, over some calls
-if underlay.uses_ram(ran, port, volatile):
-    facts = underlay.certify(images, entry, volatile, port, calls)
-    synthetic = synth.synth(states, entry, (), facts, machine=port.machine(volatile))
+from deity_informant import cgen, underlay
+
+images = [state.memory for state in states]
+port = underlay.Port(io=frozenset({5, 6, 7}))
+ran = underlay.runs(images, entry, port, calls)
+facts = underlay.certify(images, entry, volatile, port, calls)
 under = underlay.Under(port, {entry: {port.value(m) for m in images}}, ran)
-cgen.translate(..., volatile, proof=facts, synthetic=synthetic, under=under)
+inputs = cgen.Translation(states=states, proof=facts, under=under)
+c, header, info = cgen.translate(image, [(entry, "play")], volatile, translation=inputs)
 ```
 
 | name | meaning |
@@ -26,7 +31,7 @@ cgen.translate(..., volatile, proof=facts, synthetic=synthetic, under=under)
 | `runs(images, entry, port, calls)` | awhbitahl's banked run facts of flat memory, each call entered with its image's port |
 | `uses_ram(ran, port, volatile)` | whether they reach a volatile address as RAM |
 | `certify(images, entry, volatile, port, calls)` | the run facts of memory mapped by the port, for a program that does; its entry sets the port itself where it stores to it |
-| `Under(port, entered, runs)` | what `translate` takes as `under`: the port's values where the program is entered, and the `runs` |
+| `Under(port, entered, runs)` | the `under` field of `cgen.Translation` holds the port's values where the program is entered, and the `runs` |
 
 A program that uses RAM below a device needs `proof` from `certify`: facts of flat memory hold the
 device's registers for that RAM, and are refused (`underlay.Unmapped`). One that does not has
@@ -55,8 +60,8 @@ An instruction folded from several copies reaches what all of them do. A path no
 goes on into code of the runs with a port those never have there traps before it does (`unrun`),
 where that code uses a device's address.
 
-`Unmapped` also refuses, by its address, an instruction whose RAM access no fact bounds: the
-helpers that find memory at run time (`rd`, `wr`) take a volatile address for the device's.
-
-A table read below a device is one array over its extent and overrun entries: the bytes between
-them that no run reads are its RAM too, not the device's.
+The lowering checks whether an access that may select RAM under a device
+has a proven address set. An unresolved overlap with a device range raises
+`underlay.Unmapped` with the instruction address. Overlapping accesses to
+RAM share the same initialized storage, including reads that span a table
+boundary.

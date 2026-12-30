@@ -70,3 +70,34 @@ def sites(info):
         for i in range(per[k] + 1, n + 1) if per[k] else ():
             out.append(("E2", at[k], f"trap({k}) path {i} of {n}"))
     return out
+
+
+def trap_after(values, op):
+    """Find a trap reached by branching on a checked value through pure SSA operations."""
+    work, seen = list(op.res), set()
+    blocks = {b.name: b for b in values.blocks}
+    while work:
+        value = work.pop()
+        if value in seen:
+            continue
+        seen.add(value)
+        for user in values.users.get(value, ()):
+            if user.name == "cf.cond_br":
+                targets = (child for name in user.succs for child in blocks[name].ops)
+                trap = next(
+                    (
+                        child
+                        for child in targets
+                        if child.name == "func.call" and child.prop("callee") == "@trap"
+                    ),
+                    None,
+                )
+                if trap:
+                    return values.const_of(trap.args[0])
+            elif (
+                user.name.startswith("arith.")
+                or user.name in ("memref.load", "ub.poison")
+                or user.prop("callee") == "@codechk"
+            ):
+                work.extend(user.res)
+    return None

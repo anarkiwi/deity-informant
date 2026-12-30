@@ -86,8 +86,8 @@ def test_helper_pair_and_conflicting_indices(prefix):
 
 
 def test_snapshot_coverage(prefix):
-    with planner.capture(boundary=True) as records:
-        certified.translated(prefix, certified.WORDPTR, {"storage": "separate"})
+    with planner.capture() as records:
+        certified.translated(prefix, certified.WORDPTR, {})
     rows = planner.view_coverage(records[0])
     assert len(rows) == 2
     assert all(r["words"]["considered"] and not r["words"]["missing"] for r in rows)
@@ -158,12 +158,12 @@ data:   .byte 2,4,1
 sel:    .byte 0
 end:
 """
-    with planner.capture(boundary=True) as records:
+    with planner.capture() as records:
         certified.translated(prefix, source, {})
-    views = records[0]["boundary"]["logical_storage"].values()
-    assert sorted(view["kind"] for view in views) == ["state", "state", "store"]
-    assert {(v["region"], v["offset"], v["length"]) for v in views} == {("R0", 0, 2)}
-    for report in planner.view_coverage(records[0]):
-        assert not report["storage_changes"]
-        assert not report["role_changes"]
-        assert not report["missing_accesses"]
+    for row in records[0]:
+        sites = portable_origins.Origins(row["module"]).report()["tables"]
+        assert any(v["write"] for v in sites.values())
+        assert {v["object"] for v in sites.values() if v["write"]} <= {
+            v["object"] for v in sites.values() if not v["write"]
+        }
+    assert all(not report["tables"]["missing"] for report in planner.view_coverage(records[0]))

@@ -195,37 +195,3 @@ class Origins:
                 }
             rows[kind][identity] = row
         return rows
-
-
-def compare(semantic, module, storage):
-    """Audit producer evidence and logical storage against the checkpoint's uses."""
-    report = Origins(module).report()
-    unknown, unpaired = [], []
-    for i, row in enumerate(semantic["words"]):
-        actual = report["words"].get(row.get("view_id"), {})
-        if actual.get("composition", "unknown") == "unknown":
-            unknown.append(i)
-        if row["composition"] == "paired" and not actual.get("sources"):
-            unpaired.append(i)
-    missing, changed, roles = [], [], []
-    for i, row in enumerate(semantic["tables"]):
-        identity = row.get("view_id")
-        if identity not in report["tables"]:
-            missing.append(i)
-        if "storage" not in row:
-            continue
-        expected = row["storage"]
-        found = storage.get(str(identity), {})
-        if expected.get("kind") != found.get("kind"):
-            roles.append(i)
-        if expected.keys() - {"name", "kind"} != found.keys() - {"name", "kind"} or any(
-            found.get(k) != v for k, v in expected.items() if k not in ("name", "kind")
-        ):
-            changed.append(i)
-    return {
-        "unknown_words": unknown,
-        "unpaired_words": unpaired,
-        "missing_accesses": missing,
-        "storage_changes": changed,
-        "role_changes": roles,
-    }

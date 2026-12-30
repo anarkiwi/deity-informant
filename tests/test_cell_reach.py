@@ -1,13 +1,14 @@
-"""The bytes an access touches when the C generator decides cells (``docs/cgen.md``, *State*):
-an I/O call's certified addresses, the one byte a patched operand names on every certified run,
-and none of a throw-away read's."""
+"""Check the storage and device accesses of certified programs."""
 
-import re
+import ctypes
+
+import pytest
 
 import test_certified as C
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen
+from deity_informant.cgen import harness
 
 pytestmark = T.pytestmark
 
@@ -21,12 +22,13 @@ def lifted(prefix, src, sensitive=()):
         entries,
         [T.W.IO],
         sensitive,
-        loaded=loaded,
-        header="t.h",
-        states=states,
-        prologue=name,
-        prefix=prefix,
-        proof=C.proof(img, labels, ("init", "play"), accs=[0, 1]),
+        translation=cgen.Translation(
+            loaded=loaded,
+            states=states,
+            prologue=name,
+            proof=C.proof(img, labels, ("init", "play"), accs=[0, 1]),
+        ),
+        output=cgen.Output(header="t.h", prefix=prefix),
     )
     return labels, img, c, info
 
@@ -153,60 +155,37 @@ end:
 """
 
 
-def test_an_access_the_runs_keep_at_one_cell_is_that_cell(prefix, tmp_path):
-    """The increment's address is any word to the lift and one patched immediate on every
-    certified run: it is that cell's variable. Both states replay."""
-    labels, img, c, info = lifted(prefix, patched_operand(["arg+1"]))
-    cell = "counter_state0"
-    assert info["state"]["vars"][cell] == labels["arg"] + 1
-    assert f"++{cell};" in T.body_of(c, "play")
-    assert f"io_write(0xC010, {cell});" in T.body_of(c, "play")
+@pytest.mark.parametrize("operands", [("arg",), ("arg", "two")])
+def test_patched_increment_reaches_its_operands(prefix, tmp_path, operands):
+    labels, img, c, info = lifted(prefix, patched_operand([f"{name}+1" for name in operands]))
+    spans = info["memory"].values()
+    for name in operands:
+        assert any(lo <= labels[name] + 1 <= hi for lo, hi in spans)
+    assert not any(lo <= 0xC020 <= hi for lo, hi in spans)
     C.plays(tmp_path, img, labels, c, info, 9)
 
 
-def test_bytes_an_access_reaches_together_stay_bytes(prefix, tmp_path):
-    """The increment reaches two patched immediates over the runs: neither is a variable of
-    its own, so both stay bytes of memory it indexes. Both states replay."""
-    labels, img, c, info = lifted(prefix, patched_operand(["arg+1", "two+1"]))
-    body = T.body_of(c, "play")
-    assert not re.search(r"io_write\(0xC01[01], (?:S_|\w+_state)", body)
-    C.plays(tmp_path, img, labels, c, info, 9)
-
-
-def test_an_io_call_touches_its_certified_addresses(prefix, tmp_path):
-    """The accesses through the pointer may reach a device to the lift and take the buffer
-    alone on every certified run: it reads and writes the buffer directly, by no bounds
-    search, and the patched immediate stays a variable. Both states replay."""
-    src = device_pointer("", "buf:    .byte 0,0,0,0,0,0")
+@pytest.mark.parametrize("alias", [False, True])
+def test_pointer_stores_and_patched_immediate(prefix, tmp_path, alias):
+    """The last buffer byte can alias the patched immediate."""
+    src = (
+        device_pointer("buf:    .byte 0,0,0,0", "")
+        if alias
+        else device_pointer("", "buf:    .byte 0,0,0,0,0,0")
+    )
     labels, img, c, info = lifted(prefix, src)
-    body = T.body_of(c, "play")
-    assert not re.search(r"\b(rd|wr|io_read)\(", body)
-    assert "io_write(0xC010, io_data_state0);" in body
+    assert (labels["buf"] + 5 == labels["arg"] + 1) == alias
+    assert not any(lo <= 0xC021 <= hi for lo, hi in info["memory"].values())
     C.plays(tmp_path, img, labels, c, info, 9)
 
 
-def test_a_pointer_store_updates_the_promoted_immediate(prefix, tmp_path):
-    """The last buffer byte aliases the immediate. A pointer store replaces its fixed value
-    on the calls reaching it, and both states replay."""
-    src = device_pointer("buf:    .byte 0,0,0,0", "")
-    labels, img, c, info = lifted(prefix, src)
-    cell = "io_data_state0"
-    assert info["state"]["vars"][cell] == labels["arg"] + 1
-    body = T.body_of(c, "play")
-    assert "wr(" in body
-    assert f"io_write(0xC010, {cell});" in body
-    C.plays(tmp_path, img, labels, c, info, 9)
-
-
-def test_a_throw_away_read_the_code_bounds_is_none(prefix, tmp_path):
-    """With a read-sensitive register the ``RTS``'s throw-away read at an address of a constant
-    table lies in the code: it is no read and reaches no cell, so the patched immediate stays a
-    variable. Both states replay."""
-    labels, img, c, info = lifted(prefix, PUSHED, (0xC0FF,))
-    body = T.body_of(c, "play")
-    assert "io_touch(" not in body and "rd(" not in body
-    assert "io_write(0xC010, io_data_state0);" in body
-    C.plays(tmp_path, img, labels, c, info, 9)
+def test_bounded_return_read_misses_the_device(prefix, tmp_path):
+    sensitive = (0xC0FF,)
+    labels, img, c, info = lifted(prefix, PUSHED, sensitive)
+    for acc, h in info["headers"].items():
+        T.play(
+            tmp_path / str(acc), c, h, img, labels, [("init", acc)] + [("play", 0)] * 9, sensitive
+        )
 
 
 INPUT_RETURN = """
@@ -222,9 +201,19 @@ end:
 """
 
 
-def test_a_throw_away_read_reaches_io_alone(prefix):
-    """One at an address an input decides reads the volatile ranges alone: its address among the
-    constant code traps nothing."""
+@pytest.mark.parametrize("device", [False, True])
+def test_return_reads_device_before_indirect_exit(prefix, tmp_path, device):
+    """An input selects a dummy RTS read of code or a sensitive register."""
     img, labels, loaded = T.assemble(INPUT_RETURN)
-    c, _, _ = T.translate(prefix, img, labels, loaded, sensitive=(0xC0FF,))
-    assert "io_touch(" in c and "rd(" not in c
+    address = 0xC0FF if device else labels["one"]
+    img[0xC011:0xC013] = address.to_bytes(2, "little")
+    sensitive = (0xC0FF,)
+    c, h, info = T.translate(prefix, img, labels, loaded, sensitive=sensitive)
+    [trap] = [k for k, t in info["trap_info"].items() if t["kind"] == "ind"]
+    lib = T.compiled(tmp_path, c, h)
+    harness.replay(
+        lib, img, {"entry": labels["entry"]}, [("entry", 0)], [T.W.IO], sensitive, trap=(0, trap)
+    )
+    assert ctypes.c_uint32.in_dll(lib, "logn").value == int(device)
+    if device:
+        assert ctypes.c_uint16.in_dll(lib, "loga").value == address

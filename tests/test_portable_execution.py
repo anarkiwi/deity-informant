@@ -2,11 +2,13 @@
 
 import subprocess
 
+import pytest
+
 from cloudchaymber import masks
 import test_cgen as cg
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen
-from deity_informant.cgen import mlir, planner, portable, printer, regions
+from deity_informant.cgen import mlir, planner, portable, optimizer, regions
 from deity_informant.smc.exercise import exercise
 from deity_informant.smc.playroutine import cases
 
@@ -61,9 +63,9 @@ def _writes(prefix, module, entries):
 
 def test_indirect_state_updates(prefix):
     case = next(x for x in cases() if x.name == "pointer")
-    with planner.capture(boundary=True) as checkpoints:
+    with planner.capture() as checkpoints:
         exercise(case)
-    (state,) = checkpoints[0]["boundary"]["portable"]
+    (state,) = checkpoints[0]
     expected = []
     total = 0
     for tick in range(1, case.plays + 1):
@@ -75,11 +77,11 @@ def test_indirect_state_updates(prefix):
 def test_shared_entry_state_and_distinct_initializers(prefix):
     img, labels, loaded = cg.assemble(cg.SHAREDOUT)
     entries, states, name = cg.starts(img, labels, ("init", "play", "poke"), 0, range(2))
-    with planner.capture(boundary=True) as checkpoints:
+    with planner.capture() as checkpoints:
         cgen.translate(
             img, entries, [cg.W.IO], loaded=loaded, prefix=prefix, states=states, prologue=name
         )
-    modules = checkpoints[0]["boundary"]["portable"]
+    modules = checkpoints[0]
     assert len(modules) == 2
     for initial, state in enumerate(modules):
         writes = _writes(prefix, state["module"], ["play", "poke", "play", "poke"])
@@ -121,7 +123,7 @@ def test_mixed_io_and_constant_check(prefix):
     image[257] = 200
     mem = regions.Memory(image, masks.mask(at=[257]), [(256, 257)], (255, 512))
     top = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], MIXED))
-    mod = printer.Module(top, mem)
+    mod = optimizer.Module(top, mem)
     mod.symbols = [(0, 201)]
     mod.prefix = prefix
     mod.addr_sets = {(0x1000, True): [(255, 257)], (0x1001, False): [(256, 258)]}
@@ -133,7 +135,15 @@ def test_mixed_io_and_constant_check(prefix):
     assert _writes(prefix, text, ["init", "play"]) == [(256, v) for v in (3, 4, 201, 42, 1)]
 
 
-def test_indexed_word_wraps_before_storage_offset(prefix):
+@pytest.mark.parametrize(
+    "runs, certified",
+    [
+        ([(2, 3)], None),
+        ([(2, 3), (128, 129)], None),
+        ([(2, 128)], [2]),
+    ],
+)
+def test_indexed_word_wraps_before_storage_offset(prefix, monkeypatch, runs, certified):
     src = """module {
       memref.global "private" @M : memref<65536xi8>
       func.func private @io_write(i16, i8)
@@ -164,10 +174,11 @@ def test_indexed_word_wraps_before_storage_offset(prefix):
     }"""
     image = bytearray(65536)
     image[2] = 51
-    mem = regions.Memory(image, masks.mask(), [(256, 257)], (0, 3))
-    mod = printer.Module(mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)), mem)
+    mem = regions.Memory(image, masks.mask(), [(127, 128), (256, 257)], (0, 3))
+    mod = optimizer.Module(mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)), mem)
     mod.prefix = prefix
-    mod.addr_sets = {(0x1000, False): [(2, 3)], (0x1001, True): [(2, 3)]}
+    mod.addr_sets = {(0x1000, False): runs, (0x1001, True): runs}
+    monkeypatch.setattr(mod, "certified", lambda _fn, _op: certified)
     text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
     assert "callee = @word_join_" in text
     assert "callee = @read_data_0002_at" in text

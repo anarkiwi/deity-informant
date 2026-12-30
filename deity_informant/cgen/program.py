@@ -20,7 +20,7 @@ from darc_cyty import extents as table_extents
 from darc_cyty.cells import cells as decide_cells
 
 from .. import underlay, wholeprog
-from . import deviceviews, emit, traps as trapinfo
+from . import emit, traps as trapinfo
 from .regions import code_bytes
 
 _JMP, _JSR = 0x4C, 0x20
@@ -159,7 +159,7 @@ def _raw(src):
 
 
 def layout_facts(src):
-    """The facts of ``src`` (:func:`_raw`) the layout reads (:meth:`printer.Module.fx`)."""
+    """Normalize address ranges and register sets for SSA optimization."""
     fx = _raw(src)
     sets = {a: (min(v), max(v)) for a, v in fx.pop("sets").items() if v}
     fx["sets"] = {**fx.pop("bounds"), **sets}
@@ -323,6 +323,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     fixed = frozenset(prog.held)
     starts = set(prog.starts)
     p = Program(funcs, played, image, starts, [tuple(v) for v in volatile])
+    p.sensitive, p.loaded = tuple(sensitive), loaded
     p.constant, p.jumps, p.written = frozenset(prog.code), dict(prog.jumps), list(prog.written)
     vars(p).update(_raw(prog))
     p.ptr_sets = {pc: set(w) for pc, w in prog.ptr_sets.items()}
@@ -344,7 +345,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         p.unrun = unrun_code(p)
         p.data = _without(p.data, p.unrun)
     p.stores = {"entries": trapinfo.stores(prog)}
-    p.banks = deviceviews.banks(devices)
+
     p.names = None if devices is None else devices.names
     return p, prog.stats
 

@@ -5,9 +5,8 @@ import re
 
 import numpy as np
 import pytest
-from wayward_eagle.c import text as c_text
 
-from deity_informant.cgen import cfunc, exprs, func, llvmopt, mlir
+from deity_informant.cgen import func, llvmopt, mlir
 
 ORIG = """"builtin.module"() ({
   "memref.global"() <{sym_name = "M", sym_visibility = "private", type = memref<65536xi8>}> : () -> () loc("<stdin>":2:3)
@@ -348,17 +347,6 @@ def test_printer_reads_signed_and_min_max_forms():
     assert f.iv("%3") == (12, 12) and f.iv("%4") == (3, 3) and f.iv("%5") == (0, 255)
     for name in ("%2", "%3"):
         assert f.evaluate(name, {}, {}) == {"%2": 1, "%3": 12}[name]
-
-
-@pytest.mark.parametrize(
-    "pred,k,want",
-    [(4, 0xFF, "(int8_t)v >= 0"), (2, 0, "(int8_t)v < 0"), (5, 3, "(int8_t)v >= 3")],
-)
-def test_signed_compares_print_signed(pred, k, want):
-    e = cfunc.CFunc.cmpi(pred, exprs.var("v", 8), exprs.lit(k, 8), 8)
-    assert c_text(e.node) == want
-    two = cfunc.CFunc.cmpi(3, exprs.var("v", 8), exprs.var("w", 8), 8)
-    assert c_text(two.node) == "(int8_t)v <= (int8_t)w"
 
 
 def test_signed_intervals_bound_branches():

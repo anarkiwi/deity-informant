@@ -12,10 +12,10 @@ def test_feedback():
     pool = selection.candidates(42)
     assert pool == selection.candidates(42)
     assert len({c.name for c in pool}) == len(pool)
-    assert selection.prioritize(pool, {"modes/held/mixed/abs+absx+absy+indy"}).name == "roles_held"
-    assert selection.prioritize(
-        pool, {"io/named", "runtime/unknown/unclassified/indirect-or-unused/no-sites/none"}
-    ).name.startswith("dispatch_")
+    assert (
+        selection.prioritize(pool, {"write/operand+ram/absx/multi-address", "smc/operand"}).name
+        == "indexed_patch"
+    )
     assert all(selection.size(c) > 0 for c in pool)
 
 
@@ -40,7 +40,7 @@ def test_reductions_and_deltas(tmp_path, monkeypatch):
             if "STA $D400" in c.source:
                 sigs.append("wanted")
             if "STA $D402" in c.source:
-                sigs.append("operand/unlifted")
+                sigs.append("smc/operand")
         return {"signatures": sigs, "metrics": {"text_bytes": cost}}
 
     monkeypatch.setattr(corpus, "exercise", observe)
@@ -60,7 +60,7 @@ def test_reductions_and_deltas(tmp_path, monkeypatch):
     }
     (row,) = data["retained"]
     assert row["case"]["source"] == source.replace("STA $D401\n", "")
-    assert data["signatures"] == ["operand/unlifted", "wanted"]
+    assert data["signatures"] == ["smc/operand", "wanted"]
     cost = 12
     replay = tmp_path / "checked.json"
     assert corpus.main(["--replay", str(out), "--out", str(replay)]) == 0

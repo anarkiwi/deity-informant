@@ -124,7 +124,7 @@ def test_replay_protection(samples, tmp_path, prefix):
         return dict(
             dict.fromkeys(study.RECOVERY, 0),
             plays=1,
-            unclassified_fields=int("arith.addi" in result),
+            memory_bytes=int("arith.addi" in result),
         )
 
     root = tmp_path / "study"

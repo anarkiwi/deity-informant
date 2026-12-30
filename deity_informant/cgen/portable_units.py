@@ -5,8 +5,7 @@ from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 
-from . import mlir, units
-from .program import prologue_name
+from . import mlir, units, relocations
 
 _STATE = object()
 
@@ -53,6 +52,7 @@ def _entry(op):
 
 def _partition(text, entries, init, split):
     ops = mlir.parse(text).regions[0][0].ops
+    ops = relocations.separate(ops, init)
     symbols = {op.prop("sym_name"): op for op in ops}
     for name in entries:
         symbols[name] = _entry(symbols[name])
@@ -64,7 +64,7 @@ def _partition(text, entries, init, split):
     groups = defaultdict(set)
     reach = (
         units.owners(
-            [units.Part(None, provides={name}, calls=targets) for name, targets in calls.items()],
+            calls,
             entries,
         )
         if split
@@ -82,14 +82,14 @@ def _partition(text, entries, init, split):
     }
     exported = set().union(*external.values())
     for key, names in groups.items():
-        yield key, _module(
+        yield key, list(
             _declaration(op) if name not in names else _export(op) if name in exported else op
             for name, op in symbols.items()
             if name in names or name in external[key]
         )
 
 
-def compile_units(modules, entries, init, header, split):
+def compile_units(modules, entries, init, header, split, sites):
     """Compile one common code body and one header per state. The state unit owns data."""
     from deity_informant_emitc import emit  # pylint: disable=import-outside-toplevel
 
@@ -100,36 +100,30 @@ def compile_units(modules, entries, init, header, split):
         return result
 
     code, headers, maps = None, {}, {}
+    previous = None
     stem = Path(header).stem
     include = f'#include "{header}"\n'
     for item in modules:
         groups = dict(_partition(item["module"], entries, init, split))
         state = groups.pop(_STATE, None)
-        headers[item["state"]] = compile_module(state).source if state else ""
-        if code is not None and groups != code:
+        headers[item["state"]] = compile_module(_module(state)).source if state else ""
+        bodies = {key: _module(ops) for key, ops in groups.items()}
+        if code is not None and bodies != previous:
             raise ValueError("initial state changes executable code")
-        code = groups
+        code, previous = groups, bodies
     if not code:
         raise ValueError("no executable code")
     files = {}
-    for key, module in code.items():
-        result = compile_module(module)
+    for key, ops in code.items():
+        sites.annotate(ops)
+        result = compile_module(_module(ops))
         suffix = key or "shared"
         if key and key.rstrip("_") in ("state", "shared"):
             suffix += "_"
         name = f"{stem}_{suffix}.c" if split else None
         files[name] = result.source if split else include + result.source
         maps[name] = {n + int(not split): loc for n, loc in result.source_map.items()}
+        sites.record(name, maps[name])
     if split:
         files[f"{stem}_state.c"] = include
-    return files if split else files[None], headers, maps
-
-
-def render_portable(program, header="cgen.h", *, prefix=None, split=False):
-    """Return common C, initialized headers by state, and code source maps by filename."""
-    from .rendering import portable_modules  # pylint: disable=import-outside-toplevel
-
-    entries = [name for _, name in program.entries]
-    return compile_units(
-        portable_modules(program, prefix), entries, prologue_name(program), header, split
-    )
+    return files, headers, maps

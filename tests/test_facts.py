@@ -7,8 +7,6 @@ import pytest
 from awhbitahl import runfacts
 from awhbitahl.facts import Facts, song_data
 
-import test_cgen as T
-import test_certified as C
 import wholeprog_progs as W
 from deity_informant import NATIVE, cgen
 from deity_informant.cgen import harness
@@ -47,16 +45,25 @@ def test_a_replay_that_cannot_run_init_is_refused(tmp_path, text, calls, why):
     parsed = harness.parse_calls(text, {"init", "tick"})
     assert parsed == [*zip(("init", "tick", "init"), calls)]
     with pytest.raises(ValueError, match=why):
-        harness.translate_and_replay(img, entries, [W.IO], parsed, tmp_path / "t", init="init")
+        harness.translate_and_replay(
+            img,
+            entries,
+            [W.IO],
+            parsed,
+            tmp_path / "t",
+            translation=cgen.Translation(prologue="init"),
+        )
 
 
 def test_facts_must_be_one_per_start_state():
     """Facts of a different count of states than the lift starts from are refused."""
-    img, labels, loaded = T.assemble(SRC)
-    facts = C.proof(img, labels, ("tick",))
+    img, labels = W.assemble(SRC, 0x1000)
+    facts = runfacts.certify([bytes(img)], labels["tick"], [W.IO])
     two = Facts(facts.accesses, facts.executed, facts.edges, states=(facts.accesses,) * 2)
     with pytest.raises(ValueError, match="2 states for 1"):
-        cgen.lift(img, [(labels["tick"], "tick")], [T.W.IO], loaded=loaded, proof=two)
+        cgen.lift(
+            img, [(labels["tick"], "tick")], [W.IO], loaded=(0x1000, labels["end"]), proof=two
+        )
 
 
 #: Play steps a counter through a table (an indexed read), a pointer's table (an indirect read
@@ -131,3 +138,33 @@ def test_a_play_length_reaches_the_certification(monkeypatch):
     for length in (None, 50):
         cgenplay.start(image, entries, [], [], None, True, length=length)
     assert seen == [{}, {"calls": 50}]
+
+
+def test_certified_command_line_replay(tmp_path, capsys):
+    image, labels = W.assemble(SRC, 0x1000)
+    binary = tmp_path / "counter.bin"
+    binary.write_bytes(image[0x1000 : labels["end"]])
+    args = [
+        str(binary),
+        "--org",
+        "0x1000",
+        "--entry",
+        "0x1000:init",
+        "--entry",
+        f"{labels['tick']}:tick",
+        "--volatile",
+        f"{W.IO[0]}-{W.IO[1]}",
+        "--init",
+        "init",
+        "--calls",
+        "init:7,tick:0*8",
+        "--proof",
+        "--length",
+        "8",
+        "-o",
+        str(tmp_path),
+    ]
+    assert cgenplay.main(args) == 0
+    assert "9 calls identical to the reference" in capsys.readouterr().out
+    assert (tmp_path / "counter.c").is_file()
+    assert (tmp_path / "counter.h").is_file()

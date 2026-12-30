@@ -1,10 +1,10 @@
-"""A promoted record index must never select a byte from zero page."""
+"""Table evaluation uses the physical address."""
 
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
-import pytest
+
 
 from deity_informant.cgen import func, mlir
 
@@ -29,27 +29,10 @@ def _load():
     )
     image = {0: 0, 1: 0, 2: 0, 4096: 14, 4097: 7, 4098: 0}
     f.mod = SimpleNamespace(known=Mock(side_effect=lambda _, at: image.get(at)))
-    return f, f.defs["%off"]
+    return f
 
 
-def test_evaluate_uses_physical_table_until_promotion():
-    f, load = _load()
-    f.kparam, f.kvals = "%voice", np.arange(3)
-    assert f.addresses("%reg") == [0xD406, 0xD40D, 0xD414]
-    f.mod.known.reset_mock()
-    f.promoted[id(load)] = ("v", 0, 0, "%voice")
-    f.at_number(load, "%voice")
-    assert f.addresses("%reg") is None
-    with pytest.raises(func.Unknown):
-        f.evaluate("%reg", {"%voice": f.kvals}, {}, known=True)
-    f.mod.known.assert_not_called()
-    assert f.evaluate("%reg", {"%off": 14}, {}, known=True) == 0xD414
-
-
-def test_constant_record_number_supplies_neither_name_nor_byte_hull():
-    f, load = _load()
-    f.promoted[id(load)] = ("v", 0, 0, "%one")
-    f.at_number(load, "%one")
-    assert f.named(load) is None
-    assert f.iv("%off") == (0, 255)
-    f.mod.known.assert_not_called()
+def test_evaluate_uses_physical_table():
+    f = _load()
+    values = f.evaluate("%reg", {"%voice": np.arange(3)}, {}, known=True)
+    assert sorted(values) == [0xD406, 0xD40D, 0xD414]

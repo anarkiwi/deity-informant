@@ -14,17 +14,8 @@ from ..smc.playroutine import Case
 
 RECOVERY = {
     "verified": "max",
-    "unclassified_globals": "min",
-    "unclassified_fields": "min",
-    "unlifted_smc_operands": "min",
-    "raw_io_sites": "min",
-    "fragmented_words": "min",
-    "unresolved_cursors": "min",
-    "unresolved_table_reads": "min",
-    "raw_region_uses": "min",
-    "mutable_bytes": "min",
-    "classified_bytes": "max",
-    "mutable_globals": "min",
+    "memory_regions": "min",
+    "memory_bytes": "min",
     "text_bytes": "min",
     "block_visits": "min",
 }

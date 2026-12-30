@@ -13,6 +13,9 @@
 
 `FUNCS.pkl` is a pickle of `prog.functions`; the C expects `M`, `io_read`, `io_write`, `deopt` and `codechk` from the host (`tools/cplay.c` is one).
 
+The tools above consume serialized P-Code. The [C generator](cgen.md) provides the
+separate whole-image API and uses `deity-informant-emitc` for C99 emission.
+
 ## Semantics
 
 Both printers map every op exactly, as the replay against the reference requires:
