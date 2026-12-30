@@ -74,6 +74,36 @@ def _candidate(call, constants, spans):
     return None
 
 
+def _column(node, own, anchors, module):
+    """Translate certified addresses back to byte selectors without modular wrap."""
+    if not isinstance(node.name, c.ID) or node.name.name not in anchors:
+        return
+    at = node.name.coord
+    if not isinstance(at, cn.Prov) or at.also or at.companions:
+        return
+    pcs, write = at.access
+    if write or not pcs or None in pcs:
+        return
+    sub = node.subscript
+    if cn.cast_type(sub) in ("uint8_t", "uint16_t"):
+        sub = sub.expr
+    pair = indexproof.offset(sub)
+    if not pair or pair[0] not in own:
+        return
+    selector, delta = pair
+    if not -255 <= delta <= 255:
+        return
+    accesses = [module.own_accesses(pc, False) for pc in pcs]
+    if not all(len(a) for a in accesses):
+        return
+    targets = frozenset(int(a) for addresses in accesses for a in addresses)
+    base = int(anchors[node.name.name])
+    rows = frozenset(a - base - delta for a in targets)
+    if len(rows) > 1 and min(targets) >= base and min(rows) >= 0 and max(rows) <= 255:
+        column = cn.Column(selector, delta, rows, targets)
+        node.name.coord = replace(at, column_view=column)
+
+
 def _inline(node, lanes, aliases, spans):
     if (
         not isinstance(node, c.BinaryOp)
@@ -94,18 +124,21 @@ def _inline(node, lanes, aliases, spans):
             node.coord = replace(node.coord, word_sources=pair)
 
 
-def bind(nodes, constants, spans, aliases=None, scalars=(), roles=None):
+def bind(nodes, constants, spans, aliases=None, scalars=(), roles=None, *, module=None):
     """Identify indexed bytes with bounded, non-overlapping storage at word uses."""
     lanes, candidates = {}, []
     aliases = aliases or {}
+    anchors = {}
+    if module is not None and module.proof is not None:
+        anchors = {name: a for a, (name, _, _) in module.dobjs.items()}
     for fn in nodes:
         if not isinstance(fn, c.FuncDef):
             continue
         sites = {x: site for x in query.calls(fn.body) if (site := _candidate(x, constants, spans))}
+        names, decls = cn.local_decls(fn) if sites or anchors else ({}, ())
+        own = {d.name for d in decls if cn.is_byte(d.type)}
         if sites:
             candidates.extend(sites.values())
-            names, decls = cn.local_decls(fn)
-            own = {d.name for d in decls if cn.is_byte(d.type)}
             globals_ = set(scalars) - names.keys() - query.addressed(fn.body)
             cfg = flow.build(fn.body)
             indices = indexproof.Indices(cfg, own)
@@ -124,7 +157,9 @@ def bind(nodes, constants, spans, aliases=None, scalars=(), roles=None):
                     ):
                         lanes[call] = lane
         for node in query.walk(fn.body):
-            if (
+            if anchors and isinstance(node, c.ArrayRef):
+                _column(node, own, anchors, module)
+            elif (
                 roles
                 and isinstance(node, c.BinaryOp)
                 and (sources := stateviews.positioned(node, roles))
@@ -132,4 +167,10 @@ def bind(nodes, constants, spans, aliases=None, scalars=(), roles=None):
                 node.coord = replace(cn.prov(node), word_sources=sources)
             else:
                 _inline(node, lanes, aliases, spans)
-    return lanes, stateviews.arrays(candidates, aliases, spans)
+    excluded = None
+    if candidates and module is not None and module.proof is not None:
+        excluded = {
+            a for (_, write), addrs in module.proof.accesses.items() if write for a in addrs
+        }
+        excluded.update(module.mem.vol.nonzero()[0])
+    return lanes, stateviews.arrays(candidates, aliases, spans, excluded)

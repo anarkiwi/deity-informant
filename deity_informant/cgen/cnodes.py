@@ -41,6 +41,20 @@ class Origin:
     slot: str
 
 
+@dataclass(frozen=True, slots=True)
+class Column:
+    """Certified addresses of an array indexed by a byte plus a constant."""
+
+    selector: str
+    offset: int
+    rows: frozenset[int]
+    targets: frozenset[int]
+
+    def parallel(self, other):
+        """Separate columns covering the same logical rows."""
+        return self.rows == other.rows and self.targets.isdisjoint(other.targets)
+
+
 @dataclass(slots=True)
 class Prov(Coord):
     """A node's provenance: ``rec`` the marker record it prints (:attr:`marks.Marks.recs`),
@@ -67,6 +81,7 @@ class Prov(Coord):
     row: tuple | None = None
     also: tuple = ()
     called: tuple | None = None
+    column_view: Column | None = None
     origin: Origin | None = None
     companions: tuple[Origin, ...] = ()
     rejection: str = ""

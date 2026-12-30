@@ -2014,7 +2014,7 @@ def test_a_read_at_a_patched_base_reads_at_the_patched_word(prefix, tmp_path):
     labels, img, (c0, _, _), (c, _, info) = both(prefix, PATCHED)
     plain, proven = T.body_of(c0, "play"), T.body_of(c, "play")
     assert re.search(r"\bW_\w+ \+ R0\[0\]", plain) and "table0" not in plain
-    assert re.search(r"\bindexed_at\(\w+, W_\w+, cursor_cell0\)", proven) and "table0" not in proven
+    assert re.search(r"\blookup_at\(\w+, W_\w+, cursor_cell0\)", proven) and "table0" not in proven
     plays(tmp_path, img, labels, c, info, 9)
 
 

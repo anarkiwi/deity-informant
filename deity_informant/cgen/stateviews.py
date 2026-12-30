@@ -53,8 +53,8 @@ def pointer(low, high, aliases, spans):
     return None
 
 
-def arrays(candidates, aliases, spans):
-    """Require contiguous, non-overlapping read/write footprints within one backing."""
+def arrays(candidates, aliases, spans, excluded=None):
+    """Group certified accesses by backing and fixed base, retaining sparse lookup indices."""
     groups = defaultdict(list)
     for obj, (base, _), _ in candidates:
         groups[region(obj, aliases), base].append(obj)
@@ -69,21 +69,29 @@ def arrays(candidates, aliases, spans):
                 conflicts.update(((name, other), (name, base)))
         if not all(accesses) or not all(at.targets and at.slot == "data" for at in evidence):
             continue
-        if len(targets) < 2 or {at.write for at in evidence} != {True, False}:
+        if len(targets) < 2:
             continue
         start, stop = min(targets), max(targets) + 1
-        if (
-            stop - start != len(targets)
-            or start < max(base, spans[name][0])
-            or stop > min(spans[name][1], base + 256)
-        ):
+        if start < max(base, spans[name][0]) or stop > min(spans[name][1], base + 256):
             continue
-        result[name, base] = {
+        modes = {at.write for at in evidence}
+        sparse = stop - start != len(targets)
+        if modes == {False}:
+            if excluded is None or not targets.isdisjoint(excluded):
+                continue
+        elif sparse or modes == {True}:
+            continue
+        storage = {
             "region": name,
             "offset": start - spans[name][0],
             "first_index": start - base,
             "length": stop - start,
         }
+        if modes == {False}:
+            storage["kind"] = "lookup"
+            if sparse:
+                storage["indices"] = sorted(address - base for address in targets)
+        result[name, base] = storage
     return {
         obj: storage
         for key, storage in result.items()

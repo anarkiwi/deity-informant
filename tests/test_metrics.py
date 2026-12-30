@@ -58,6 +58,9 @@ def test_physical_coverage():
         "repeated_byte_words": 0,
         "unclassified_computed_words": 0,
         "logical_state_arrays": 0,
+        "lookup_accesses": 0,
+        "logical_lookup_arrays": 0,
+        "sparse_lookup_accesses": 0,
         "mutable_indexed_accesses": 0,
         "indexed_accesses_without_storage_identity": 0,
         "cursors_considered": 1,
@@ -119,4 +122,18 @@ def test_recovered_sites_without_paired_origins():
     assert counts["repeated_byte_words"] == counts["arithmetic_words"] == 1
     assert counts["logical_state_arrays"] == 2 and counts["mutable_indexed_accesses"] == 3
     assert counts["indexed_accesses_without_table_identity"] == 8
+    assert counts["indexed_accesses_without_storage_identity"] == 5
+
+    decisions["tables"].extend(
+        {
+            "recovered": True,
+            "kind": "fixed",
+            "storage": {"kind": "lookup", "region": "C", "offset": offset, **extra},
+        }
+        for offset, extra in ((2, {}), (2, {}), (8, {"indices": [0, 2]}))
+    )
+    counts = recovery(report)
+    assert counts["lookup_accesses"] == 3 and counts["logical_lookup_arrays"] == 2
+    assert counts["sparse_lookup_accesses"] == 1 and counts["mutable_indexed_accesses"] == 3
+    assert counts["indexed_accesses_without_table_identity"] == 11
     assert counts["indexed_accesses_without_storage_identity"] == 5
