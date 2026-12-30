@@ -117,7 +117,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.paths = None
         self.access = AccessFacts(mem.image)
         self.init_stored, self.free = np.zeros(0x10000, dtype=bool), None
-        self.dropped_reads = set()
+        self.read_pcs, self.dropped_reads = set(), set()
         self.allocations = {}
         self.below = None
         self.extents = None
@@ -163,6 +163,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """Take the functions after LLVM's passes, its tools run under ``prefix``, the results
         they forward read as the arguments first (:meth:`forward`)."""
         self.prefix = prefix
+        self.read_pcs = set(self.io_reads())
         self.forward()
         self.calls()
         for f in self.funcs:
@@ -495,6 +496,20 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if o.name == "func.call" and o.prop("callee") == "@io_read"
             for pc in self.copies_of(f.name, o.pc) or [None]
         )
+
+    def reads(self):
+        """Distinguish fully dropped I/O reads from partial or unattributed drops."""
+        kept = self.io_reads().keys()
+        unsure = kept & self.dropped_reads
+        if None in self.dropped_reads:
+            unsure |= self.read_pcs - kept - self.dropped_reads
+        out = {
+            "dropped": sorted(self.dropped_reads - unsure - {None}),
+            "unsure": sorted(unsure - {None}),
+        }
+        if self.read_pcs:
+            out["claim"] = READS_CLAIM
+        return out
 
     def stores(self):
         """The number of stores the functions make."""

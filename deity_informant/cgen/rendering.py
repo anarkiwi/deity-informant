@@ -290,6 +290,7 @@ def render(p, header="cgen.h", prefix=None, lines=False, split=False):
     if lines:
         headers = {label: '#line 1 "runtime"\n' + text for label, text in headers.items()}
     info.update(
+        reads=mod.reads(),
         headers=headers,
         times=times,
         memory=mod.allocations,
