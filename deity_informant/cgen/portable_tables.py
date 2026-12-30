@@ -1,0 +1,58 @@
+"""Lower instance-dependent constants to immutable MLIR lookup tables."""
+
+from itertools import count
+
+from .mlir import Op
+
+
+class Tables:
+    """Intern typed tables across the functions of a module."""
+
+    def __init__(self, reserved=()):
+        self.globals = []
+        self._symbols = {}
+        taken = set(reserved)
+        names = (f"lookup_{i}" for i in count())
+        self._names = (name for name in names if name not in taken)
+
+    def _table(self, element, values):
+        key = element, tuple(map(int, values))
+        if key not in self._symbols:
+            name = next(self._names)
+            shape = f"{len(values)}x{element}"
+            ref = f"memref<{shape}>"
+            dense = ", ".join(map(str, key[1]))
+            props = (
+                f"constant, initial_value = dense<[{dense}]> : tensor<{shape}>, "
+                f'sym_name = "{name}", sym_visibility = "private", type = {ref}'
+            )
+            self.globals.append(Op("memref.global", [], [], props, []))
+            self._symbols[key] = name, ref
+        return self._symbols[key]
+
+    def lower(self, f, op, fresh):
+        """Replace one arith.kfam using the full table indexed by unsigned instance."""
+        (result,) = op.res
+        inputs, (element,) = op.types
+        name, ref = self._table(element, f.ktabs[result])
+        table, index = fresh(), fresh()
+
+        def make(kind, res, args, types, props=""):
+            return Op(
+                kind,
+                [res],
+                args,
+                props,
+                [],
+                types,
+                parent=op.parent,
+                pc=op.pc,
+                loc=op.loc,
+                where=op.where,
+            )
+
+        return [
+            make("memref.get_global", table, [], ((), (ref,)), f"name = @{name}"),
+            make("arith.index_castui", index, list(op.args), (inputs, ("index",))),
+            make("memref.load", result, [table, index], ((ref, "index"), (element,))),
+        ]

@@ -285,8 +285,18 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--templates", action="store_true")
     mode.add_argument("--replay", action="store_true")
+    mode.add_argument(
+        "--portable", type=int, metavar="INDEX", help="print one state module by ordinal"
+    )
     args = parser.parse_args(argv)
     data = decode(args.checkpoint.read_bytes())
+    if args.portable is not None:
+        verify(data)
+        modules = data.get("boundary", {}).get("portable", ())
+        if not 0 <= args.portable < len(modules):
+            parser.error("no portable module at that index")
+        print(modules[args.portable]["module"], end="")
+        return
     if args.replay:
         replay(data)
         print(data["output"])
