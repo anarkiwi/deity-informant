@@ -167,6 +167,11 @@ def layout_facts(src):
     return SimpleNamespace(**fx)
 
 
+def _lift_session():
+    """Keep equal solver requests across the field refinement of one program."""
+    return wholeprog._native_or_raise().LiftSession()
+
+
 def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     image,
     entries,
@@ -242,6 +247,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             [q for q, _ in played],
             volatile,
             facts=facts if paths is None else run_evidence(facts, given, paths),
+            _session=session,
             options=wholeprog.Options(fold=True, sensitive=sensitive),
             host=replace(
                 host,
@@ -314,6 +320,11 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         return got, code
 
     observe = wholeprog._observer.get()
+    session = (
+        _lift_session()
+        if given is not None and tables != table_extents.NONE and synthetic is None
+        else None
+    )
     unproven = frozenset()
     prog = timed("native", entries_lift, given)
     layout, code = timed("tables", layout_of, prog)
@@ -344,8 +355,12 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                 "adjusted": ran,
             },
         )
-    if paths is not given or guarded or fields or ran:
+    changed = paths is not given or guarded or ran
+    if changed:
+        session = None
+    if changed or fields:
         prog = timed("native", entries_lift, paths, dead, guarded, fields)
+    del session
     funcs, _ = _ranked([prog])
     fixed = frozenset(prog.held)
     starts = set(prog.starts)

@@ -177,6 +177,7 @@ def lift(
     runs: Runs | None = None,
     host: Host | None = None,
     options: Options | None = None,
+    _session=None,
     **legacy,
 ):
     """Lift ``entries`` of the program in ``image`` (the memory each entry starts from);
@@ -241,12 +242,13 @@ def lift(
         options,
     )
     lift_program = _native_or_raise().lift_program
+    reuse = {} if _session is None else {"session": _session}
     if (observe := _observer.get()) is None:
-        prog = lift_program(*params)
+        prog = lift_program(*params, **reuse)
     else:
         names = ("image", "entries", "volatile", "facts", "runs", "host", "options")
         observe("native-input", dict(zip(names, params, strict=True)))
-        prog = lift_program(*params, capture=True)
+        prog = lift_program(*params, capture=True, **reuse)
         observe("discovery", prog.discovery)
         observe("native", prog)
     prog.backend = options.backend or BACKEND

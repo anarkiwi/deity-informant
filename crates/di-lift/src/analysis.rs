@@ -29,7 +29,7 @@ use self::returns::{carried, After};
 
 /// An entry point and optional live-in register values (`lift()` register index, values),
 /// guarded at entry.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub pc: u16,
     pub regs: Vec<(usize, Vec<u8>)>,
@@ -61,7 +61,7 @@ impl Entry {
 /// configurations each instruction start ran in, per entry the port registers
 /// `(dir, data)` at its calls, and per load instruction the addresses it read (sorted by
 /// instruction, ascending).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
     pub starts: Vec<u16>,
     pub edges: Vec<(u16, u16)>,

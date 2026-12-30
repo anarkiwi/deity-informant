@@ -14,7 +14,7 @@ pub enum Back {
 /// The bank map. The effective port value is the data cell with undriven (input) bits read
 /// high; its `mask` bits index `lut`, the configuration. A read of the data cell sees driven
 /// bits as written and undriven ones as `pull`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BankMap {
     pub dir: u16,
     pub data: u16,

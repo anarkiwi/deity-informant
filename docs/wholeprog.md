@@ -341,6 +341,16 @@ the program, and checks it against the reference.
    (a check before an instruction), and the registers its condition reads (the continuation
    takes them to hold what the check excludes, as a pulled `D` clear).
 
+### Reusing solver results during table refinement
+
+A certified C translation can lift the same program twice. The first pass supplies code and index ranges to table layout. The resulting field map constrains which routine copies can fold together. DI runs discovery, coverage, guard placement, folding and planning again with those constraints. A field change can affect which instructions become reachable through copy classes. This rules out reusing the previous graph wholesale.
+
+For a field-only refinement, `cgen.program.lift` holds the bounded value-set memo across both native calls. Each top-level lift owns its session and releases it after the last native call. Ordinary `wholeprog.lift` calls start cold. Synthetic proof expansion, adjusted start images and new guarded stores take the cold path. The native session also compares the complete job, bank map and options apart from fields. This includes state order, entry assumptions, the full image, observed paths, device behavior and held bytes. Any change discards the previous entries.
+
+Within that scope every hit requires equality of the complete `vsa::solver::Asked` query. In particular, changed variants, transfers, return contexts, tracked writes or seeds can still cause misses. Worklist ranks follow from the entries and variant flows. Observations and the post-solve projection do not feed the fixpoint. The solver saves its own carry-class meets with the states and replays those meets on a hit. The native verification mode recomputes hits and checks equality of these results including meet order.
+
+To exercise both paths run `pytest tests/test_refinement_session.py`. The tests compare [B0 records](architecture.md#b0-comparison-harness) with independent cold lifts, check interactions between concurrent programs and cover changes that force fresh analysis. The internal `_native.LiftSession(verify=True)` exposes cumulative `stats`. The `reused` counter counts the first hit on each entry retained from the preceding call. The broader `hits` counter also includes repeated solves within a call. Key construction time is separate from the semantic records.
+
 ## Init
 
 A host whose program has an init runs it and lifts the other entries from the memory it leaves

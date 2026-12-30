@@ -72,6 +72,7 @@ def test_plugin_dumps_a_native_lift(tmp_path, monkeypatch):
         img = bytearray(0x10000)
         img[0x1000:0x1004] = bytes([0xA9, 0x05, 0x60, 0x00])  # LDA #5; RTS
         prog = wholeprog.lift(bytes(img), [0x1000], [])
+        wholeprog.lift(bytes(img), [0x1000], [], _session=native.LiftSession())
     finally:
         for f in cleanups:
             f()

@@ -398,6 +398,56 @@ pub struct Discovery {
     pub reason: &'static str,
 }
 
+pub use memo::SolveStats;
+
+/// A single program's VSA memo across field refinements.
+pub struct LiftSession {
+    scope: Option<(Job, Option<BankMap>, Opts)>,
+    solves: vsa::Solves,
+}
+
+impl LiftSession {
+    pub fn new(verify: bool) -> Self {
+        Self {
+            scope: None,
+            solves: vsa::Solves::tracked(vsa::SOLVES, verify),
+        }
+    }
+
+    pub fn stats(&self) -> SolveStats {
+        self.solves.stats()
+    }
+
+    /// Fields constrain copy folding. Re-run discovery with the new fields and
+    /// compare each resulting VSA query including all its input variants.
+    pub fn lift(
+        &mut self,
+        job: Job,
+        bank: Option<BankMap>,
+        mut opts: Opts,
+        capture: Option<&mut Vec<Discovery>>,
+    ) -> Program {
+        let fields = std::mem::take(&mut opts.fields);
+        let scope = (job, bank, opts);
+        self.solves
+            .begin(self.scope.as_ref().is_some_and(|prior| prior != &scope));
+        let (job, bank, opts) = self.scope.insert(scope);
+        opts.fields = fields;
+        let result = lift_using(
+            &job.img,
+            &job.entries,
+            &job.volatile,
+            &job.facts,
+            opts,
+            bank.as_ref(),
+            capture,
+            &self.solves,
+        );
+        opts.fields.clear();
+        result
+    }
+}
+
 /// Lift with optional per-attempt discovery checkpoints, including discarded graphs.
 #[doc(hidden)]
 pub fn lift_observed(
@@ -407,7 +457,30 @@ pub fn lift_observed(
     facts: &Facts,
     opts: Opts,
     bank: Option<&BankMap>,
+    capture: Option<&mut Vec<Discovery>>,
+) -> Program {
+    lift_using(
+        img,
+        entries,
+        volatile,
+        facts,
+        &opts,
+        bank,
+        capture,
+        &vsa::Solves::new(vsa::SOLVES),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lift_using(
+    img: &[u8; 0x10000],
+    entries: &[Entry],
+    volatile: &[(u32, u32)],
+    facts: &Facts,
+    opts: &Opts,
+    bank: Option<&BankMap>,
     mut capture: Option<&mut Vec<Discovery>>,
+    solves: &vsa::Solves,
 ) -> Program {
     let mut hold = opts.hold.then(|| {
         let stored: Vec<u16> = (opts.ran_accesses.iter())
@@ -416,12 +489,11 @@ pub fn lift_observed(
             .collect();
         analysis::Hold::new(&opts.free, &stored)
     });
-    let solves = vsa::Solves::new(vsa::SOLVES);
     loop {
         let o = hold
             .as_ref()
             .map_or_else(|| opts.clone(), |h| opts.holding(h));
-        let cx = Cx::new(img, entries, volatile, facts, &o, bank, &solves);
+        let cx = Cx::new(img, entries, volatile, facts, &o, bank, solves);
         if let Some(p) = lift_holding(&cx, facts, hold.as_mut(), capture.as_deref_mut()) {
             return p;
         }
@@ -582,6 +654,7 @@ fn lift_holding(
 }
 
 /// One lift request.
+#[derive(PartialEq, Eq)]
 pub struct Job {
     pub img: Box<[u8; 0x10000]>,
     pub entries: Vec<Entry>,

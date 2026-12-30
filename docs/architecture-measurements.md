@@ -83,3 +83,20 @@ Every sampled job invoked the native lift twice. In all 100 the second call supp
 4. Compare paired totals and peak resident memory on the same inputs in alternating order. Retain the mechanism only with a repeatable end-to-end benefit and exact behavior. If keys rarely match, use the counters to identify which premise changes. Do not weaken the key to improve the hit rate.
 
 The second call's 36.36 seconds of VSA is an upper bound on the measured time exposed to this experiment. A repeated phase name is insufficient evidence that any particular result can be reused.
+
+### Field refinement results
+
+The [field refinement session](wholeprog.md#reusing-solver-results-during-table-refinement) passed the three-way comparison on the same 100 inputs. Use the locked workspace with the optimized `dev-release` profile. Start each mode in a fresh process. Alternate cold-first and reuse-first by manifest position. Run a third mode with `_native.LiftSession(verify=True)` to check every hit by recomputation. Limit concurrency to six processes. Aggregate elapsed times across processes, excluding the diagnostic projection of native outputs. These are paired lift timings on a shared host. They exclude certification, C generation, compilation and replay.
+
+| Measurement | Independent lifts | Session |
+| --- | ---: | ---: |
+| Sum of second native calls | 64.83 s | 30.11 s |
+| Sum of complete `cgen.lift` calls | 161.87 s | 127.20 s |
+| Median process peak RSS through the second native call | 157.1 MiB | 155.7 MiB |
+| Largest process peak RSS through the second native call | 264.4 MiB | 265.8 MiB |
+
+The sum of lift times fell 21.4% overall, 18.2% in the cold-first group and 25.0% in the reuse-first group. Of 100 programs, 96 improved. Both native calls agreed across modes on 25 output fields including functions, classes, pointer pairs, address sets, ranges, statistics and deoptimizations.
+
+The initial lifts made 2,180 queries with 239 hits. All 2,180 refinement queries hit, touching 1,938 retained entries at least once. There were no scope invalidations or capacity evictions. The session spent 0.91 seconds building keys over both passes. Verification recomputed all 2,419 hits and compared the solver states, return data and ordered meets.
+
+The memo remains allocated during layout. In verification processes the median decrease in allocator usage on dropping the session was 43.1 MiB and the maximum was 136.5 MiB. This estimates retained memory from glibc `mallinfo2` allocated and mapped bytes, including the scope and allocator effects. Peak RSS includes a cold memo during each native pass even with reuse disabled. Budget for the longer retention interval when scheduling concurrent translations.

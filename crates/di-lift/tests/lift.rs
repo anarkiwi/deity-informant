@@ -1908,3 +1908,85 @@ fn discovery_preserves_opcode_variants_and_retry_order() {
         }
     }
 }
+
+fn refinement_job() -> Job {
+    let img = image(progs::TOGGLE);
+    let pc = progs::TOGGLE_ENTRY;
+    Job {
+        facts: facts(&img, &[(pc, 0); 6], 1_000_000),
+        img,
+        entries: entries(&[pc]),
+        volatile: vec![(IO.0.into(), IO.1.into())],
+    }
+}
+
+fn check_refinement(
+    session: &mut di_lift::LiftSession,
+    job: Job,
+    bank: Option<di_lift::BankMap>,
+    opts: Opts,
+) {
+    let cold = di_lift::lift_banked(
+        &job.img,
+        &job.entries,
+        &job.volatile,
+        &job.facts,
+        opts.clone(),
+        bank.as_ref(),
+    );
+    let mut attempts = vec![];
+    let warm = session.lift(job, bank, opts, Some(&mut attempts));
+    assert_eq!(attempts.last().unwrap().reason, "accepted");
+    assert_eq!(cold.to_string(), warm.to_string());
+    assert_eq!(cold.addr_sets, warm.addr_sets);
+    assert_eq!(cold.regs, warm.regs);
+    assert_eq!(cold.reach, warm.reach);
+}
+
+#[test]
+fn refinement_reuses_only_equal_solves_and_verifies_hits() {
+    let mut session = di_lift::LiftSession::new(true);
+    check_refinement(&mut session, refinement_job(), None, Opts::default());
+    let first = session.stats();
+    assert_eq!(first.reused, 0);
+    assert!(first.retained > 0);
+    let refined = Opts {
+        fields: vec![(0x1013, 0), (0x1021, 1)],
+        ..Opts::default()
+    };
+    check_refinement(&mut session, refinement_job(), None, refined);
+    let second = session.stats();
+    assert_eq!((second.lifts, second.invalidations), (2, 0));
+    assert!(second.reused > 0 && second.reused <= first.retained);
+    assert_eq!(second.recomputations, second.hits);
+    assert_eq!(second.retained + second.evictions, second.misses);
+}
+
+#[test]
+fn changing_a_lift_premise_invalidates_the_session() {
+    type Change = fn(&mut Job, &mut di_lift::BankMap, &mut Opts);
+    let changes: &[Change] = &[
+        |j, _, _| j.img[0x2000] ^= 1,
+        |j, _, _| j.entries[0].regs.push((0, vec![0])),
+        |j, _, _| j.volatile.push((0xd000, 0xd100)),
+        |j, _, _| j.facts.starts.push(0x2000),
+        |_, b, _| b.rom[0xf000] ^= 1,
+        |_, b, _| b.configs[0][0x80] = di_lift::Back::Rom,
+        |_, _, o| o.ran_edges.push((0x1000, 0x1003)),
+        |_, _, o| o.held.push(0x2000),
+        |_, _, o| o.guarded.push(0x1005),
+        |_, _, o| {
+            o.devices.regs.insert(0xc001, di_lift::dev::Reg::default());
+        },
+        |_, _, o| o.optimize = !o.optimize,
+    ];
+    for change in changes {
+        let mut session = di_lift::LiftSession::new(true);
+        session.lift(refinement_job(), Some(port_banked()), Opts::default(), None);
+        let (mut j, mut bank, mut opts) = (refinement_job(), port_banked(), Opts::default());
+        change(&mut j, &mut bank, &mut opts);
+        check_refinement(&mut session, j, Some(bank), opts);
+        let s = session.stats();
+        assert_eq!((s.lifts, s.invalidations, s.reused), (2, 1, 0));
+    }
+}
