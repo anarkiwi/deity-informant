@@ -9,6 +9,7 @@ It builds on [jennings](https://github.com/anarkiwi/jennings) (emulator, assembl
 [awhbitahl](https://github.com/anarkiwi/awhbitahl) (orbit and certified run facts) and
 [darc-cyty](https://github.com/anarkiwi/darc-cyty) (table extents and overruns, [extents](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md)).
 The [stack guide](docs/stack.md) describes the library interfaces.
+See the [library migration plan](docs/architecture.md) for proposed extraction boundaries and verification.
 
 ## Install
 
