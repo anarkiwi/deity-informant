@@ -1,6 +1,6 @@
 # Native P-Code IR
 
-`deity_informant._native` is a Rust build of cloudchaymber's templates: every opcode's P-Code as a
+`deity_informant._native` is a Rust build of deity-informant-6502's templates: every opcode's P-Code as a
 compact, allocation-free template, instantiation of an instruction into a caller-owned
 arena, and a reference interpreter step-for-step equal to `PcodeVM`. Wheels ship it; an
 sdist install (no Rust toolchain) has the pure-Python package only and
@@ -12,9 +12,8 @@ caller's `Bus`.
 
 | Path | Role |
 |---|---|
-| `cloudchaymber-pcode` (crate `di-pcode`) | IR types, templates, `instantiate`/`decode_range`, `Bus`, `Cpu`, from cloudchaymber's tag `v0.2.0`. Its `templates_gen.rs` is generated here (*Generation*). |
-| `cloudchaymber-sem` (crate `di-sem`) | Each opcode's roles; `di-lift` takes the index register of an addressing mode from it. |
-| `cloudchaymber-flow` (crate `di-flow`) | The dataflow solver's `Worklist` and `Fixpoint`, which `di-lift` runs on. |
+| `deity-informant-6502` (crate `di-pcode`) | Opcode templates, decoding and execution over shared IR types. |
+| `deity-informant-analysis` (crate `di-analysis`, feature `nmos`) | Worklists, fixpoints, register and memory facts, and NMOS analysis. |
 | `crates/di-lift` | Whole-program lifting to optimized, executable P-Code; see [wholeprog.md](wholeprog.md). |
 | `crates/di-py` | PyO3 extension `deity_informant._native` (abi3): `lift`, `Cpu`, `lift_program`, `lift_many`, `reference_call`. |
 | `tests/fixtures/bsort.hex` | Host-neutral bubble-sort workload shared by the trajectory test. |
@@ -73,17 +72,17 @@ patches only the `BINDS` positions;
 
 ## Generation
 
-The templates are cloudchaymber's: its `tools/lifter.py` is their source, and its
+The templates are deity-informant-6502's: its `tools/lifter.py` is their source, and its
 `tools/gen_pcode.py` and `tools/gen_sem.py` generate `templates_gen.rs` and `names_gen.rs`.
 CI there checks that both are current
-([isa](https://github.com/anarkiwi/cloudchaymber/blob/main/docs/isa.md)).
+([isa](https://github.com/anarkiwi/deity-informant-6502/blob/main/docs/provider.md)).
 deity-informant keeps no copy of the lifter.
 
 ## Semantics
 
-Each opcode's roles, dependences and bit rules (`cloudchaymber-sem`, `cloudchaymber.flow.semantics`)
-are cloudchaymber's ([flow](https://github.com/anarkiwi/cloudchaymber/blob/v0.2.0/docs/flow.md)).
-cloudchaymber's `tools/gen_sem.py` generates the names table `cloudchaymber-sem` reads them in.
+The CPU provider generates the opcode names and implements semantic roles and bit rules.
+The [analysis provider](https://github.com/anarkiwi/deity-informant-analysis/blob/main/docs/flow.md)
+uses these rules to propagate facts.
 
 ## Interpreter
 
@@ -110,7 +109,7 @@ reads of those two bytes are volatile.
 
 ```python
 from deity_informant import _native
-rec = _native.lift(mem, pc)               # == cloudchaymber.isa.lift(mem, pc)
+rec = _native.lift(mem, pc)               # == deity_informant_6502.isa.lift(mem, pc)
 cpu = _native.Cpu(reg=vm.reg, pc=pc, cycles=0)
 cpu.step(mem)                             # mem: 65536-byte bytearray; JAM raises RuntimeError
 n, jammed = cpu.run(mem, 1_000_000)

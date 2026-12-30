@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import numpy as np
-from cloudchaymber.isa import pack_status, unpack_status
+from deity_informant_6502.isa import pack_status, unpack_status
 
 __all__ = [
     "PHASES",
@@ -44,7 +44,7 @@ class Records(NamedTuple):
     """A run's packed records, one byte string per field.
 
     Attributes:
-      origin: the 64 KiB RAM the first record starts from.
+      origin: the initial RAM the first record starts from.
       meta: 7 bytes per record: phase, halt, A, X, Y, SP and P after it.
       log: 4 bytes per I/O access: address (little-endian), value, 1 for a write.
       log_end: per record, one past its last access in ``log`` (u64, little-endian).
@@ -64,7 +64,7 @@ class Records(NamedTuple):
 
 def pack(origin, records):
     """The :class:`Records` of ``records`` (dicts with ``phase``, ``halt``, ``reg`` a
-    ``Program.call`` register file, ``log`` ``[(addr, value, write)]`` and ``ram`` the 64 KiB
+    ``Program.call`` register file, ``log`` ``[(addr, value, write)]`` and ``ram`` the memory
     after the record) run from RAM ``origin``."""
     prev = np.frombuffer(bytes(origin), np.uint8)
     meta, logs, ends, idx, vals, dends = [], [], [], [], [], []

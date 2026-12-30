@@ -15,9 +15,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from cloudchaymber.isa import lift
-from cloudchaymber.masks import within
-from cloudchaymber.vm import PcodeVM, run_sub
+from deity_informant_6502.isa import lift
+from deity_informant_6502.vm import PcodeVM, run_sub
+from deity_informant_analysis.masks import within
 from tqdm import tqdm
 
 from .. import wholeprog
@@ -120,10 +120,10 @@ def _bind(lib, image, sensitive):
         (ctypes.c_uint8 * (1 << 20)).in_dll(lib, "logv"),
         (ctypes.c_uint8 * (1 << 20)).in_dll(lib, "logw"),
     )
-    sens = (ctypes.c_uint16 * 64).in_dll(lib, "sensitive")
-    for i, a in enumerate(sensitive):
-        sens[i] = a
-    ctypes.c_int.in_dll(lib, "nsensitive").value = len(sensitive)
+    sens = (ctypes.c_uint8 * 0x10000).in_dll(lib, "sensitive")
+    ctypes.memset(sens, 0, ctypes.sizeof(sens))
+    for address in sensitive:
+        sens[address] = 1
     lib.call.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
     lib.call2.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8]
     lib.call0.argtypes = [ctypes.c_void_p]

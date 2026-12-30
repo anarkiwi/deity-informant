@@ -5,6 +5,7 @@ use crate::records::{mismatch, Bad, Records, REGS};
 use crate::vn;
 use di_lift::ir::{mem, other, Program as LProgram};
 use di_lift::{Back, Backend, BankMap, Entry, Exec, Facts, Job, Opts, Outcome, Runner};
+use di_pcode::OpcodeExt;
 use di_pcode::{reg as R, Bus, Cpu, Halt, Lead, Opc, RETURN};
 use indicatif::{ProgressBar, ProgressStyle};
 use pyo3::exceptions::PyValueError;

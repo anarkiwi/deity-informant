@@ -1,7 +1,8 @@
 """The SLEIGH 6510 illegal set must equal the templates' illegal set.
 
-This is the single-source-of-truth guard: the executable truth (cloudchaymber.isa, the tables
-cloudchaymber's templates are generated from) and the SLEIGH truth (6510_illegal.sinc) are independent
+This is the single-source-of-truth guard: the executable truth (deity_informant_6502.isa, the tables
+deity_informant_6502's templates are generated from) and the SLEIGH truth (6510_illegal.sinc) are
+independent
 encodings, so they must not silently diverge. Where pypcode is installed, this
 also compiles+loads the 6510 spec and asserts it decodes every illegal opcode
 (stock 6502 throws BadDataError on all of them).
@@ -10,7 +11,7 @@ also compiles+loads the 6510 spec and asserts it decodes every illegal opcode
 import re
 
 import pytest
-from cloudchaymber.isa import ILLEGAL_OPCODES
+from deity_informant_6502.isa import ILLEGAL_OPCODES
 
 from deity_informant.sleigh import LANGDIR, smc
 
@@ -64,7 +65,7 @@ def test_6510_decodes_every_illegal(ctx6510):
             d = ctx6510.disassemble(bytes([op, 0x10, 0x20]), 0x1000, 0)
             if not d.instructions:
                 fails.append("%02X:empty" % op)
-        except Exception as e:  # noqa: BLE001
+        except (pypcode.BadDataError, pypcode.DecoderError) as e:
             fails.append("%02X:%s" % (op, type(e).__name__))
     assert not fails, "6510 failed to decode: " + ", ".join(fails)
 

@@ -48,6 +48,8 @@ class Sites:
     def record(self, filename, mapping):
         """Keep operation order within each line, including inlined expressions."""
         marks = self.mod.marks
+        # EmitC schedules each block once per unit. A terminator can span many lines.
+        visits = {}
         for line, locations in mapping.items():
             plain = []
             for where in locations:
@@ -58,7 +60,9 @@ class Sites:
                 plain.append(origin)
                 if special and special[0] == "trap":
                     self.used.add(special[1])
-                rec = special or ("pc", name, op.parent, marks.visit(), [op])
+                if not special and op.parent not in visits:
+                    visits[op.parent] = marks.visit()
+                rec = special or ("pc", name, op.parent, visits[op.parent], [op])
                 k = marks.add(rec)
                 self.order.append(k)
                 if special or line not in self.lines[filename]:

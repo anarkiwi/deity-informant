@@ -1,6 +1,7 @@
 """The banked-machine oracle: label a program from a P-Code MPU run over the bank map.
 
-cloudchaymber's :class:`~cloudchaymber.vm.PcodeMPU` runs over :class:`BankedMemory`, which
+deity_informant_6502's :class:`~deity_informant_6502.vm.PcodeMPU` runs over
+:class:`BankedMemory`, which
 sees RAM through :data:`~.machines.BANKED`'s port, ROM and I/O window; interrupts are taken
 at scripted instruction counts or once per frame of cycles.
 """
@@ -11,9 +12,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from awhbitahl.trace import Facts
-from cloudchaymber.isa import OPCODES, unpack_status
-from cloudchaymber.vm import PcodeMPU, PcodeVM
+from deity_informant_evidence.trace import Facts
+from deity_informant_6502.isa import OPCODES, unpack_status
+from deity_informant_6502.vm import PcodeMPU, PcodeVM
 
 from .. import records, wholeprog
 from .classify import Classifier, expected_reads, expected_writes, insn_reads
@@ -32,7 +33,7 @@ _STACK_MN = frozenset(("PHA", "PHP", "PLA", "PLP", "JSR", "RTS", "RTI", "BRK"))
 
 
 class BankedMemory:
-    """64 KiB as the CPU sees it through the banked machine's port: RAM, ROM where a ROM is
+    """Memory as the CPU sees it through the banked machine's port: RAM, ROM where a ROM is
     paged in (writes there reach the RAM under it) and I/O registers in the I/O window.
     ``log`` collects the data accesses to I/O ``(addr, value, write)`` (reads by :meth:`read`;
     indexing reads as a fetch, unlogged), ``writes`` the RAM writes ``(addr, value, view)``."""
@@ -130,14 +131,14 @@ class _BusVM(PcodeVM):
 
 
 class _BusMPU(PcodeMPU):
-    """cloudchaymber's P-Code MPU over :class:`_BusVM`."""
+    """deity_informant_6502's P-Code MPU over :class:`_BusVM`."""
 
     VM = _BusVM
 
 
 @dataclass
 class _Facts:
-    """The facts a run's calls gather, as :class:`~awhbitahl.trace.Facts` holds them."""
+    """The run facts, as :class:`~deity_informant_evidence.trace.Facts` holds them."""
 
     starts: dict = field(default_factory=lambda: defaultdict(set))
     edges: set = field(default_factory=set)
@@ -353,7 +354,7 @@ class BankedOracle:  # pylint: disable=too-many-instance-attributes
         return Run(self.cls.cells, self.cls.unclassified, ok, self.cls.first)
 
     def facts(self):
-        """The :class:`~awhbitahl.trace.Facts` of the run's calls; ``banks`` holds the
+        """The :class:`~deity_informant_evidence.trace.Facts` of the run. ``banks`` holds the
         effective port bits each start ran under."""
         return self.gathered.facts()
 

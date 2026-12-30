@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from collections.abc import Iterable
 from pathlib import Path
 
-from awhbitahl import facts as certified
-from cloudchaymber import masks
+from deity_informant_evidence import facts as certified
+from deity_informant_analysis import masks
 
 from .. import wholeprog
 from . import infojson, structure

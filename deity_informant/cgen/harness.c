@@ -5,8 +5,7 @@ uint32_t logn;
 uint16_t loga[1 << 20];
 uint8_t logv[1 << 20];
 uint8_t logw[1 << 20];
-uint16_t sensitive[64];
-int nsensitive;
+uint8_t sensitive[65536];
 uint8_t recorded[65536];
 uint8_t answerv[1 << 16];
 uint32_t answern;
@@ -27,9 +26,8 @@ uint8_t io_read(uint16_t a) {
     put(a, v, 0);
     return v;
   }
-  for (int i = 0; i < nsensitive; i++)
-    if (sensitive[i] == a)
-      put(a, IO[a], 0);
+  if (sensitive[a])
+    put(a, IO[a], 0);
   return IO[a];
 }
 void io_write(uint16_t a, uint8_t v) {

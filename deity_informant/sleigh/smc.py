@@ -1,7 +1,7 @@
 """Generate the SMC (self-modifying code) SLEIGH overlay for the 6510 module.
 
 Gives the context (``noflow`` ``contextreg`` fields) and the overlay that
-cloudchaymber's module includes: constructors with an extra context constraint, hence
+deity_informant_6502's module includes: constructors with an extra context constraint, hence
 more specific than the stock ones, reading their operand from ``inst_start+1``.
 """
 
@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import re
 
-from cloudchaymber import isa
-from cloudchaymber.flow import memory
+from deity_informant_6502 import isa
+from deity_informant_analysis.flow import memory
 
 PRE = "local smcp:2 = inst_start + 1; "
 BYTE = "*:1 smcp"
@@ -52,7 +52,7 @@ TOKEN = {m: ("imm16" if m in ("abs", "absx", "absy") else "imm8") for m in MODES
 
 
 def _row(aaa, cc):
-    """``{bbb: (mnemonic, mode)}`` of the opcodes ``aaa bbb cc`` (cloudchaymber's table)."""
+    """``{bbb: (mnemonic, mode)}`` of the opcodes ``aaa bbb cc`` (deity_informant_6502's table)."""
     return {b: isa.OPCODES[aaa << 5 | b << 2 | cc] for b in range(8)}
 
 
@@ -79,7 +79,7 @@ def _subtables():
 
 def _branches():
     """``{opcode: (mnemonic, condition under which it falls through)}`` of the branches, from
-    cloudchaymber's templates (``ctrl`` ``("br", status bit, taken value)``)."""
+    deity_informant_6502's templates (``ctrl`` ``("br", status bit, taken value)``)."""
     pos = dict(isa.STATUS_BITS)
     out = {}
     for op in range(256):
@@ -91,7 +91,7 @@ def _branches():
 
 
 # smc_var=1 -- opcode cell whose other variant is the 1-byte terminator $60, RTS: its return
-# address pulled from page 1 by cloudchaymber's pull8, plus one.
+# address pulled from page 1 by deity_informant_6502's pull8, plus one.
 RTS_GUARD = (
     "if (*:1 (smcp - 1) != 0x60) goto <base>; "
     "local rtlo:1 = 0; local rthi:1 = 0; pull8(rtlo); pull8(rthi); "
@@ -102,7 +102,8 @@ ADDRI = (
     "local lo:2 = %s; local hi:2 = (lo & 0xFF00) | ((lo + 1) & 0x00FF); "
     "tmp:2 = zext(*:1 lo) | (zext(*:1 hi) << 8); export tmp;" % WORD
 )
-#: JSR: the address of its last byte pushed to page 1, high byte first, by cloudchaymber's push8.
+#: JSR: the address of its last byte pushed to page 1, high byte first, by deity_informant_6502's
+#: push8.
 PUSH_RETURN = (
     "local ret:2 = inst_next - 1; local rethi:2 = ret >> 8; push8(rethi:1); push8(ret:1); "
 )

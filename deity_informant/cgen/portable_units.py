@@ -89,6 +89,38 @@ def _partition(text, entries, init, split):
         )
 
 
+def _body_key(ops):
+    """Compare flat CFGs by definition order, independent of module-wide SSA numbering."""
+    for fn in ops:
+        if fn.name != "func.func":
+            yield mlir.generic(fn)
+            continue
+        yield mlir.generic(replace(fn, regions=[[]]))
+        blocks = fn.regions[0]
+        ids = {}
+        for block in blocks:
+            for name, _ in block.args:
+                ids[name] = len(ids)
+            for op in block.ops:
+                for result in op.res:
+                    ids[result] = len(ids)
+        for block in blocks:
+            yield block.name, tuple(t for _, t in block.args)
+            for op in block.ops:
+                if op.regions:
+                    raise ValueError("expected flat executable MLIR")
+                yield (
+                    op.name,
+                    len(op.res),
+                    tuple(ids[arg] for arg in op.args),
+                    op.types,
+                    op.props,
+                    op.attrs,
+                    op.succs,
+                    op.where,
+                )
+
+
 def compile_units(modules, entries, init, header, split, sites):
     """Compile one common code body and one header per state. The state unit owns data."""
     from deity_informant_emitc import emit  # pylint: disable=import-outside-toplevel
@@ -100,17 +132,22 @@ def compile_units(modules, entries, init, header, split, sites):
         return result
 
     code, headers, maps = None, {}, {}
-    previous = None
+    reference = None
     stem = Path(header).stem
     include = f'#include "{header}"\n'
     for item in modules:
         groups = dict(_partition(item["module"], entries, init, split))
         state = groups.pop(_STATE, None)
         headers[item["state"]] = compile_module(_module(state)).source if state else ""
-        bodies = {key: _module(ops) for key, ops in groups.items()}
-        if code is not None and bodies != previous:
+        if code is None:
+            code = groups
+            continue
+        if reference is None:
+            reference = {key: list(_body_key(ops)) for key, ops in code.items()}
+        if groups.keys() != reference.keys() or any(
+            list(_body_key(ops)) != reference[key] for key, ops in groups.items()
+        ):
             raise ValueError("initial state changes executable code")
-        code, previous = groups, bodies
     if not code:
         raise ValueError("no executable code")
     files = {}

@@ -1,8 +1,8 @@
 """Differential fuzz: PcodeVM vs py65 across every py65-implemented (legal) opcode.
 
 For each opcode py65 implements, randomise A/X/Y/SP/P (D forced 0) and the full
-64 KiB, single-step both cores from a fixed PC, and compare A,X,Y,SP, flags
-C,Z,I,D,V,N, all 64 KiB of memory, the next PC, and the cycle delta. The RMW
+address space, single-step both cores from a fixed PC, and compare A,X,Y,SP, flags
+C,Z,I,D,V,N, the entire memory, the next PC, and the cycle delta. The RMW
 illegals are excluded here (py65 stubs them) and are covered by
 ``test_illegals.py`` (NMS legal-decomposition).
 """
@@ -10,8 +10,8 @@ illegals are excluded here (py65 stubs them) and are covered by
 import numpy as np
 import pytest
 
-from cloudchaymber.isa import lift
-from cloudchaymber.vm import PcodeVM
+from deity_informant_6502.isa import lift
+from deity_informant_6502.vm import PcodeVM
 
 import _common as H
 

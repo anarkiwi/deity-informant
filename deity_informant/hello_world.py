@@ -24,8 +24,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from cloudchaymber.isa import ILLEGAL_OPCODES, OPCODES as OPS, lift
-from cloudchaymber.vm import PcodeVM, run_sub
+from deity_informant_6502.isa import ILLEGAL_OPCODES, OPCODES as OPS, lift
+from deity_informant_6502.vm import PcodeVM, run_sub
 
 ORG = 0x1000
 

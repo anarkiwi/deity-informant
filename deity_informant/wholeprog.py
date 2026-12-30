@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 
 import numpy as np
-from awhbitahl.trace import Facts
+from deity_informant_evidence.trace import Facts
 from tqdm import tqdm
 
 from . import _native
@@ -213,7 +213,8 @@ def lift(
     instruction starts the run facts show ran, any other lifted as a deopt (kind ``unrun``;
     None: every reached instruction lifted), ``ran_edges`` ``[(from, to)]`` the transfers
     they record, a branch arm none records a deopt of the same kind unless ``unreachable``
-    ``[(from, to)]`` holds it (awhbitahl synth's sides the code alone rules out): its branch
+    ``[(from, to)]`` holds it (deity_informant_evidence synth's sides the code alone rules out):
+    its branch
     goes to the other arm; and ``ran_accesses``
     ``[(pc, store, addresses)]`` the addresses each access site reached, its proven bound;
     ``ran_data`` ``[(pc, addresses)]`` those the data access of a load through a pointer took,
@@ -223,9 +224,9 @@ def lift(
     and ``ran_fetches`` ``{addr: values}`` the values the runs fetched of the code bytes their
     stores patch;
     ``guarded`` the store instructions the translation makes only inside their table objects
-    (darc-cyty's ``docs/extents.md``): no load reads a value forwarded from one, only memory;
+    (see ``extents.md``): no load reads a value forwarded from one, only memory;
     ``fields`` ``[(addr, field)]`` the field of each byte of the fields the translation decides
-    (darc-cyty's): copies whose cells lie in different fields are not folded (*Instances*);
+    from layout: copies whose cells lie in different fields are not folded (*Instances*);
     ``unproven`` the instructions left out of ``ran`` that are taken to have run where a class of
     copies pairs them with one of ``proving``."""
     runs, host, options = grouped(((Runs, runs), (Host, host), (Options, options)), legacy)

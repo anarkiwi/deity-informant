@@ -37,7 +37,7 @@ fields separately raises `TypeError`.
 ## Python
 
 ```python
-from awhbitahl import trace
+from deity-informant-evidence import trace
 from deity_informant import wholeprog
 
 facts = trace.collect(state, lambda s: [s.call(tick) for _ in range(3000)])
@@ -82,7 +82,7 @@ Inputs:
 | `image` | 64 KiB memory every entry starts from (e.g. after an init routine ran). |
 | `entries` | `pc` or `(pc, {"a": [values], ...})`; a single value is assumed (guarded) at entry. |
 | `volatile` | `[(lo, hi)]` address ranges whose accesses are kept verbatim, in order, at their cycle. |
-| `facts` | `awhbitahl.trace.Facts` (or its dict): executed `starts`, `(pc, next)` `edges`, stored values `writes` per address, `page1` sites with the `[lo, hi]` page-1 addresses each reached, stack `heights` per start, `entry_sp` values per entry, with a bank map the configurations (`banks`) each start ran in and the port registers (`entry_port`) each entry was called with. The effective-address evidence `ea` ([trace](https://github.com/anarkiwi/awhbitahl/blob/main/docs/trace.md#effective-address-evidence)) is ignored. |
+| `facts` | `deity_informant_evidence.trace.Facts` (or its dict): executed `starts`, `(pc, next)` `edges`, stored values `writes` per address, `page1` sites with the `[lo, hi]` page-1 addresses each reached, stack `heights` per start, `entry_sp` values per entry, with a bank map the configurations (`banks`) each start ran in and the port registers (`entry_port`) each entry was called with. The effective-address evidence `ea` ([trace](https://github.com/anarkiwi/deity-informant-evidence/blob/main/docs/trace.md#effective-address-evidence)) is ignored. |
 | `bank` | A bank map memory is seen through (default flat): the port's direction and data cells, `mask` and `pull` bits, `lut` (configuration per effective port value, undriven bits high) and per configuration each 256-byte page as RAM, a constant ROM image or I/O. `deity_informant.smc.machines.banked_map()` is the synthetic banked machine's. |
 | `cycles` | Count cycles (default off): `CY`, cycle-budget checks, volatile accesses at their cycle. |
 | `optimize` | Optimize (default on); off keeps the emitted P-Code. |
@@ -92,9 +92,9 @@ Inputs:
 | `once` | Each entry runs once, from `image` (an init): stores into code make cells only of what may run after them (*Init*). |
 | `devices` | A `devices.Model` of what the volatile addresses answer (*Devices*; default none: any byte). |
 | `holds` | `[(lo, hi)]`: bytes past the program the host holds as data besides those the lift's stores write (another lift's stores): part of the data block (*Certified accesses*). |
-| `guarded` | Store instructions with a possible [table overrun](https://github.com/anarkiwi/darc-cyty/blob/main/docs/extents.md#overruns). The lift keeps subsequent loads dependent on memory to prevent unconditional store forwarding. |
+| `guarded` | Store instructions with a possible [table overrun](https://github.com/anarkiwi/deity-informant-memory/blob/main/docs/extents.md#overruns). The lift keeps subsequent loads dependent on memory to prevent unconditional store forwarding. |
 
-`awhbitahl.trace.collect(image, driver)` gathers the facts ([trace](https://github.com/anarkiwi/awhbitahl/blob/main/docs/trace.md)); the lift uses the
+`deity_informant_evidence.trace.collect(image, driver)` gathers the facts ([trace](https://github.com/anarkiwi/deity-informant-evidence/blob/main/docs/trace.md)); the lift uses the
 stored values of reached code bytes. A host's machine records the same facts for a banked program, plus `banks` and `entry_port`
 (`deity_informant.smc.banked.BankedOracle.facts()` for the synthetic banked machine), and
 records each call's halt, registers, I/O accesses and RAM ([records](records.md)).
@@ -257,7 +257,7 @@ the program, and checks it against the reference.
    statements alike only in a prefix of their blocks (loads of fields at a stride, each
    followed by its own immediate) are not copies of one routine. The copies must hold state of their own (an address they
    differ in, a cell, a jump through tables shifted per copy): copies alike in every address
-   are one routine repeated, whatever their immediates. Where the translation gives its fields (`fields`, darc-cyty's cell
+   are one routine repeated, whatever their immediates. Where the translation gives its fields (`fields`, deity-informant-memory's cell
    decisions: each field of a record family, and each scalar cell a field of its own), each merged instruction's cells (its operand bytes that are cells and the cells
    its accesses reach) lie in one field in every copy, or in none: copies whose cells lie in
    different fields are no class, as the translation holds a field one cell per copy. A load
@@ -1002,7 +1002,7 @@ lift's phases (`prof::span`) summed since its last call, and clears them. Phases
 
 ## Orbit
 
-`awhbitahl.orbit` runs a program's periodic entry on the reference CPU from a state and
+`deity_informant_evidence.orbit` runs a program's periodic entry on the reference CPU from a state and
 follows the cells it carries across calls until they repeat; `orbit.orbit`, `orbit.cover` and
 `orbit.Runs` return the calls' accesses and control edges. It is no part of the lift: a check
 of facts the lift derives from the code.

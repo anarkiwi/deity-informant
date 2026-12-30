@@ -16,7 +16,7 @@ import pcode2mlir
 import structure
 import wholeprog_progs as W
 from _common import locked
-from awhbitahl import trace
+from deity_informant_evidence import trace
 from deity_informant import NATIVE, wholeprog
 
 pytestmark = pytest.mark.skipif(

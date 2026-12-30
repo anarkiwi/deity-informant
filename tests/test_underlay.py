@@ -8,7 +8,7 @@ import pytest
 
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from awhbitahl import runfacts, synth
+from deity_informant_evidence import runfacts, synth
 from deity_informant import cgen, underlay, wholeprog
 from deity_informant.cgen import harness
 from deity_informant.smc import machines
@@ -406,7 +406,7 @@ def test_the_ports_bits_are_its_lowest():
     """No other mask is a port's."""
     with pytest.raises(ValueError, match="lowest"):
         underlay.Port(frozenset({5}), mask=5)
-    with pytest.raises(ValueError, match="awhbitahl"):
+    with pytest.raises(ValueError, match="deity_informant_evidence"):
         underlay.Port(frozenset({1}), data=2).machine()
 
 

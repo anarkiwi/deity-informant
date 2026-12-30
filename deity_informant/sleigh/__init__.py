@@ -1,4 +1,5 @@
-"""The ``6510`` Ghidra/pypcode SLEIGH module: cloudchaymber's (``cloudchaymber.sleigh``) with
+"""The ``6510`` Ghidra/pypcode SLEIGH module: deity_informant_6502's
+(``deity_informant_6502.sleigh``) with
 the :mod:`.smc` context constructors layered on, compiled and installed by :mod:`.build`."""
 
 from __future__ import annotations

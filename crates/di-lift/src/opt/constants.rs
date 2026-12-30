@@ -2,6 +2,7 @@
 
 use super::Ctx;
 use crate::ir::{key, Function, NREG};
+use di_pcode::OpcodeExt;
 use di_pcode::{Opc, Space, Vn};
 use fixedbitset::FixedBitSet;
 use rustc_hash::FxHashMap;

@@ -8,7 +8,7 @@ refuted cell records the first rule it fails.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from cloudchaymber.strided import meet
+from deity_informant_analysis.strided import meet
 
 __all__ = ["Verdict", "decide", "refuted_cells"]
 

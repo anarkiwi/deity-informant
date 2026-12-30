@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from cloudchaymber.isa import ILLEGAL_OPCODES, MODE_LEN, OPCODES as OPS, lift
+from deity_informant_6502.isa import ILLEGAL_OPCODES, MODE_LEN, OPCODES as OPS, lift
 from dejennings import insn_text
 
 from .sleigh import build

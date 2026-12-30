@@ -9,8 +9,8 @@ import time
 from dataclasses import dataclass
 
 import numpy as np
-from cloudchaymber import masks
-from cloudchaymber.isa import MODE_LEN, OPCODES
+from deity_informant_analysis import masks
+from deity_informant_6502.isa import MODE_LEN, OPCODES
 from . import emit, folds, planner, mlir, portable, portable_cost, portable_units, optimizer
 from .access import AccessFacts
 from .program import code_facts, layout_facts, prologue_name
@@ -21,7 +21,7 @@ from .scratch import cyclic_scratch, scratch_bytes
 def _reads_fixed(image, starts, fixed):
     """The instructions of ``starts`` (in ``image``) whose data operand holds a byte of
     ``fixed``: not a branch, jump or call, whose operand is a target deciding the code."""
-    fixed = masks.mask(at=fixed)
+    fixed = masks.mask(at=fixed, size=65536)
     out = set()
     for pc in starts:
         mn, mode = OPCODES[image[pc]]
@@ -90,7 +90,7 @@ def _memory(p):
     cells = np.zeros_like(code)
     tables = None
     if p.constant is not None:
-        constant = masks.mask(at=p.constant)
+        constant = masks.mask(at=p.constant, size=65536)
         cells = code & ~constant
         code &= constant
         tables = constant & ~insn
@@ -117,10 +117,10 @@ def _module(p, top, memory, symbols, regfile):
         mod.paths = code_facts(p)
         mod.path_accesses = mod.paths.accesses
     mod.extents = p.extents
-    mod.live = masks.mask(p.live)
+    mod.live = masks.mask(p.live, size=65536)
     mod.insn, mod.fixed = insn, mem.code
     if p.fixed is not None:
-        folded = masks.mask(at=p.fixed)
+        folded = masks.mask(at=p.fixed, size=65536)
         mod.folded = (folded, p.image, folded & insn)
     mod.symbols = symbols
     mod.below = p.below

@@ -1,4 +1,4 @@
-"""cloudchaymber.isa.CYCLES/EXTRA pinned by family rule, and by what the VM charges.
+"""deity_informant_6502.isa.CYCLES/EXTRA pinned by family rule, and by what the VM charges.
 
 On the NMOS 6502 cost is a function of (class, addressing mode) alone, with no
 per-opcode exceptions, so a per-family table pins all 256 entries -- and catches
@@ -7,10 +7,10 @@ a single-entry typo.
 
 import pytest
 
-from cloudchaymber import isa as O
+from deity_informant_6502 import isa as O
 
-from cloudchaymber.isa import lift
-from cloudchaymber.vm import PcodeVM
+from deity_informant_6502.isa import lift
+from deity_informant_6502.vm import PcodeVM
 
 import _common as H
 

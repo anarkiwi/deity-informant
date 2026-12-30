@@ -8,7 +8,7 @@ and ``bank`` track the machine's bank map. Events the axes cannot express go to
 
 from __future__ import annotations
 
-from cloudchaymber.isa import MEM_MODES, OPCODES, addresses, length, pointer_bytes
+from deity_informant_6502.isa import MEM_MODES, OPCODES, addresses, length, pointer_bytes
 
 from .space import Cell
 

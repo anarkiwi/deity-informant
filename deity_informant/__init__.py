@@ -1,9 +1,9 @@
-"""deity_informant -- a 6510 whole-program lifter on cloudchaymber's P-Code.
+"""deity_informant -- a 6510 whole-program lifter on deity_informant_6502's P-Code.
 
 The ``6510`` SLEIGH module in :mod:`deity_informant.sleigh` (stock 6502 legal set + a
 generated illegal ``.sinc``) makes Ghidra's disassembler *and* decompiler, and pypcode,
-illegal-aware. ``lift`` and ``PcodeVM`` are cloudchaymber's (``cloudchaymber.isa``,
-``cloudchaymber.vm``).
+illegal-aware. ``lift`` and ``PcodeVM`` are deity_informant_6502's (``deity_informant_6502.isa``,
+``deity_informant_6502.vm``).
 
 Illegal-opcode semantics and cycles follow "No More Secrets - NMOS 6510
 Unintended Opcodes".

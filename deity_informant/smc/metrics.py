@@ -3,8 +3,8 @@
 import ctypes
 import subprocess
 
-from cloudchaymber.isa import OPCODES
-from cloudchaymber.masks import within
+from deity_informant_6502.isa import OPCODES
+from deity_informant_analysis.masks import within
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 

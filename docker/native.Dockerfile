@@ -27,7 +27,7 @@ COPY crates/di-py/Cargo.toml crates/di-py/
 RUN mkdir -p crates/di-lift/src crates/di-py/src \
     && touch crates/di-lift/src/lib.rs crates/di-py/src/lib.rs \
     && cargo fetch --locked
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY crates crates
 COPY docker docker
 COPY deity_informant deity_informant

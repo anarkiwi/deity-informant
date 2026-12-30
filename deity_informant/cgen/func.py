@@ -9,8 +9,8 @@ from collections import Counter
 
 import networkx as nx
 import numpy as np
-from cloudchaymber import strided
-from cloudchaymber.isa import OPCODES as OPS
+from deity_informant_analysis import strided
+from deity_informant_6502.isa import OPCODES as OPS
 
 from . import mlir, regions
 

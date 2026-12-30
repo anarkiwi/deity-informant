@@ -4,7 +4,7 @@
 [--cprofile DIR] [--pyspy DIR] [--scope length|forever] [--calls N] [--hvsc ROOT]``
 in gravity-inversion's image, this checkout first on PYTHONPATH:
 each phase's (``PHASES``) inclusive seconds and calls, each certification's work in counts
-(awhbitahl's cost records, ``COST``), a pstats or py-spy file per lift.
+(deity_informant_evidence's cost records, ``COST``), a pstats or py-spy file per lift.
 """
 
 import argparse
@@ -34,26 +34,27 @@ MODES = ("detected", "oracle", "none")
 #: ``(label, module, attribute)`` timed, inclusive; ``Class.method`` names a method.
 PHASES = (
     ("states", "transliterate", "song_states"),
-    ("certify", "awhbitahl.runfacts", "certify"),
-    ("synth", "awhbitahl.synth", "synth"),
+    ("certify", "deity_informant_evidence.runfacts", "certify"),
+    ("synth", "deity_informant_evidence.synth", "synth"),
     ("state.save", "jennings.devices.mpu6502", "MPU.save_state"),
     ("state.load", "jennings.devices.mpu6502", "MPU.load_state"),
     ("translate", "deity_informant.cgen", "translate"),
     ("lift", "deity_informant.cgen", "lift"),
     ("lift.check", "deity_informant.cgen", "_given"),
-    ("lift.tables", "darc_cyty.extents", "layout"),
-    ("lift.declared", "darc_cyty.extents", "declared"),
+    ("lift.tables", "deity_informant.memory_adapter.extents", "layout"),
+    ("lift.declared", "deity_informant.memory_adapter.extents", "declared"),
     ("lift.wholeprog", "deity_informant.wholeprog", "lift"),
-    ("lift.of_lift", "cloudchaymber.ranges", "of_lift"),
-    ("lift.index_ranges", "cloudchaymber.ranges", "index_ranges"),
-    ("flow.solve", "cloudchaymber.flow.solve", "solve"),
+    ("lift.of_lift", "deity_informant_analysis.ranges", "of_lift"),
+    ("lift.index_ranges", "deity_informant_analysis.ranges", "index_ranges"),
+    ("flow.solve", "deity_informant_analysis.solve", "solve"),
     ("render", "deity_informant.cgen", "render"),
 )
 #: The phase whose every call is followed by its native phases' times.
 NATIVE = "lift.wholeprog"
 #: The phase whose every result's run facts and certificates are kept.
 CERTIFY = "certify"
-#: The counts summed over each certification's per-state cost records (awhbitahl docs/cost.md).
+#: The counts summed over each certification's per-state cost records (deity_informant_evidence
+#: docs/cost.md).
 COST = ("calls", "situations", "compositions", "restored")
 
 

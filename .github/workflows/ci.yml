@@ -149,7 +149,8 @@ jobs:
         run: |
           mkdir /tmp/sd && cp -r tests pyproject.toml /tmp/sd/
           cd /tmp/sd
-          /tmp/venv/bin/python -c "import deity_informant as d; assert not d.NATIVE"
+          /tmp/venv/bin/python -m pip check
+          /tmp/venv/bin/python -I "$GITHUB_WORKSPACE/tools/check_install.py" sdist
           /tmp/venv/bin/pytest -q tests/test_lifter.py tests/test_native.py tests/test_cycletime.py tests/test_throwaway.py
 
   ghidra-integration:

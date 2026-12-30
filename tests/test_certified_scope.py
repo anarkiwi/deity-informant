@@ -8,7 +8,7 @@ import pytest
 import test_certified as C
 import test_cgen as T
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from awhbitahl import provenance, runfacts
+from deity_informant_evidence import provenance, runfacts
 from deity_informant import cgen
 
 pytestmark = T.pytestmark

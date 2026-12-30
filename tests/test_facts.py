@@ -1,11 +1,12 @@
-"""The certified facts the C generator is given (awhbitahl's ``facts.Facts``): one per start
+"""The certified facts the C generator is given (deity_informant_evidence's ``facts.Facts``): one
+per start
 state, their song data, and the replay harness certifying them."""
 
 import cgenplay
 import numpy as np
 import pytest
-from awhbitahl import runfacts
-from awhbitahl.facts import Facts, song_data
+from deity_informant_evidence import runfacts
+from deity_informant_evidence.facts import Facts, song_data
 
 import wholeprog_progs as W
 from deity_informant import NATIVE, cgen
@@ -129,7 +130,8 @@ def test_song_data_is_what_the_runs_load_but_store_or_execute(valued):
 
 
 def test_a_play_length_reaches_the_certification(monkeypatch):
-    """``cgenplay.start``'s ``length`` is awhbitahl's ``certify(calls=)``; none passes nothing."""
+    """``cgenplay.start``'s ``length`` is deity_informant_evidence's ``certify(calls=)``; none
+    passes nothing."""
     seen = []
     monkeypatch.setattr(
         cgenplay.runfacts, "certify", lambda *a, **kw: seen.append(kw) or cgenplay.facts.Facts()

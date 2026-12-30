@@ -1,12 +1,12 @@
-"""Compare DI address sets and cloudchaymber index sets for fixed-base reads."""
+"""Compare DI address sets and deity_informant_6502 index sets for fixed-base reads."""
 
 import argparse
 import json
 from statistics import median
 from time import perf_counter_ns
 
-from cloudchaymber import ranges
-from cloudchaymber.flow.memory import CodeOnly
+from deity_informant_analysis import ranges
+from deity_informant_analysis.flow.memory import CodeOnly
 from jennings.devices.mpu6502 import MPU
 from tqdm import tqdm
 

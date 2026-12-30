@@ -6,14 +6,11 @@ per store target; and the 6510 SLEIGH engine (pypcode = libsla, Ghidra's own eng
 decodes the demo's illegals (stock-6502 rejection is covered in test_coverage).
 """
 
-from cloudchaymber.vm import PcodeVM, run_sub
-from cloudchaymber.isa import ILLEGAL_OPCODES
-
-from cloudchaymber.isa import lift
+import _common as H
+from deity_informant_6502.isa import ILLEGAL_OPCODES, lift
+from deity_informant_6502.vm import PcodeVM, run_sub
 
 from deity_informant.hello_world import EXPECTED, ORG, PROGRAM, STA_PC
-
-import _common as H
 
 
 def _run():

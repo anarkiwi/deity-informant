@@ -67,7 +67,7 @@ most: a class first, then a failed check, then `pairs`, `faults` and `walk`.
 
 - the starts it runs;
 - the edges it takes;
-- the synthetic sides whose outcome differs (`awhbitahl.synth.Synthesized.sides`).
+- the synthetic sides whose outcome differs (`deity_informant_evidence.synth.Synthesized.sides`).
 
 A start is matched to its siblings' through the walk's merged instruction, or else through its
 offset from the copy's entry.
