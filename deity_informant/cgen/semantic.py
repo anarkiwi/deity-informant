@@ -12,12 +12,21 @@ AT = "sequence_at"
 INDEXED = "indexed_at"
 STATE = "state_at"
 LOOKUP = "lookup_at"
+STORAGE = {
+    "lookup": LOOKUP,
+    "state": STATE,
+    "store": "store_at",
+    "cell": "cell_at",
+    "shared": "shared_at",
+    "object": "object_at",
+}
+ACCESSORS = (AT, INDEXED, *STORAGE.values())
 MACROS = {
     **wordviews.MACROS,
     **cursorviews.MACROS,
     **{
         name: f"#define {name}(o, base, pos) (o[(uint16_t)((base) + (pos) - o##_ORG)])"
-        for name in (AT, INDEXED, STATE, LOOKUP)
+        for name in ACCESSORS
     },
 }
 
@@ -182,11 +191,11 @@ def _reads(fn, body, tables, lanes, arrays):
             source = (source.owner, text(source.value))
         if source and lanes and call in lanes and lanes[call].paired:
             kind, source = "table", lanes[call].name
-        storage = arrays.get(args[0]) if kind == "fixed" else None
+        storage = arrays.get(args[0]) if source and kind != "table" else None
         if source and len(bases) == 2:
             i = matches[0]
             if storage:
-                call.name.name = LOOKUP if storage.get("kind") == "lookup" else STATE
+                call.name.name = STORAGE[storage.get("kind", "state")]
             else:
                 call.name.name = AT if kind == "table" else INDEXED
             args[1:] = [bases[i], bases[1 - i]]
@@ -210,11 +219,18 @@ def recover(
     scalars=(),
     lanes=None,
     arrays=None,
+    byte_sources=None,
     result_types=None,
 ):
     """Keep decisions with the generated representation, independent of reporting."""
     nodes, words = wordviews.recover(
-        nodes, pairs, entries, scalars=scalars, lanes=lanes, result_types=result_types
+        nodes,
+        pairs,
+        entries,
+        scalars=scalars,
+        lanes=lanes,
+        result_types=result_types,
+        byte_sources=byte_sources,
     )
     nodes, cursors = cursorviews.recover(nodes)
     functions = {n.decl.name: n for n in nodes if isinstance(n, c.FuncDef)}

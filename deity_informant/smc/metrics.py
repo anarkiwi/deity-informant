@@ -38,7 +38,26 @@ def recovery(report):
     coverage["unpaired_computed_words"] = compositions.total()
     coverage["repeated_byte_words"] = compositions["repeated"]
     coverage["arithmetic_words"] = compositions["arithmetic"]
-    coverage["unclassified_computed_words"] = compositions["unknown"]
+    kinds = (
+        "added_high",
+        "constant_bytes",
+        "packed_bits",
+        "selected_high",
+        "loaded_or_updated",
+        "state_bytes",
+        "indexed_bytes",
+        "state_low",
+        "state_high",
+        "fixed_low",
+        "fixed_high",
+        "shifted_high",
+        "selected_low",
+    )
+    for kind in kinds:
+        coverage[kind + "_words"] = compositions[kind]
+    coverage["unclassified_computed_words"] = compositions.total() - sum(
+        compositions[k] for k in (*kinds, "arithmetic", "repeated")
+    )
     indexed = [
         row
         for row in decisions.get("tables", ())
@@ -50,8 +69,14 @@ def recovery(report):
         group = [a for a in arrays if a.get("kind", "state") == kind]
         coverage[metric] = len(group)
         coverage[f"logical_{kind}_arrays"] = len({(a["region"], a["offset"]) for a in group})
-    coverage["sparse_lookup_accesses"] = sum("indices" in a for a in arrays)
-    coverage["indexed_accesses_without_storage_identity"] = len(indexed) - len(arrays)
+    coverage["sparse_lookup_accesses"] = sum(
+        "indices" in a and a.get("kind") == "lookup" for a in arrays
+    )
+    known = coverage["mutable_indexed_accesses"] + coverage["lookup_accesses"]
+    for kind in ("cell", "shared", "store", "object"):
+        coverage[kind + "_accesses"] = sum(a.get("kind") == kind for a in arrays)
+        known += coverage[kind + "_accesses"]
+    coverage["indexed_accesses_without_storage_identity"] = len(indexed) - known
     if "position_reads" in decisions:
         reads = decisions["position_reads"]
         coverage["position_reads"] = len(reads)

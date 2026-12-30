@@ -7,7 +7,7 @@ import pytest
 from pycparser import CParser, c_ast as c
 from wayward_eagle.c import query, text
 
-from deity_informant.cgen import cnodes as cn, fixedviews, reader, semantic
+from deity_informant.cgen import cnodes as cn, fixedviews, reader, semantic, stateviews
 
 TYPES = "typedef unsigned char uint8_t; typedef unsigned short uint16_t;"
 
@@ -17,6 +17,7 @@ def _module(writes=()):
         proof=SimpleNamespace(accesses={(42, True): writes}),
         mem=SimpleNamespace(vol=np.zeros(65536, dtype=bool)),
         dobjs={},
+        own_accesses=lambda pc, write: (),
     )
 
 
@@ -157,3 +158,41 @@ def test_two_different_alignments_cannot_merge():
     lanes, arrays = fixedviews.bind([fn], {}, {}, module=module)
     _, rows = semantic.recover([fn], {"play"}, lanes=lanes, arrays=arrays)
     assert not rows["words"][0]["recovered"]
+
+
+@pytest.mark.parametrize(
+    "modes,bases,targets,invalid,kind",
+    [
+        ((False, False), (100, 101), ((102, 103), (103, 104)), False, "shared"),
+        ((False, False), (100, 101), ((102, 103), (103, 104)), True, None),
+        ((False, False), (100, 100), ((102,), (102,)), False, "cell"),
+        ((True, True), (100, 100), ((102,), (104,)), False, "store"),
+        ((True, False), (100, 100), ((102,), (104,)), False, "state"),
+        ((True, False), (100, 100), ((102,), (104,)), True, None),
+    ],
+)
+def test_certified_views(modes, bases, targets, invalid, kind):
+    module = _module()
+    module.own_accesses = lambda pc, write: () if invalid and pc == 1 else targets[pc]
+    objs = [cn.ident(name) for name in ("a", "b")]
+    for pc, obj in enumerate(objs):
+        cn.prov(obj).origin = cn.Origin(
+            (pc,), modes[pc], (100, 120), frozenset(targets[pc]), "", "data"
+        )
+    views = stateviews.arrays(
+        [(obj, (base, None), None) for obj, base in zip(objs, bases)],
+        dict.fromkeys(("a", "b"), {"region": "R"}),
+        {"R": (100, 120)},
+        set(),
+        module,
+    )
+    if kind is None:
+        assert not views
+        return
+    assert [views[obj]["kind"] for obj in objs] == [kind, kind]
+    if kind == "shared":
+        assert all(v["shared_offset"] == 2 and v["base_offsets"] == [0, 1] for v in views.values())
+    elif kind in ("store", "state"):
+        assert views[objs[0]]["indices"] == [2, 4]
+    else:
+        assert views[objs[0]]["length"] == 1

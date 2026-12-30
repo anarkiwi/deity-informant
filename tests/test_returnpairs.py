@@ -81,3 +81,71 @@ def test_common_source_across_back_edge():
 )
 def test_missing_pair(options):
     assert _facts(**options) == [None, None]
+
+
+@pytest.mark.parametrize(
+    "change,other,expected",
+    [
+        ("", "return (struct response){0, x, y};", ["b", "y"]),
+        ("r = next(i);", "return (struct response){0, x, y};", []),
+        ("touch(&r);", "return (struct response){0, x, y};", []),
+        ("", "return (struct response){0, x};", []),
+        ("", "return alternate(i);", []),
+        ("", "return (struct response){.flag=0,.second=x,.first=y};", []),
+    ],
+)
+def test_projection_producers(change, other, expected):
+    nodes = CParser().parse(f"""
+    typedef unsigned char uint8_t;
+    static struct response next(uint8_t i) {{
+        if(i) return (struct response){{1,a,b}};
+        {other}
+    }}
+    void play(uint8_t i) {{
+        struct response r = next(i);
+        uint8_t low = r.first;
+        {change}
+        uint8_t high = r.second;
+    }}
+    """).ext
+    got, _ = _project(nodes, "high")
+    assert sorted(expr.name for _, _, expr in got) == expected
+
+
+@pytest.mark.parametrize(
+    "change,argument,source",
+    [("", "x", "original"), ("x++;", "x", "x"), ("", "x+1", "x")],
+)
+def test_recursive_return_argument(change, argument, source):
+    nodes = CParser().parse(f"""
+    typedef unsigned char uint8_t;
+    static struct response step(uint8_t x) {{
+        {change}
+        if (ready) return (struct response){{1,x,0}};
+        return again({argument});
+    }}
+    static struct response again(uint8_t y) {{return step(y);}}
+    void play(uint8_t original) {{
+        struct response r = again(original);
+        uint8_t low = r.first;
+    }}
+    """).ext
+    ((_, _, expr),), calls = _project(nodes, "low")
+    assert expr.name == source
+    assert {(a, b) for a, _, b in calls} == {
+        ("play", "again"),
+        ("again", "step"),
+        ("step", "again"),
+    }
+
+
+def _project(nodes, variable):
+    analyse = cache(wordviews._analyse)
+    reader = returnpairs.projections(nodes, analyse, RECORDS)
+    fn = nodes[-1]
+    cfg = analyse(fn)[0]
+    j = next(
+        i for i in cfg.order if isinstance(cfg.nodes[i], c.Decl) and cfg.nodes[i].name == variable
+    )
+    calls = set()
+    return reader(fn, j, cfg.nodes[j].init, calls), calls

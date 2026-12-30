@@ -1,6 +1,7 @@
 """Track correlated byte pairs from record returns and direct loads across control flow."""
 
 from collections import defaultdict
+from functools import cache
 from itertools import permutations
 
 from pycparser import c_ast as c
@@ -48,6 +49,15 @@ def _returns(analysis, fields):
     return common or set()
 
 
+def _field_of(value, name):
+    return (
+        isinstance(value, c.StructRef)
+        and value.type == "."
+        and isinstance(value.name, c.ID)
+        and value.name.name == name
+    )
+
+
 def _projections(cfg, i, name, own):
     """Field copies in the straight-line sequence following one record declaration."""
     copied = {}
@@ -56,12 +66,7 @@ def _projections(cfg, i, name, own):
         target, value = cn.definition(cfg.nodes[j])
         if cfg.pred[j] != [i] or target not in own or target in copied.values():
             break
-        if (
-            not isinstance(value, c.StructRef)
-            or value.type != "."
-            or not isinstance(value.name, c.ID)
-            or value.name.name != name
-        ):
+        if not _field_of(value, name):
             break
         copied[value.field.name] = target
         i = j
@@ -136,3 +141,107 @@ def recover(nodes, analyse, result_types=None):
         if any(query.callee(call) in summaries for call in query.calls(fn.body))
         for site in _sites(fn, analyse(fn), summaries)
     )
+
+
+def projections(nodes, analyse, result_types):
+    """Resolve a local field copy to the same slot of every reachable helper return."""
+    records = {tag: fields for fields, tag in (result_types or {}).items()}
+    helpers = {
+        fn.decl.name: fn
+        for fn in nodes
+        if isinstance(fn, c.FuncDef) and "static" in fn.decl.storage
+    }
+
+    @cache
+    def unchanged(fn):
+        cfg, writes, _, _ = analyse(fn)
+        changed = set().union(*(writes[i] for i in cfg.order if i != cfg.entry))
+        return {
+            j: p.name
+            for j, p in enumerate(flow.parameters(fn))
+            if p in declarations(fn) and cn.is_byte(p.type) and p.name not in changed
+        }
+
+    @cache
+    def sources(fn, field):
+        tag = text(fn.decl.type.type)
+        fields = records.get(tag, ())
+        if (field, "uint8_t") not in fields:
+            return (), (), None
+        slot = fields.index((field, "uint8_t"))
+        values, edges = [], []
+        positions = set(unchanged(fn))
+        pending, seen = [fn], set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            cfg = analyse(current)[0]
+            params = unchanged(current)
+            for i in cfg.pred[cfg.exit]:
+                st = cfg.nodes[i]
+                if isinstance(st, c.FuncCall) and query.callee(st) == "trap":
+                    continue
+                if not isinstance(st, c.Return):
+                    return (), (), None
+                if isinstance(st.expr, c.FuncCall):
+                    target = helpers.get(query.callee(st.expr))
+                    if not target or text(target.decl.type.type) != tag:
+                        return (), (), None
+                    positions.intersection_update(
+                        j
+                        for j, arg in enumerate(query.arguments(st.expr))
+                        if isinstance(arg, c.ID) and arg.name == params.get(j)
+                    )
+                    pending.append(target)
+                    edges.append((current.decl.name, i, target.decl.name))
+                    continue
+                if not isinstance(st.expr, c.CompoundLiteral) or text(st.expr.type) != tag:
+                    return (), (), None
+                args = st.expr.init.exprs
+                if len(args) != len(fields) or any(
+                    isinstance(arg, c.NamedInitializer) for arg in args
+                ):
+                    return (), (), None
+                positions.intersection_update(
+                    j
+                    for j, name in params.items()
+                    if isinstance(args[slot], c.ID) and args[slot].name == name
+                )
+                values.append((current, i, args[slot]))
+        return tuple(values), tuple(edges), next(iter(positions), None)
+
+    @cache
+    def declarations(owner):
+        return set(cn.local_decls(owner)[1])
+
+    def resolve(owner, i, value, calls=None):
+        if not records or value.type != "." or not isinstance(value.name, c.ID):
+            return ()
+        cfg = analyse(owner)[0]
+        name = value.name.name
+        while len(cfg.pred[i]) == 1:
+            j = cfg.pred[i][0]
+            st = cfg.nodes[j]
+            if isinstance(st, c.Decl) and st.name == name:
+                if st not in declarations(owner) or not isinstance(st.init, c.FuncCall):
+                    return ()
+                helper = helpers.get(query.callee(st.init))
+                if helper and text(st.type) == text(helper.decl.type.type):
+                    values, edges, pos = sources(helper, value.field.name)
+                    if calls is not None and values:
+                        calls.add((owner.decl.name, j, helper.decl.name))
+                        calls.update(edges)
+                    args = query.arguments(st.init)
+                    if values and pos is not None and pos < len(args) and not query.writes(st.init):
+                        return ((owner, j, args[pos]),)
+                    return values
+                return ()
+            target, prior = cn.definition(st)
+            if not target or target == name or not _field_of(prior, name):
+                return ()
+            i = j
+        return ()
+
+    return resolve

@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from networkx.utils import UnionFind
 from pycparser import c_ast as c
 from wayward_eagle.c import query
 
@@ -53,51 +54,98 @@ def pointer(low, high, aliases, spans):
     return None
 
 
-def arrays(candidates, aliases, spans, excluded=None):
-    """Group certified accesses by backing and fixed base, retaining sparse lookup indices."""
+def _witnessed(module, evidence):
+    """Verify each view against the instruction's independent bus targets."""
+    for at in evidence:
+        if not at.pcs or None in at.pcs:
+            return False
+        targets = [module.own_accesses(pc, at.write) for pc in at.pcs]
+        if not all(targets) or frozenset().union(*targets) != at.targets:
+            return False
+    return True
+
+
+def footprint(name, start, first, stop, targets, base):
+    """Describe a physical span and any sparse offsets in the accessor's coordinates."""
+    storage = {"region": name, "offset": int(first - start), "length": int(stop - first)}
+    if stop - first != len(targets):
+        storage["indices"] = sorted(int(address - base) for address in targets)
+    return storage
+
+
+def _descriptor(name, base, targets, span):
+    start, stop = min(targets), max(targets) + 1
+    if start < max(base, span[0]) or stop > min(span[1], base + 256):
+        return None
+    storage = footprint(name, span[0], start, stop, targets, base)
+    storage["first_index"] = int(start - base)
+    return storage
+
+
+def arrays(candidates, aliases, spans, excluded=None, module=None):
+    """Group intersecting fixed views by their exact physical addresses."""
     groups = defaultdict(list)
     for obj, (base, _), _ in candidates:
         groups[region(obj, aliases), base].append(obj)
-    owners, conflicts, result = {}, set(), {}
-    for (name, base), objects in groups.items():
+    owners, views, result = {}, {}, {}
+    components = UnionFind(groups)
+    for key, objects in groups.items():
+        name, base = key
         accesses = [origins(obj) for obj in objects]
         evidence = [at for site in accesses for at in site]
         targets = frozenset().union(*(at.targets for at in evidence))
         for address in targets:
-            other = owners.setdefault((name, address), base)
-            if base != other:
-                conflicts.update(((name, other), (name, base)))
+            other = owners.setdefault((name, address), key)
+            if key != other:
+                components.union(key, other)
         if not all(accesses) or not all(at.targets and at.slot == "data" for at in evidence):
             continue
-        if len(targets) < 2:
+        if storage := _descriptor(name, base, targets, spans[name]):
+            views[key] = storage, targets, evidence
+    for keys in components.to_sets():
+        if not keys <= views.keys():
             continue
-        start, stop = min(targets), max(targets) + 1
-        if start < max(base, spans[name][0]) or stop > min(spans[name][1], base + 256):
+        shared = len(keys) > 1
+
+        def verified(key):
+            _, targets, evidence = views[key]
+            return (
+                module is not None
+                and module.proof is not None
+                and not any(module.mem.vol[a] for a in targets)
+                and _witnessed(module, evidence)
+            )
+
+        if shared and not all(map(verified, keys)):
             continue
-        modes = {at.write for at in evidence}
-        sparse = stop - start != len(targets)
-        if modes == {False}:
-            if excluded is None or not targets.isdisjoint(excluded):
+        offset = min(views[key][0]["offset"] for key in keys)
+        for key in keys:
+            storage, targets, evidence = views[key]
+            modes = {at.write for at in evidence}
+            readonly = excluded is not None and targets.isdisjoint(excluded)
+            if shared:
+                storage.update(
+                    kind="shared",
+                    shared_offset=offset,
+                    base_offsets=sorted(int(b - spans[r][0]) for r, b in keys),
+                )
+            elif len(targets) > 1 and modes == {False} and readonly:
+                storage["kind"] = "lookup"
+            elif len(targets) > 1 and modes == {True, False} and "indices" not in storage:
+                storage["kind"] = "state"
+            elif not verified(key):
                 continue
-        elif sparse or modes == {True}:
-            continue
-        storage = {
-            "region": name,
-            "offset": start - spans[name][0],
-            "first_index": start - base,
-            "length": stop - start,
-        }
-        if modes == {False}:
-            storage["kind"] = "lookup"
-            if sparse:
-                storage["indices"] = sorted(address - base for address in targets)
-        result[name, base] = storage
-    return {
-        obj: storage
-        for key, storage in result.items()
-        if key not in conflicts
-        for obj in groups[key]
-    }
+            elif modes == {True}:
+                storage["kind"] = "store"
+            elif modes == {True, False}:
+                storage["kind"] = "state"
+            elif len(targets) == 1 and readonly:
+                storage["kind"] = "cell"
+            else:
+                continue
+            for obj in groups[key]:
+                result[obj] = storage
+    return result
 
 
 def word_roles(mod):

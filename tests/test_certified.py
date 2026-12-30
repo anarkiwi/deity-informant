@@ -2444,7 +2444,7 @@ def test_an_objects_index_wraps_where_the_runs_wrap_it(prefix, tmp_path, first):
     """A byte one past another indexes an object as a byte, printed reduced to one only where
     an index the runs take has wrapped."""
     labels, img, c, info = objects_of(STEPPED.replace("first", first), prefix)
-    assert "indexed_at(O" in c
+    assert "object_at(O" in c
     assert bool(re.search(r"\(uint8_t\)\(cursor_state0 \+ 1\)\)", c)) == (first == "$FF")
     plays(tmp_path, img, labels, c, info, 12)
 
@@ -2674,7 +2674,7 @@ def test_a_store_at_a_patched_base_is_offset_from_its_regions_origin(prefix, tmp
     name is no object of the code's. Both states replay."""
     labels, img, _, (c, _, info) = both(prefix, PATCHED_STORE)
     proven = T.body_of(c, "play")
-    store = re.search(r"\bindexed_at\((\w+), W_\w+, v\d+\) = ", proven)
+    store = re.search(r"\bstore_at\((\w+), W_\w+, v\d+\) = ", proven)
     assert store and info["access_aliases"][store[1]]["absolute"]
     assert "array" not in proven
     plays(tmp_path, img, labels, c, info, 9)
