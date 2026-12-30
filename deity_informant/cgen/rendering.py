@@ -31,6 +31,7 @@ from . import (
     playloop,
     printer,
     semantic,
+    stateviews,
     traps as trapinfo,
     units,
 )
@@ -318,6 +319,9 @@ def _text(p, mod, header):
     spans.update(
         {name: spans[a["region"]] for name, a in mod.access_aliases.items() if a.get("absolute")}
     )
+    lanes, arrays = fixedviews.bind(
+        fns, mod.konsts, spans, mod.access_aliases, scalars, stateviews.word_roles(mod)
+    )
     fns, mod.prov["semantic"] = semantic.recover(
         fns,
         {name for _, name in p.entries},
@@ -325,7 +329,8 @@ def _text(p, mod, header):
         mod.access_aliases,
         scalars=scalars,
         result_types=mod.result_types,
-        lanes=fixedviews.bind(fns, mod.konsts, spans),
+        lanes=lanes,
+        arrays=arrays,
     )
     used.update(
         x.name

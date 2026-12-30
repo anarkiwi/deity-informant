@@ -694,8 +694,13 @@ class CFunc:  # pylint: disable=too-many-instance-attributes,too-many-public-met
             sub, self.guard = self.mod.view_access(self.f, o, sub, view)
         node = cn.index(self.sited(o, name), sub.node)
         cn.prov(node.name).row = self.mod.rows.get(id(o)) if view is not None else None
-        if view is None and not held and self.mod.proof is not None:
-            cn.prov(node.name).origin = _origin(self.f, o, pcs, iv, self.mod.mem.regions[k])
+        if view is None and self.mod.proof is not None and (not held or rest is not None):
+            if held:
+                start, end = self.mod.mem.held[k]
+                span = start, end - start
+            else:
+                span = self.mod.mem.regions[k]
+            cn.prov(node.name).origin = _origin(self.f, o, pcs, iv, span)
         if view is not None or iv[0] != iv[1] or is_write(o):
             cn.prov(node.name).access = (tuple(pcs), is_write(o))
         return E(node, 0, 255, False, True, sub.refs)

@@ -30,13 +30,25 @@ def recovery(report):
         coverage[kind + "_considered"] = len(rows)
         coverage[kind + "_recovered"] = count
         coverage[remaining] = len(rows) - count
-    coverage["unpaired_computed_words"] = sum(
-        row["recovered"] and row.get("computed", False) for row in decisions.get("words", ())
+    compositions = Counter(
+        row.get("composition", "unknown")
+        for row in decisions.get("words", ())
+        if row["recovered"] and row.get("computed")
     )
-    coverage["indexed_accesses_without_table_identity"] = sum(
-        row["recovered"] and row.get("kind") not in (None, "table")
+    coverage["unpaired_computed_words"] = compositions.total()
+    coverage["repeated_byte_words"] = compositions["repeated"]
+    coverage["arithmetic_words"] = compositions["arithmetic"]
+    coverage["unclassified_computed_words"] = compositions["unknown"]
+    indexed = [
+        row
         for row in decisions.get("tables", ())
-    )
+        if row["recovered"] and row.get("kind") not in (None, "table")
+    ]
+    arrays = [row["storage"] for row in indexed if row.get("storage")]
+    coverage["indexed_accesses_without_table_identity"] = len(indexed)
+    coverage["mutable_indexed_accesses"] = len(arrays)
+    coverage["logical_state_arrays"] = len({(a["region"], a["offset"]) for a in arrays})
+    coverage["indexed_accesses_without_storage_identity"] = len(indexed) - len(arrays)
     if "position_reads" in decisions:
         reads = decisions["position_reads"]
         coverage["position_reads"] = len(reads)

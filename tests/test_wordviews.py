@@ -4,7 +4,7 @@ import pytest
 from pycparser import CParser, c_ast as c
 from wayward_eagle.c import text
 
-from deity_informant.cgen import cnodes as cn, rows as rowviews, wordviews
+from deity_informant.cgen import cnodes as cn, fixedviews, rows as rowviews, wordviews
 
 TYPES = "typedef unsigned short uint16_t; typedef unsigned char uint8_t;"
 JOIN = "return ((uint16_t)hi << 8) | lo;"
@@ -178,3 +178,97 @@ def test_stable_scalar_index(between, known):
     (result,), (row,) = wordviews.recover([fn], scalars={"pos"})
     assert row["recovered"] == known
     assert ("word_join(lo, hi)" in text(result)) == known
+
+
+def _computed(body):
+    fn = CParser().parse(f"{TYPES} uint16_t step(uint8_t i, uint8_t j) {{ {body} }}").ext[-1]
+    for n in cn.walk(fn):
+        if wordviews.join(n):
+            cn.prov(n).word_kind = "computed"
+    (out,), (row,) = wordviews.recover([fn])
+    assert row["recovered"] and row["computed"]
+    assert "word_join" in text(out)
+    return row["composition"]
+
+
+@pytest.mark.parametrize(
+    "body, kind",
+    [
+        ("return ((uint16_t)i << 8) | i;", "repeated"),
+        ("return ((uint16_t)i << 8) | j;", "unknown"),
+        ("uint8_t lo = i, hi = lo;" + JOIN, "repeated"),
+        ("uint8_t lo = data[i], hi = lo;" + JOIN, "repeated"),
+        ("uint8_t lo = data[i]; ++data[i]; uint8_t hi = data[i];" + JOIN, "unknown"),
+        ("uint8_t lo = i, hi = j; hi = ((uint16_t)hi << 8) | lo; return hi;", "unknown"),
+        ("return ((uint16_t)i << 8) | (uint8_t)(j + 1);", "arithmetic"),
+        ("uint8_t hi = i + (j < i); uint8_t lo = j;" + JOIN, "arithmetic"),
+        ("uint8_t hi = a[i + 1]; uint8_t lo = b[j];" + JOIN, "unknown"),
+        ("uint8_t hi = j; if (i) hi = j + 1; uint8_t lo = i;" + JOIN, "unknown"),
+        ("uint8_t hi = i - j; uint8_t lo = j; touch(&hi);" + JOIN, "unknown"),
+        ("uint16_t w = i + j; uint8_t hi = w >> 8; uint8_t lo = w;" + JOIN, "arithmetic"),
+        ("uint8_t alt = i + j; uint8_t hi = alt; uint8_t lo = j;" + JOIN, "arithmetic"),
+    ],
+)
+def test_computed_composition(body, kind):
+    assert _computed(body) == kind
+
+
+@pytest.mark.parametrize(
+    "step, kind",
+    [
+        ("lo = next; hi = next >> 8;", "arithmetic"),
+        ("hi = next >> 8; lo = next;", "arithmetic"),
+        ("lo = next; hi = unrelated >> 8;", "unknown"),
+        ("lo = next; next = 0; hi = next >> 8;", "unknown"),
+        ("lo = next; if (i) hi = next >> 8; else hi = j;", "arithmetic"),
+        ("lo = next; hi = j;", "unknown"),
+        ("lo = next; ++hi;", "unknown"),
+    ],
+)
+def test_split_word_feedback(step, kind):
+    body = f"""
+        uint8_t lo = i, hi = j;
+        uint16_t unrelated = i + j;
+        for (;;) {{
+            uint16_t value = ((uint16_t)hi << 8) | lo;
+            if (i--) return value;
+            uint16_t next = value + 1;
+            {step}
+        }}
+    """
+    assert _computed(body) == kind
+
+
+def test_storage_identity_takes_precedence():
+    _, (paired,) = _recover("uint8_t lo = lows[i], hi = highs[i];" + JOIN)
+    _, (missing,) = _recover("uint8_t lo = i, hi = i;" + JOIN)
+    assert paired["composition"] == "paired"
+    assert missing["composition"] is None
+
+
+@pytest.mark.parametrize(
+    "between, high_index, matched",
+    [
+        ("", "(uint8_t)(i + 1)", True),
+        ("", "(uint8_t)(j + 1)", False),
+        ("++i;", "(uint8_t)(i + 1)", False),
+    ],
+)
+def test_held_lane_index(between, high_index, matched):
+    fn = CParser().parse(TYPES + f"""
+    uint16_t step(uint8_t i, uint8_t j) {{
+        uint8_t lo = data_at(mem, left + (uint8_t)(i + 1));
+        {between}
+        uint8_t hi = data_at(mem, right + {high_index});
+        {JOIN}
+    }}""").ext[-1]
+    bases = {"left": 0, "right": 256}
+    for node in cn.walk(fn):
+        if isinstance(node, c.ID) and node.name in bases:
+            cn.prov(node).word_kind = "fixed"
+        if wordviews.join(node):
+            cn.prov(node).word_kind = "computed"
+    lanes, _ = fixedviews.bind([fn], bases, {"mem": (0, 512)})
+    _, (row,) = wordviews.recover([fn], lanes=lanes)
+    assert row["composition"] == ("paired" if matched else "unknown")
+    assert row["computed"] != matched
