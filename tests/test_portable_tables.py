@@ -69,3 +69,14 @@ def test_verified_load(prefix, width):
     ]
     assert read.where == op.where
     assert read.types == ([f"memref<256x{element}>", "index"], [element])
+
+
+def test_constant_family():
+    tables = Tables()
+    f = SimpleNamespace(ktabs={"%result": np.full(256, 27)})
+    op = family("i8")
+    (constant,) = tables.lower(f, op, iter(()).__next__)
+    assert constant.name == "arith.constant"
+    assert constant.int_prop("value") == 27
+    assert constant.where == op.where
+    assert not tables.globals

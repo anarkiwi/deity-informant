@@ -11,8 +11,20 @@ from dataclasses import dataclass
 import numpy as np
 from deity_informant_analysis import masks
 from deity_informant_6502.isa import MODE_LEN, OPCODES
-from . import emit, folds, planner, mlir, portable, portable_cost, portable_units, optimizer
+from . import (
+    emit,
+    folds,
+    inventory,
+    planner,
+    mlir,
+    portable,
+    portable_cost,
+    portable_storage,
+    portable_units,
+    optimizer,
+)
 from .access import AccessFacts
+from .func import site_pc
 from .program import code_facts, layout_facts, prologue_name
 from .regions import Memory, code_bytes, pointer_pairs
 from .scratch import cyclic_scratch, scratch_bytes
@@ -131,6 +143,8 @@ def _module(p, top, memory, symbols, regfile):
             mod.init_stored = p.init_stored | p.below.ram & (
                 states != np.frombuffer(p.image, np.uint8)
             ).any(axis=0)
+    mod.instruction_cells = cells
+    mod.operand_cells = _operands(cells, p.starts)
     if mod.paths is not None:
         mod.operands, fixed = _operand_masks(mod, cells, p.starts)
         mod.folded = (mod.folded[0] | fixed, p.image, mod.folded[2] | fixed)
@@ -249,7 +263,42 @@ def portable_modules(p, prefix=None, *, stable=True):
     return _materialize(p, prepared.mod, prepared.states, stable=stable)
 
 
-def render(p, header="cgen.h", prefix=None, lines=False, split=False):
+def _incoming(prepared, image, functions):
+    """Retain machine sites of surviving callees, including tail-merged transfers."""
+    mod = prepared.mod
+    incoming = {name: set() for name in functions}
+    names = emit.names(prepared.funcs)
+    owned, resumes = {}, set()
+    for caller, fn in zip(names, prepared.funcs, strict=True):
+        pcs = {block["pc"] for block in fn["blocks"]}
+        owned[caller] = pcs
+        for op in emit.ops(fn):
+            if len(op) <= 4 or not op[4]:
+                continue
+            pcs.add(op[4])
+            if op[0] == "CALL":
+                mnemonic, mode = OPCODES[image[op[4]]]
+                if mnemonic == "JSR":
+                    resumes.add((op[4] + MODE_LEN[mode]) & 65535)
+                name = names[op[3]]
+                if name in functions and mod.sites.get(name):
+                    incoming[name].add(op[4])
+    if mod.paths is not None:
+        targets = {row["entry"]: k for k, row in functions.items() if mod.sites.get(k)}
+        for pc, target in mod.paths.edges:
+            name = targets.get(target)
+            if name is None:
+                continue
+            mnemonic, mode = OPCODES[image[pc]]
+            entered = (
+                pc in resumes if mnemonic == "JMP" else (pc + MODE_LEN[mode]) & 65535 == target
+            )
+            if mnemonic == "JSR" or (entered and pc not in owned.get(name, ())):
+                incoming[name].add(pc)
+    return incoming
+
+
+def render(p, header="cgen.h", prefix=None, lines=False, split=False, compact=True):
     """Compile standard MLIR into shared C, per-state storage, and execution metadata."""
     times = {}
     start = time.perf_counter()
@@ -265,7 +314,13 @@ def render(p, header="cgen.h", prefix=None, lines=False, split=False):
     timed("lower")
     sites = portable_cost.Sites(mod)
     files, headers, maps = portable_units.compile_units(
-        modules, [name for _, name in p.entries], prologue_name(p), header, split, sites
+        modules,
+        [name for _, name in p.entries],
+        prologue_name(p),
+        header,
+        split,
+        sites,
+        compact=compact,
     )
     info = sites.finish(prepared, p, files, maps, lines)
     timed("emit")
@@ -278,7 +333,17 @@ def render(p, header="cgen.h", prefix=None, lines=False, split=False):
         for f in mod.funcs
         if f.name in mod.lifted
     }
+    incoming = _incoming(prepared, p.image, functions)
+    for name, row in functions.items():
+        incoming[name].update(pc for _, op in mod.sites.get(name, ()) if (pc := site_pc(op)))
+        row["calls"] = [[pc, row["entry"]] for pc in sorted(incoming[name])]
+        if row["copies"] and (pcs := mod.copy_pcs.get(name, {})):
+            row["copy_pcs"] = pcs
+    for name, pieces in sites.pieces.items():
+        if name in functions:
+            functions[name]["pieces"] = list(pieces)
     info["provenance"] = {
+        "cells": np.flatnonzero(mod.instruction_cells).tolist(),
         "functions": functions,
         "classes": folds.records(
             p.classes, p.proof, None if p.proof is None else code_facts(p), p.synthetic, functions
@@ -290,12 +355,43 @@ def render(p, header="cgen.h", prefix=None, lines=False, split=False):
     if lines:
         headers = {label: '#line 1 "runtime"\n' + text for label, text in headers.items()}
     info.update(
+        certified=None if p.proof is None else p.proof.summary(),
+        structure=portable_cost.structure(files, info["provenance"]["classes"]),
+        code_span=mod.mem.code_span,
+        ptr_sets={pc: sorted(v) for pc, v in (p.ptr_sets or {}).items()},
+        unmirrored=inventory.unmirrored(mod.storage, mod.backing_intervals, mod.scalar_writes),
+        unknown_access=portable_storage.unknown_access(mod),
+        overruns=(
+            [] if mod.extents is None else [r.json() for r in mod.extents.overruns() if r.store]
+        ),
         reads=mod.reads(),
         headers=headers,
         times=times,
         memory=mod.allocations,
+        strides=mod.strides,
+        indices=mod.indices,
+        windows=mod.windows,
+        window_origins=mod.window_origins,
+        table_accesses=mod.table_accesses,
+        padding=mod.padding,
+        slices=mod.slices,
+        state={
+            "cells": portable_storage.cell_counts(
+                mod, mod.intervals, mod.mixed, mod.instruction_cells
+            ),
+            "span": portable_storage.cell_counts(
+                mod, mod.intervals, mod.mixed, mod.cells & ~mod.instruction_cells
+            ),
+            "members": mod.group_state,
+            "vars": mod.scalars,
+            "fields": mod.fields,
+            "smc_operands": mod.smc_operands,
+            "opcodes": {addr: {"values": values} for addr, values in mod.opcodes.items()},
+        },
         idioms={k: mod.idioms[k] for k in ("add", "sub", "shr", "shl", "store")},
     )
+    if inventory.enabled.get():
+        info["inventory"] = inventory.report(mod, p, info, modules, sites)
     return files if split else files[None], next(iter(headers.values())), info
 
 

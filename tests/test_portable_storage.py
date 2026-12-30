@@ -1,0 +1,555 @@
+"""Exact indexed storage across repeated voices and overlapping accesses."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from test_certified import translated, plays
+from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+
+from deity_informant.cgen import mlir, portable, portable_storage as storage, rendering
+from deity_informant.cgen.portable import Storage
+
+
+@pytest.mark.parametrize("step, count", [(2, 4), (7, 3), (49, 3), (136, 3), (3, 21846), (65535, 2)])
+def test_rank_arithmetic(step, count):
+    """Rank every possible address from a certified lane, in its emitted integer width."""
+    values = np.arange(count, dtype=np.uint16) * step
+    lane = storage.lane([(int(i), int(i) + 1) for i in values])
+    assert lane.step == step and lane.count == count
+    values = values.astype({"i8": np.uint8, "i16": np.uint16}[lane.width()])
+    ops = {"shrui": np.right_shift, "addi": np.add, "muli": np.multiply, "andi": np.bitwise_and}
+    for op, n in lane.operations():
+        ops[op](values, n, out=values)
+    np.testing.assert_array_equal(values, np.arange(count))
+
+
+def test_aliased_lanes():
+    sites = {"A": [(1, 2), (5, 6)], "B": [(2, 3), (6, 7)], "C": [(5, 6), (9, 10)], "D": [(1, 2)]}
+    assert storage.components(sites, True) == [
+        ([(1, 2), (5, 6), (9, 10)], ["A", "C", "D"], storage.Lane(4, 3)),
+        ([(2, 3), (6, 7)], ["B"], storage.Lane(4, 2)),
+    ]
+    assert storage.lane([(1, 2), (3, 4), (21, 22)]) is None
+    assert storage.lane([(1, 2), (4, 6)]) is None
+
+
+WINDOW = """
+init:   ASL A
+        ASL A
+        ASL A
+        STA page
+        LDA #0
+        STA ix
+        RTS
+play:   LDA ix
+        ORA page
+        TAX
+read:   LDA bytes,X
+        STA $C000
+        INC ix
+        LDA ix
+        AND #3
+        STA ix
+        RTS
+page:   .byte 0
+ix:     .byte 0
+bytes:  .byte 1,2,3,4,5,6,7,8,9,10,11,12
+end:
+"""
+
+
+def test_immutable_windows_share_code(prefix, tmp_path):
+    labels, image, *units = translated(prefix, WINDOW, {})
+    code, _, info = units[0]
+    start = labels["bytes"]
+    assert {0: (start, start + 3), 1: (start + 8, start + 11)} in info["windows"].values()
+    for name, origin in info["window_origins"].items():
+        assert name in info["windows"] and origin in code
+    assert (False, (labels["read"],)) in info["table_accesses"].values()
+    assert "lookup_" not in code
+    plays(tmp_path, image, labels, code, info, 12)
+
+
+LANES = """
+init:   STA cursor
+        RTS
+play:   LDX cursor
+        LDY select,X
+        LDA field,Y
+        EOR other,Y
+        STA field,Y
+        LDA field+7
+        STA $C000
+        LDA other,Y
+        STA $C001
+        INX
+        CPX #3
+        BCC keep
+        LDX #0
+keep:   STX cursor
+        RTS
+cursor: .byte 0
+select: .byte 0,7,14
+field:  .byte 1
+other:  .byte 2,3,4,5,6,7,8,9,10,11,12,13,14,15,16
+end:
+"""
+
+
+def test_interleaved_indexed_and_direct_access(prefix, tmp_path):
+    labels, image, *units = translated(prefix, LANES, {})
+    code, _, info = units[0]
+    for key in ("field", "other"):
+        start = labels[key]
+        assert any(
+            bounds == (start, start + 14) and info["strides"].get(name) == 7
+            for name, bounds in info["memory"].items()
+        )
+    plays(tmp_path, image, labels, code, info, 20)
+
+
+def test_uneven_copies_are_ranked_by_address(prefix, tmp_path):
+    src = LANES.replace("0,7,14", "0,7,13")
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    start = labels["field"]
+    assert (start, start + 7, start + 13) in info["indices"].values()
+    plays(tmp_path, image, labels, code, info, 20)
+
+
+def test_interleaved_irregular_streams_share_their_hull():
+    sites = {"a": [(1, 3), (6, 9)], "b": [(3, 6), (10, 12)]}
+    assert storage.components(sites, True) == [([(1, 9), (10, 12)], ["a", "b"], None)]
+
+
+def test_projection_requires_exact_members():
+    lane = storage.Lane(49, 3)
+    np.testing.assert_array_equal(
+        lane.projection(np.array([100, 149, 198, 100]), 100), [0, 1, 2, 0]
+    )
+    assert lane.projection(np.array([99, 100]), 100) is None
+    assert lane.projection(np.array([247]), 100) is None
+    lane = storage.Lane(0, 3, (7, 11, 16))
+    np.testing.assert_array_equal(lane.projection(np.array([16, 7]), 7), [2, 0])
+    assert lane.projection(np.array([8]), 7) is None
+    assert lane.projection(np.array([17]), 7) is None
+
+
+def test_zero_fill_unread_immutable_holes(prefix, tmp_path):
+    src = LANES.replace("0,7,14", "0,1,14")
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    start = labels["field"]
+    name = next(n for n, (lo, _) in info["memory"].items() if lo == start)
+    assert name not in info["padding"]  # writable aliases
+    plays(tmp_path, image, labels, code, info, 20)
+    src = src.replace("STA field,Y", "STA $C002")
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    start = labels["field"]
+    name = next(n for n, (lo, _) in info["memory"].items() if lo == start)
+    assert info["padding"][name] == ((start + 3, start + 6), (start + 8, start + 13))
+    plays(tmp_path, image, labels, code, info, 20)
+
+
+def test_retained_call_origins(prefix, tmp_path):
+    src = """
+init:   STA flag
+        RTS
+play:   LDA flag
+first:  JSR push
+        INC flag
+second: JSR push
+        RTS
+push:   EOR flag
+        STA $C000
+        RTS
+flag:   .byte 0
+end:
+"""
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    row = next(f for f in info["provenance"]["functions"].values() if f["entry"] == labels["push"])
+    assert row["calls"] == [[labels[label], labels["push"]] for label in ("first", "second")]
+    plays(tmp_path, image, labels, code, info, 4)
+
+
+def test_dense_alias_selectors(prefix, tmp_path):
+    src = LANES.replace("0,7,14", "0,1,14")
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    first = labels["other"]
+    assert (first, ((first, first + 1), (first + 14, first + 14))) in info["slices"].values()
+    plays(tmp_path, image, labels, code, info, 4)
+
+
+def test_tail_ownership():
+    """A shared tail retains its fallthrough, excluding internal back edges."""
+    funcs = [
+        {"pc": 0, "blocks": [{"pc": 0, "ops": []}]},
+        {
+            "pc": 5,
+            "blocks": [{"pc": 5, "ops": []}, {"pc": 7, "ops": [["BRANCH", None, [], None, 8]]}],
+        },
+    ]
+    mod = SimpleNamespace(sites={"f1": [1]}, paths=SimpleNamespace(edges={(3, 5), (8, 5), (1, 5)}))
+    image = bytearray(16)
+    image[1], image[3], image[8] = 0xEA, 0xA9, 0x4C
+    prepared = SimpleNamespace(mod=mod, funcs=funcs)
+    assert rendering._incoming(prepared, image, {"f1": {"entry": 5}}) == {"f1": {3}}
+    image[9], image[12] = 0x20, 0x4C
+    mod.paths.edges.add((12, 5))
+    assert rendering._incoming(prepared, image, {"f1": {"entry": 5}}) == {"f1": {3}}
+    funcs[0]["blocks"][0]["ops"].append(["CALL", None, [], 0, 9])
+    assert rendering._incoming(prepared, image, {"f1": {"entry": 5}}) == {"f1": {3, 12}}
+
+
+def test_immutable_lane_reuses_dense_backing():
+    """A contained read-only lane can share the neighboring dense field's padding."""
+    outer = Storage("outer", 4, 20, False)
+    lane = storage.Lane(7, 3)
+    inner = Storage("inner", 5, 19, False, lane)
+    writable = Storage("state", 6, 20, True, lane)
+    larger = Storage("larger", 7, 21, False, lane)
+    assert list(storage.contained([outer, inner, writable, larger])) == [(inner, outer)]
+
+
+def test_init_io_runs(prefix, tmp_path):
+    src = """
+init:   LDX #7
+loop:   STA $C000,X
+        STX $C010
+        DEX
+        BPL loop
+        LDX #5
+fill:   STA $C010,X
+        STA $C010,X
+        DEX
+        BPL fill
+        RTS
+play:   INC counter
+        LDA counter
+        STA $C020
+        RTS
+counter: .byte 0
+end:
+"""
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    for header in info["headers"].values():
+        assert header.count("io_write(") < 29
+    plays(tmp_path, image, labels, code, info, 4)
+
+
+def test_isolated_rows_keep_packed_fields(prefix, tmp_path):
+    src = LANES.replace("0,7,14", "0,2,4").replace("field+7", "field+2")
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    start = labels["field"]
+    assert (start, start + 4) in info["memory"].values()
+    assert (start + 1, start + 5) in info["memory"].values()
+    plays(tmp_path, image, labels, code, info, 20)
+
+
+def test_adjacent_rows_require_outer_columns_and_proof(prefix, tmp_path):
+    src = LANES.replace("0,7,14", "0,3,6").replace("field+7", "field+3")
+    src = src.replace(
+        "play:   LDX cursor",
+        """play:   LDX #8
+loop:   LDA anchor,X
+        STA $C030
+        DEX
+        BPL loop
+        LDX cursor""",
+    ).replace("field:  .byte", "anchor: .byte 1,2,3,4,5,6,7,8,9\nfield:  .byte")
+    src = src.replace(
+        "EOR other,Y",
+        """EOR other,Y
+        EOR anchor,Y
+        EOR field+2,Y
+        EOR field+9,Y
+        STA field+11,Y""",
+    ).replace("14,15,16", "14,15,16,17,18")
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    start = labels["field"]
+    second = next(name for name, (lo, _) in info["memory"].items() if lo == start + 9)
+    assert info["padding"][second] == tuple((start + i, start + i) for i in (10, 13, 16))
+    plays(tmp_path, image, labels, code, info, 20)
+
+
+def test_unbiased_dense_fields():
+    """Require exact, fully covered instance ranks on every access."""
+    src = mlir.Op("memref.load", ["%v"], ["%m", "%i"], "", [])
+    dst = mlir.Op("memref.store", [], ["%v", "%m", "%j"], "", [])
+    obj = Storage("field", 20, 22, True)
+    slots = np.arange(3)
+    vectors = {"%i": 20 + slots, "%j": 20 + slots}
+    owner = SimpleNamespace(
+        kparam="%instance",
+        kvals=slots,
+        address=lambda op: op.args[-1],
+        const_of=lambda _: None,
+        kvec=vectors.get,
+        walk=lambda: (src, dst),
+    )
+    mod = SimpleNamespace(proof=True, funcs=[owner], insn=np.zeros(32, bool))
+    locations = {src: obj, dst: obj}
+    assert portable._fields(mod, locations, {}) == {"field": (20, 21, 22)}
+    assert not portable._fields(mod, locations, {dst: "@io_write"})
+    vectors["%j"] += 1
+    assert not portable._fields(mod, locations, {})
+    owner.kvals = slots[:2]
+    vectors.update({"%i": 20 + owner.kvals, "%j": 20 + owner.kvals})
+    assert not portable._fields(mod, locations, {})
+
+
+def test_operand_storage_excludes_starts_and_gaps():
+    """Opcode starts take priority. Interleaved fields contribute each selected byte once."""
+    cells = np.zeros(65536, dtype=bool)
+    cells[[0x1000, 0x1001, 0x1002, 0x1004, 0x1006, 0x1008, 0x100A]] = True
+    op = mlir.Op("func.call", [], [], "", [])
+    fn = SimpleNamespace(walk=lambda: (op,))
+    mod = SimpleNamespace(
+        operand_cells=rendering._operands(cells, {0x1000, 0x1003, 0x1005, 0x1007, 0x1009}),
+        fields={"lane": (0x1006, 0x1008)},
+        scalars={"single": 0x1004},
+        funcs=[fn],
+    )
+    spans = {op: [(0x1000, 0x1003), (0x1001, 0x1003), (0x100B, 0x100D)]}
+    assert storage.operand_counts(mod, spans, {}) == {
+        "scalars": 1,
+        "fields": 2,
+        "unread": 1,
+        "bytes": {"unknown": 2},
+        "unlifted": 2,
+    }
+    assert cells[0x1000]
+
+
+def test_patched_operand_in_a_dense_gap():
+    """Only disjoint singleton operands can leave a dense stream."""
+    operands = np.zeros(16, bool)
+    operands[5] = True
+    sites = {"stream": [(1, 4), (7, 9)], "read": [(5, 6)], "patch": [(5, 6)]}
+    assert storage.components(sites, True, operands) == [
+        (sites["stream"], ["stream"], None),
+        (sites["read"], ["read", "patch"], None),
+    ]
+    dense = Storage("dense", 1, 8, True)
+    load = mlir.Op("memref.load", ["%v"], ["%m", "%i"], "", [])
+    assert storage.padding(dense, [load], {load: sites["stream"]}, isolated=[5]) == ((5, 5),)
+    sites["stream"] = [(1, 6), (7, 9)]
+    assert storage.components(sites, True, operands) == [
+        (sites["stream"], ["stream", "read", "patch"], None)
+    ]
+
+
+def test_sparse_indexed_reach_excludes_unrelated_operands():
+    load = mlir.Op("memref.load", ["%v"], ["%m", "%i"], "", [])
+    fn = SimpleNamespace(
+        kivs=lambda _: None, address=lambda _: "%i", byte_index=lambda _: (1, "%x")
+    )
+    mod = SimpleNamespace(
+        proof=SimpleNamespace(slots=None),
+        copy_ivs=lambda *_: [(20, (1, 7))],
+        path_accesses={(20, False): {1, 3, 8}},
+    )
+    runs = [(1, 2), (3, 4), (7, 8)]
+    assert storage.narrow(mod, fn, load, runs) == runs[:2]
+    fn.byte_index = lambda _: None
+    assert storage.narrow(mod, fn, load, runs) == runs
+    fn.kivs = lambda _: [(1, 1), (3, 3), (7, 7)]
+    fn.byte_index = lambda _: (1, "%x")
+    assert storage.narrow(mod, fn, load, runs) == runs
+
+
+REPEATED_FIELDS = """
+init:   RTS
+play:   LDX #14
+loop:   INC field,X
+        LDA field,X
+        STA $C000
+        TXA
+        SEC
+        SBC #7
+        TAX
+        BPL loop
+        RTS
+field:  .byte 0,0,0,0,0,0,0,1,0,0,0,0,0,0,2
+end:
+"""
+
+POINTER_FIELDS = """
+init:   STA cursor
+        RTS
+play:   LDX cursor
+        LDA low,X
+        STA $FD
+        LDA high,X
+        STA $FE
+        LDY #0
+        TXA
+        STA ($FD),Y
+        LDA $1907
+        STA $C000
+        INX
+        CPX #3
+        BCC keep
+        LDX #0
+keep:   STX cursor
+        RTS
+cursor: .byte 0
+low:    .byte 0,7,14
+high:   .byte 24,25,26
+end:
+"""
+
+
+@pytest.mark.parametrize(
+    "src,base,stride,frames",
+    [
+        pytest.param(REPEATED_FIELDS, "field", 7, 4, id="direct"),
+        pytest.param(POINTER_FIELDS, 0x1800, 0x107, 12, id="paired-pointer"),
+    ],
+)
+def test_repeated_writable_fields(prefix, tmp_path, src, base, stride, frames):
+    """Direct selectors and paired pointers address all members of a writable field."""
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    first = labels[base] if isinstance(base, str) else base
+    assert (first, first + stride, first + 2 * stride) in info["state"]["fields"].values()
+    plays(tmp_path, image, labels, code, info, frames)
+
+
+def test_sparse_table_requires_complete_disjoint_proof():
+    """Shared irregular targets use one collision-free lookup, including direct aliases."""
+    points = (10, 1024, 1026, 1028, 1030)
+    runs = [(a, a + 1) for a in points]
+    sites = {"read": runs, "store": [runs[1]], "other": [(60, 72)]}
+    blocked = storage.components(sites, True, certified={"read": True})
+    assert len(blocked) == 1 and blocked[0][2] is None
+    packed, other = storage.components(sites, True, certified={"read": True, "store": False})
+    actual, users, lane = packed
+    assert actual == runs and users == ["read", "store"]
+    assert other == ([(60, 72)], ["other"], None)
+    offsets = np.array(points) - points[0]
+    for action, n in lane.operations():
+        {"shrui": np.right_shift, "andi": np.bitwise_and}[action](offsets, n, out=offsets)
+    assert np.take(lane.lookup, offsets).tolist() == list(range(len(points)))
+    sites["other"] = [(8, 10), (1031, 1040)]
+    assert len(storage.components(sites, True, certified={"read": True, "store": False})) == 1
+
+
+@pytest.mark.parametrize(
+    "points", [(0x206, 0x1800, 0x1802, 0x1804), (0x2A08, 0x2A06, 0x207, 0x206)]
+)
+def test_sparse_indirect_replay(prefix, tmp_path, points):
+    """Exercise the same packed cells through indirect writes and indexed reads."""
+    src = """
+init:   STA cursor
+        RTS
+play:   LDX cursor
+        LDA low,X
+        STA $FD
+        LDA high,X
+        STA $FE
+        LDY #0
+        INC value
+        LDA value
+        STA ($FD),Y
+        DEX
+        BPL keep
+        LDX #3
+keep:   STX cursor
+        LDA low,X
+        STA $FD
+        LDA high,X
+        STA $FE
+        LDA ($FD),Y
+        STA $C000
+        RTS
+cursor: .byte 0
+value:  .byte 0
+low:    .byte LOW
+high:   .byte HIGH
+end:
+"""
+    src = src.replace("LOW", ",".join(str(a & 255) for a in points))
+    src = src.replace("HIGH", ",".join(str(a >> 8) for a in points))
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    assert tuple(sorted(points)) in info["indices"].values()
+    plays(tmp_path, image, labels, code, info, 12)
+
+
+def test_pointer_slots_keep_data_aliases():
+    """Separate pointer fetches only with complete slot evidence for an indirect read."""
+    load = mlir.Op("memref.load", ["%v"], ["%m", "%i"], "", [])
+    parts = {
+        "%i": ("arith.addi", ["%word", "%y"]),
+        "%word": ("arith.ori", ["%page", "%offset"]),
+        "%page": ("arith.shli", ["%upper", "%bits"]),
+        "%upper": ("arith.extui", ["%high"]),
+        "%offset": ("arith.extui", ["%low"]),
+    }
+    fn = SimpleNamespace(
+        kivs=lambda _: None,
+        address=lambda _: "%i",
+        const_of=lambda _: 8,
+        defining=lambda v, k: (
+            SimpleNamespace(args=parts[v][1]) if v in parts and parts[v][0] == k else None
+        ),
+    )
+    slots = {(20, False, i): at for i, at in enumerate(({4}, {5}, {4, 40}, {41}))}
+    mod = SimpleNamespace(
+        proof=SimpleNamespace(slots=slots),
+        access=SimpleNamespace(last_slots=lambda _: {(20, False): 3}),
+        modes=lambda _: {"indy"},
+        copy_ivs=lambda *_: [(20, (1, 50))],
+        path_accesses={(20, False): {4, 5, 40, 41}},
+    )
+    assert storage.narrow(mod, fn, load, [(1, 51)]) == [(4, 5), (40, 42)]
+    del slots[20, False, 1]
+    assert storage.narrow(mod, fn, load, [(1, 51)]) == [(4, 6), (40, 42)]
+
+
+def test_unknown_access_respects_extent():
+    """A broad address interval can be a known block or an unconstrained pointer."""
+    load = mlir.Op("memref.load", ["%v"], ["%m", "%i"], "", [])
+    owner = SimpleNamespace(
+        walk=lambda: [load],
+        addr_iv=lambda _: (0, 65535),
+        kivs=lambda _: None,
+        address=lambda _: "%i",
+    )
+    memory = SimpleNamespace(
+        loaded=(256, 1536),
+        written=[(1536, 1792)],
+        code=np.zeros(65536, bool),
+        vol=np.zeros(65536, bool),
+    )
+    mod = SimpleNamespace(
+        funcs=[owner],
+        intervals={load: [(0, 65536)]},
+        mem=memory,
+        extent=lambda *_: ("block", (0, 65535), [(256, 1535)]),
+    )
+    assert not storage.unknown_access(mod)
+    mod.extent = lambda *_: ("any", (0, 65535), [])
+    assert storage.unknown_access(mod)
+    mod.extent = lambda *_: ("pointer", (0, 65535), [])
+    mod.reach_of = lambda *_: (256, 1791)
+    mod.proven_set = lambda *_: None
+    assert not storage.unknown_access(mod)
+    memory.vol[513] = True
+    assert storage.unknown_access(mod)
+    mod.proven_set = lambda *_: [260, 470]
+    assert not storage.unknown_access(mod)
+    mod.proven_set = lambda *_: list(range(256, 1792))
+    assert storage.unknown_access(mod)
+    memory.vol[513] = False
+    assert not storage.unknown_access(mod)
+    assert storage._pointer_span(memory, (1536, 1791), whole=True)
+    assert not storage._pointer_span(memory, (1536, 1792), whole=True)

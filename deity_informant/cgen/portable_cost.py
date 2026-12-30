@@ -8,6 +8,17 @@ from . import cost, mlir, traps
 _TAG = re.compile(r'^"site:(\d+)"')
 
 
+def structure(files, classes):
+    """Count definitions and transfers in standalone C and copies folded into indexed code."""
+    bodies = re.compile(r"^\w[^\n]*\) \{$", re.MULTILINE)
+    jumps = re.compile(r"^ *goto \w+;$", re.MULTILINE)
+    return {
+        "functions": sum(len(bodies.findall(text)) for text in files.values()),
+        "folded": sum(len(row["copies"]) - 1 for row in classes if row["folded"]),
+        "gotos": sum(len(jumps.findall(text)) for text in files.values()),
+    }
+
+
 class Sites:
     """Opaque operation labels travel through the compiler's ordinary location map."""
 
@@ -18,8 +29,9 @@ class Sites:
         self.lines = defaultdict(dict)
         self.used = set()
         self.status = set()
+        self.pieces = {}
 
-    def annotate(self, ops):
+    def annotate(self, ops, frames=()):
         """Distinguish operations even when their source instruction is shared."""
         for fn in ops:
             if fn.name != "func.func" or not fn.regions[0]:
@@ -30,7 +42,7 @@ class Sites:
                 self.status.add(name)
             for op in values.walk():
                 key = op.prop("callee") if op.name == "func.call" else None
-                special = None
+                special = ("tag", "frame") if op in frames else None
                 if key == "@trap":
                     trap = values.const_of(op.args[0])
                     if trap is None:
@@ -40,6 +52,8 @@ class Sites:
                     special = ("check", "zone", op, name, None)
                 elif key and key.rstrip("_").endswith("_codechk"):
                     special = ("check", "codechk", op, name, cost.trap_after(values, op))
+                elif key and not op.pc and key[1:] in self.mod.lifted:
+                    special = ("tag", "frame")
                 if special or op.pc:
                     tag = f'"site:{len(self.sites)}"'
                     self.sites.append((name, op, op.where, special))
@@ -82,7 +96,12 @@ class Sites:
                 for i, text in enumerate(source.splitlines(keepends=True), 1):
                     if text.strip() and not text.startswith("#"):
                         k = self.lines[name].get(i)
-                        n, label = locate(k) if k is not None else (1, "runtime")
+                        frame = (
+                            text.rstrip() == "}" or text.endswith(") {\n") and not text[0].isspace()
+                        )
+                        n, label = (
+                            locate(k) if k is not None else (1, "frame" if frame else "runtime")
+                        )
                         body.append(f'#line {n} "{label}"\n')
                     body.append(text)
                     if i in maps[name]:

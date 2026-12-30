@@ -1,13 +1,15 @@
 """Materialize initialized programs as executable standard MLIR."""
 
 import hashlib
+from collections import defaultdict
 from dataclasses import dataclass, replace
-from itertools import count
+from itertools import count, groupby
 
 from deity_informant_analysis import masks
 
 from ..underlay import Unmapped
-from . import emit, mlir, portable_tables, portable_views, regions
+from .func import held_runs
+from . import emit, mlir, portable_storage, portable_tables, portable_views, regions
 
 # Narrow C parameters and results require extension at both ends of the LLVM ABI.
 _HOST = {
@@ -50,64 +52,242 @@ class Storage:
     low: int
     high: int
     writable: bool
+    lane: portable_storage.Lane | None = None
+    origins: tuple = ()
+    origin: str = ""
+
+    @property
+    def size(self):
+        if self.origins:
+            return max(b - a + 1 for a, b in self.origins)
+        return self.lane.count if self.lane else self.high - self.low + 1
 
     @property
     def typ(self):
-        return f"memref<{self.high - self.low + 1}xi8>"
+        return f"memref<{self.size}xi8>"
 
-    def declaration(self, image):
-        data = bytes(image[self.low : self.high + 1])
+    def declaration(self, image, state, padding=()):
+        step = self.lane.step if self.lane else 1
+        lo, hi = self.origins[state] if self.origins else (self.low, self.high)
+        if self.lane and self.lane.points:
+            data = bytes(image[i] for i in self.lane.points)
+        else:
+            data = bytes(image[lo : hi + 1 : step]).ljust(self.size, b"\0")
+        if padding:
+            data = bytearray(data)
+            for start, last in padding:
+                a, b = max(lo, start), min(hi, last)
+                if a <= b:
+                    data[a - lo : b - lo + 1] = bytes(b - a + 1)
+        if self.origins:
+            yield f'memref.global "private" constant @{self.origin} : memref<1xi16> = dense<{lo}>'
+
         const = "" if self.writable else "constant "
-        return (
+        yield (
             f'memref.global "private" {const}@{self.name} : {self.typ} '
             f'= dense<"0x{data.hex()}">'
         )
 
 
-def _storage(intervals, reserved, stable=False, live=None):
+def _storage(intervals, reserved, stable=False, live=None, operands=None, certified=None):
     """Share bytes across functions and through chains of partial overlaps."""
-    groups = []
-    for op, (lo, hi) in sorted(intervals.items(), key=lambda item: item[1]):
-        if not groups or lo > groups[-1][1]:
-            groups.append([lo, hi, []])
-        group = groups[-1]
-        group[1] = max(group[1], hi)
-        group[2].append(op)
     out = {}
-    if stable:
-        order = {op: i for i, op in enumerate(intervals)}
-        groups.sort(key=lambda group: min(map(order.__getitem__, group[2])))
-    for ordinal, (lo, hi, ops) in enumerate(groups):
+    groups = portable_storage.components(intervals, stable, operands, certified)
+    for ordinal, (runs, ops, lane) in enumerate(groups):
+        lo, hi = runs[0][0], runs[-1][1] - 1
         name = f"memory_{ordinal}" if stable else f"data_{lo:04x}"
         while name in reserved:
             name += "_"
         writable = any(o.name == "memref.store" or o.prop("callee") == "@io_write" for o in ops)
         writable |= live is not None and live[lo : hi + 1].any()
-        obj = Storage(name, lo, hi, writable)
+        if any(o.name == "func.call" for o in ops):
+            lane = None
+        obj = Storage(name, lo, hi, writable, lane)
         out.update(dict.fromkeys(ops, obj))
     return out
+
+
+def _coalesce(mod, grouped, storage):
+    """Continue dense row indexing across neighbors sharing a byte selector."""
+    owners = {op: f for f in mod.funcs for op in f.walk() if op in storage}
+
+    def selectors(uses):
+        return {
+            (owners[op].name, pair[1])
+            for op in uses
+            if op.name in ("memref.store", "memref.load") and (pair := owners[op].byte_index(op))
+        }
+
+    ends = {obj.high + 1: obj for obj in grouped if not obj.lane}
+    rows = set()
+    for row in portable_storage.row_groups(grouped):
+        if len(row) != row[0].lane.step and mod.proof is None:
+            continue
+        previous = ends.get(row[0].low)
+        if not previous or previous.size % (row[-1].high - row[0].low + 1):
+            continue
+        uses = [op for field in row for op in grouped[field]]
+        if not selectors(uses).intersection(selectors(grouped[previous])):
+            continue
+        dense = replace(row[0], high=row[-1].high, lane=None, writable=any(o.writable for o in row))
+        for obj in row:
+            del grouped[obj]
+        grouped[dense] = uses
+        storage.update(dict.fromkeys(uses, dense))
+        ends[dense.high + 1] = dense
+        rows.add(dense)
+    return rows
 
 
 def _clean(op):
     """Drop lift annotations while retaining operation properties and locations."""
     if not op.attrs:
         return op
+    if op.name == "func.call" and op.prop("site") and not op.pc:
+        site = op.int_prop("site")
+        op = replace(op, where=f'"0x{site:x}"({op.where or "unknown"})')
     return replace(op, props=op.props.removesuffix(op.attrs).rstrip(", "), attrs="")
 
 
-def _access(op, obj, fresh):
-    ref = fresh()
-    yield mlir.Op("memref.get_global", [ref], [], f"name = @{obj.name}", [], ((), (obj.typ,)))
+def _projection(f, op, obj):
+    """Instance selector expressed in physical element numbers."""
+    address = f.address(op)
+    if obj.origins or f.kparam is None or f.const_of(address) is not None:
+        return None
+    vector = f.kvec(address)
+    if vector is None:
+        return None
+    if obj.lane:
+        return obj.lane.projection(vector, obj.low)
+    return f.kvals if (vector == obj.low + f.kvals).all() else None
+
+
+def _field_points(obj, ops, owners, mixed, selectors):
+    """Dense fields require a direct, unbiased selector covering every element."""
+    if obj.lane:
+        for op in ops:
+            f = owners[op]
+            if (
+                op not in selectors
+                and f.const_of(f.address(op)) is None
+                and _projection(f, op, obj) is None
+                and not portable_storage.induction(f, op, obj)
+            ):
+                return ()
+        return obj.lane.points or tuple(range(obj.low, obj.high + 1, obj.lane.step))
+    seen = set()
+    for op in ops:
+        if op in mixed or op.name not in ("memref.load", "memref.store"):
+            return ()
+        ranks = _projection(owners[op], op, obj)
+        if ranks is None:
+            return ()
+        seen.update(ranks)
+    if seen != set(range(obj.size)):
+        return ()
+    return tuple(range(obj.low, obj.high + 1))
+
+
+def _fields(mod, storage, mixed, selectors=()):
+    """Map isolated writable fields referenced only by rank or instance."""
+    fields = {}
+    if mod.proof is None:
+        return fields
+    owners = {op: f for f in mod.funcs for op in f.walk() if op in storage}
+    groups = defaultdict(list)
+    for op, obj in storage.items():
+        if obj.writable and (obj.lane or obj.low != obj.high):
+            groups[obj].append(op)
+    for obj, ops in groups.items():
+        points = _field_points(obj, ops, owners, mixed, selectors)
+        if not points or (
+            mod.insn[list(points)].any() and not mod.operand_cells[list(points)].all()
+        ):
+            continue
+        fields[obj.name] = points
+    return fields
+
+
+def _access(op, obj, fresh, f, tables, selector=None):
+    """Compute the object's relative index after machine address wrapping."""
+    ops = []
+
+    def value(kind, typ, args=(), inputs=(), props=""):
+        result = fresh()
+        ops.append(mlir.Op(kind, [result], list(args), props, [], (inputs, (typ,)), where=op.where))
+        return result
+
+    def constant(n, typ="i16"):
+        return value("arith.constant", typ, props=f"value = {n} : {typ}")
+
+    def binary(kind, left, right, typ="i16"):
+        return value("arith." + kind, typ, [left, right], (typ, typ))
+
+    def lookup(values, index, element="i8" if obj.size <= 256 else "i16"):
+        name, typ = tables.table(element, values)
+        table = value("memref.get_global", typ, props=f"name = @{name}")
+        rank = value("memref.load", element, [table, index], (typ, "index"))
+        return value("arith.index_castui", "index", [rank], (element,))
+
+    ref = value("memref.get_global", obj.typ, props=f"name = @{obj.name}")
+    address = f.address(op)
     idx = op.args[-1]
-    if obj.low:
-        base, idx = fresh(), fresh()
-        yield mlir.Op(
-            "arith.constant", [base], [], f"value = {obj.low} : index", [], ((), ("index",))
+    if obj.low == obj.high:
+        idx = constant(0, "index")
+        if f.const_of(address) is None:
+            op = replace(op, where=portable_views.located("tables", op))
+    elif selector is not None:
+        idx = value("arith.index_castui", "index", [selector], ("i8",))
+        op = replace(op, where=portable_views.located("tables", op))
+    elif (ranks := _projection(f, op, obj)) is not None:
+        idx = value("arith.index_castui", "index", [f.kparam], (f.types[f.kparam],))
+        delta = ranks - f.kvals
+        if (delta == delta[0]).all():
+            if delta[0]:
+                idx = binary("addi", idx, constant(int(delta[0]), "index"), "index")
+        else:
+            values = [0] * (int(f.kvals.max()) + 1)
+            for key, rank in zip(f.kvals, ranks, strict=True):
+                values[key] = int(rank)
+            idx = lookup(values, idx)
+        op = replace(op, where=portable_views.located("tables", op))
+    elif obj.origins or obj.lane or f.byte_index(op):
+        base, offset = (
+            f.split(address) if f.types[address] == "i16" and not obj.origins else (0, idx)
         )
-        yield mlir.Op(
-            "arith.subi", [idx], [op.args[-1], base], "", [], (("index", "index"), ("index",))
-        )
+        if offset is None:
+            idx = constant(obj.lane.rank(base, obj.low), "index")
+        else:
+            if f.types[offset] != "i16":
+                offset = value("arith.index_castui", "i16", [offset], ("index",))
+            if obj.origins:
+                origin = "memref<1xi16>"
+                source = value("memref.get_global", origin, props=f"name = @{obj.origin}")
+                low = value("memref.load", "i16", [source, constant(0, "index")], (origin, "index"))
+                offset = binary("subi", offset, low)
+            elif base != obj.low:
+                offset = binary("addi", offset, constant((base - obj.low) & 0xFFFF))
+            width = "i16"
+            if obj.lane:
+                width = obj.lane.width()
+                if width == "i8":
+                    offset = value("arith.trunci", width, [offset], ("i16",))
+                for action, number in obj.lane.operations():
+                    offset = binary(action, offset, constant(number, width), width)
+            idx = value("arith.index_castui", "index", [offset], (width,))
+            if obj.lane and obj.lane.lookup:
+                if obj.lane.pages:
+                    page = binary("shrui", idx, constant(8, "index"), "index")
+                    mapped = lookup(obj.lane.pages, page, "i8")
+                    high = binary("shli", mapped, constant(8, "index"), "index")
+                    low = binary("andi", idx, constant(255, "index"), "index")
+                    idx = binary("ori", high, low, "index")
+                idx = lookup(obj.lane.lookup, idx)
+            op = replace(op, where=portable_views.located("tables", op))
+    elif obj.low:
+        idx = binary("subi", idx, constant(obj.low, "index"), "index")
     ins, outs = op.types
+    yield from ops
     yield replace(
         _clean(op), args=[*op.args[:-2], ref, idx], types=((*ins[:-2], obj.typ, "index"), outs)
     )
@@ -125,34 +305,65 @@ def _inside(runs):
     yield f"cf.cond_br %hit{len(runs)}, ^yes, ^no"
 
 
-def _dispatch(name, callee, obj, mem):
+def _discarded(name, runs):
+    """Preserve volatile bus effects, with no RAM read for an unused result."""
+    yield f"func.func private @{name}(%a: i16) -> i8 {{"
+    yield from _inside(runs)
+    yield "^yes:"
+    yield mlir.generic(_host("@io_read", ["%a"], ["%byte"]))
+    yield "return %byte : i8"
+    yield "^no:"
+    yield "%unused = arith.constant 0 : i8"
+    yield "return %unused : i8"
+    yield "}"
+
+
+def _dispatch(name, callee, obj, mem, patches=()):
     """Resolve a possible device access or constant-byte check inside the module."""
     check = callee == "@codechk"
-    write = callee == "@io_write"
+    write = callee in ("@io_write", "@store")
     args = "%a: i16" + (", %v: i8" if check or write else "")
     result = "" if write else " -> i8"
     yield f"func.func private @{name}({args}){result} {{"
-    # Device addresses may lie outside the backing object's RAM interval.
-    if check:
-        runs = masks.runs(mem.constant[obj.low : obj.high + 1])
-        yield from _inside([(obj.low + a, n) for a, n in runs])
-    else:
-        yield from _inside(masks.runs(mem.io))
-    yield "^no:" if check else "^yes:"
-    if check:
-        yield "%zero = arith.constant 0 : i8"
-        yield "return %zero : i8"
-    elif write:
-        yield mlir.generic(_host(callee, ["%a", "%v"]))
+    if callee != "@store":
+        # Device addresses may lie outside the backing object's RAM interval.
+        if check:
+            runs = masks.runs(mem.constant[obj.low : obj.high + 1])
+            yield from _inside([(obj.low + a, n) for a, n in runs])
+        else:
+            yield from _inside(masks.runs(mem.io))
+        yield "^no:" if check else "^yes:"
+        if check:
+            yield "%zero = arith.constant 0 : i8"
+            yield "return %zero : i8"
+        elif write:
+            yield mlir.generic(_host(callee, ["%a", "%v"]))
+            yield "return"
+        else:
+            yield mlir.generic(_host(callee, ["%a"], ["%byte"]))
+            yield "return %byte : i8"
+        yield "^yes:" if check else "^no:"
+    for i, patch in enumerate(patches):
+        yield f"%at{i} = arith.constant {patch.low} : i16"
+        yield f"%patched{i} = arith.cmpi eq, %a, %at{i} : i16"
+        yield f"cf.cond_br %patched{i}, ^patch{i}, ^other{i}"
+        yield f"^patch{i}:"
+        yield f"%cell{i} = memref.get_global @{patch.name} : {patch.typ}"
+        yield f"%index{i} = arith.constant 0 : index"
+        yield f"memref.store %v, %cell{i}[%index{i}] : {patch.typ}"
         yield "return"
-    else:
-        yield mlir.generic(_host(callee, ["%a"], ["%byte"]))
-        yield "return %byte : i8"
-    yield "^yes:" if check else "^no:"
+        yield f"^other{i}:"
     yield f"%data = memref.get_global @{obj.name} : {obj.typ}"
     yield f"%base = arith.constant {obj.low} : i16"
     yield "%offset = arith.subi %a, %base : i16"
-    yield "%i = arith.index_castui %offset : i16 to index"
+    index = "%offset"
+    if obj.lane:
+        assert not obj.lane.lookup
+        for i, (action, number) in enumerate(obj.lane.operations()):
+            yield f"%factor{i} = arith.constant {number} : i16"
+            yield f"%rank{i} = arith.{action} {index}, %factor{i} : i16"
+            index = f"%rank{i}"
+    yield f"%i = arith.index_castui {index} : i16 to index"
     if write:
         yield f"memref.store %v, %data[%i] : {obj.typ}"
         yield "return"
@@ -167,15 +378,50 @@ def _dispatch(name, callee, obj, mem):
     yield "}"
 
 
+def _runs(rows):
+    """Group identical sequences of effects at consecutive addresses."""
+    groups = [
+        (address, tuple((v if w else None) for _, v, w in group))
+        for address, group in groupby(rows, key=lambda r: r[0])
+    ]
+    i = 0
+    while i < len(groups):
+        start, effects = groups[i]
+        stop = i + 1
+        if stop < len(groups):
+            step = groups[stop][0] - start
+            while (
+                stop < len(groups)
+                and abs(step) == 1
+                and groups[stop] == (start + (stop - i) * step, effects)
+            ):
+                stop += 1
+        yield start, groups[stop - 1][0], effects
+        i = stop
+
+
 def _prologue(name, rows):
     yield f"func.func @{name}() {{"
-    for i, (address, value, write) in enumerate(rows):
-        yield f"%a{i} = arith.constant {address} : i16"
-        if write:
-            yield f"%v{i} = arith.constant {value} : i8"
-            yield mlir.generic(_host("@io_write", [f"%a{i}", f"%v{i}"]))
-        else:
-            yield mlir.generic(_host("@io_read", [f"%a{i}"], [f"%r{i}"]))
+    for i, (first, last, effects) in enumerate(_runs(rows)):
+        yield f"%start{i} = arith.constant {first} : i16"
+        addr = f"%start{i}"
+        if first != last:
+            yield f"%stop{i} = arith.constant {last} : i16"
+            yield f"%step{i} = arith.constant {1 if last>first else -1} : i16"
+            yield f"cf.br ^run{i}({addr} : i16)"
+            addr = f"%a{i}"
+            yield f"^run{i}({addr} : i16):"
+        for j, value in enumerate(effects):
+            if value is None:
+                yield mlir.generic(_host("@io_read", [addr], [f"%r{i}_{j}"]))
+            else:
+                yield f"%v{i}_{j} = arith.constant {value} : i8"
+                yield mlir.generic(_host("@io_write", [addr, f"%v{i}_{j}"]))
+        if first != last:
+            yield f"%next{i} = arith.addi {addr}, %step{i} : i16"
+            yield f"%more{i} = arith.cmpi ne, {addr}, %stop{i} : i16"
+            yield f"cf.cond_br %more{i}, ^run{i}(%next{i} : i16), ^end{i}"
+            yield f"^end{i}:"
     yield "return"
     yield "}"
 
@@ -210,34 +456,53 @@ def _ram_bounds(mod, f, op, mixed):
         if any(mod.mem.io[a:b].any() for a, b in runs):
             certified = mod.certified(f, op)
             if certified and not mod.mem.io[certified].any():
-                return lo, hi
+                return [(lo, hi + 1)]
             mixed[op] = "@io_read" if op.name == "memref.load" else "@io_write"
+            if targets := portable_storage.rmw_targets(f, op):
+                ram = [a for a in targets if not mod.mem.io[a]]
+                if ram:
+                    return [(ram[0], ram[-1] + 1)]
     elif mod.below.space(mod.copies_of(f.name, op.pc)) in ("ram", "either"):
         start, stop = f.addr_iv(op)
         if mod.mem.vol[start : stop + 1].any():
             certified = mod.certified(f, op)
             if not certified or mod.mem.vol[certified].any():
                 raise Unmapped(f"${op.pc:04X} may use RAM below a device no run fact places")
-    return lo, hi
+    if mod.proof is None or op in mixed:
+        return [(lo, hi + 1)]
+    return portable_storage.narrow(mod, f, op, runs)
 
 
 def _intervals(mod, mixed):
     for f in mod.funcs:
         for op in f.walk():
-            if op.name in ("memref.load", "memref.store"):
-                if op.args[-2] != f.symbols:
-                    yield op, _ram_bounds(mod, f, op, mixed)
+            if op.name in ("memref.load", "memref.store") and op.args[-2] != f.symbols:
+                bounds = _ram_bounds(mod, f, op, mixed)
+                if op.name == "memref.load" and not f.uses.get(op.res[0]):
+                    if mixed.pop(op, None):
+                        mod.discards.add(op)
+                    continue
+                yield op, bounds
             elif op.name == "func.call":
                 callee = op.prop("callee")
                 if callee == "@codechk":
-                    yield op, f.addr_iv(op)
+                    lo, hi = f.addr_iv(op)
+                    yield op, [(lo, hi + 1)]
                 elif callee in ("@io_read", "@io_write"):
                     ram = mod.io_memory(f, op)
-                    if ram != []:
-                        yield op, (ram[0], ram[-1]) if ram else f.addr_iv(op)
+                    if ram == []:
+                        continue
+                    if callee == "@io_read" and mod.discarded(f, op):
+                        mod.discards.add(op)
+                        continue
+                    if ram and mod.proof is not None:
+                        yield op, [(lo, hi + 1) for lo, hi in held_runs(ram)]
+                    else:
+                        lo, hi = (ram[0], ram[-1]) if ram else f.addr_iv(op)
+                        yield op, [(lo, hi + 1)]
 
 
-def _function(f, storage, tables, dispatch, views):
+def _function(f, storage, tables, dispatch, views, selectors):
     fresh = (f"%local{i}" for i in count() if f"%local{i}" not in f.types).__next__
 
     def lower(op):
@@ -272,10 +537,19 @@ def _function(f, storage, tables, dispatch, views):
                     (("i16", *op.types[0][:-2]), op.types[1]),
                     where=op.where,
                 )
-        elif view := views.lower(f, op, storage.get(op)):
-            yield view
+        elif op.name == "memref.load" and op not in storage:
+            return
+        elif op in storage and (
+            storage[op].lane
+            or storage[op].origins
+            or f.byte_index(op)
+            or _projection(f, op, storage[op]) is not None
+        ):
+            yield from _access(op, storage[op], fresh, f, tables, selectors.get(op))
+        elif view := views.lower(f, op, storage.get(op), fresh):
+            yield from view
         elif op in storage:
-            yield from _access(op, storage[op], fresh)
+            yield from _access(op, storage[op], fresh, f, tables)
         elif op.name == "func.call" and op.prop("callee") in _HOST:
             yield _host(op.prop("callee"), op.args, op.res, op.where)
         elif op.name != "memref.get_global":
@@ -292,32 +566,139 @@ def materialize(mod, states, prologue, *, stable=False):
         if op.name in ("arith.ori", "memref.load", "memref.store", "func.call"):
             op.view_id = i
     mixed = {}
-    storage = _storage(dict(_intervals(mod, mixed)), reserved, stable, mod.live)
+    mod.discards = set()
+    original = dict(_intervals(mod, mixed))
+    parts, intervals = portable_storage.partition_writes(mod, original, mixed)
+    operands = mod.operand_cells if mod.proof is not None else None
+    certified = portable_storage.certified_points(mod, intervals, mixed)
+    for op in parts:
+        certified.pop(op, None)
+    storage = _storage(intervals, reserved, stable, mod.live, operands, certified)
+    if parts:
+        patched = {storage[u] for users in parts.values() for u in users}
+        for op, obj in storage.items():
+            if obj in patched:
+                storage[op] = replace(obj, writable=True)
+    mod.scalar_writes = {op: tuple(storage[u] for u in users) for op, users in parts.items()}
+    grouped = defaultdict(list)
+    for op, obj in storage.items():
+        grouped[obj].append(op)
+    rows = _coalesce(mod, grouped, storage)
+    for lane, dense in list(portable_storage.contained(grouped)):
+        uses = grouped.pop(lane)
+        grouped[dense].extend(uses)
+        storage.update(dict.fromkeys(uses, dense))
+    states = list(states)
+    mod.slices = {}
+    mod.table_accesses = {}
+    selectors = {}
+    if mod.proof is not None:
+        for f in mod.funcs:
+            for op in f.walk():
+                obj = storage.get(op)
+                if obj and op.name in ("memref.load", "memref.store"):
+                    if (
+                        obj.lane
+                        and obj.writable
+                        and op not in mixed
+                        and (rank := portable_storage.selector(f, op, obj, intervals))
+                    ):
+                        selectors[op] = rank
+                    mod.table_accesses[op.view_id] = (
+                        op.name == "memref.store",
+                        tuple(mod.copies_of(f.name, op.pc)),
+                    )
+                if (
+                    obj is None
+                    or obj.lane
+                    or obj.low == obj.high
+                    or op in mixed
+                    or op.name == "func.call"
+                ):
+                    continue
+                pair = f.byte_index(op)
+                if pair and obj.low <= pair[0] <= obj.high and pair[0] + 255 <= 0xFFFF:
+                    mod.slices[op.view_id] = pair[0], tuple((a, b - 1) for a, b in intervals[op])
+    isolated = sorted(
+        obj.low
+        for obj in grouped
+        if operands is not None and obj.low == obj.high and (obj.writable or operands[obj.low])
+    )
+    mod.padding = {
+        obj.name: pad
+        for obj, ops in grouped.items()
+        if mod.proof is not None
+        and not any(op in mixed for op in ops)
+        and (pad := portable_storage.padding(obj, ops, intervals, obj in rows, isolated))
+    }
+    mod.windows = {}
+    mod.window_origins = {}
+    for obj, ranges in portable_storage.windows(mod, intervals, grouped).items():
+        if any(op in mixed for op in grouped[obj]):
+            continue
+        origin = obj.name + "_base"
+        while origin in reserved:
+            origin += "_"
+        reserved.add(origin)
+        mod.window_origins[obj.name] = origin
+        mod.windows[obj.name] = {
+            state[0]: bounds for state, bounds in zip(states, ranges, strict=True)
+        }
+        for op in grouped[obj]:
+            mod.slices.pop(op.view_id, None)
+        storage.update(dict.fromkeys(grouped[obj], replace(obj, origins=ranges, origin=origin)))
     mod.allocations = {obj.name: (obj.low, obj.high) for obj in storage.values()}
+    mod.storage, mod.intervals, mod.mixed = storage, original, mixed
+    mod.backing_intervals = intervals
+    objects = list(dict.fromkeys(storage.values()))
+    members = tuple(obj.name for obj in objects if obj.writable)
+    mod.group_state = members if mod.proof is not None and len(members) > 1 else ()
+    mod.strides = {obj.name: obj.lane.step for obj in objects if obj.lane and obj.lane.step}
+    mod.indices = {obj.name: obj.lane.points for obj in objects if obj.lane and obj.lane.points}
+    mod.fields = _fields(mod, storage, mixed, selectors)
+    mod.scalars = {
+        obj.name: obj.low for obj in objects if obj.low == obj.high and mod.proof is not None
+    }
+    mod.smc_operands = portable_storage.operand_counts(mod, original, mixed)
     tables = portable_tables.Tables(reserved=reserved)
     dispatch, helpers = {}, {}
+    if mod.discards:
+        name = "read_volatile_window"
+        while name in reserved:
+            name += "_"
+        reserved.add(name)
+        mod.volatile_reader = name
+        dispatch.update(dict.fromkeys(mod.discards, name))
     for op, obj in storage.items():
-        if op not in mixed and op.name != "func.call":
+        patches = mod.scalar_writes.get(op, ())
+        if not patches and op not in mixed and op.name != "func.call":
             continue
-        callee = mixed.get(op) or op.prop("callee")
-        if (callee, obj) not in helpers:
+        callee = mixed.get(op) or op.prop("callee") or "@store"
+        key = callee, obj, patches
+        if key not in helpers:
             name = f"{obj.name}_{callee[1:]}"
             while name in reserved:
                 name += "_"
-            helpers[callee, obj] = name
+            helpers[key] = name
             reserved.add(name)
-        dispatch[op] = helpers[callee, obj]
+        dispatch[op] = helpers[key]
     views = portable_views.Views(reserved)
-    functions = [_function(f, storage, tables, dispatch, views) for f in mod.funcs]
+    functions = [_function(f, storage, tables, dispatch, views, selectors) for f in mod.funcs]
     body = [mlir.generic(o) for o in tables.globals]
     body.extend(views.definitions())
-    for (callee, obj), name in helpers.items():
-        body.extend(_dispatch(name, callee, obj, mod.mem))
+    if mod.discards:
+        body.extend(_discarded(mod.volatile_reader, masks.runs(mod.mem.io)))
+    for (callee, obj, patches), name in helpers.items():
+        body.extend(_dispatch(name, callee, obj, mod.mem, patches))
     modules = []
-    for label, image, rows in states:
+    for state, (label, image, rows) in enumerate(states):
         lines = ["module {"]
         lines.extend(_declarations())
-        lines.extend(obj.declaration(image) for obj in dict.fromkeys(storage.values()))
+        lines.extend(
+            line
+            for obj in objects
+            for line in obj.declaration(image, state, mod.padding.get(obj.name, ()))
+        )
         lines.extend(body)
         lines.extend(functions)
         if prologue is not None:

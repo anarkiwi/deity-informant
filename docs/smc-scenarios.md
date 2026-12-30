@@ -182,8 +182,13 @@ both pointer bytes and the data it selects.
 | `smc/opcode` | A byte in the proof's fetch set is an executed instruction start. |
 | `smc/operand` | A byte in the fetch set lies outside the executed starts. |
 
-The signatures summarize the machine program. A change in the compiler can
-affect emitted code size while every access signature stays the same.
+Machine access signatures describe the certified program. Additional
+signatures record the storage, register accesses and recovered values of
+the compiled program. For example, `operand/scalars` denotes promotion,
+`operand/unlifted` records residual memory uses and
+`semantic/tables/recovered` requires both storage and a mapped output
+location. See the [storage inventory](portable-inventory.md) for the
+underlying records.
 
 ### Choosing witnesses
 
@@ -226,8 +231,15 @@ also fail with `--require-coverage`. For metrics present in both runs,
 |---|---|
 | `plays` | Number of play calls following init |
 | `executed_instructions` | Distinct executed instruction addresses in the play proof |
-| `io_sites` | Distinct instruction addresses accessing the volatile range |
+| `io_sites`, `raw_io_sites` | Emitted device accesses and the subset without a recognized form |
+| `fragmented_words`, `unresolved_table_reads`, `unresolved_cursors` | Considered sites minus recovered sites for each category |
+| `position_reads`, `cursor_steps` | Position reads and the subset with a proven step |
+| `mutable_globals`, `mutable_bytes` | Writable allocations and physical bytes, counting each backing object once |
+| `unclassified_globals`, `unclassified_fields` | Allocations and individual fields without a role |
+| `unknown_access`, `unbounded`, `overruns`, `unmirrored` | Unknown access flag, unbounded accesses, store overruns and write sites with overlapping independent storage |
+| `certified_io_sites` | Distinct instruction addresses accessing the volatile range |
 | `smc_opcodes`, `smc_operands` | Byte counts for the two fetch classifications above |
+| `unlifted_smc_operands` | Distinct mutable operand bytes retained in memory outside promoted scalars and fields. See `evidence.smc.promotion` for the breakdown. |
 | `memory_regions`, `memory_bytes` | Count and total inclusive length of the lift's memory intervals |
 | `text_bytes` | Sum of executable ELF sections of the uninstrumented GCC object |
 | `block_visits` | GCC trace-pc callbacks in the instrumented lift during init and all play calls |

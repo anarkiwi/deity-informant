@@ -47,9 +47,15 @@ require different executable bodies. See [Song data](#song-data).
 For a lifted load or store, `optimizer.Module.certified` intersects each
 copy's addresses for that instruction and direction with its address
 interval. These sets guide optimization. The MLIR lowering groups
-overlapping memory intervals, including transitive overlaps, so direct and
-indexed uses of the same bytes see each other's stores. The inclusive
-bounds of each allocation appear in `info["memory"]`.
+intersecting address sets, including transitive overlaps, so direct and
+indexed uses of the same bytes see each other's stores. It uses the joined
+bus facts before any extent clipping, retaining certified accesses across
+declared boundaries. An isolated constant-stride field can use packed
+indices. For immutable data covered by per-state accesses, the common
+executable can subtract an origin supplied by the selected state. This
+keeps only the widest required window in each header, with shorter
+windows padded. See [storage metadata](cgen.md#calling-the-code)
+for the mapping between elements and logical addresses.
 
 The native lift (`crates/di-lift`, `certified.rs`) bounds the data accesses by the same
 addresses, where the entry SP is

@@ -402,3 +402,33 @@ top:    .byte 1,2,3,4,5,6,7,8
 """ + WORDS
     c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), n=3))
     assert idioms(info, **{kind: 1}), c
+
+
+def test_loop_preserves_shifted_word(prefix, tmp_path):
+    """The same word crosses the latch, including a carry from high to low."""
+    src = """
+entry:  AND #$07
+        TAX
+        CLC
+        LDA alo,X
+        ADC blo,X
+        TAY
+        LDA ahi,X
+        ADC bhi,X
+        LDX #$04
+again:  LSR A
+        PHA
+        TYA
+        ROR A
+        TAY
+        PLA
+        DEX
+        BNE again
+        STA $C001
+        TYA
+        STA $C000
+        RTS
+"""
+    code, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    assert info["idioms"]["shr"]
+    assert ">> 1" in code and code.count("word_join(") == 4

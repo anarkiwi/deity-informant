@@ -31,6 +31,14 @@ def _indexed(name, obj, write):
     }}"""
 
 
+def located(kind, op):
+    """Tag a surviving executable view with its source location."""
+    where = f'"{kind}:{op.view_id}"'
+    if op.where and op.where != "unknown":
+        where += f"({op.where})"
+    return where
+
+
 class Views:
     """Intern pure joins and storage-specific indexed reads and writes across functions."""
 
@@ -51,8 +59,9 @@ class Views:
         """Private helper definitions in first-use order."""
         return (text for _, text in self.functions.values())
 
-    def lower(self, f, op, obj):
+    def lower(self, f, op, obj, fresh):
         """Keep operands in SSA evaluation order and preserve the original use location."""
+        prefix = []
         if op.name == "arith.ori" and tuple(op.types[1]) == ("i16",):
             pair = arithmetic.joined_bytes(f, op.res[0])
             if not pair or any(f.types[v] != "i8" for v in pair):
@@ -60,18 +69,46 @@ class Views:
             name = self._name("word_join", _join)
             args = list(reversed(pair))
         elif obj and op.name in ("memref.load", "memref.store"):
-            addition = f.defining(f.address(op), "arith.addi")
-            if not addition or tuple(addition.types[1]) != ("i16",):
+            address = f.address(op)
+            addition = f.defining(address, "arith.addi")
+            if f.types[address] != "i16":
+                return None
+            if addition:
+                args = [*addition.args, *op.args[:-2]]
+            elif arithmetic.joined_bytes(f, address):
+                zero = fresh()
+                prefix.append(
+                    mlir.Op(
+                        "arith.constant",
+                        [zero],
+                        [],
+                        "value = 0 : i16",
+                        [],
+                        ((), ("i16",)),
+                        where=op.where,
+                    )
+                )
+                args = [address, zero, *op.args[:-2]]
+            else:
                 return None
             write = op.name == "memref.store"
             action = "store" if write else "read"
             name = self._name(f"{action}_{obj.name}_at", _indexed, obj, write)
-            args = [*addition.args, *op.args[:-2]]
         else:
             return None
-        types = tuple(f.types[v] for v in args), op.types[1]
+        types = (
+            tuple(f.types[v] for v in args) if obj is None else ("i16", "i16", *op.types[0][:-2])
+        )
         kind = "words" if obj is None else "tables"
-        where = f'"{kind}:{op.view_id}"'
-        if op.where and op.where != "unknown":
-            where += f"({op.where})"
-        return mlir.Op("func.call", op.res, args, f"callee = @{name}", [], types, where=where)
+        return (
+            *prefix,
+            mlir.Op(
+                "func.call",
+                op.res,
+                args,
+                f"callee = @{name}",
+                [],
+                (types, op.types[1]),
+                where=located(kind, op),
+            ),
+        )

@@ -80,12 +80,101 @@ accumulator as a `uint8_t`. Entries in `info["status"]` also take a second
 arguments and reproduces initialization I/O.
 
 The default header **defines** initialized storage. Include it once, as the
-generated code does. `info["memory"]` maps each physical array name to its
-inclusive low and high addresses. Address `a` indexes element `a - low`.
-`info["regions"]` uses (origin, length) pairs. The optimizer may remove
+generated code does. `info["memory"]` maps each storage name to inclusive
+logical bounds. `info["regions"]` uses (origin, length) pairs. For ordinary
+arrays, address `a` indexes element `a - low`. The optimizer may remove
 unobserved writes. Declare observable RAM before lifting.
 
+Certified storage may have a more compact representation. To interpret a
+generated name, check the following maps before using the ordinary formula.
+
+- `info["state"]["cells"]` covers instruction bytes and
+  `info["state"]["span"]` covers the remaining bytes of the code span.
+  `info["state"]["members"]` lists objects grouped in the state structure.
+- `info["state"]["vars"][name]` is the address of a scalar byte.
+- `info["state"]["fields"][name][i]` is the address of writable
+  state promoted to a field of instance `i`. Each use selects an instance
+  through its selector, an aligned induction variable or a constant element.
+- `info["state"]["smc_operands"]` counts distinct mutable instruction bytes,
+  excluding opcode starts even when instructions overlap. The counts span
+  all initial states of one translation. `scalars` and `fields` count
+  promoted bytes. `unread` counts operands absent from the remaining memory
+  operations. `unlifted` is the sum of the residual counts in `bytes`.
+  A retained byte counts once, using the most general access to it. In
+  increasing order these are fixed members of shared storage (`family`),
+  byte indexing (`indexed`), computed addresses (`pointer`) and mixed or
+  runtime accesses (`unknown`). Allocation gaps alone never count as uses.
+  `tools/cgenplay.py` prints the unlifted count and its breakdown.
+- `info["strides"][name]` is the distance between adjacent elements of a
+  packed field. Element `i` corresponds to `low + i * stride`. Different
+  fields can have overlapping bounds and disjoint address sets.
+  Rows sharing a byte selector with an adjacent dense array spanning complete
+  groups keep its original byte displacement. An adjacent group of the same
+  width and count with both end columns present can also share this layout.
+  The access certificate must establish every missing interior column as padding.
+- `info["indices"][name][i]` gives the original address of element `i`
+  when packed copies have unequal spacing.
+- `info["windows"][name][label]` gives the inclusive bounds of immutable
+  data retained for that state. Index relative to the window's low address.
+  High below low means no data. Trailing zero padding to a shared array
+  length has no logical address.
+  `info["window_origins"][name]` names the scalar holding that low address.
+- `info["padding"][name]` lists inclusive address ranges of zero-filled
+  holes. No load or store of this object reaches those ranges. A second
+  object may occupy the corresponding logical addresses.
+- `info["table_accesses"][i]` gives the store flag and instruction PCs of a
+  memory operation. Match `"tables:i"` in the line map to identify emitted
+  uses. A folded operation can represent several PCs.
+- `info["slices"][i]` gives the unwrapped byte-index base and inclusive
+  access runs for operation `"tables:i"` in the source maps. It only
+  describes indexing into an ordinary array. These origins can name
+  subarrays while preserving aliasing with wider accesses.
+
+For each surviving function, `info["provenance"]["functions"]` includes
+the incoming `calls` as pairs of source PC and callee entry, preserving
+the lifted sites when calls share an optimized tail. Folded function
+records also supply `copy_pcs` where instruction rows are available.
+`pieces` lists any outlined C helpers belonging to the function. A
+terminal indexed device write and return may be shared by overlapping
+procedures when both PCs and operations agree. Its helper belongs to
+each of the participating functions. Count it once when measuring code
+across functions.
+
+`info["structure"]` counts function definitions and goto statements in the
+emitted C files. Its `folded` count reports additional procedure copies that
+share one indexed body according to the fold records. EmitC does no further
+whole-function deduplication after lowering.
+
+## Inspecting recovery
+
+Collect the [storage inventory](portable-inventory.md) during translation
+to relate decisions to emitted locations. Pass the returned inventory to
+the same counter used by the synthetic replay suite.
+
+```python
+from deity_informant.cgen import inventory
+from deity_informant.smc.metrics import recovery
+
+with inventory.collect():
+    code, header, info = cgen.translate(*args, translation=inputs)
+counts = recovery(info["inventory"])
+```
+
+`info["provenance"]["semantic"]` holds the individual word, table, cursor
+and position decisions. Check `info["unmirrored"]`, `info["unbounded"]`,
+`info["unknown_access"]` and `info["overruns"]` separately for memory risks.
+
+Mutable storage has the same layout across initial states. The recovery
+counters count the common layout once. State-dependent immutable windows
+are recorded for each state under `inventory["layouts"]`.
+
 ## Multiple states and files
+
+Certified translations use `Output(compact=True)` by default. The code
+includes its initialized data header and keeps each MLIR function together.
+Use `Output(compact=False)` to allow helper outlining and retain explicit
+external declarations. Split files always include the declarations needed
+to compile each unit independently.
 
 Supply `Translation(states=states, prologue="init")` to share code across
 initialized images. Select one value of `info["headers"]` by state label and
@@ -107,12 +196,14 @@ both accumulator and status. Inspect `.source_map` and `.diagnostics` directly.
 
 ## Migration
 
-The standalone compiler is required. Remove compact mode, placement, custom
-storage layouts, structure policies and printer-specific options from callers.
+The standalone compiler is required. The current compact option controls
+declarations and function outlining. Remove placement, custom storage
+layouts, structure policies and printer-specific options from callers.
 Generated names, formatting, control flow and byte-for-byte equality across
 relocations are outside the API. Replace region macros and promoted record
-fields with the memory mapping above. Regenerate self-modifying code reports
-using schema 3.
+fields with the memory mapping above. Schema 3 replay checks both
+machine access and emitted storage signatures. Preserve earlier results
+for comparison when regenerating reports.
 
 For lifted programs use `cgen.render(program)` for code, first header and
 metadata, or `cgen.render_portable(program)` for code, headers and source maps.

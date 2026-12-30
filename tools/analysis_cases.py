@@ -295,7 +295,12 @@ CASES = {
 }
 
 
-def _live(lib, memory, settings):
+def _addresses(info, var):
+    low, high = info["memory"][var]
+    return info["indices"].get(var, range(low, high + 1, info["strides"].get(var, 1)))
+
+
+def _live(lib, info, settings):
     """Live ranges supplied by the host and allocated bytes written by the proof."""
     explicit = {a for lo, hi in settings.live for a in range(lo, hi)}
     selected = explicit.copy()
@@ -304,11 +309,24 @@ def _live(lib, memory, settings):
             if store:
                 selected.update(addresses)
     cells = {}
-    for var, (low, high) in memory.items():
-        addresses = [a for a in selected if low <= a <= high]
-        if addresses:
-            data = (ctypes.c_uint8 * (high - low + 1)).in_dll(lib, var)
-            cells.update({a: (data, a - low) for a in addresses})
+    members = info["state"]["members"]
+    offsets = {}
+    size = 0
+    for var in members:
+        offsets[var] = size
+        size += len(_addresses(info, var))
+    state = (ctypes.c_uint8 * size).in_dll(lib, "mlir_state") if members else None
+    for var in info["memory"]:
+        addresses = _addresses(info, var)
+        matches = [(a, i) for i, a in enumerate(addresses) if a in selected]
+        if not matches:
+            continue
+        if var in offsets:
+            data, offset = state, offsets[var]
+        else:
+            data, offset = (ctypes.c_uint8 * len(addresses)).in_dll(lib, var), 0
+        for a, i in matches:
+            cells[a] = data, offset + i
     if missing := explicit - cells.keys():
         raise ValueError(f"missing live bytes {sorted(missing)}")
     return dict(sorted(cells.items()))
@@ -321,7 +339,7 @@ def _replay(lib, args, kwargs, calls, info, state):
     bank = machines.banked_map() if settings.under else None
     ref, dev = bytearray(state.memory), bytearray(image)
     logs = harness._bind(lib, image, sensitive)
-    cells = _live(lib, info["memory"], settings)
+    cells = _live(lib, info, settings)
     pcs = {name: pc for pc, name in entries}
     init = settings.prologue
     if init:

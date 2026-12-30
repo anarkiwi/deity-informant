@@ -2,6 +2,7 @@
 
 import ctypes
 import subprocess
+from collections import Counter
 
 from deity_informant_6502.isa import OPCODES
 from deity_informant_analysis.masks import within
@@ -63,6 +64,94 @@ def machine(proof, memory, volatile):
     }
 
 
+def recovery(report):
+    """Count physical allocations once and addresses once per allocation across roles."""
+    layout = report["layouts"][0]
+    physical = [
+        row for name, row in layout["storage"].items() if row["mutable"] and name == row["backing"]
+    ]
+    rejected = Counter(u.get("rejection", "unmarked") for u in report["region_uses"] if u["raw"])
+    decisions = report["semantic"]
+    coverage = {}
+    for kind, remaining in (
+        ("words", "fragmented_words"),
+        ("cursors", "unresolved_cursors"),
+        ("tables", "unresolved_table_reads"),
+    ):
+        rows = decisions[kind]
+        count = sum(row["recovered"] for row in rows)
+        coverage[kind + "_considered"] = len(rows)
+        coverage[kind + "_recovered"] = count
+        coverage[remaining] = len(rows) - count
+    compositions = Counter(
+        row.get("composition", "unknown")
+        for row in decisions["words"]
+        if row["recovered"] and row.get("computed")
+    )
+    coverage["unpaired_computed_words"] = compositions.total()
+    coverage["repeated_byte_words"] = compositions["repeated"]
+    coverage["arithmetic_words"] = compositions["arithmetic"]
+    kinds = (
+        "added_high",
+        "constant_bytes",
+        "packed_bits",
+        "selected_high",
+        "loaded_or_updated",
+        "state_bytes",
+        "indexed_bytes",
+        "state_low",
+        "state_high",
+        "fixed_low",
+        "fixed_high",
+        "shifted_high",
+        "selected_low",
+    )
+    for kind in kinds:
+        coverage[kind + "_words"] = compositions[kind]
+    coverage["unclassified_computed_words"] = compositions.total() - sum(
+        compositions[k] for k in (*kinds, "arithmetic", "repeated")
+    )
+    indexed = [
+        row
+        for row in decisions["tables"]
+        if row["recovered"] and row.get("kind") not in (None, "table")
+    ]
+    arrays = [row["storage"] for row in indexed if row.get("storage")]
+    coverage["indexed_accesses_without_table_identity"] = len(indexed)
+    for kind, metric in (("state", "mutable_indexed_accesses"), ("lookup", "lookup_accesses")):
+        group = [a for a in arrays if a.get("kind", "state") == kind]
+        coverage[metric] = len(group)
+        coverage[f"logical_{kind}_arrays"] = len({(a["region"], a["offset"]) for a in group})
+    coverage["sparse_lookup_accesses"] = sum(
+        "indices" in a and a.get("kind") == "lookup" for a in arrays
+    )
+    known = coverage["mutable_indexed_accesses"] + coverage["lookup_accesses"]
+    for kind in ("cell", "shared", "store", "object"):
+        coverage[kind + "_accesses"] = sum(a.get("kind") == kind for a in arrays)
+        known += coverage[kind + "_accesses"]
+    coverage["indexed_accesses_without_storage_identity"] = len(indexed) - known
+    reads = decisions["position_reads"]
+    coverage["position_reads"] = len(reads)
+    coverage["cursor_steps"] = sum(row["recovered"] for row in reads)
+    return {
+        **coverage,
+        "mutable_globals": layout["mutable_globals"],
+        "mutable_bytes": layout["mutable_bytes"],
+        "unclassified_globals": sum(not r["roles"] for r in physical),
+        "unclassified_fields": sum(
+            r.get("kind") == "field" and not r["roles"] for r in layout["storage"].values()
+        ),
+        "classified_bytes": sum(
+            len(set().union(*r.get("role_addresses", {}).values())) for r in physical
+        ),
+        "unlifted_smc_operands": report["smc"]["unlifted"],
+        "raw_region_uses": rejected.total(),
+        **{f"raw_region_rejected_{reason}": n for reason, n in rejected.items()},
+        "io_sites": len(report["io"]),
+        "raw_io_sites": sum(x["form"] == "raw" for x in report["io"]),
+    }
+
+
 def _object(src, *flags):
     obj = src.with_suffix(".o")
     subprocess.run(["gcc", *harness.CFLAGS, *flags, "-c", src, "-o", obj], check=True)
@@ -104,6 +193,11 @@ def measure(result, image, entries, calls, volatile):
         status=result.info["status"],
     )
     return {
+        **recovery(result.info["inventory"]),
+        "unmirrored": len(result.info["unmirrored"]),
+        "unbounded": len(result.info["unbounded"]),
+        "unknown_access": int(result.info["unknown_access"]),
+        "overruns": len(result.info["overruns"]),
         "memory_regions": len(result.info["memory"]),
         "memory_bytes": sum(hi - lo + 1 for lo, hi in result.info["memory"].values()),
         "plays": len(calls) - 1,

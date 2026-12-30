@@ -167,3 +167,72 @@ end:
             v["object"] for v in sites.values() if not v["write"]
         }
     assert all(not report["tables"]["missing"] for report in planner.view_coverage(records[0]))
+
+
+def test_shared_index_and_selected_state_high(prefix):
+    words = _origins(
+        prefix,
+        """
+    memref.global "private" @low : memref<8xi8>
+    memref.global "private" @high : memref<8xi8>
+    func.func @play(%i:index,%j:index,%test:i1) -> i16 {
+        %a=memref.get_global @low : memref<8xi8>
+        %b=memref.get_global @high : memref<8xi8>
+        %n=arith.constant 0:index
+        %z=arith.constant 0:i8
+        %x=memref.load %a[%i] : memref<8xi8>
+        %y=memref.load %b[%i] : memref<8xi8>
+        %other=memref.load %b[%j] : memref<8xi8>
+        %s=memref.load %b[%n] : memref<8xi8>
+        %page=arith.select %test,%s,%z:i8
+        %v=func.call @join(%x,%y) : (i8,i8) -> i16 loc("words:1")
+        %w=func.call @join(%x,%other) : (i8,i8) -> i16 loc("words:2")
+        %p=func.call @join(%x,%page) : (i8,i8) -> i16 loc("words:3")
+        return %p:i16
+    }""",
+    ).report()["words"]
+    assert len(words[1]["sources"]) == 1
+    assert not words[2]["sources"]
+    assert not words[3]["sources"]
+    assert words[3]["composition"] == "selected_high"
+
+
+def test_packed_lanes_pair_only_at_the_same_rank(prefix):
+    """Separate base pointers may feed the same byte selector before lane conversion."""
+    body = """
+    memref.global "private" @lo : memref<3xi8>
+    memref.global "private" @hi : memref<3xi8>
+    func.func @play(%a:i8,%b:i8,%c:i8,%d:i8,%i:i8,%j:i8) -> i16 {
+        %zero = arith.constant 0 : i8
+        %one = arith.constant 1 : i8
+        %x = arith.extui %i : i8 to i16
+        %y = arith.extui %j : i8 to i16
+        %lbase = func.call @join(%a,%b) : (i8,i8) -> i16 loc("words:1")
+        %hbase = func.call @join(%c,%d) : (i8,i8) -> i16 loc("words:2")
+        %laddr = arith.addi %lbase, %x : i16
+        %haddr = arith.addi %x, %hbase : i16
+        %loff = arith.constant -22 : i16
+        %hoff = arith.constant -23 : i16
+        %lrel = arith.addi %laddr, %loff : i16
+        %hrel = arith.addi %haddr, %hoff : i16
+        %lt = arith.trunci %lrel : i16 to i8
+        %ht = arith.trunci %hrel : i16 to i8
+        %lr = arith.shrui %lt, %one : i8
+        %hr = arith.shrui %ht, %one : i8
+        %lp = arith.index_castui %lr : i8 to index
+        %hp = arith.index_castui %hr : i8 to index
+        %ls = memref.get_global @lo : memref<3xi8>
+        %hs = memref.get_global @hi : memref<3xi8>
+        %l = memref.load %ls[%lp] : memref<3xi8> loc("tables:3")
+        %h = memref.load %hs[%hp] : memref<3xi8> loc("tables:4")
+        %v = func.call @join(%l,%h) : (i8,i8) -> i16 loc("words:5")
+        return %v : i16
+    }"""
+
+    def paired(src):
+        return _origins(prefix, src).report()["words"][5]["sources"]
+
+    assert paired(body)
+    assert not paired(body.replace("%x, %hbase", "%y, %hbase"))
+    assert not paired(body.replace("%ht, %one", "%ht, %zero"))
+    assert not paired(body.replace("get_global @hi", "get_global @lo"))

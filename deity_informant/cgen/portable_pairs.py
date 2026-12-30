@@ -22,10 +22,59 @@ def _address(fn, op):
     return obj, tuple(addition.args) if addition else (index,)
 
 
+def _relative(fn, terms):
+    """Separate the common unsigned selector from a constant displacement."""
+    offset = 0
+    selector = None
+    for v in terms:
+        if (n := fn.const_of(v)) is not None:
+            offset += n
+        elif selector is None:
+            while cast := fn.defining(v, "arith.extui"):
+                v = cast.args[0]
+            selector = v
+        else:
+            return None, None
+    return selector, offset
+
+
+def _ranked_selector(fn, terms):
+    """Undo the lane rank conversion to recover a base plus byte selector."""
+    if len(terms) != 1 or not (shift := fn.defining(terms[0], "arith.shrui")):
+        return None
+    bits = fn.const_of(shift.args[1])
+    if bits is None:
+        return None
+    delta = shift.args[0]
+    if narrow := fn.defining(delta, "arith.trunci"):
+        delta = narrow.args[0]
+    relative = fn.defining(delta, "arith.addi")
+    if not relative:
+        return None
+    address, _ = _relative(fn, relative.args)
+    if address is None or not (addition := fn.defining(address, "arith.addi")):
+        return None
+    for base, index in (addition.args, addition.args[::-1]):
+        word = fn.defining(base, "func.call")
+        if word and word.where.startswith('"words:') and fn.defining(index, "arith.extui"):
+            return index, fn.types[terms[0]], bits
+    return None
+
+
 def _loads(fn, low, high):
     a, b = (_address(fn, op) for op in (low, high))
     if not a or not b or a == b:
         return None
+    if low.name == high.name == "memref.load" and low.args[1] == high.args[1]:
+        index = low.args[1]
+        return "fixed" if fn.const_of(index) is not None else index
+    if a[0] != b[0] and (rank := _ranked_selector(fn, a[1])):
+        if rank == _ranked_selector(fn, b[1]):
+            return rank[0]
+    x, dx = _relative(fn, a[1])
+    y, dy = _relative(fn, b[1])
+    if x is not None and x == y and (a[0] != b[0] or dx != dy):
+        return x
     shared = set(a[1]) & set(b[1])
     if len(shared) == 1 and len(a[1]) == len(b[1]) == 2:
         selector = next(iter(shared))
