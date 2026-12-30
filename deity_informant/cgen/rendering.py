@@ -644,6 +644,81 @@ def _info(p, mod, cells):
     return info
 
 
+@dataclass
+class _Prepared:
+    mod: printer.Module
+    states: dict
+    stages: dict | None
+    profile: mlirprofile.Profile | None
+    cells: np.ndarray
+    shared: set
+    funcs: list
+    traps: dict
+    whys: dict
+
+
+def _prepare(p, prefix, timed, placed, compact, storage, layout, observer):
+    """Finish signature pruning before C-specific record renumbering."""
+    symbols, funcs = [], p.funcs
+    if p.fixed is not None and p.fixed.size:
+        funcs = copy.deepcopy(funcs)
+        symbols = _guard_symbols(funcs, _reads_fixed(p.image, p.starts, p.fixed))
+    memory = _memory(p)
+    access = AccessFacts(p.image, p.opcodes, memory[0].pairs)
+    scratch = scratch_bytes(p, funcs, access)
+    shared = cyclic_scratch(funcs, scratch, access.pairs)
+    text, traps, whys, regfile = emit.emit(
+        funcs,
+        p.entries,
+        bool(p.sensitive),
+        len(symbols),
+        scratch - shared,
+        dead_pcs(p, funcs),
+        None if p.below is None else (p.below, p.volatile),
+    )
+    run = mlir.runner(build=True) if prefix is None else prefix
+    if run is None:
+        raise RuntimeError(f"needs {', '.join(mlir.TOOLS)} on PATH or Docker")
+    optimized = mlir.optimize(text, run, emit.procedures(funcs))
+    top = mlir.parse(optimized)
+    capture = observer is not None and observer.boundary
+    profile = mlirprofile.capture(optimized, top) if capture else None
+    ids = mlirprofile.operation_ids(top) if observer else None
+    del optimized
+    timed("mlir")
+    mod = _module(p, top, memory, symbols, regfile, placed=placed, compact=compact, layout=layout)
+    mod.storage_policy = storage
+    mod.access = access
+    stages = {"mlir": observer.operations(mod, ids=ids)} if observer else None
+    del ids
+    mod.combine(run)
+    if stages is not None:
+        stages["llvm"] = observer.operations(mod)
+    mod.prune()
+    if p.init is None:
+        states = {None: (0, p.image, None)}
+    else:
+        st = p.init[1]
+        states = {
+            a: (k, st.states[k], io_rows(st, k, p.sensitive)) for k, a in enumerate(st.labels)
+        }
+    return _Prepared(mod, states, stages, profile, memory[2], shared, funcs, traps, whys)
+
+
+def _materialize(p, mod, states):
+    return portable.materialize(
+        mod,
+        ((key, _held(p, image), rows) for key, (_, image, rows) in states.items()),
+        prologue_name(p),
+    )
+
+
+def portable_modules(p, prefix=None):
+    """Emit the initialized MLIR of each state directly, without constructing C syntax."""
+    prepared = _prepare(p, prefix, lambda _: None, False, False, "isolated", None, None)
+    return _materialize(p, prepared.mod, prepared.states)
+
+
 def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-positional-arguments
     p,
     header="cgen.h",
@@ -669,61 +744,17 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
         now = time.perf_counter()
         times[part], start = times.get(part, 0) + now - start, now
 
-    symbols, funcs = [], p.funcs
-    if p.fixed is not None and p.fixed.size:
-        funcs = copy.deepcopy(funcs)
-        symbols = _guard_symbols(funcs, _reads_fixed(p.image, p.starts, p.fixed))
-    memory = _memory(p)
-    access = AccessFacts(p.image, p.opcodes, memory[0].pairs)
-    scratch = scratch_bytes(p, funcs, access)
-    shared = cyclic_scratch(funcs, scratch, access.pairs)
-    text, traps, whys, regfile = emit.emit(
-        funcs,
-        p.entries,
-        bool(p.sensitive),
-        len(symbols),
-        scratch - shared,
-        dead_pcs(p, funcs),
-        None if p.below is None else (p.below, p.volatile),
-    )
-    run = mlir.runner(build=True) if prefix is None else prefix
-    if run is None:
-        raise RuntimeError(f"needs {', '.join(mlir.TOOLS)} on PATH or Docker")
-    optimized = mlir.optimize(text, run, emit.procedures(funcs))
-    top = mlir.parse(optimized)
     observer = inventory.observer.get()
     capture = observer is not None and observer.boundary
-    profile = mlirprofile.capture(optimized, top) if capture else None
-    ids = mlirprofile.operation_ids(top) if observer else None
-    del optimized
-    timed("mlir")
-    mod = _module(p, top, memory, symbols, regfile, placed=placed, compact=compact, layout=layout)
-    mod.storage_policy = storage
-    mod.access = access
-    stages = {"mlir": observer.operations(mod, ids=ids)} if observer else None
-    del ids
-    mod.combine(run)
-    if stages is not None:
-        stages["llvm"] = observer.operations(mod)
-    mod.prune()
-    if p.init is None:
-        states = {None: (0, p.image, None)}
-    else:
-        st = p.init[1]
-        states = {
-            a: (k, st.states[k], io_rows(st, k, p.sensitive)) for k, a in enumerate(st.labels)
-        }
+    prepared = _prepare(p, prefix, timed, placed, compact, storage, layout, observer)
+    mod, states, stages = prepared.mod, prepared.states, prepared.stages
     if capture:
-        modules = portable.materialize(
-            mod,
-            ((key, _held(p, image), rows) for key, (_, image, rows) in states.items()),
-            prologue_name(p),
-        )
+        modules = _materialize(p, mod, states)
     mod.partition()
     if stages is not None:
         stages["partition"] = observer.operations(mod)
     timed("layout")
-    mod.frame = shared.intersection(mod.state.scalars).difference(mod.var_at)
+    mod.frame = prepared.shared.intersection(mod.state.scalars).difference(mod.var_at)
     mod.plan_names()
     mod.structure()
     if stages is not None:
@@ -745,7 +776,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     if split:
         parts, head = units.split(c, entries, unit_of)
         extern = ["CGEN_EXTERN", *(cn.Printer(mod.marks.recs).visit(d) + ";" for d in head)]
-    trap_pcs = [key[1] for key in traps]
+    trap_pcs = [key[1] for key in prepared.traps]
     made = {
         a: _header_of(p, mod, text, plan, x, named=named, extern=extern, traps=trap_pcs)
         for a, x in states.items()
@@ -754,7 +785,11 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     single = units.single(c)
     c_text, order = cn.render(single, mod.marks.recs, pieces=mod.pieces, accesses=accesses)
     trap_info = trapinfo.trap_info(
-        funcs, traps, whys, mod.uses.traps, {"stores": p.stores or {}, "jumps": p.jumps or {}}
+        prepared.funcs,
+        prepared.traps,
+        prepared.whys,
+        mod.uses.traps,
+        {"stores": p.stores or {}, "jumps": p.jumps or {}},
     )
     emission, line = cost.emission(mod, order, trap_info)
     line_map = {} if capture and lines else None
@@ -775,8 +810,8 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
     headers = {a: cn.format_h(h) for a, (h, _, _) in made.items()}
     info = {
         "times": times,
-        **_info(p, mod, memory[2]),
-        "traps": {k: key for key, k in traps.items() if k in mod.uses.traps},
+        **_info(p, mod, prepared.cells),
+        "traps": {k: key for key, k in prepared.traps.items() if k in mod.uses.traps},
         "trap_info": trap_info,
         "trap_kinds": trapinfo.count_kinds(trap_info),
         "runtime_traps": {OOB_TRAP: "unheld"} if text.helpers & OOB_HELPERS else {},
@@ -802,7 +837,7 @@ def render(  # pylint: disable=too-many-locals,too-many-arguments,too-many-posit
                 mod.marks.recs,
                 line_map,
             )
-            sample = boundary.evidence(profile, plan, fixture, modules)
+            sample = boundary.evidence(prepared.profile, plan, fixture, modules)
         observer.record(p, mod, stages, accesses, info, files if split else c_text, sample)
     if named is not None:
         info = named.info(info)
