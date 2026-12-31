@@ -380,3 +380,39 @@ def test_switch_selector_bounds(prefix):
     f = funcs_of(parsed(prefix, body))["play"]
     load = next(op for op in f.walk() if op.name == "memref.load")
     assert set(portable._edge_addresses(f, load)) == {(257, 258), (511, 512)}
+
+
+@pytest.mark.parametrize(("other", "role"), [(4, "flags"), (12, "packed_bits"), (3, None)])
+def test_bitfield_evidence(prefix, other, role):
+    f = funcs_of(
+        parsed(
+            prefix,
+            f"""
+    func.func @play(%x:i8) -> (i8,i8) {{
+        %a=arith.constant 1:i8
+        %b=arith.constant {other}:i8
+        %lo=arith.andi %x,%a:i8
+        %hi=arith.andi %b,%x:i8
+        return %lo,%hi:i8,i8
+    }}
+    """,
+        )
+    )["play"]
+    assert portable_records._masked(f, f.blocks[0].args[0][0]) == role
+
+
+def test_player_preserves_consumed_reads_without_bus_reads(prefix, tmp_path):
+    image, labels, loaded = cg.assemble("""
+    entry: LDA $C010
+           STA $C000,X
+           RTS
+    end:
+    """)
+    with inventory.collect():
+        code, header, info = cg.translate(prefix, image, labels, loaded)
+    assert "io_bus_read(" not in code
+    assert [(r["operation"], r["access_role"]) for r in info["inventory"]["io"]] == [
+        ("io_read", "data"),
+        ("io_write", "data"),
+    ]
+    cg.play(tmp_path, code, header, image, labels, cg.entry_calls([0, 255]), ())

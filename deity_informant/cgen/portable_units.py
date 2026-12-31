@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 
-from . import mlir, portable_tails, portable_words, units, relocations
+from . import mlir, portable_shifts, portable_tails, portable_words, units, relocations
 
 _STATE = object()
 
@@ -53,6 +53,7 @@ def _entry(op):
 def _partition(text, entries, init, split, *, relocatable=True, members=()):
     ops = mlir.parse(text).regions[0][0].ops
     portable_words.carry(ops)
+    portable_shifts.fold(ops)
     if relocatable:
         ops = relocations.separate(ops, init)
     symbols = {op.prop("sym_name"): op for op in ops}

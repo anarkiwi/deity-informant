@@ -125,13 +125,13 @@ class Layout:
         }
         mod.padding = {self.storage.get(name, name): v for name, v in mod.padding.items()}
 
-    def view(self, base, cells, *, stride=1):
+    def view(self, base, cells, *, stride=None):
         """Return a name only if every witnessed byte belongs to the declared slice."""
         found = self.locate(base)
         if not found or not cells:
             return None
         table, k = found
-        if table.stride != stride or not all(
+        if (stride is not None and table.stride != stride) or not all(
             a in table.places or (k < 0 and base <= a < table.address) for a in cells
         ):
             return None

@@ -189,3 +189,22 @@ def test_source_growth_due_to_names():
     long = analyze(program.replace("a", "argument"))
     assert long["c_body_tokens"] == short["c_body_tokens"]
     assert long["c_identifier_bytes"] - short["c_identifier_bytes"] == 14
+
+
+def test_masked_high_byte_and_loop_updates():
+    counts = analyze("""
+        uint16_t visit(uint16_t x, uint16_t y, uint8_t k) {
+            uint8_t lo = x;
+            uint8_t hi = (x >> 8) & 0x0fu;
+            do {
+                x = x >> 1;
+                y <<= 1;
+                x = y >> 2;
+            } while (--k);
+            x >>= 2;
+            return lo | ((uint16_t)hi << 8);
+        }
+    """)
+    assert counts["c_word_splits"] == counts["c_masked_word_splits"] == 1
+    assert counts["c_word_rejoins"] == 1
+    assert counts["c_in_place_loop_shifts"] == 2

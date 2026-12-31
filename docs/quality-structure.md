@@ -122,6 +122,13 @@ statements. Other parse errors fail measurement.
   from the same word in straight-line code. The source and first lane
   must survive to the second write. Low-byte truncation and masking by
   255 are recognized, as is the high byte shifted right by eight.
+  `masked_word_splits` counts the subset with a further nonzero mask
+  narrower than 255 on that high byte. Extracting individual bytes for
+  separate stores can be necessary even when the computation stays wide.
+* `in_place_loop_shifts` counts assignments in structured loops that
+  shift a scalar local or parameter back into itself. It includes
+  compound shifts. This measures a syntactic pattern, and other effects
+  may require the loop.
 * `word_rejoins` counts join sites reachable from a split with both
   lanes in order and no intervening direct write to either lane.
   `loop_word_rejoins` requires a path crossing a backedge to a header

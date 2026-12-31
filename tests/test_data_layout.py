@@ -66,3 +66,11 @@ def test_view_with_offset(prefix, tmp_path):
     assert "pitch_less1_lo[" in code
     assert info["layout"]["views"]["pitch_hi"] == labels["ahi"]
     plays(tmp_path, cg.assemble(PARALLEL)[0], labels, code, info, 8, accs=(0,))
+
+
+def test_strided_alias_in_dense_backing():
+    layout = Layout([Table(64, 4, "frequency_lo", stride=7)])
+    assert layout.view(64, (64, 71, 78), stride=1) is None
+    assert layout.view(64, (64, 71, 79)) is None
+    assert layout.view(64, (64, 71, 85)) == "frequency_lo"
+    assert layout.view(71, (71, 78)) == "frequency_at1_lo"

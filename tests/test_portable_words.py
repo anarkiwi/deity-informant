@@ -331,3 +331,55 @@ def test_mixed_merge_anchors_repeated_join(prefix, tmp_path):
     }
     """,
     )
+
+
+MASKED = """
+func.func @play(%a:i8,%b:i8)->i16 {
+    %bits=arith.constant 8:i16
+    %mask=arith.constant 15:i8
+    %limit=arith.constant 11:i8
+    %x=func.call @pack(%a,%b):(i8,i8)->i16
+    %s=arith.shrui %x,%bits:i16
+    %hi=arith.trunci %s:i16 to i8
+    %lo=arith.trunci %x:i16 to i8
+    %h=arith.andi %hi,%mask:i8
+    %hit=arith.cmpi eq,%h,%limit:i8
+    cf.cond_br %hit,^limit,^join(%lo,%h:i8,i8)
+^limit:
+    cf.br ^join(%lo,%limit:i8,i8)
+^join(%l:i8,%u:i8):
+    %sum=func.call @pack(%l,%u):(i8,i8)->i16
+    return %sum:i16
+}
+"""
+
+
+def test_masked_merge_keeps_one_word(prefix, tmp_path):
+    result, fn = _module(prefix, MASKED)
+    assert [typ for _, typ in fn.blocks[-1].args] == ["i16"]
+    mask = next(op for op in fn.walk() if op.name == "arith.andi")
+    assert fn.const_of(mask.args[1]) == 4095
+    _execute(
+        tmp_path,
+        result,
+        """
+        int main(void) {
+            for(unsigned k=0;k<65536;++k)
+                assert(play(k,k>>8)==(k&4095u));
+        }
+    """,
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        MASKED.replace("cmpi eq", "cmpi ne"),
+        MASKED.replace("%lo,%limit:i8", "%lo,%a:i8"),
+        MASKED.replace("%lo,%h:i8", "%a,%h:i8"),
+        MASKED.replace("andi %hi", "andi %a"),
+    ],
+)
+def test_mask_needs_proven_lanes(prefix, source):
+    _, fn = _module(prefix, source)
+    assert [typ for _, typ in fn.blocks[-1].args] == ["i8", "i8"]

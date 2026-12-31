@@ -277,6 +277,16 @@ and `index` fields are available to format-aware clients.
 `io_bus_read` and `io_bus_write` name explicitly identified bus cycles.
 They use the same host callbacks as the ordinary data operations. Sensitive
 reads retain their order even when no computation uses their result.
+
+Use the default `sensitive_reads=()` on `translate` for a player when
+the device model has no read-sensitive addresses. This permits unused
+bus reads to disappear. The model's sensitive reads are always included.
+To check an exact bus trace, pass every volatile address in
+`sensitive_reads`. The full replay scorecard uses this mode.
+A word can cross branches as a single value even when the high byte
+has a mask. The output still performs each byte store in program order.
+Record names such as `flags`, `packed_bits` and `shift_count` describe
+observed operations. A supplied layout can provide format-specific names.
 The default keeps structured branches in their original functions.
 `Output(outline=None)` extracts shared continuations and
 `Output(outline=True)` also permits separate branch helpers.

@@ -6,7 +6,7 @@ from itertools import count
 
 import networkx as nx
 
-from . import arithmetic, mlir
+from . import arithmetic, mlir, portable_masked
 
 
 def _join(fn):
@@ -204,6 +204,10 @@ def _rewrite(f, calls):
         joins[tuple(op.args)][op.parent.name] = op.res[0]
     pending = deque(pair for pair in joins if pair[0] in f.arg_src and pair[1] in f.arg_src)
     direct = {pair: word for pair in joins if (word := _whole(f, pair))}
+    fresh = (v for i in count() if (v := f"%diword{i}") not in f.types).__next__
+    masked, merges = portable_masked.merges(f, fresh)
+    direct.update(masked)
+    pending.extend(merges)
     if not pending and not direct:
         return {}
     graph = nx.DiGraph()
@@ -213,7 +217,6 @@ def _rewrite(f, calls):
     dom = nx.immediate_dominators(graph, entry)
     dom[entry] = entry
     blocks = {b.name: b for b in f.blocks}
-    fresh = (v for i in count() if (v := f"%diword{i}") not in f.types).__next__
     available, edits = direct.copy(), defaultdict(dict)
     for term, i, j, source in _promotions(f, pending, blocks, available, joins, dom, fresh):
         if not source:

@@ -21,7 +21,7 @@ _MASK = {b"uint8_t": 255, b"uint16_t": 65535, b"bool": 1}
 _IO = {b"io_read", b"io_write", b"io_bus_read", b"io_bus_write"}
 _COUNTERS = """
 source_bytes function_bytes body_tokens identifier_bytes expressions redundant_casts redundant_masks redundant_flag_tests
-word_locals word_arithmetic byte_carry_tests word_carry_tests named_loads word_joins word_splits word_rejoins loop_word_rejoins
+word_locals word_arithmetic byte_carry_tests word_carry_tests named_loads word_joins word_splits masked_word_splits word_rejoins loop_word_rejoins
 helper_functions single_caller_helpers single_call_helpers
 temporaries temp_definitions reused_temporaries temp_redefinitions max_temp_definitions
 array_accesses generic_array_accesses io_data_accesses field_accesses named_field_accesses
@@ -30,7 +30,7 @@ io_address_ops max_io_address_ops io_addresses
 functions statements parameters locals max_parameters max_locals max_statements
 cyclomatic max_cyclomatic max_nesting max_expression_depth
 ifs switches trap_calls trap_branches mask_branches
-loops counted_for literal_tests switch_loops forward_blocks natural_loop_headers
+loops in_place_loop_shifts counted_for literal_tests switch_loops forward_blocks natural_loop_headers
 irreducible_regions gotos forward_gotos backward_gotos shared_target_gotos
 return_gotos irreducible_gotos unreachable_gotos
 casts byte_casts word_casts masks shifts byte_shifts bit_tests byte_limits
@@ -312,12 +312,17 @@ class _Uses:
         if self.types[target] != b"uint8_t":
             return
         value = _uncast(rhs)
-        high = _operator(value) == b">>" and _integer(_field(value, "right")) == 8
-        if high or (_operator(value) == b"&" and _integer(_field(value, "right")) == 255):
+        mask = _integer(_field(value, "right")) if _operator(value) == b"&" else None
+        if mask is not None:
             value = _uncast(_field(value, "left"))
+        high = _operator(value) == b">>" and _integer(_field(value, "right")) == 8
+        if high:
+            value = _uncast(_field(value, "left"))
+        if mask is not None and not (mask == 255 or (high and 0 < mask < 255)):
+            return
         word = _symbol(value, scope)
         if self.types.get(word) == b"uint16_t":
-            self.parts[stmt].append((word, high, target))
+            self.parts[stmt].append((word, high, target, mask not in (None, 255)))
 
     def join(self, node, parts, scope):
         self.counts["word_joins"] += 1
@@ -350,14 +355,15 @@ class _Uses:
                     pending = {
                         w: p for w, p in pending.items() if w not in changed and p[1] not in changed
                     }
-                for word, high, lane in self.parts.get(stmt, ()):
+                for word, high, lane, masked in self.parts.get(stmt, ()):
                     prev = pending.pop(word, None)
                     if prev and prev[0] != high and prev[1] != lane:
                         pair = (prev[1], lane) if high else (lane, prev[1])
                         splits[pair].add(stmt)
                         self.counts["word_splits"] += 1
+                        self.counts["masked_word_splits"] += masked or prev[2]
                     else:
-                        pending[word] = high, lane
+                        pending[word] = high, lane, masked
                 if graph.out_degree(stmt) != 1:
                     break
                 child = next(iter(graph[stmt]))
@@ -535,6 +541,21 @@ def _control(node, counts):
             counts["literal_tests"] += _integer(_field(cond, "right")) is not None
 
 
+def _shift_update(node, scope):
+    """A shift assigned back to its scalar operand inside a structured loop."""
+    target = _symbol(_field(node, "left"), scope)
+    if not target:
+        return False
+    if _operator(node) in (b">>=", b"<<="):
+        return True
+    value = _uncast(_field(node, "right"))
+    return (
+        _operator(node) == b"="
+        and _operator(value) in (b">>", b"<<")
+        and _symbol(_uncast(_field(value, "left")), scope) == target
+    )
+
+
 def _function(fn, counts, seen, addresses, uses):
     params = _field(_field(fn, "declarator"), "parameters")
     names, scope = {}, {}
@@ -601,6 +622,8 @@ def _function(fn, counts, seen, addresses, uses):
             counts["max_nesting"] = max(counts["max_nesting"], depth)
         if kind in ("assignment_expression", "init_declarator", "update_expression"):
             uses.assign(node, scope)
+            if active and kind == "assignment_expression":
+                counts["in_place_loop_shifts"] += _shift_update(node, scope)
         if kind.endswith("_expression") and kind != "parenthesized_expression":
             _expression(node, counts, addresses, uses, scope)
             expr += 1
