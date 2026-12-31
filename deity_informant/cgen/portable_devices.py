@@ -1,6 +1,5 @@
 """Recover indexed device addresses and ordered word writes in executable SSA."""
 
-from collections import Counter
 from dataclasses import replace
 import re
 
@@ -384,28 +383,6 @@ def _fixed(f, names):
                     yield addr, (reg, None)
 
 
-def _prune(f, found):
-    """Discard unused pure address and lane expressions without discarding any load."""
-    users = Counter(arg for op in f.walk() for arg in op.args)
-    dead = set()
-    pending = list(f.defs.keys() - users.keys())
-    while pending:
-        v = pending.pop()
-        op = f.defs.get(v)
-        if (
-            op
-            and len(op.res) == 1
-            and (v in found or op.name.startswith("arith.") or op.name == "memref.get_global")
-        ):
-            dead.add(op)
-            for arg in op.args:
-                users[arg] -= 1
-                if not users[arg]:
-                    pending.append(arg)
-    for block in f.blocks:
-        block.ops = [op for op in block.ops if op not in dead]
-
-
 def recover(ops, semantics, tables, names):
     """Keep the metadata and private declarations local to one translation unit."""
     if not names:
@@ -432,7 +409,11 @@ def recover(ops, semantics, tables, names):
         if found and _extract(f, found, context, helpers, join):
             propagate.append(f)
         if found or name in direct:
-            _prune(f, found)
+            f.erase_unused(
+                op
+                for v, op in f.defs.items()
+                if v in found or op.name.startswith("arith.") or op.name == "memref.get_global"
+            )
     for f in propagate:
         f.index()
         calls = [op for op in f.walk() if op.prop("callee") == "@" + join]

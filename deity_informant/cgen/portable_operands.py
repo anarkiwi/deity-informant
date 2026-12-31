@@ -4,6 +4,7 @@ from collections import defaultdict
 from functools import reduce
 from operator import or_
 
+from ..effects import propagate
 from . import arithmetic, portable_calls
 
 _INPUT = {
@@ -166,14 +167,7 @@ def _sources(stores, known, outputs):
                 parents[dest].add(source)
             else:
                 sinks[source].add((None, role))
-    pending = set(sinks)
-    while pending:
-        dest = pending.pop()
-        for source in parents[dest]:
-            if not sinks[dest] <= sinks[source]:
-                sinks[source].update(sinks[dest])
-                pending.add(source)
-    return sinks
+    return propagate(sinks, parents)
 
 
 def recover(mod, program, views, candidates, targets):

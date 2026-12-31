@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from ..effects import propagate
 from .func import is_write
 
 
@@ -40,14 +41,7 @@ def _feeds(f):
         parents[arg].update(op.args[i] for op, i, _ in incoming)
     for op in f.walk():
         _transfer(op, sinks, parents)
-    pending = set(sinks)
-    while pending:
-        v = pending.pop()
-        for x in parents.get(v, ()):
-            if not sinks[v] <= sinks[x]:
-                sinks[x].update(sinks[v])
-                pending.add(x)
-    return sinks
+    return propagate(sinks, parents)
 
 
 def _inputs(f, value):

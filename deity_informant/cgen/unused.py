@@ -11,6 +11,7 @@ import re
 from itertools import count
 
 from . import mlir
+from .provenance import Provenance
 
 AT, STAND, DECIDED = "cgen.at", "cgen.stand", "cgen.decided"
 PASS = (
@@ -193,13 +194,15 @@ def _recompute(f, call, spec, constants, ops):
     return v
 
 
-def _forwarded(f, through, columns):
+def _forwarded(f, graph):
     """Results recoverable from arguments, constants or earlier results on every exit."""
     seen = {}
+    columns = zip(*(op.args for op in graph.returns[f.name]), strict=True)
     for i, column in enumerate(columns):
         values = set(column)
-        if i in through:
-            yield i, "argument", through[i]
+        origins = {p for v in values for p, _ in graph.trace(f.name, v, symbolic=True)}
+        if len(origins) == 1 and None not in origins:
+            yield i, "argument", origins.pop()
         elif column in seen:
             yield i, "result", seen[column]
         elif all(f.defining(x, "arith.constant") for x in values):
@@ -211,9 +214,11 @@ def _forwarded(f, through, columns):
         seen.setdefault(column, i)
 
 
-def forward(funcs, through, columns):
+def forward(funcs):
     """Bypass proven call results. Dead-value elimination owns signature changes."""
-    plans = {f.name: list(_forwarded(f, through[f.name], cols)) for f, cols in columns.items()}
+    private = [f for f in funcs if f.private]
+    graph = Provenance(private)
+    plans = {f.name: list(_forwarded(f, graph)) for f in private}
     changed = False
     for f in funcs:
         sub, constants, after = {}, {}, {}

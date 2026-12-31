@@ -1,9 +1,8 @@
 """Follow byte producers through SSA edges, calls and returns in executable modules."""
 
-from collections import defaultdict
 import re
 
-from . import composition, mlir, portable_pairs
+from . import composition, mlir, portable_pairs, provenance
 
 _SITE = re.compile(r'^"(words|tables):(\d+)"')
 _OPS = {
@@ -35,24 +34,6 @@ def _leaf(fn, op):
     return {"kind": "unresolved", "operation": op.name}
 
 
-def _reachable(blocks):
-    """Follow only executable edges. The DI trap ABI cannot return to its caller."""
-    by_name = {block.name: block for block in blocks}
-    seen = set()
-    todo = [blocks[0]]
-    while todo:
-        block = todo.pop()
-        if block in seen:
-            continue
-        seen.add(block)
-        for i, op in enumerate(block.ops):
-            if op.name == "func.call" and op.prop("callee") == "@trap":
-                del block.ops[i + 1 :]
-                break
-        todo.extend(by_name[s] for s in block.ops[-1].succs)
-    return [b for b in blocks if b in seen]
-
-
 def _composition(args, low, high):
     if args[0] == args[1]:
         return "repeated"
@@ -66,13 +47,11 @@ def _composition(args, low, high):
     return "unknown"
 
 
-class Origins:
+class Origins(provenance.Provenance):
     """A module-local index of entry arguments, branch arguments and return paths."""
 
     def __init__(self, module):
-        self.funcs = {}
-        self.calls = defaultdict(list)
-        self.returns = defaultdict(list)
+        super().__init__()
         self.views = []
         self.private = set()
         for op in mlir.parse(module).regions[0][0].ops:
@@ -81,97 +60,29 @@ class Origins:
             name = op.prop("sym_name")
             if op.prop("sym_visibility") == "private":
                 self.private.add(name)
-            f = self.funcs[name] = mlir.Values(_reachable(op.regions[0]))
-            for inst in f.walk():
-                if inst.name == "func.call":
-                    self.calls[inst.prop("callee")[1:]].append((name, inst))
-                elif inst.name == "func.return":
-                    self.returns[name].append(inst)
+            self.index(name, op.regions[0])
+            for inst in self.funcs[name].walk():
                 if inst.name in ("func.call", "memref.load", "memref.store") and (
                     site := _SITE.match(inst.where)
                 ):
                     self.views.append((site[1], int(site[2]), name, inst))
 
-        self.params = {
-            (name, v): i
-            for name, fn in self.funcs.items()
-            for i, (v, _) in enumerate(fn.blocks[0].args)
-        }
-        roots = {(name, v) for kind, _, name, op in self.views if kind == "words" for v in op.args}
-        self.summaries = self._solve(roots)
+    def follow(self, name):
+        return name in self.private
 
-    def _transfer(self, key, read):
-        name, value = key
-        fn = self.funcs[name]
-        if value in fn.arg_src:
-            for op, i, _ in fn.arg_src[value]:
-                yield from read((name, op.args[i]))
-            return
-        op = fn.defs.get(value)
-        if op is not None:
-            if op.name == "func.call" and (target := op.prop("callee")[1:]) in self.funcs:
-                for ret in self.returns[target]:
-                    column = ret.args[op.res.index(value)]
-                    for origin in read((target, column)):
-                        if origin in self.params:
-                            yield from read((name, op.args[self.params[origin]]))
-                        else:
-                            yield origin
-                return
-            if op.name in ("arith.trunci", "arith.extui", "arith.extsi", "arith.select"):
-                for v in op.args[int(op.name == "arith.select") :]:
-                    yield from read((name, v))
-                return
-        yield key
-
-    def _solve(self, roots):
-        """Least fixed point over demanded results, substituting formals at the exact call."""
-        pending = set(roots)
-        summaries = {}
-        users = defaultdict(set)
-
-        def read(dep):
-            users[dep].add(current)
-            if dep not in summaries:
-                pending.add(dep)
-            return summaries.get(dep, ())
-
-        while pending:
-            current = pending.pop()
-            dest = summaries.setdefault(current, set())
-            delta = set(self._transfer(current, read)) - dest
-            if not delta:
-                continue
-            dest.update(delta)
-            pending.update(users[current])
-            for origin in delta:
-                if origin in self.params:
-                    pending.update(
-                        (caller, call.args[self.params[origin]])
-                        for caller, call in self.calls[origin[0]]
-                        if (caller, call.args[self.params[origin]]) not in summaries
-                    )
-        return summaries
+    def _local(self, name, value, role, symbolic, link):
+        op = self.funcs[name].defining(
+            value, "arith.trunci", "arith.extui", "arith.extsi", "arith.select"
+        )
+        if not op:
+            return (name, value), role
+        for arg in op.args[int(op.name == "arith.select") :]:
+            link((name, arg, role, symbolic))
+        return None
 
     def producers(self, name, value):
-        """Resolve open formal parameters over all callers of the containing definition."""
-        pending = [(name, value)]
-        visited = set()
-        leaves = set()
-        while pending:
-            key = pending.pop()
-            if key in visited:
-                continue
-            visited.add(key)
-            for origin in self.summaries[key]:
-                if origin in self.params and origin[0] in self.private and self.calls[origin[0]]:
-                    pending.extend(
-                        (caller, call.args[self.params[origin]])
-                        for caller, call in self.calls[origin[0]]
-                    )
-                else:
-                    leaves.add(origin)
-        for owner, v in sorted(leaves):
+        """Preserve argument identities and deterministic producer order."""
+        for (owner, v), _ in sorted(self.trace(name, value)):
             fn = self.funcs[owner]
             op = fn.defs.get(v)
             if op is None:

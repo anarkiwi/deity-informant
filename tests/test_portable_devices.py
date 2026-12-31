@@ -109,6 +109,27 @@ def _emit(prefix, text=_MODULE, *, images=(bytes([0, 2, 4]),), writes=()):
     return emit(portable_units._module(ops), semantics=semantics, options=Options(group_state=True))
 
 
+def test_device_cleanup_keeps_unused_load_and_effects(prefix):
+    ops = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], _MODULE)).regions[0][0].ops
+    fn = mlir.Values(ops[-1].regions[0])
+    load = next(op for op in fn.walk() if op.name == "memref.load")
+    load.view_id = 15
+    tables = {15: ("offsets", 0, ((0, 0), (1, 2), (2, 4)))}
+    semantics = Semantics(records={"cache": ("channels", ("lo", "hi"))})
+    portable_devices.recover(ops, semantics, tables, _name)
+    fn.index()
+    assert load in fn.walk() and load.res[0] not in fn.users
+    calls = [op.prop("callee") for op in fn.walk() if op.name == "func.call"]
+    assert calls == ["@write_pair_hi_lo"]
+    body = next(op for op in ops if op.prop("sym_name") == "write_pair_hi_lo")
+    effects = [
+        op.prop("callee")
+        for op in body.regions[0][0].ops
+        if op.prop("callee") in ("@io_bus_read", "@io_write")
+    ]
+    assert effects == ["@io_bus_read", "@io_write"] * 2
+
+
 def test_interleaved_effect_order(prefix, tmp_path):
     result = _emit(prefix)
     assert "write_pair_hi_lo(" in result.source

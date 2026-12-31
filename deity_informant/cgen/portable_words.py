@@ -1,6 +1,6 @@
 """Carry proven low/high pairs as single SSA words across executable MLIR edges."""
 
-from collections import Counter, defaultdict, deque
+from collections import defaultdict, deque
 from dataclasses import replace
 from itertools import count
 import re
@@ -294,15 +294,9 @@ def _rewrite(f, calls):
         _branch(term, changes)
     for block in f.blocks:
         _lower(block, lanes, fresh)
-    refs = Counter()
     for op in f.walk():
         op.args = [aliases.get(v, v) for v in op.args]
-        refs.update(op.args)
-    for kind in ("arith.trunci", "arith.shrui"):
-        for op in discard:
-            if op.name == kind and not refs[op.res[0]]:
-                op.parent.ops.remove(op)
-                refs.subtract(op.args)
+    f.erase_unused(discard)
     return aliases
 
 

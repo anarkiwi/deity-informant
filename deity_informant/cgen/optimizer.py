@@ -548,23 +548,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         reachable return, through block arguments and the calls that forward theirs) as the argument
         its call passes. Also fold duplicate and constant results. Return whether
         any use changed so dead-value elimination can trim signatures."""
-        columns = {f: f.return_columns() for f in self.funcs if f.private}
-        through = {f.name: {} for f in columns}
-        changed = True
-        while changed:
-            changed = False
-            for f, results in columns.items():
-                params = [a for a, _ in f.blocks[0].args]
-                have = through[f.name]
-                for j, values in enumerate(results):
-                    if j in have:
-                        continue
-                    ps = {f.param_of(v, through, set()) for v in values}
-                    p = ps.pop() if len(ps) == 1 else None
-                    if p is not None and f.types[params[p]] == f.types[values[0]]:
-                        have[j] = p
-                        changed = True
-        return unused.forward(self.funcs, through, columns)
+        return unused.forward(self.funcs)
 
     def reg_iv(self, name, pcs, j):
         """The hull of the values register-file position ``j`` (``A``, ``X`` or ``Y``) holds at

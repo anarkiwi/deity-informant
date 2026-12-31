@@ -27,6 +27,25 @@ Rebuild the executable after upgrading deity-informant. From a checkout the same
 is `docker/build-di-state.sh`. Set `LLVM_CONFIG` and `CXX` to override `llvm-config-22` and
 `g++`.
 
+## SSA and call results
+
+MLIR promotes registers, inlines eligible calls and folds expressions.
+Its `remove-dead-values` pass removes unused arguments and results. DI
+tags each remaining position with its register identity.
+
+Return forwarding, byte origins and storage names share a traversal of
+MLIR block arguments and direct calls. Each callee result has a summary
+in terms of its formal parameters. Applying that summary at the requesting
+call keeps different callers separate, including across recursion. Edges
+after a nonreturning `trap` provide no evidence. Forwarding requires one
+unchanged argument on every returning path. Naming can also follow
+arithmetic operands, casts and the data arms of a select.
+
+Late word and device rewrites can leave unused lane extractions and
+device address helpers. Only expressions identified as discardable by
+the rewrite are eligible for cleanup. An unused load retains its
+original position and source location.
+
 ## Translation
 
 Load a raw binary at its origin. Address ranges in the inputs exclude the upper bound.
