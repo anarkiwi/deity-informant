@@ -2,12 +2,19 @@
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
-from deity_informant_emitc import Options, Semantics, emit
+from deity_informant_emitc import Flow, Options, Semantics, emit
 
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from test_portable_words import _execute
-from deity_informant.cgen import mlir, portable_devices, portable_units, portable_views
+from deity_informant.cgen import (
+    mlir,
+    portable_devices,
+    portable_inventory,
+    portable_units,
+    portable_views,
+)
 from deity_informant.devices import Named, ValuePart
 
 
@@ -23,6 +30,29 @@ def _name(address):
             ValuePart("PAIR", 16, 8 * lane, 255),
         )
     return None
+
+
+def test_flow_sources_and_outputs():
+    """Only canonical, unambiguous ordinary writes contribute a register role."""
+    names = {
+        4098: _name(4098),
+        4099: _name(4099),
+        4100: _name(4098),
+        4101: Named("CONTROL", None, 4101),
+        4102: Named("CONTROL", None, 4102),
+        4103: Named("MODE", None, 4103),
+    }
+    io = np.zeros(65536, dtype=bool)
+    io[4098:4104] = True
+    mod = SimpleNamespace(mem=SimpleNamespace(io=io), proof=None)
+    layout = SimpleNamespace(storage={"data": "steps"}, views={"phase": 100})
+    hints = portable_inventory.semantics(mod, SimpleNamespace(names=names.get), layout)
+    assert hints.flow.outputs == {
+        ("io_write", 0, 1): {4098: "pair_lo", 4099: "pair_hi", 4103: "mode"}
+    }
+    assert hints.addresses["io_bus_write", 0][4098] == "PAIR_LO1"
+    assert hints.flow.storage == {"steps"}
+    assert hints.flow.views == {"phase"}
 
 
 _MODULE = """
@@ -150,7 +180,7 @@ def test_shared_accessor_preserves_each_origin(prefix):
         + _MODULE.split("func.func @play")[1].replace('"first"', '"again"')
     )
     ops = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], source)).regions[0][0].ops
-    semantics = Semantics(records={"cache": ("channels", ("lo", "hi"))})
+    semantics = Semantics(records={"cache": ("channels", ("lo", "hi"))}, flow=Flow())
     tables = {15: ("offsets", 0, ((0, 0), (1, 2), (2, 4)))}
     origins = portable_devices.recover(ops, semantics, tables, _name)
     assert any(
@@ -158,6 +188,9 @@ def test_shared_accessor_preserves_each_origin(prefix):
         for locs in origins.values()
     )
     assert list(semantics.parameters) == ["write_pair_hi_lo"]
+    assert semantics.sinks["write_pair_hi_lo", 0] == "slot"
+    assert semantics.sinks["write_pair_hi_lo", 1] == "pair"
+    assert not semantics.flow.weak
     calls = [
         op.prop("callee")
         for fn in ops
@@ -166,6 +199,21 @@ def test_shared_accessor_preserves_each_origin(prefix):
         if op.prop("callee")
     ]
     assert calls.count("@write_pair_hi_lo") == 2
+
+
+def test_row_operand_has_no_device_role(prefix):
+    source = _MODULE.replace("%row = arith.shli %s,", "%row = arith.shli %other,").replace(
+        "@play(%s:i8,", "@play(%s:i8,%other:i8,"
+    )
+    ops = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], source)).regions[0][0].ops
+    hints = Semantics(records={"cache": ("channels", ("lo", "hi"))}, flow=Flow())
+    tables = {15: ("offsets", 0, ((0, 0), (1, 2), (2, 4)))}
+    portable_devices.recover(ops, hints, tables, _name)
+    name = "write_pair_hi_lo"
+    assert hints.parameters[name] == ("slot", "record_index", "pair")
+    assert hints.flow.weak == {(name, 1)}
+    assert (name, 1) not in hints.sinks
+    assert hints.sinks[name, 2] == "pair"
 
 
 _CALLS = """
@@ -202,6 +250,19 @@ def _calls(prefix, source, names=_name):
     hints = Semantics(parameters={"put": ("x", "value"), "relay": ("x", "value")})
     portable_devices.recover(ops, hints, {}, names)
     return emit(portable_units._module(ops), semantics=hints)
+
+
+def test_selector_parameters_and_offsets_are_proven(prefix):
+    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], _CALLS)
+    ops = mlir.parse(text).regions[0][0].ops
+    params = {name: ("x", "a") for name in ("put", "relay")}
+    flow = Flow(weak={(fn, i) for fn in params for i in range(2)})
+    hints = Semantics(parameters=params, flow=flow)
+    portable_devices.recover(ops, hints, {}, _name)
+    assert flow.weak == {("put", 1), ("relay", 1)}
+    assert flow.origins == {"offset:put:0", "offset:relay:0"}
+    assert hints.values["offset:put:0"] == "slot_offset"
+    assert hints.parameters["put"] == ("slot", "a")
 
 
 def test_private_calls_keep_byte_uses(prefix, tmp_path):

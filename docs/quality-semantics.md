@@ -75,10 +75,16 @@ selector. Its body preserves the observed order of state stores, bus
 reads and register writes. Intervening effects prevent extraction.
 Equivalent helper bodies share a definition and retain all source sites.
 
-Public inputs follow the entry ABI. Private parameter names come from
-retained register slots and the CPU provider's register file. Names for
-local snapshots and direct call operands use a known view, field or
-unambiguous destination. Merged values can lack a unique role. A byte
+Public inputs follow the entry ABI. DI supplies EmitC with exact layout
+symbols and views, canonical device write destinations, and the roles of
+selector and word operands in ordered transfers. Bus cycles carry no
+device value role. DI verifies each byte join before splitting the program
+into translation units, so a caller can use that proof even when the
+definition is in another file.
+
+EmitC can refine private CPU register names and generic record indices
+using value flow. Proven selector offsets and field indices keep their
+names. Merged values can lack a unique role. A byte
 assigned a constant can still be persistent mutable state. The fallback
 `global_XXXX` records its address and leaves the meaning unresolved.
 A supplied layout can name the byte explicitly.

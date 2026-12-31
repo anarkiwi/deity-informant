@@ -307,11 +307,11 @@ def _rewrite(f, calls):
 
 
 def carry(ops):
-    """Preserve executable word SSA through branches before linkage."""
+    """Preserve word SSA and return proven joins before linkage splits their callers."""
     funcs = [fn for fn in ops if fn.name == "func.func" and fn.regions[0] and fn.regions[0][0].ops]
     helpers = {"@" + fn.prop("sym_name") for fn in funcs if _join(fn)}
     if not helpers:
-        return
+        return set()
     unused = helpers.copy()
     for fn in funcs:
         blocks = fn.regions[0]
@@ -328,3 +328,4 @@ def carry(ops):
             )
     if unused:
         ops[:] = [op for op in ops if "@" + op.prop("sym_name") not in unused]
+    return {name[1:] for name in helpers - unused}

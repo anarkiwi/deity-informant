@@ -344,6 +344,11 @@ def _extract(f, found, context, helpers, join):
                 suffix = "_from_state" if loads else "" if row else "_io_only"
                 name = _fresh(f"write_{stem}{suffix}_{order}", reserved)
                 semantics.parameters[name] = tuple(params.values())
+                for i, arg in enumerate(args):
+                    if arg in (selector, word):
+                        semantics.sinks[name, i] = params[arg]
+                    elif semantics.flow is not None:
+                        semantics.flow.weak.add((name, i))
                 helpers[key] = name, [body]
             propagate |= any(
                 op.name == "func.call" and all(a in f.arg_src for a in op.args)
