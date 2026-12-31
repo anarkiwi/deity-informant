@@ -553,3 +553,60 @@ def test_unknown_access_respects_extent():
     assert not storage.unknown_access(mod)
     assert storage._pointer_span(memory, (1536, 1791), whole=True)
     assert not storage._pointer_span(memory, (1536, 1792), whole=True)
+
+
+@pytest.mark.parametrize(
+    "low, high, expected", [("0,255,14", "24,0,26", True), ("14,255,0", "26,0,24", False)]
+)
+def test_partial_pointer_selector(prefix, tmp_path, low, high, expected):
+    """A sparse selector must preserve the original field ranks in both start states."""
+    src = POINTER_FIELDS.replace(
+        "        INX",
+        """        TXA
+        AND #2
+        TAY
+        LDA partial_low,Y
+        STA $FD
+        LDA partial_high,Y
+        STA $FE
+        LDY #0
+        LDA #9
+        STA ($FD),Y
+        LDA $1800
+        STA $C000
+        LDA $1A0E
+        STA $C000
+        INX""",
+    ).replace("end:", f"partial_low: .byte {low}\npartial_high: .byte {high}\nend:")
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    assert ((0x1800, 0x1907, 0x1A0E) in info["state"]["fields"].values()) == expected
+    plays(tmp_path, image, labels, code, info, 12)
+
+
+@pytest.mark.parametrize("targets", [[1, 7], [1, 4, 7], None])
+def test_sparse_ram_crossing_device(targets):
+    """Preserve holes when a pointer can only access RAM on the certified paths."""
+    load = mlir.Op("memref.load", ["%v"], ["%m", "%i"], "", [])
+    fn = SimpleNamespace(
+        addr_iv=lambda _: (1, 7),
+        kivs=lambda _: None,
+        address=lambda _: "%i",
+        byte_index=lambda _: None,
+    )
+    mod = SimpleNamespace(
+        proof=SimpleNamespace(slots=None),
+        mem=SimpleNamespace(io=np.arange(8) == 4),
+        below=None,
+        addr_set=lambda *_: None,
+        reach_of=lambda *_: None,
+        certified=lambda *_: targets,
+        copy_ivs=lambda *_: [(20, (1, 7))],
+        path_accesses={(20, False): set(targets or ())},
+    )
+    mixed = {}
+    runs = portable._ram_bounds(mod, fn, load, mixed)
+    if targets == [1, 7]:
+        assert runs == [(1, 2), (7, 8)] and not mixed
+    else:
+        assert runs == [(1, 8)] and mixed == {load: "@io_read"}

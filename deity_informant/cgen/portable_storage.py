@@ -477,22 +477,23 @@ def selector(f, op, obj, intervals):
         if load not in intervals or not (indexed := f.byte_index(load)):
             return None
         base, index = indexed
-        if intervals[load] != [(base, base + obj.size)]:
+        runs = intervals[load]
+        if not runs or any(lo < base or hi > base + obj.size for lo, hi in runs):
             return None
-        span = slice(base, base + obj.size)
+        span = np.concatenate([np.arange(lo, hi) for lo, hi in runs])
         if (
             not f.mod.mem.constant[span].all()
             or f.mod.mem.vol[span].any()
             or f.mod.live[span].any()
         ):
             return None
-        parts.append((index, f.mod.starts[:, span].astype(np.int64)))
-    high, pages = parts[0]
-    low, offsets = parts[1]
-    if high != low:
+        parts.append((index, span - base, f.mod.starts[:, span].astype(np.int64)))
+    high, ranks, pages = parts[0]
+    low, other, offsets = parts[1]
+    if high != low or not np.array_equal(ranks, other):
         return None
-    ranks = obj.lane.projection((pages << 8) | offsets, obj.low)
-    if ranks is None or not (ranks == np.arange(obj.size)).all():
+    projected = obj.lane.projection((pages << 8) | offsets, obj.low)
+    if projected is None or not (projected == ranks).all():
         return None
     return high
 
