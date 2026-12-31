@@ -4,30 +4,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from deity_informant_evidence import provenance, runfacts
-from vagrant_moses import memmap, regnames
 
 from ..cgen import Translation, harness, inventory
-from ..devices import Model, Named
+from ..profiles import builtin
 from . import metrics
 from .asm import assemble
 
-_VOLATILE = ((memmap.SID_BASE, memmap.SID_BASE + memmap.SID_STRIDE),)
-
-
-def _registers():
-    """Canonical C64 names and group geometry from the machine model."""
-    names = {a: Named(n, None, a) for a, n in regnames.names(roms=()).items()}
-    for device in regnames.DEVICES.values():
-        for group in device.groups:
-            for offset, name in enumerate(group.fields):
-                for index in range(group.count):
-                    selector = "voice" if name in regnames.SID_VOICE_FIELDS else "index"
-                    reg = Named(name, index, group.base + offset, group.stride, selector)
-                    names[reg.addr] = reg
-    return names
-
-
-_C64 = Model({}, names=_registers().get)
+C64 = builtin("c64")
+_MEMORY = C64.spaces["memory"]
+_BASE, _SIZE = _MEMORY.banks["SID"]
+_VOLATILE = ((_BASE, _BASE + _SIZE),)
+_C64 = _MEMORY.model
 
 
 def exercise(case, *, timed=False, score=False):

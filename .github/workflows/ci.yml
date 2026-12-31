@@ -55,7 +55,7 @@ jobs:
           sudo ln -s /usr/lib/llvm-22/bin/mlir-opt /usr/lib/llvm-22/bin/mlir-translate /usr/lib/llvm-22/bin/opt /usr/local/bin/
           sh docker/build-di-state.sh "$RUNNER_TEMP/di-state"
           sudo install "$RUNNER_TEMP/di-state" /usr/local/bin/
-          pip install -e ".[dev]" -r docker/z80-requirements.txt
+          pip install -e ".[dev,disasm]" -r docker/z80-requirements.txt
       # The coverage gate measures the native lifter, so the extension is built into the
       # source tree beside the editable install.
       - name: Build native extension

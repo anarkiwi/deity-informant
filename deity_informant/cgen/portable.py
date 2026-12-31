@@ -587,6 +587,30 @@ def _function(f, storage, tables, dispatch, views, selectors):
     fresh = (f"%local{i}" for i in count() if f"%local{i}" not in f.types).__next__
 
     limits = dict(_table_limits(f, storage)) if f.mod.proof else {}
+    prefixes = defaultdict(list)
+    ranks = {}
+    for op in f.walk():
+        pair = selectors.get(op)
+        if not isinstance(pair, tuple) or pair in ranks:
+            continue
+        src, lane = pair
+        code = prefixes[f.arg_block[src].name]
+        for action, n in lane.operations():
+            c, dst = fresh(), fresh()
+            code.append(mlir.Op("arith.constant", [c], [], f"value = {n} : i8", [], ((), ("i8",))))
+            code.append(
+                mlir.Op(
+                    "arith." + action,
+                    [dst],
+                    [src, c],
+                    "",
+                    [],
+                    (("i8", "i8"), ("i8",)),
+                )
+            )
+            src = dst
+        code[-1].where = '"field_index"'
+        ranks[pair] = src
 
     def lower(op):
         if op in limits:
@@ -640,7 +664,8 @@ def _function(f, storage, tables, dispatch, views, selectors):
             or f.byte_index(op)
             or _projection(f, op, storage[op]) is not None
         ):
-            yield from _access(op, storage[op], fresh, f, tables, selectors.get(op))
+            selector = selectors.get(op)
+            yield from _access(op, storage[op], fresh, f, tables, ranks.get(selector, selector))
         elif view := views.lower(f, op, storage.get(op), fresh):
             yield from view
         elif op in storage:
@@ -651,7 +676,9 @@ def _function(f, storage, tables, dispatch, views, selectors):
         elif op.name != "memref.get_global":
             yield _clean(op)
 
-    blocks = [replace(b, ops=[x for op in b.ops for x in lower(op)]) for b in f.blocks]
+    blocks = [
+        replace(b, ops=prefixes[b.name] + [x for op in b.ops for x in lower(op)]) for b in f.blocks
+    ]
     return mlir.generic(replace(_clean(f.op), regions=[blocks]))
 
 
@@ -690,6 +717,8 @@ def materialize(mod, states, prologue, *, stable=False, layout=None):
     selectors = {}
     if mod.proof is not None:
         for f in mod.funcs:
+            for value, lane, ops in portable_storage.field_indices(f, storage, mixed, intervals):
+                selectors.update(dict.fromkeys(ops, (value, lane)))
             for op in f.walk():
                 obj = storage.get(op)
                 if obj and op.name in ("memref.load", "memref.store"):

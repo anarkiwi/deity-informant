@@ -10,7 +10,6 @@ from pathlib import Path
 
 import numpy as np
 from pypsid import PSID_MAGIC, SidFile
-from vagrant_moses import memmap
 
 from .. import batch
 from ..cgen.infojson import plain
@@ -275,6 +274,7 @@ def _psid(path, row):
         raise ValueError("expected flat PSID with explicit play entry and valid song")
     image = bytearray(65536)
     image[start:end] = sid.image
+    profile = exercise.C64.with_banks("SID", h.sid_addresses[1:]).spaces["memory"]
     return exercise.program(
         image,
         h.init_address or start,
@@ -282,7 +282,8 @@ def _psid(path, row):
         (start, end),
         row["plays"],
         initial=row["song"] - 1,
-        volatile=memmap.VOLATILE,
+        volatile=profile.volatile,
+        devices=profile.model,
         score=True,
     )
 

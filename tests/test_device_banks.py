@@ -5,7 +5,7 @@ import pytest
 from synthdev import MODEL, TIMER, TONE
 from deity_informant import NATIVE, wholeprog
 from deity_informant.smc.asm import assemble
-from deity_informant.devices import ALL, Model, Named, State, counter, derived, latch
+from deity_informant.devices import ALL, Model, Named, State, ValuePart, counter, derived, latch
 
 
 def test_banks_and_mirrors():
@@ -119,3 +119,10 @@ done:   RTS
     )
     regs = dict(program.regs)[labels["done"]]
     assert set(regs[1]) == {0} and set(regs[2]) == {0, 255}
+
+
+def test_banked_logical_register():
+    name = Named("TONE_FIRST", None, 2, part=ValuePart("TONE_LEVEL", 12, 0, 255))
+    model = Model({2: latch()}, names={2: name}.get).with_banks(2, 1, [4])
+    assert model.names(2) == name
+    assert model.names(4).part == ValuePart("TONE2_LEVEL", 12, 0, 255)

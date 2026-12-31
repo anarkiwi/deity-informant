@@ -582,3 +582,69 @@ def row_groups(objects):
             if previous == (first.low, lane_):
                 yield row
         previous = None
+
+
+def offset_sources(f, value, intervals, storage):
+    """Finite sources of a byte forwarded through joins and private function arguments."""
+    todo, seen, values = [(f, value)], set(), set()
+    while todo:
+        owner, v = todo.pop()
+        if (owner.name, v) in seen:
+            continue
+        seen.add((owner.name, v))
+        if (k := owner.const_of(v)) is not None:
+            values.add(k & 255)
+        elif incoming := owner.arg_src.get(v):
+            todo.extend((owner, term.args[pos]) for term, pos, _ in incoming)
+        elif (vector := owner.kvec(v)) is not None:
+            values.update(map(int, vector))
+        elif load := owner.defining(v, "memref.load"):
+            runs = intervals.get(load)
+            if not runs or load not in storage or storage[load].writable:
+                return None
+            mod = owner.mod
+            for lo, hi in runs:
+                span = slice(lo, hi)
+                if mod.mem.vol[span].any() or mod.live[span].any():
+                    return None
+                values.update(np.unique(mod.starts[:, span]).tolist())
+        elif owner.private and owner.arg_block.get(v) is owner.blocks[0]:
+            i = next(i for i, (arg, _) in enumerate(owner.blocks[0].args) if v == arg)
+            sites = owner.mod.sites[owner.name]
+            if not sites:
+                return None
+            todo.extend((caller, call.args[i]) for caller, call in sites)
+        else:
+            return None
+    return values
+
+
+def field_indices(f, storage, mixed, intervals):
+    """Select shared ranks only for isolated fields with a proved offset on every access."""
+    offsets, uses, required = {}, defaultdict(list), set()
+    for op in f.walk():
+        obj = storage.get(op)
+        if not obj or not obj.lane or not obj.lane.step or op in mixed or obj.lane.width() != "i8":
+            continue
+        pair = f.byte_index(op)
+        if not pair or pair[0] != obj.low or pair[1] not in f.arg_block:
+            continue
+        points = range(obj.low, obj.high + 1, obj.lane.step)
+        if not intervals.get(op) or any(b != a + 1 or a not in points for a, b in intervals[op]):
+            continue
+        key = pair[1], obj.lane
+        uses[key].append(op)
+        if obj.writable and f.mod.operand_cells[obj.low : obj.high + 1 : obj.lane.step].all():
+            required.add(key)
+    for (value, layout), ops in uses.items():
+        if (value, layout) not in required:
+            continue
+        if value not in offsets:
+            offsets[value] = offset_sources(f, value, intervals, storage)
+        origins = offsets[value]
+        if not origins:
+            continue
+        reached = {a - storage[o].low for o in ops for a, _ in intervals[o]}
+        if not reached <= origins:
+            continue
+        yield value, layout, ops

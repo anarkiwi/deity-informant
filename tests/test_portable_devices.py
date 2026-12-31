@@ -7,14 +7,21 @@ from deity_informant_emitc import Options, Semantics, emit
 
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from test_portable_words import _execute
-from deity_informant.cgen import mlir, portable_devices, portable_units
-from deity_informant.devices import Named
+from deity_informant.cgen import mlir, portable_devices, portable_units, portable_views
+from deity_informant.devices import Named, ValuePart
 
 
 def _name(address):
     if 4096 <= address < 4102:
         lane = address % 2
-        return Named(("PAIR_LO", "PAIR_HI")[lane], (address - 4096) // 2, 4096 + lane, 2, "slot")
+        return Named(
+            ("PAIR_LO", "PAIR_HI")[lane],
+            (address - 4096) // 2,
+            4096 + lane,
+            2,
+            "slot",
+            ValuePart("PAIR", 16, 8 * lane, 255),
+        )
     return None
 
 
@@ -262,3 +269,215 @@ def test_incompatible_forwarded_groups(prefix):
 
     result = _calls(prefix, source, names)
     assert "PAIR_LO(" not in result.source and "PORT(" not in result.source
+
+
+def _ports(width, split):
+    return {
+        400: Named("FIRST", None, 400, part=ValuePart("FIELD", width, 0, (1 << split) - 1)),
+        901: Named(
+            "OTHER", None, 901, part=ValuePart("FIELD", width, split, (1 << (width - split)) - 1)
+        ),
+    }
+
+
+_FIELD = """
+func.func private @io_write(i16,i8)
+func.func @play(%v:i16) {
+    %a = arith.constant 400:i16
+    %b = arith.constant 901:i16
+    %shift = arith.constant SPLIT:i16
+    %mask = arith.constant LOW:i8
+    %raw = arith.trunci %v:i16 to i8
+    %low = arith.andi %raw,%mask:i8
+    %upper = arith.shrui %v,%shift:i16
+    %byte = arith.trunci %upper:i16 to i8
+    %keep = arith.constant HIGH:i8
+    %high = arith.andi %byte,%keep:i8
+    func.call @io_write(%a,%low):(i16,i8)->()
+    func.call @io_write(%b,%high):(i16,i8)->()
+    return
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "width,split,low,high,packed",
+    [
+        (12, 8, 255, 15, True),
+        (12, 8, 255, 255, True),
+        (11, 3, 7, 255, True),
+        (11, 3, 255, 255, False),
+        (16, 8, 255, 127, False),
+    ],
+)
+def test_observable_bits(prefix, tmp_path, width, split, low, high, packed):
+    source = _FIELD.replace("SPLIT", str(split)).replace("LOW", str(low)).replace("HIGH", str(high))
+    result = _calls(prefix, source, _ports(width, split).get)
+    assert ("write_field_io_only_lo_hi(" in result.source) == packed
+    _execute(
+        tmp_path,
+        result,
+        f"""
+        static unsigned phase, word;
+        void io_write(uint16_t at, uint8_t value) {{
+            assert(at==(phase?901:400));
+            assert(value==(phase?(word>>{split})&{high}:word&{low}));
+            ++phase;
+        }}
+        int main(void) {{
+            for(word=0;word<65536;++word) {{
+                phase=0;
+                play(word);
+                assert(phase==2);
+            }}
+        }}
+    """,
+    )
+
+
+def test_bit_congruence(prefix, tmp_path):
+    source = (
+        _FIELD.replace("SPLIT", "8")
+        .replace("LOW", "255")
+        .replace("HIGH", "255")
+        .replace(
+            "%raw = arith.trunci %v",
+            """
+    %constant = arith.constant 27421:i16
+    %left = arith.xori %constant,%v:i16
+    %right = arith.xori %v,%constant:i16
+    %raw = arith.trunci %left""",
+        )
+        .replace("shrui %v", "shrui %right")
+    )
+    result = _calls(prefix, source, _ports(16, 8).get)
+    assert "write_field_io_only_lo_hi(" in result.source
+    assert result.source.count("^") == 1
+    _execute(
+        tmp_path,
+        result,
+        """
+        static unsigned phase, word;
+        void io_write(uint16_t at, uint8_t value) {
+            assert(at==(phase?901:400));
+            assert(value==(((word^27421) >> (phase*8)) & 255));
+            ++phase;
+        }
+        int main(void) {
+            for(word=0;word<65536;++word) {
+                phase=0;
+                play(word);
+                assert(phase==2);
+            }
+        }
+    """,
+    )
+
+
+def test_requires_matching_metadata(prefix):
+    source = _FIELD.replace("SPLIT", "8").replace("LOW", "255").replace("HIGH", "255")
+    ports = _ports(16, 8)
+    ports[400] = ports[400]._replace(name="PAIR_LO")
+    for part in (None, ValuePart("FIELD", 16, 8, 15), ValuePart("OTHER", 16, 8, 255)):
+        ports[901] = ports[901]._replace(name="PAIR_HI", part=part)
+        assert "write_field" not in _calls(prefix, source, ports.get).source
+    source = source.replace("400:i16", "4096:i16").replace("901:i16", "4099:i16")
+    assert "write_pair" not in _calls(prefix, source).source
+
+
+def test_interleaved_load_is_not_hoisted(prefix, tmp_path):
+    source = _MODULE.partition("  %bits =")[0] + """
+      %x = memref.load %buffer[%high]:memref<6xi8> loc("tables:99")
+      func.call @io_write(%a,%x):(i16,i8)->()
+      %y = memref.load %buffer[%low]:memref<6xi8>
+      func.call @io_write(%b,%y):(i16,i8)->()
+      return
+    }
+    """
+    result = _emit(prefix, source)
+    assert "write_pair_from_state_hi_lo(" in result.source
+    assert sum('"tables:99"' in x for labels in result.source_map.values() for x in labels) == 1
+    _execute(
+        tmp_path,
+        result,
+        """
+        static unsigned phase;
+        void io_write(uint16_t at, uint8_t value) {
+            assert(at==(phase?4098:4099));
+            assert(value==(phase?42:0));
+            mlir_state.channels[1].lo=42;
+            ++phase;
+        }
+        int main(void) {
+            play(1,0);
+            assert(phase==2);
+        }
+    """,
+    )
+    escaped = source.replace(
+        "      return", "      memref.store %x,%buffer[%low]:memref<6xi8>\n      return"
+    )
+    assert "write_pair" not in _emit(prefix, escaped).source
+
+
+def test_fixed_slots_share_accessor(prefix, tmp_path):
+    source = _FIELD.replace("SPLIT", "8").replace("LOW", "255").replace("HIGH", "255")
+    source = source.replace("400:i16", "4096:i16").replace("901:i16", "4097:i16")
+    source = source.replace(
+        "    return",
+        """
+    %other = arith.constant 4100:i16
+    %last = arith.constant 4101:i16
+    func.call @io_write(%other,%low):(i16,i8)->()
+    func.call @io_write(%last,%high):(i16,i8)->()
+    return""",
+    )
+    result = _calls(prefix, source)
+    assert "write_pair_io_only_lo_hi(0u," in result.source
+    assert "write_pair_io_only_lo_hi(2u," in result.source
+    _execute(
+        tmp_path,
+        result,
+        """
+        static unsigned phase;
+        void io_write(uint16_t at, uint8_t value) {
+            assert(at==4096+(phase/2)*4+(phase%2));
+            assert(value==(phase%2?0x45:0x67));
+            ++phase;
+        }
+        int main(void) {
+            play(0x4567);
+            assert(phase==4);
+        }
+    """,
+    )
+
+
+def test_word_through_transfer_join(prefix):
+    source = """
+    func.func private @io_write(i16,i8)
+    func.func @play(%lo:i8,%hi:i8,%cond:i1) {
+      %a = arith.constant 4096:i16
+      %b = arith.constant 4097:i16
+      %bits = arith.constant 8:i16
+      %value = func.call @pack(%lo,%hi):(i8,i8)->i16
+      cf.cond_br %cond, ^step, ^exit(%lo,%hi:i8,i8)
+    ^step:
+      %sum = arith.addi %value,%value:i16
+      %shifted = arith.shrui %sum,%bits:i16
+      %high = arith.trunci %shifted:i16 to i8
+      %low = arith.trunci %sum:i16 to i8
+      cf.br ^exit(%low,%high:i8,i8)
+    ^exit(%x:i8,%y:i8):
+      func.call @io_write(%a,%x):(i16,i8)->()
+      func.call @io_write(%b,%y):(i16,i8)->()
+      return
+    }
+    """
+    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], portable_views._join("pack") + source)
+    ops = mlir.parse(text).regions[0][0].ops
+    portable_devices.recover(ops, Semantics(), {}, _name)
+    play = mlir.Values(next(op for op in ops if op.prop("sym_name") == "play").regions[0])
+    assert [t for _, t in play.blocks[-1].args] == ["i16"]
+    assert sum(op.prop("callee") == "@pack" for op in play.walk()) == 1
+    assert not any(op.name == "arith.trunci" for op in play.walk())

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "source": "https://worldofspectrum.org/faq/reference/48kreference.htm",
+  "spaces": {
+    "memory": {
+      "regions": [
+        [0, 16384, "ROM"],
+        [16384, 22528, "SCREEN_BITMAP"],
+        [22528, 23296, "SCREEN_ATTRIBUTES"],
+        [23296, 65536, "RAM"]
+      ]
+    },
+    "port": {
+      "decode": [[1, 0, "ULA_KEYBOARD_EAR", "ULA_BORDER_MIC_SPEAKER"]]
+    }
+  }
+}

@@ -30,6 +30,9 @@ def _destinations(fn):
     """Match the original producer, excluding callers, address calculations and fused sites."""
     for block in fn.regions[0]:
         for op in block.ops:
+            if op.where == '"field_index"':
+                yield "field_index", "field_index"
+                continue
             if not op.where.startswith('"site:') or tuple(op.types[1]) != ("i8",):
                 continue
             origin = op.where.partition(" at ")[0]

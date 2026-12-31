@@ -44,7 +44,7 @@ self-modifying code: the fixture of the VM and Ghidra tests.
 
 ## Command line
 
-`deity_informant/cli.py` is the `deity-informant` console script:
+Install `deity-informant[disasm]` to use `disasm` and `pcode`. These commands use dejennings, which installs Vagrant Moses.
 
 ```bash
 deity-informant disasm IMAGE [--org ADDR] [--start ADDR] [--count N]   # illegal-aware disassembly

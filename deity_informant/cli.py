@@ -9,25 +9,36 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+from importlib import import_module
 from pathlib import Path
 
 from deity_informant_6502.isa import ILLEGAL_OPCODES, lift
-from dejennings import Image, insn_text
 
 from .sleigh import build
+
+
+def _disassembler():
+    try:
+        return import_module("dejennings")
+    except ModuleNotFoundError as error:
+        if error.name != "dejennings":
+            raise
+        raise SystemExit(
+            "Install deity-informant[disasm] for the disasm and pcode commands"
+        ) from error
 
 
 def format_insn(mem, pc):
     """Return ``(length, text)`` for the instruction at ``pc`` (dejennings' text)."""
     op = mem[pc]
-    length, text = insn_text(mem, pc)
+    length, text = _disassembler().insn_text(mem, pc)
     tag = "  ; illegal" if op in ILLEGAL_OPCODES else ""
     return length, "$%04X: %02X  %s%s" % (pc, op, text, tag)
 
 
 def _load(path, org):
     data = Path(path).read_bytes()
-    return Image().place(org, data).mem, len(data)
+    return _disassembler().Image().place(org, data).mem, len(data)
 
 
 def cmd_disasm(args):

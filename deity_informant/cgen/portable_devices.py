@@ -6,7 +6,7 @@ import re
 
 from deity_informant_emitc.ir import Block
 
-from . import arithmetic, mlir, portable_selectors
+from . import mlir, portable_fields, portable_selectors, portable_shifts, portable_words
 
 
 def offsets(mod, images, targets):
@@ -108,46 +108,63 @@ def _fresh(name, reserved):
     return candidate
 
 
+def _symbol(context, reg):
+    semantics, reserved, declarations = context
+    if reg.name in reserved and reg not in declarations:
+        return None
+    if reg not in declarations:
+        symbol = _fresh("address_" + reg.name.lower(), reserved)
+        declarations[reg] = symbol
+        reserved.add(reg.name)
+        semantics.indexed[symbol] = (reg.name, reg.base, reg.stride, reg.selector)
+        semantics.sinks["io_write", 1, symbol] = reg.name.lower()
+    return declarations[reg]
+
+
 def _addresses(f, context, tables, names, operands, direct):
     """Replace a base plus byte offset only when all producers imply the same index."""
-    semantics, reserved, declarations = context
     found = {}
     for add, (reg, offset) in operands.items():
         selector = direct.get(offset) or _selector(f, offset, tables, reg, names)
-        if not selector:
+        if not selector or not (symbol := _symbol(context, reg)):
             continue
-        if reg.name in reserved and reg not in declarations:
-            continue
-        if reg not in declarations:
-            symbol = _fresh("address_" + reg.name.lower(), reserved)
-            declarations[reg] = symbol
-            reserved.add(reg.name)
-            semantics.indexed[symbol] = (reg.name, reg.base, reg.stride, reg.selector)
-            semantics.sinks["io_write", 1, symbol] = reg.name.lower()
         add.name = "func.call"
-        add.props = f"callee = @{declarations[reg]}"
+        add.props = f"callee = @{symbol}"
         add.args = [selector]
         add.types = (["i8"], ["i16"])
         found[add.res[0]] = reg, selector
     return found
 
 
-def _lane(f, op, found):
-    if op.prop("callee") != "@io_write" or op.args[0] not in found:
+def _field(left, right):
+    """Validate two complementary parts of the same logical register instance."""
+    a, selector = left
+    b, other = right
+    if (
+        not a.part
+        or not b.part
+        or (a.part.name, a.part.width) != (b.part.name, b.part.width)
+        or selector != other
+        or (a.index, a.stride, a.selector) != (b.index, b.stride, b.selector)
+    ):
         return None
-    reg, selector = found[op.args[0]]
-    stem, _, lane = reg.name.lower().rpartition("_")
-    part = arithmetic.word_part(f, op.args[1])
-    if not part or not stem or lane != ("hi" if part[1] == arithmetic.HIGH_CALL else "lo"):
+    lo, hi = sorted((a.part, b.part), key=lambda p: p.shift)
+    if (
+        lo.shift != 0
+        or not 1 <= hi.shift <= 8
+        or not 1 <= hi.width - hi.shift <= 8
+        or lo.mask != (1 << hi.shift) - 1
+        or hi.mask != (1 << (hi.width - hi.shift)) - 1
+    ):
         return None
-    return (stem, reg.base - (lane == "hi"), reg.stride, selector, part[0]), lane, reg.selector
+    return hi
 
 
-def _shadow(f, store, records):
-    ref = f.defining(store.args[1], "memref.get_global")
+def _row(f, op, records):
+    ref = f.defining(op.args[-2], "memref.get_global")
     if not ref:
         return None
-    index, offset = _index(f, store.args[2])
+    index, offset = _index(f, op.args[-1])
     if not index or offset is None:
         return None
     if ref.prop("name")[1:] not in records:
@@ -157,64 +174,72 @@ def _shadow(f, store, records):
 
 
 def _writes(f, effects, found, records):
-    """Recognize adjacent effects, including optional state stores and bus cycles."""
-    groups = []
-    pending = []
-    for op in effects:
-        if op.name == "memref.store" or op.prop("callee") == "@io_bus_read":
-            pending.append(op)
+    """Match two consecutive writes with optional bus cycles and paired state effects."""
+    previous = None
+    floor = 0
+    for end, op in enumerate(effects):
+        if op.prop("callee") != "@io_write" or op.args[0] not in found:
             continue
-        lane = _lane(f, op, found)
-        row = None
-        if lane:
-            group = [op]
-            if pending and pending[-1].prop("callee") == "@io_bus_read":
-                bus = pending.pop()
-                if bus.args != op.args[:1] or f.uses.get(bus.res[0]):
-                    groups.clear()
-                    pending.clear()
+        start = end
+        if start > floor and effects[start - 1].prop("callee") == "@io_bus_read":
+            bus = effects[start - 1]
+            if bus.args != op.args[:1] or f.uses.get(bus.res[0]):
+                previous = None
+                continue
+            start -= 1
+        before = previous
+        previous = start, end
+        if not before:
+            continue
+        first, last = before
+        left = effects[last]
+        reg, selector = found[left.args[0]]
+        part = _field((reg, selector), found[op.args[0]])
+        if not part:
+            continue
+        row, loads = None, False
+        if start == last + 2:
+            middle = effects[last + 1]
+            a, b = left.args[1], op.args[1]
+            if middle.name == "memref.store" and middle.args[0] == a and end + 1 < len(effects):
+                end += 1
+                x, y = middle, effects[end]
+                if y.name != "memref.store" or y.args[0] != b:
                     continue
-                group.insert(0, bus)
-            if pending and pending[-1].name == "memref.store" and pending[-1].args[0] == op.args[1]:
-                row = _shadow(f, pending[-1], records)
-                if row:
-                    group.insert(0, pending.pop())
-            if pending:
-                groups.clear()
-            if groups:
-                prev, first, before = groups.pop()
-                if prev[0] == lane[0] and prev[1] != lane[1] and first == row:
-                    yield lane, row, before + group
-                    pending.clear()
+            elif first > floor:
+                first -= 1
+                x, y = effects[first], middle
+                if x.name == y.name == "memref.load":
+                    if x.res != [a] or y.res != [b] or f.uses[a] != 1 or f.uses[b] != 1:
+                        continue
+                    loads = True
+                elif (
+                    x.name != "memref.store" or y.name != x.name or (x.args[0], y.args[0]) != (a, b)
+                ):
                     continue
-            groups.append((lane, row, group))
-        else:
-            groups.clear()
-        pending.clear()
+            else:
+                continue
+            row = _row(f, x, records)
+            if not row or row != _row(f, y, records):
+                continue
+        elif start != last + 1:
+            continue
+        yield reg, selector, part, (left, op), row, loads, effects[first : end + 1]
+        previous = None
+        floor = end + 1
 
 
-def _body(f, effects, arguments, found):
-    """Clone only pure dependencies rooted in parameters or constants."""
+def _body(f, effects, arguments, found, word, split, lanes, fixed):
+    """Clone pure dependencies and the matched effect sequence, in order."""
     available = set(arguments)
     body = Block("entry", [(v, f.types[v]) for v in arguments])
 
     def include(v):
         if v in available:
             return True
-        op = f.defs.get(v)
+        op = fixed.get(v) or f.defs.get(v)
         if not op or not (
-            v in found
-            or op.name
-            in (
-                "arith.constant",
-                "arith.trunci",
-                "arith.shrui",
-                "arith.addi",
-                "arith.index_castui",
-                "arith.extui",
-                "arith.shli",
-                "memref.get_global",
-            )
+            v in found or op.name.startswith("arith.") or op.name == "memref.get_global"
         ):
             return False
         if not all(map(include, op.args)):
@@ -223,10 +248,20 @@ def _body(f, effects, arguments, found):
         body.ops.append(replace(op, parent=body))
         return True
 
+    if word:
+        builder = portable_fields.Builder(f, body)
+        low, high = builder.lanes(word, split)
+        available.update((low, high))
+        body.ops.extend(builder.ops)
     for op in effects:
-        if not all(map(include, op.args)):
+        args = list(op.args)
+        if word and (op.name == "memref.store" or op.prop("callee") == "@io_write"):
+            pos = int(op.name != "memref.store")
+            args[pos] = high if args[pos] == lanes[1] else low
+        if not all(map(include, args)):
             return None
-        body.ops.append(replace(op, parent=body))
+        body.ops.append(replace(op, args=args, parent=body))
+        available.update(op.res)
     body.ops.append(mlir.Op("func.return", [], [], "", []))
     return body
 
@@ -243,8 +278,9 @@ def _key(body):
             ids[v] = len(ids)
 
 
-def _extract(f, found, context, helpers):
+def _extract(f, found, context, helpers, join):
     semantics, reserved, _ = context
+    propagate = False
     for block in f.blocks:
         effects = [
             op
@@ -257,30 +293,90 @@ def _extract(f, found, context, helpers):
             )
         ]
         changed = {}
-        for lane, row, group in _writes(f, effects, found, semantics.records):
-            (stem, _, _, selector, word), last, hint = lane
-            args = [selector, *([row] if row and row != selector else []), word]
-            body = _body(f, group, args, found)
+        for reg, selector, part, pair, row, loads, group in _writes(
+            f, effects, found, semantics.records
+        ):
+            builder = portable_fields.Builder(f, block)
+            stem = part.name.lower()
+            lanes = tuple(op.args[1] for op in pair)
+            if reg.part.shift:
+                lanes = lanes[::-1]
+            word = None if loads else builder.word(*lanes, part, join)
+            if not loads and not word:
+                continue
+            fixed = {}
+            if not selector and reg.index is not None:
+                if not 0 <= reg.index < 256 or reg.stride <= 0:
+                    continue
+                selector = builder.literal(reg.index, "i8")
+                for write in pair:
+                    addr = write.args[0]
+                    base = found[addr][0]._replace(index=0)
+                    if symbol := _symbol(context, base):
+                        fixed[addr] = mlir.Op(
+                            "func.call",
+                            [addr],
+                            [selector],
+                            f"callee = @{symbol}",
+                            [],
+                            (["i8"], ["i16"]),
+                        )
+                if len(fixed) != 2:
+                    continue
+            params = {}
+            if selector:
+                params[selector] = reg.selector
+            if row:
+                params.setdefault(row, "record_index")
+            if word:
+                params[word] = stem
+            args = list(params)
+            body = _body(f, group, args, found, word, part.shift, lanes, fixed)
             if not body:
                 continue
-            order = "hi_lo" if last == "lo" else "lo_hi"
+            order = "hi_lo" if reg.part.shift else "lo_hi"
             key = tuple(_key(body))
             types = [f.types[v] for v in args]
             if key in helpers:
                 name, copies = helpers[key]
                 copies.append(body)
             else:
-                target = stem if row else stem + "_io_only"
-                name = _fresh(f"write_{target}_{order}", reserved)
-                params = (hint, "record_index", stem) if len(args) == 3 else (hint, stem)
-                semantics.parameters[name] = params
+                suffix = "_from_state" if loads else "" if row else "_io_only"
+                name = _fresh(f"write_{stem}{suffix}_{order}", reserved)
+                semantics.parameters[name] = tuple(params.values())
                 helpers[key] = name, [body]
-            changed.update(dict.fromkeys(group))
-            changed[group[-1]] = mlir.Op(
-                "func.call", [], args, f"callee = @{name}", [], (types, []), parent=block
+            propagate |= any(
+                op.name == "func.call" and all(a in f.arg_src for a in op.args)
+                for op in builder.ops
             )
+            changed.update(dict.fromkeys(group, ()))
+            changed[group[-1]] = [
+                *builder.ops,
+                mlir.Op(
+                    "func.call",
+                    [],
+                    args,
+                    f"callee = @{name}",
+                    [],
+                    (types, []),
+                    parent=block,
+                ),
+            ]
         if changed:
-            block.ops = [call for op in block.ops if (call := changed.get(op, op))]
+            block.ops = [new for op in block.ops for new in changed.get(op, (op,))]
+
+    return propagate
+
+
+def _fixed(f, names):
+    for op in f.walk():
+        if op.prop("callee") == "@io_write":
+            addr = op.args[0]
+            value = f.const_of(addr)
+            if value is not None:
+                reg = names(value & 65535)
+                if reg and reg.part and reg.addr == value & 65535:
+                    yield addr, (reg, None)
 
 
 def _prune(f, found):
@@ -313,20 +409,31 @@ def recover(ops, semantics, tables, names):
     declarations, helpers = {}, {}
     context = semantics, reserved, declarations
     functions, private = {}, set()
+    join = None
+    propagate = []
     for fn in ops:
         if fn.name == "func.func" and fn.regions[0] and fn.regions[0][0].ops:
             name = fn.prop("sym_name")
             functions[name] = mlir.Values(fn.regions[0])
             if fn.prop("sym_visibility") == "private":
                 private.add(name)
+                if portable_words._join(fn):
+                    join = name
     operands = {name: _operands(f, names) for name, f in functions.items()}
     direct = portable_selectors.recover(functions, private, operands, semantics, names)
     for name, f in functions.items():
         found = _addresses(f, context, tables, names, operands[name], direct.get(name, {}))
-        if found:
-            _extract(f, found, context, helpers)
+        found.update(_fixed(f, names))
+        if found and _extract(f, found, context, helpers, join):
+            propagate.append(f)
         if found or name in direct:
             _prune(f, found)
+    for f in propagate:
+        f.index()
+        calls = [op for op in f.walk() if op.prop("callee") == "@" + join]
+        portable_words._rewrite(f, calls)
+    if propagate:
+        semantics.parameters.update(portable_shifts.fold(ops))
     for symbol in declarations.values():
         props = f'function_type = (i8) -> i16, sym_name = "{symbol}", sym_visibility = "private"'
         ops.append(mlir.Op("func.func", [], [], props, [[]]))
