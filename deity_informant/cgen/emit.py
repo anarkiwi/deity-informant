@@ -14,6 +14,7 @@ from collections import Counter
 from functools import partial
 
 from deity_informant_6502.call_layout import ENTRY_FLAGS, ENTRY_SP, INITIAL, REGS, SP
+from deity_informant_6502.isa import REGISTER_NAMES
 from deity_informant_analysis import masks
 
 from .._native import NREG  # pylint: disable=import-error
@@ -253,9 +254,8 @@ class Body:  # pylint: disable=too-many-instance-attributes
 
     def byte(self, addr, k=0):
         """The byte of memory ``k`` past ``addr``."""
-        at, byte = self.index(addr, k), self.new()
-        self.put(f"{byte} = memref.load %M[{at}] : memref<65536xi8>")
-        return byte
+        at = self.index(addr, k)
+        return self.op(f"memref.load %M[{at}] : memref<65536xi8>")
 
     def keep(self, addr, value, k=0):
         """The store of ``value`` to memory ``k`` past ``addr``."""
@@ -350,7 +350,9 @@ class Body:  # pylint: disable=too-many-instance-attributes
         self.env, part, self.block_id = {}, 0, i
         self.lines.append(f"  ^b{i}:")
         blk = self.fn["blocks"][i]
-        for op, self.node in zip(blk["ops"], blk.get("nodes") or [i] * len(blk["ops"])):
+        for j, (op, self.node) in enumerate(
+            zip(blk["ops"], blk.get("nodes") or [i] * len(blk["ops"]))
+        ):
             name, self.pc = op[0], op[4] if len(op) > 4 else 0
             if self.pc in self.ctx.dead:
                 # An instruction the run facts show no copy of ran: it traps before any effect.
@@ -388,10 +390,11 @@ class Body:  # pylint: disable=too-many-instance-attributes
                 self.store(op)
             elif op[1] is None:
                 self.dummy(op)
-            elif name == "LOAD":
-                self.write(op[1], self.load(op))
             else:
-                self.write(op[1], self.value(op))
+                val = self.load(op) if name == "LOAD" else self.value(op)
+                copied = blk["copied_to"][j] if "copied_to" in blk else None
+                self._destination(op[1], val, copied)
+                self.write(op[1], val)
         if i + 1 < len(self.fn["blocks"]):
             return self.put(f"cf.br ^b{i + 1}")
         return self.ret()
@@ -428,6 +431,18 @@ class Body:  # pylint: disable=too-many-instance-attributes
         self.put(f"cf.switch {target} : {t}, [default: ^b{i}_d{cases}]")
         self.lines.append(f"  ^b{i}_d:")
         return self.trap(("ind", self.fn["blocks"][i]["pc"], self.fn["pc"], i), op)
+
+    def _destination(self, out, value, copied):
+        """Keep the destination on a register's defining operation through promotion."""
+        slot = out[1] if out[0] == "r" else copied
+        if not self.pc or slot not in REGISTER_NAMES or not self.lines:
+            return
+        text, loc, origin = self.lines[-1].rpartition(" loc(")
+        prefix = f"    {value} = "
+        if loc and text.startswith(prefix):
+            kind = text[len(prefix) :].partition(" ")[0]
+            if kind != "arith.constant":
+                self.lines[-1] = f'{text} loc("register:{slot}:{kind}"({origin})'
 
     def emit(self):
         """The MLIR text of the function."""

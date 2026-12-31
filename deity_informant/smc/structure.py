@@ -14,6 +14,7 @@ _HEADER_MACROS = Query(
 _IF = Query(_C, "(if_statement) @branch")
 _LOOPS = {"while_statement", "for_statement", "do_statement"}
 _CONTROL = _LOOPS | {"if_statement", "switch_statement"}
+_REGISTER = re.compile(rb"reg_[a-z][a-z0-9_]*_[0-9a-f]+(?:_[0-9]+)?")
 _ORDINAL = re.compile(rb"(?:mlir_+)?(?:arg|v|tmp|temp|var|value|param|local)_?[0-9]+")
 _PLACEHOLDER = re.compile(
     rb"(?:(?:byte|field|memory)_?[0-9]+|"
@@ -38,7 +39,7 @@ temporaries temp_definitions reused_temporaries temp_redefinitions max_temp_defi
 array_accesses generic_array_accesses io_data_accesses field_accesses named_field_accesses
 io_bus_reads named_io_bus_reads io_bus_writes named_io_bus_writes discarded_io_reads
 io_address_ops max_io_address_ops io_addresses
-anonymous_locals anonymous_parameters anonymous_state_views state_views indexed_io_addresses ordered_word_write_calls
+anonymous_locals register_locals anonymous_parameters anonymous_state_views state_views indexed_io_addresses ordered_word_write_calls
 functions statements parameters locals max_parameters max_locals max_statements
 cyclomatic max_cyclomatic max_nesting max_expression_depth
 ifs switches trap_calls trap_branches mask_branches
@@ -279,6 +280,7 @@ class _Uses:
                 self.counts["word_locals"] += self.types[decl] == b"uint16_t"
                 anonymous = _anonymous(decl.text)
                 self.counts["anonymous_locals"] += anonymous
+                self.counts["register_locals"] += bool(_REGISTER.fullmatch(decl.text))
                 self.counts["named_loads"] += decl.text.startswith(b"mlir_load_") and not anonymous
                 self.temps[decl] = 0
             else:

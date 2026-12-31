@@ -172,3 +172,12 @@ statements. Other parse errors fail measurement.
   after the first for each temporary. `max_temp_definitions` gives the
   largest count for one temporary. Branch alternatives and legitimate
   counter updates can both contribute.
+
+## Register provenance
+
+`register_locals` counts local declarations using the generated
+`reg_<register>_<hexadecimal PC>` convention, including collision suffixes.
+It is disjoint from `anonymous_locals`. A known register destination gives
+a debugger a source instruction to inspect. It does not establish the
+application role of the value. The count measures syntax and can include
+an external layout name if it uses that convention.

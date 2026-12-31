@@ -290,3 +290,14 @@ observed operations. A supplied layout can provide format-specific names.
 The default keeps structured branches in their original functions.
 `Output(outline=None)` extracts shared continuations and
 `Output(outline=True)` also permits separate branch helpers.
+
+### Source registers in C
+
+For a byte written directly to a register or copied there from the
+immediately preceding result of the same instruction, DI retains the
+destination alongside the producer's MLIR location. If the operation
+and result width survive, EmitC can use a name such as `reg_a_1234`
+for a local that holds the value written to A at $1234. Storage,
+record and operand roles take precedence. A name refers to the source
+operation, not to a register assignment in the compiled C. Fused or
+ambiguous origins and unproven merges can leave ordinal names.

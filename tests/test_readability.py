@@ -241,3 +241,17 @@ def test_ordered_accessor_requires_two_writes_and_word_parameter():
     """)
     assert counts["c_indexed_io_addresses"] == 2
     assert counts["c_ordered_word_write_calls"] == 1
+
+
+def test_register_provenance_separate_from_role_and_ordinal():
+    counts = analyze("""
+        int f(int voice) {
+            int reg_a_5021 = voice, reg_x_512a_1 = voice;
+            int mlir_v1 = reg_a_5021 + reg_x_512a_1;
+            int pitch = mlir_v1;
+            return pitch;
+        }
+    """)
+    assert counts["c_locals"] == 4
+    assert counts["c_register_locals"] == 2
+    assert counts["c_anonymous_locals"] == 1

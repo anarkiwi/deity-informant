@@ -233,7 +233,9 @@ def compile_units(
         sites.annotate(ops, frames)
         origins = {}
         if semantics is not None:
-            semantics = replace(semantics, parameters=parameters.copy(), indexed={}, sinks={})
+            semantics = replace(
+                semantics, parameters=parameters.copy(), indexed={}, sinks={}, values={}
+            )
             origins = portable_devices.recover(ops, semantics, tables, names)
             portable_names.hints(ops, entries, semantics, mod=sites.mod)
         result = compile_module(_module(ops), body=True)

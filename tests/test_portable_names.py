@@ -72,3 +72,51 @@ def test_exported_registers(prefix):
         semantics = Semantics()
         portable_names.hints([exported], [], semantics, mod=mod)
         assert not semantics.parameters
+
+
+def test_register_write_survives_promotion(prefix, tmp_path):
+    """A value used by two stores keeps the register it was computed into."""
+    source = """
+entry: EOR #$3c
+       STA $C000
+       STA $C001
+       RTS
+end:
+"""
+    code, _, _ = cg.check(prefix, tmp_path, source, cg.entry_calls(range(256)))
+    assert "uint8_t reg_a_1000 =" in code, code
+    assert code.count("reg_a_1000") == 3
+
+
+def test_only_unambiguous_register_producers(prefix):
+    """A caller's location and a changed operation cannot identify a destination."""
+    (fn,) = _ops(
+        prefix,
+        """
+        func.func @sub(%a:i8, %b:i8) -> (i8,i8,i8,i8) {
+          %x = arith.addi %a, %b : i8 loc("site:1"("register:1:arith.addi"("0x1234"("1:0"))))
+          %y = arith.subi %a, %b : i8 loc("site:2"("register:2:arith.addi"("0x1235"("1:1"))))
+          %z = arith.muli %a, %b : i8 loc("site:3"(
+              callsite("callee" at "register:2:arith.muli"("0x1236"("1:2")))))
+          %w = arith.ori %a, %b : i8 loc("site:4"(
+              fused["register:0:arith.ori"("0x1237"("1:3")), "other"]))
+          return %x, %y, %z, %w : i8,i8,i8,i8
+        }
+    """,
+    )
+    semantics = Semantics()
+    portable_names.hints([fn], [], semantics)
+    assert semantics.values == {"site:1": "reg_x_1234"}
+
+
+def test_register_from_pruned_load_copy(prefix, tmp_path):
+    """The load's COPY to A can disappear while both uses of the byte survive."""
+    source = """
+entry: LDA $2000
+       STA $C000
+       STA $C001
+       RTS
+end:
+"""
+    code, _, _ = cg.check(prefix, tmp_path, source, cg.entry_calls([0]))
+    assert "reg_a_1000" in code, code
