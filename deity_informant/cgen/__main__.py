@@ -52,6 +52,16 @@ def write_states(states, out):
     return paths
 
 
+def add_iterator_option(parser):
+    """Select the host model shared by translation and replay."""
+    parser.add_argument(
+        "--playroutine-iterator",
+        dest="iterator",
+        action="store_true",
+        help="analyze repeated entry calls that carry memory forward after initialization",
+    )
+
+
 def main(argv=None):
     """Command line: write the ``.c`` and ``.h`` and report the stages."""
     ap = argparse.ArgumentParser(prog="python -m deity_informant.cgen", description=__doc__)
@@ -73,6 +83,7 @@ def main(argv=None):
         "--facts", help="deity_informant_evidence.trace.Facts JSON for computed-jump targets"
     )
     ap.add_argument("--state", action="append", type=state, default=[], help="start state JSON")
+    add_iterator_option(ap)
     ap.add_argument("--prologue", help="NAME of the function replaying a state's I/O")
     ap.add_argument("-o", "--out", required=True, help="the .c")
     ap.add_argument("--header", help="the .h (default: the .c's name with .h)")
@@ -98,6 +109,7 @@ def main(argv=None):
         loaded=(args.org, args.org + len(data)),
         states=args.state,
         prologue=args.prologue,
+        iterator=args.iterator,
         live=args.live,
     )
     params = (image, entries, args.volatile, args.sensitive, facts)

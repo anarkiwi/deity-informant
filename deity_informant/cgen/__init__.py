@@ -44,6 +44,7 @@ class Translation:
     synthetic: object = None
     live: Iterable[tuple[int, int]] = ()
     under: object = None
+    iterator: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -95,6 +96,7 @@ def translate(
     )
     parts = {f"lift.{k}": v for k, v in (p.times or {}).items()}
     info["times"] = {"lift": lift_time, **parts, **info["times"]}
+    info["iterator"] = inputs.iterator
     info["lifts"] = p.lifts
     info["phase_times"] = phases
     info["facts_edges"] = list(jf.edges) if jf is not None else []
@@ -139,6 +141,7 @@ def _lift(image, entries, volatile, sensitive_reads, facts, inputs):
         inputs.tables,
         inputs.synthetic,
         inputs.under,
+        iterator=inputs.iterator,
     )
     p.sensitive, p.loaded, p.live = tuple(sensitive_reads), inputs.loaded, tuple(live)
     return p, stats, jf

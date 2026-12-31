@@ -44,7 +44,7 @@ def lifted(src, entries=("init", "play"), **kw):
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, entries, [0])
     facts = proof(img, labels, entries, accs=[0])
-    kw.update(states=states, prologue=name, proof=facts)
+    kw.update(states=states, prologue=name, iterator=True, proof=facts)
     p, _ = cgen.lift(img, ents, [T.W.IO], loaded=loaded, **kw)
     return p, labels
 
@@ -56,7 +56,7 @@ def synthesized(src, entries=("init", "play")):
     ents, states, name = started(img, labels, entries, [0])
     facts = proof(img, labels, entries, accs=[0])
     syn = synth.synth(states, labels["play"], [T.W.IO], facts, quiet=True)
-    kw = {"loaded": loaded, "states": states, "prologue": name, "proof": facts}
+    kw = {"loaded": loaded, "states": states, "prologue": name, "iterator": True, "proof": facts}
     return img, ents, kw, syn
 
 
@@ -74,7 +74,7 @@ def translated(prefix, src, *variants):
     img, labels, loaded = T.assemble(src)
     ents, states, name = started(img, labels, ("init", "play"), [0, 1])
     facts = proof(img, labels, ("init", "play"), accs=[0, 1])
-    kw = {"loaded": loaded, "states": states, "prologue": name}
+    kw = {"loaded": loaded, "states": states, "prologue": name, "iterator": True}
     out = []
     for v in variants:
         v = v(labels) if callable(v) else v

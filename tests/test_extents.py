@@ -158,7 +158,7 @@ def test_the_command_line_replays_a_table_stored_past_its_domain(prefix, tmp_pat
     (tmp_path / "p.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
     args = [str(tmp_path / "p.bin"), "--org", hex(loaded[0]), "--volatile", "0xC000-0xC100"]
     args += ["--entry", f"{labels['init']}:init", "--entry", f"{labels['play']}:play"]
-    args += ["--init", "init", "--proof", "--calls", "init:0,play:0*9"]
+    args += ["--init", "init", "--playroutine-iterator", "--proof", "--calls", "init:0,play:0*9"]
     assert cgenplay.main([*args, "-o", str(tmp_path / "play")]) == 0
     out = capsys.readouterr().out
     assert "10 calls identical to the reference" in out

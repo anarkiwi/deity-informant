@@ -3,11 +3,13 @@
 For a certified translation, supply run facts and the states they cover in
 [`cgen.Translation`](cgen.md). The entries are the routines called after
 initialization. The optional prologue replays the initial state's I/O.
+This example opts into [periodic entry calls](cgen.md#periodic-entry-calls)
+for a player that carries state between ticks.
 
 ```python
 from deity_informant import cgen
 
-inputs = cgen.Translation(states=states, prologue="init", proof=facts)
+inputs = cgen.Translation(states=states, prologue="init", proof=facts, iterator=True)
 c, header, info = cgen.translate(image, entries, volatile, translation=inputs)
 ```
 

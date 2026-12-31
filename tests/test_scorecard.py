@@ -147,7 +147,15 @@ def test_weighted():
     assert counts["tables_without_pc"] == 1 and counts["io_raw_visits"] == 4
 
 
-def test_trace_and_synthetic():
+def test_trace_and_synthetic(monkeypatch):
+    replay = harness.translate_and_replay
+
+    def periodic_replay(*args, **kwargs):
+        result = replay(*args, **kwargs)
+        assert result.info["iterator"]
+        return result
+
+    monkeypatch.setattr(harness, "translate_and_replay", periodic_replay)
     case = list(cases())[1]
     image, labels = assemble(case.source)
     assert "pcs" not in wholeprog.reference_call(image, labels["init"])

@@ -1,6 +1,9 @@
 """Typed and legacy options reach the same lift."""
 
 import pytest
+
+import test_cgen as cg
+from test_certified import WRAP
 from deity_informant import cgen, wholeprog
 
 IMAGE = bytes(4096) + bytes([0x69, 1, 0x60]) + bytes(65536 - 4099)
@@ -40,3 +43,16 @@ def test_invalid_groups():
         cgen.translate(IMAGE, [], [], output=cgen.Output(), lines=True)
     with pytest.raises(TypeError, match="optiimze"):
         wholeprog.lift(IMAGE, [4096], optiimze=True)
+
+
+def test_driver_limits_follow_the_call_contract():
+    image, labels, loaded = cg.assemble(WRAP)
+    entries, states, prologue = cg.starts(image, labels, ("init", "play"), 0)
+    args = image, entries, [cg.W.IO]
+    settings = {"loaded": loaded, "states": states, "prologue": prologue}
+    generic, _ = cgen.lift(*args, **settings)
+    periodic, _ = cgen.lift(*args, **settings, iterator=True)
+    assert labels["cur"] not in generic.bounds
+    assert periodic.bounds[labels["cur"]] == (0, 3)
+    assert cgen.translate(*args, **settings)[2]["iterator"] is False
+    assert cgen.translate(*args, **settings, iterator=True)[2]["iterator"] is True
