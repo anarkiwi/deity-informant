@@ -10,7 +10,7 @@ FROM compiler AS pydeps
 WORKDIR /src
 COPY pyproject.toml docker/z80-requirements.txt ./
 RUN python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; \
-print('\n'.join(p['dependencies'] + p['optional-dependencies']['dev']))" > /requirements.txt \
+print('\n'.join(p['dependencies'] + p['optional-dependencies']['dev'] + p['optional-dependencies']['disasm']))" > /requirements.txt \
     && pip install --no-cache-dir -r /requirements.txt -r z80-requirements.txt
 
 FROM pydeps AS corpus

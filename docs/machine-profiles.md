@@ -44,7 +44,7 @@ banking, the 7800 mode latch and RAM alias emulation require a machine host.
 `load(path)` reads JSON. Version 1 requires a source string and one or
 both of the independent `memory` and `port` spaces. All numbers are
 unsigned. Ranges include their start and exclude their end. Names must
-be identifiers. See the [Spectrum example](../deity_informant/data/spectrum48.json).
+be identifiers. See the [Spectrum example](https://github.com/anarkiwi/deity-informant/blob/main/deity_informant/data/spectrum48.json).
 
 | Optional entry | Row format |
 |---|---|
