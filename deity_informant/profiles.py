@@ -24,6 +24,8 @@ class _Space(msgspec.Struct, forbid_unknown_fields=True):
     registers: tuple[tuple[_Address, _Name], ...] = ()
     groups: tuple[tuple[_Address, _End, _End, _Name, tuple[_Name, ...]], ...] = ()
     parts: tuple[tuple[_Name, _Name, int, int, int], ...] = ()
+    fields: tuple[tuple[_Name, _Name, int], ...] = ()
+    fixed: frozenset[_Name] = frozenset()
     banks: dict[_Name, tuple[_Address, _End]] = {}
     decode: tuple[tuple[_Address, _Address, _Name | None, _Name | None], ...] = ()
 
@@ -43,6 +45,17 @@ class Event(NamedTuple):
     value: int
     name: str
     index: int | None
+
+
+def _fields(rows):
+    """Disjoint named masks in physical register bit positions."""
+    fields = {}
+    for reg, name, mask in rows:
+        packed = fields.setdefault(reg, {})
+        if name in packed or not 1 <= mask <= 255 or any(mask & m for m in packed.values()):
+            raise ValueError("invalid register bit field")
+        packed[name] = mask
+    return {reg: tuple(packed.items()) for reg, packed in fields.items()}
 
 
 def _compile(spec):
@@ -65,11 +78,14 @@ def _compile(spec):
             raise ValueError("invalid register part")
         parts[field] = ValuePart(name, width, shift, mask)
     names = {}
+    packed = _fields(spec.fields)
 
     def add(reg):
         if reg.addr in names or reg.addr > 65535:
             raise ValueError("overlapping or out-of-range register")
-        names[reg.addr] = reg
+        names[reg.addr] = reg._replace(
+            fields=packed.get(reg.name, ()), fixed=reg.name in spec.fixed
+        )
 
     for addr, name in spec.registers:
         add(Named(name, None, addr, part=parts.get(name)))
@@ -79,8 +95,8 @@ def _compile(spec):
         for offset, name in enumerate(fields):
             for i in range(count):
                 add(Named(name, i, base + offset, stride, selector, parts.get(name)))
-    if parts.keys() - {reg.name for reg in names.values()}:
-        raise ValueError("unknown part register")
+    if (parts.keys() | packed.keys() | spec.fixed) - {reg.name for reg in names.values()}:
+        raise ValueError("unknown register name")
     for base, size in spec.banks.values():
         if base + size > 65536 or base not in names:
             raise ValueError("invalid bank geometry")

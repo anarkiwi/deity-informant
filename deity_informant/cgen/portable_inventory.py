@@ -6,7 +6,14 @@ from deity_informant_6502.call_layout import PUSHES, STACK, STACK_OPS
 from deity_informant_6502.isa import addressing
 from deity_informant_analysis import masks
 
-from . import portable_operands, portable_records, portable_roles, portable_storage, regions
+from . import (
+    portable_operands,
+    portable_preserved,
+    portable_records,
+    portable_roles,
+    portable_storage,
+    regions,
+)
 from .emit import SCRATCH
 from .func import is_write
 
@@ -442,6 +449,9 @@ def report(mod, program, info, *, sites=None):
     combined = defaultdict(set)
     for addr, value in roles.items():
         combined[addr].add(value)
+    for addr, value in portable_preserved.roles(mod, owners).items():
+        if not combined[addr] or combined[addr] == {"literal_store"}:
+            combined[addr].add(value)
     for change in changes:
         for addr in change["targets"]:
             combined[addr].add(change["role"])
@@ -479,7 +489,18 @@ def _view_role(values, write):
     return None
 
 
-def _views(mod, accesses, layout, labels):
+def _storage_role(changes, common):
+    """Choose a consistent update or read role across the referenced bytes."""
+    if len(changes) > 1:
+        changes = changes - {"latch"}
+    if len(changes) == 1:
+        return next(iter(changes))
+    if len(common) == 1:
+        return next(iter(common))
+    return None
+
+
+def _views(mod, accesses, layout, labels, anchors):
     """Role-qualified names for flat storage with exact fixed or byte-indexed bases."""
     roles, _, selectors, _ = portable_roles.classify(mod, accesses, label=_view_role)
     movements = defaultdict(set)
@@ -505,6 +526,11 @@ def _views(mod, accesses, layout, labels):
             elif pair := fn.byte_index(op):
                 base = pair[0]
             else:
+                if is_write(op) and len(targets) == 1:
+                    addr = targets[0]
+                    fixed = _storage_role(movements[addr], {roles.get(addr)})
+                    if fixed and fixed != "io_data":
+                        anchors[op] = fixed
                 continue
             if obj.low <= base <= obj.high:
                 grouped[obj, base].update(targets)
@@ -516,16 +542,10 @@ def _views(mod, accesses, layout, labels):
                 yield (obj.name, int(base - obj.low)), name, name, ()
                 continue
         changes = set.intersection(*(movements[a] for a in cells))
-        if len(changes) > 1:
-            changes.discard("latch")
-        common = {roles.get(a) for a in cells}
+        role = _storage_role(changes, {roles.get(a) for a in cells})
         if obj.size == 1 and base in shared:
             role = "shared_operand"
-        elif len(changes) == 1:
-            role = changes.pop()
-        elif len(common) == 1 and None not in common:
-            role = common.pop()
-        else:
+        elif not role:
             role = ("global" if obj.size == 1 else "state") if obj.writable else "table"
         key = obj.name, int(base - obj.low)
         role = labels.get(key, role)
@@ -533,7 +553,7 @@ def _views(mod, accesses, layout, labels):
         points = ()
         if obj.lane and (weak or role in ("parameter", "computed", "indexed", "latch", "flag")):
             points = cells
-        elif weak and obj.size == 1 and mod.instruction_cells[base]:
+        elif weak and obj.size == 1 and (obj.writable or mod.instruction_cells[base]):
             points = (base,)
         yield key, f"{role}_{base:04x}", None if weak or points else role, points
 
@@ -551,13 +571,14 @@ def semantics(mod, program, layout=None):
     counts = Counter(addresses.values())
     addresses = {a: name for a, name in addresses.items() if counts[name] == 1}
     if mod.proof:
-        _, accesses, _ = _collect(mod, program, None)
+        owners, accesses, _ = _collect(mod, program, None)
         if layout is not None:
             layout.taken.update(addresses.values())
         sources = portable_records.destinations(mod, program, _targets)
         labels, records = portable_records.recover(mod, accesses, sources, layout)
+        preserved = portable_preserved.roles(mod, owners)
         candidates, roles = {}, {}
-        for key, name, role, points in _views(mod, accesses, layout, labels):
+        for key, name, role, points in _views(mod, accesses, layout, labels, roles):
             if key[0] in records:
                 continue
             views[key] = name
@@ -565,12 +586,23 @@ def semantics(mod, program, layout=None):
                 candidates[key] = points
             elif role:
                 roles[key] = role
+        for obj, addr in mod.scalars.items():
+            key = obj, 0
+            if key not in candidates:
+                continue
+            reg = program.names(addr) if program.names else None
+            if reg and reg.fixed and reg.addr == addr and not mod.instruction_cells[addr]:
+                roles[key] = reg.name.lower()
+                views[key] = f"{roles[key]}_{addr:04x}"
+                del candidates[key]
+            elif addr in preserved:
+                roles[key] = preserved[addr]
         if layout:
             roles.update({(name, 0): name for name in layout.storage.values()})
-        for key, role in portable_operands.recover(
-            mod, program, roles, candidates, _targets
-        ).items():
-            views[key] = f"{role}_{min(candidates[key]):04x}"
+        roles.update(portable_operands.recover(mod, program, roles, candidates, _targets))
+        for key, points in candidates.items():
+            if key in roles:
+                views[key] = f"{roles[key]}_{min(points):04x}"
     flow = Flow()
     if addresses:
         flow.outputs["io_write", 0, 1] = {a: outputs[a] for a in addresses}

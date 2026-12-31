@@ -143,6 +143,8 @@ class Named(NamedTuple):
     stride: int = 0
     selector: str = "index"
     part: ValuePart | None = None
+    fields: tuple[tuple[str, int], ...] = ()
+    fixed: bool = False
 
     @property
     def addr(self):
@@ -258,6 +260,7 @@ class Model:
                             name=_numbered(member.name, number),
                             base=member.base + extra - primary,
                             part=part,
+                            fields=tuple((_numbered(n, number), m) for n, m in member.fields),
                         )
 
         def named(addr):

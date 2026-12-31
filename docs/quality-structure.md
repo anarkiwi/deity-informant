@@ -206,6 +206,29 @@ classify a field whose purpose remains unknown. A caller can also supply
 a name for a field with no recovered role. Array views and record members
 have separate counters.
 
+### Scalar name evidence
+
+For certified lifts, the C emitter traces storage loads through SSA block
+arguments, direct calls and individual return values. Return dependencies
+are substituted at each call site. Copies propagate a known storage role
+back to its sources. For example, a byte copied into a cursor can be
+`cursor_source` without being a cursor itself. Direct device uses take
+priority. A conflicting destination blocks a destination-specific name.
+A word join can independently establish the high or low byte position.
+An explicit layout has priority over all inferred names.
+
+A register's [machine profile](machine-profiles.md) can identify packed
+fields. A bit contribution must have a nonzero union of certified values
+contained in one mask. Arithmetic inputs retain their operation or common
+destination. The proof bounds these descriptions to its execution scope.
+
+When optimization removes a load, the certificate can still show that the
+load feeds the following instruction's branch condition. DI checks the
+provider's dependencies for every admitted instruction form. A live byte
+with no surviving accesses, no alias and one certified value matching
+all initializers can retain the inventory role `constant_state`. This
+role alone gives no credit toward the C identifier metric.
+
 ## Modified instruction bytes
 
 Pass the inventory storage and the certificate's modified fetch addresses to
