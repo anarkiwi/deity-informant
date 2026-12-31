@@ -129,7 +129,7 @@ def test_volatile_return_guard(prefix):
     img, labels, loaded = cg.assemble(INPUT_RETURN)
     with inventory.collect():
         code, _, info = cg.translate(prefix, img, labels, loaded, sensitive=(0xC0FF,))
-    assert "read_bus_window" in code and "io_bus_read(" in code
+    assert "read_bus_window(uint16_t address)" in code and "io_bus_read(" in code
     io = info["inventory"]["io"]
     guards = [x for x in io if x["form"] == "volatile_window"]
     assert guards and all(x["access_role"] == "bus" for x in guards)

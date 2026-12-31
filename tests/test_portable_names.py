@@ -3,18 +3,15 @@
 from types import SimpleNamespace
 
 from deity_informant_6502.call_layout import REGS
-from deity_informant_emitc import Semantics, emit
+from deity_informant_emitc import Semantics
 
 import test_cgen as cg
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant.cgen import emit as cpu
 from deity_informant.cgen import (
     mlir,
-    portable,
     portable_names,
     portable_units,
-    portable_views,
-    relocations,
 )
 
 pytestmark = cg.pytestmark
@@ -75,25 +72,3 @@ def test_exported_registers(prefix):
         semantics = Semantics()
         portable_names.hints([exported], [], semantics, mod=mod)
         assert not semantics.parameters
-
-
-def test_indexed_storage(prefix):
-    """Recognize both helper shapes from their operands, even under renamed symbols."""
-    obj = portable.Storage("data", 0x1234, 0x1250, True)
-    read = portable_views._indexed("look", obj, False)
-    write = portable_views._indexed("put", obj, True)
-    bad = read.replace("@look", "@read_data_at").replace("%base, %position", "%base, %base")
-    other = read.replace("@look", "@other").replace("%address, %origin", "%address, %position")
-    ops = _ops(prefix, f"memref.global @data : {obj.typ}\n{read}\n{write}\n{bad}\n{other}")
-    semantics = Semantics()
-    portable_names.hints(ops, [], semantics)
-    assert semantics.parameters == {
-        "look": ("base", "position"),
-        "put": ("base", "position", "value"),
-    }
-    code = emit(portable_units._module(ops), semantics=semantics).source
-    assert "look(uint16_t base, uint16_t position)" in code
-    assert "put(uint16_t base, uint16_t position, uint8_t value)" in code
-    relocated = Semantics()
-    portable_names.hints(relocations.separate(ops, None), [], relocated)
-    assert relocated.parameters == semantics.parameters

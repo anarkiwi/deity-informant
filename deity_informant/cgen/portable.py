@@ -781,10 +781,13 @@ def materialize(mod, states, prologue, *, stable=False, layout=None):
     functions = [_function(f, storage, tables, dispatch, views, selectors) for f in mod.funcs]
     body = [mlir.generic(o) for o in tables.globals]
     body.extend(views.definitions())
+    mod.helper_parameters = views.parameters
     for bus, name in mod.volatile_readers.items():
         body.extend(_discarded(name, masks.runs(mod.mem.io), bus))
+        mod.helper_parameters[name] = ("address",)
     for (callee, obj, patches, bus), name in helpers.items():
         body.extend(_dispatch(name, callee, obj, mod.mem, patches, bus))
+        mod.helper_parameters[name] = ("address",) if callee == "@io_read" else ("address", "value")
     modules = []
     for state, (label, image, rows) in enumerate(states):
         lines = ["module {"]

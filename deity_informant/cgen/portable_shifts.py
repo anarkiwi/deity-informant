@@ -105,7 +105,13 @@ def _lower(shift, step, test, done, helpers):
     term = block.ops[-1]
     typ = shift.types[1][0]
     direction = "right" if shift.name == "arith.shrui" else "left"
-    name = helpers._name(f"shift_{direction}_countdown{mlir.WIDTH[typ]}", _helper, shift.name, typ)
+    name = helpers._name(
+        f"shift_{direction}_countdown{mlir.WIDTH[typ]}",
+        _helper,
+        shift.name,
+        typ,
+        parameters=("value", "count"),
+    )
     call = replace(
         shift,
         name="func.call",
@@ -137,3 +143,4 @@ def fold(ops):
             for loop in _loops(mlir.Values(fn.regions[0])):
                 _lower(*loop, helpers)
     ops.extend(helpers.definitions())
+    return helpers.parameters

@@ -59,10 +59,12 @@ def _entry(op):
     return replace(op, props=props, regions=[[replace(entry, args=entry.args[:1]), *blocks[1:]]])
 
 
-def _partition(text, entries, init, split, *, relocatable=True, members=()):
+def _partition(text, entries, init, split, *, relocatable=True, members=(), parameters=None):
     ops = mlir.parse(text).regions[0][0].ops
     portable_words.carry(ops)
-    portable_shifts.fold(ops)
+    shifts = portable_shifts.fold(ops)
+    if parameters is not None:
+        parameters.update(shifts)
     if relocatable:
         ops = relocations.separate(ops, init)
     symbols = {op.prop("sym_name"): op for op in ops}
@@ -198,10 +200,17 @@ def compile_units(
     reference = None
     stem = Path(header).stem
     include = f'#include "{header}"\n'
+    parameters = dict(getattr(sites.mod, "helper_parameters", {}))
     for item in modules:
         groups = dict(
             _partition(
-                item["module"], entries, init, split, relocatable=relocatable, members=members
+                item["module"],
+                entries,
+                init,
+                split,
+                relocatable=relocatable,
+                members=members,
+                parameters=parameters,
             )
         )
         state = groups.pop(_STATE, None)
@@ -224,7 +233,7 @@ def compile_units(
         sites.annotate(ops, frames)
         origins = {}
         if semantics is not None:
-            semantics = replace(semantics, parameters={}, indexed={}, sinks={})
+            semantics = replace(semantics, parameters=parameters.copy(), indexed={}, sinks={})
             origins = portable_devices.recover(ops, semantics, tables, names)
             portable_names.hints(ops, entries, semantics, mod=sites.mod)
         result = compile_module(_module(ops), body=True)

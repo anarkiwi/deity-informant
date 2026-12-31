@@ -45,14 +45,16 @@ class Views:
     def __init__(self, reserved):
         self.reserved = reserved
         self.functions = {}
+        self.parameters = {}
 
-    def _name(self, base, build, *args):
+    def _name(self, base, build, *args, parameters):
         if base not in self.functions:
             name = base
             while name in self.reserved:
                 name += "_"
             self.reserved.add(name)
             self.functions[base] = name, build(name, *args)
+            self.parameters[name] = parameters
         return self.functions[base][0]
 
     def definitions(self):
@@ -66,7 +68,7 @@ class Views:
             pair = arithmetic.joined_bytes(f, op.res[0])
             if not pair or any(f.types[v] != "i8" for v in pair):
                 return None
-            name = self._name("word_join", _join)
+            name = self._name("word_join", _join, parameters=("low", "high"))
             args = list(reversed(pair))
         elif obj and op.name in ("memref.load", "memref.store"):
             address = f.address(op)
@@ -93,7 +95,8 @@ class Views:
                 return None
             write = op.name == "memref.store"
             action = "store" if write else "read"
-            name = self._name(f"{action}_{obj.name}_at", _indexed, obj, write)
+            params = ("base", "position", "value") if write else ("base", "position")
+            name = self._name(f"{action}_{obj.name}_at", _indexed, obj, write, parameters=params)
         else:
             return None
         types = (

@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict, deque
 from dataclasses import replace
 from itertools import count
+import re
 
 import networkx as nx
 
@@ -178,7 +179,7 @@ def _lower(block, lanes, fresh):
                 [],
                 (["i16"] * len(args), [typ]),
                 parent=block,
-                where=where,
+                where=re.sub(r'"tables:\d+"', '"lane"', where),
             )
         )
         return result

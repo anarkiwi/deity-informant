@@ -6,7 +6,7 @@ import re
 
 from deity_informant_emitc.ir import Block
 
-from . import arithmetic, mlir, portable_words
+from . import arithmetic, mlir
 
 
 def offsets(mod, images, targets):
@@ -302,18 +302,13 @@ def _prune(f, found):
 
 def recover(ops, semantics, tables, names):
     """Keep the metadata and private declarations local to one translation unit."""
+    if not tables:
+        return {}
     reserved = {op.prop("sym_name") for op in ops} | set(semantics.views.values())
     declarations, helpers = {}, {}
     context = semantics, reserved, declarations
     for fn in ops:
         if fn.name != "func.func" or not fn.regions[0]:
-            continue
-        name = fn.prop("sym_name")
-        if portable_words._join(fn):
-            semantics.parameters[name] = ("low", "high")
-        if re.fullmatch("shift_(left|right)_countdown(8|16)_*", name) and fn.prop("sym_visibility"):
-            semantics.parameters[name] = ("value", "count")
-        if not tables:
             continue
         f = mlir.Values(fn.regions[0])
         if found := _addresses(f, context, tables, names):

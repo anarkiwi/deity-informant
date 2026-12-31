@@ -124,6 +124,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.strides, self.indices, self.windows, self.scalars = {}, {}, {}, {}
         self.window_origins = {}
         self.table_accesses = {}
+        self.helper_parameters = {}
         self.below = None
         self.extents = None
         self.ext_seen = set()

@@ -383,3 +383,16 @@ def test_masked_merge_keeps_one_word(prefix, tmp_path):
 def test_mask_needs_proven_lanes(prefix, source):
     _, fn = _module(prefix, source)
     assert [typ for _, typ in fn.blocks[-1].args] == ["i8", "i8"]
+
+
+def test_byte_extraction_keeps_one_table_site(prefix):
+    source = LOOP.replace(
+        "@write_pair(%lower,%upper):(i8,i8)->()",
+        '@write_pair(%lower,%upper):(i8,i8)->() loc("tables:17"("output"))',
+    )
+    result, f = _module(prefix, source)
+    tagged = [op for op in f.walk() if '"tables:17"' in op.where]
+    assert len(tagged) == 1 and tagged[0].prop("callee") == "@write_pair"
+    assert any('"lane"("output")' in op.where for op in f.walk() if op.name == "arith.trunci")
+    locations = [loc for row in result.source_map.values() for loc in row]
+    assert sum('"tables:17"' in loc for loc in locations) == 1
