@@ -4,23 +4,29 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from deity_informant_evidence import provenance, runfacts
+from vagrant_moses import memmap, regnames
 
 from ..cgen import Translation, harness, inventory
 from ..devices import Model, Named
 from . import metrics
 from .asm import assemble
 
-_VOLATILE = ((0xD400, 0xD420),)
+_VOLATILE = ((memmap.SID_BASE, memmap.SID_BASE + memmap.SID_STRIDE),)
 
 
-def _register(addr):
-    if addr == 0xD415:
-        return Named("SID_FC_LO", None, addr)
-    voice, offset = divmod(addr - 0xD400, 7)
-    if 0 <= voice < 3:
-        name = ("freq_lo", "freq_hi", "pw_lo", "pw_hi", "ctrl", "ad", "sr")[offset].upper()
-        return Named(f"SID_V_{name}", voice, 0xD400 + offset, 7)
-    return None
+def _registers():
+    """Canonical C64 names and group geometry from the machine model."""
+    names = {a: Named(n, None, a) for a, n in regnames.names(roms=()).items()}
+    for device in regnames.DEVICES.values():
+        for group in device.groups:
+            for offset, name in enumerate(group.fields):
+                for index in range(group.count):
+                    reg = Named(name, index, group.base + offset, group.stride)
+                    names[reg.addr] = reg
+    return names
+
+
+_C64 = Model({}, names=_registers().get)
 
 
 def exercise(case, *, timed=False, score=False):
@@ -72,7 +78,7 @@ def program(
                 states=states,
                 proof=proof,
                 prologue="init",
-                devices=devices or Model({}, names=_register),
+                devices=devices or _C64,
             ),
             sensitive=sensitive,
             progress=False,

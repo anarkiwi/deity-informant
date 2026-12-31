@@ -226,6 +226,12 @@ def test_constant_index_from_an_edge_outside_the_run(prefix):
     assert "memref<3xi8>" in text
     assert _writes(prefix, text, ["play"]) == [(256, 73)]
 
+    mod.proof = SimpleNamespace(slots={})
+    mod.path_accesses = {(0x1000, False): (512, 513)}
+    fn = mod.funcs[0]
+    load = next(op for op in fn.walk() if op.name == "memref.load")
+    assert portable._ram_bounds(mod, fn, load, {}) == [(512, 515)]
+
 
 def test_shared_code_compares_definitions_and_uses_across_initializers(prefix):
     """Changing local names preserves sharing, changing a subtraction operand breaks it."""

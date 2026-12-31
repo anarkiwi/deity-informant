@@ -132,7 +132,11 @@ class Program:  # pylint: disable=too-many-instance-attributes
     def unbounded(self):
         """``[(pc, "no set")]`` of the pointer accesses (``reach``) no address set bounds."""
         sets = {pc for pc, _ in self.addr_sets or {}} | {pc for pc, _ in self.data or {}}
-        return [(pc, "no set") for pc in sorted(set(self.reach or {}) - sets)]
+        return [
+            (pc, "no set")
+            for pc, hull in sorted((self.reach or {}).items())
+            if pc not in sets and hull[0] != hull[1]
+        ]
 
 
 def _ranked(progs):

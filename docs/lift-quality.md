@@ -22,6 +22,14 @@ Use `--input FILE.jsonl` to summarize existing rows without compiling.
 A nonzero exit signals a failed check, invalid input or unmatched cohort.
 Structural changes and timing differences are reported independently.
 
+The C64 scorecard uses Vagrant Moses `memmap` for device windows and
+`regnames` for register names and repeated fields. `c_named_io_writes`
+and `c_named_io_reads` count calls with a named constant in the address
+expression in the generated C body. Their denominators are `c_io_writes`
+and `c_io_reads`. These source counts exclude the replayed initializer in
+the data header. The inventory tracks register recognition separately.
+`c_updates` counts prefix and postfix updates, including loop counters.
+
 ## Batch controls
 
 For a manifest of local files, run

@@ -1,6 +1,6 @@
 """Physical storage and register-access evidence for standalone lowered programs."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from deity_informant_6502.isa import OPCODES
 from deity_informant_analysis import masks
@@ -451,3 +451,65 @@ def report(mod, program, info, *, sites=None):
         "helpers": sorted({name for name, _ in _emitted(mod, sites) if name not in mod.by_name}),
         "signatures": sorted(signatures),
     }
+
+
+def _view_role(values, write):
+    """Prefer the destination of a read to a copy of its value."""
+    if write:
+        return next(iter(values)) if len(values) == 1 else None
+    for role in ("pointer", "io_selector", "selector", "io_data", "predicate"):
+        if role in values:
+            return role
+    return None
+
+
+def _views(mod, accesses):
+    """Role-qualified names for flat storage with exact fixed or byte-indexed bases."""
+    roles, _, selectors, _ = portable_roles.classify(mod, accesses, label=_view_role)
+    movements = defaultdict(set)
+    for change in portable_roles.movements(accesses, selectors):
+        for addr in change["targets"]:
+            movements[addr].add(change["role"])
+    grouped = defaultdict(set)
+    for fn, rows in accesses.items():
+        for op, targets in rows:
+            obj = mod.storage[op]
+            if obj.lane or obj.origins or not targets:
+                continue
+            if obj.size == 1:
+                base = obj.low
+            elif pair := fn.byte_index(op):
+                base = pair[0]
+            else:
+                continue
+            if obj.low <= base <= obj.high:
+                grouped[obj, base].update(targets)
+    for (obj, base), cells in grouped.items():
+        changes = set.intersection(*(movements[a] for a in cells))
+        if len(changes) > 1:
+            changes.discard("latch")
+        common = {roles.get(a) for a in cells}
+        if len(changes) == 1:
+            role = changes.pop()
+        elif len(common) == 1 and None not in common:
+            role = common.pop()
+        else:
+            role = "state" if obj.writable else "table"
+        yield (obj.name, int(base - obj.low)), f"{role}_{base:04x}"
+
+
+def semantics(mod, program):
+    """Pass names for canonical addresses and logical views without moving storage."""
+    from deity_informant_emitc import Semantics  # pylint: disable=import-outside-toplevel
+
+    addresses, views = {}, {}
+    if program.names:
+        for addr in mod.mem.io.nonzero()[0].tolist():
+            if (reg := program.names(addr)) and reg.addr == addr:
+                addresses[addr] = reg.name if reg.index is None else f"{reg.name}{reg.index}"
+    counts = Counter(addresses.values())
+    addresses = {a: name for a, name in addresses.items() if counts[name] == 1}
+    if mod.proof:
+        _, accesses, _ = _collect(mod, program, None)
+        views = dict(_views(mod, accesses))
+    return Semantics({(call, 0): addresses for call in ("io_read", "io_write")}, views)

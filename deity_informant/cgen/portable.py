@@ -471,7 +471,8 @@ def _ram_bounds(mod, f, op, mixed):
                 raise Unmapped(f"${op.pc:04X} may use RAM below a device no run fact places")
     if mod.proof is None or op in mixed:
         return [(lo, hi + 1)]
-    return portable_storage.narrow(mod, f, op, runs)
+    narrowed = portable_storage.narrow(mod, f, op, runs)
+    return regions.union([*narrowed, *edges]) if edges else narrowed
 
 
 def _intervals(mod, mixed):
@@ -503,11 +504,51 @@ def _intervals(mod, mixed):
                         yield op, [(lo, hi + 1)]
 
 
+def _table_limits(f, storage):
+    """Match unsigned bounds checks leading directly to a flat indexed access."""
+    for block in f.blocks:
+        branch = block.ops[-1]
+        if branch.name != "cf.cond_br" or f.uses.get(branch.args[0]) != 1:
+            continue
+        test = f.defining(branch.args[0], "arith.cmpi")
+        if not test or test.int_prop("predicate") != 8 or test.types[0][0] != "i8":
+            continue
+        fail, passed = map(f.block_of.__getitem__, branch.succs)
+        limit = f.const_of(test.args[1])
+        if limit is None or not f.traps(fail):
+            continue
+        for op in passed.ops:
+            if op.name.startswith("arith.") or op.name == "memref.get_global":
+                continue
+            obj = storage.get(op)
+            if obj and not obj.lane and not obj.origins and op.pc == test.pc:
+                pair = f.byte_index(op)
+                if pair and pair[1] == test.args[0] and obj.low <= pair[0] <= obj.high:
+                    high = obj.high - pair[0]
+                    if high < (limit & 255):
+                        yield test, high
+            break
+
+
 def _function(f, storage, tables, dispatch, views, selectors):
     fresh = (f"%local{i}" for i in count() if f"%local{i}" not in f.types).__next__
 
+    limits = dict(_table_limits(f, storage)) if f.mod.proof else {}
+
     def lower(op):
-        if op.name == "arith.kfam":
+        if op in limits:
+            bound = fresh()
+            yield mlir.Op(
+                "arith.constant",
+                [bound],
+                [],
+                f"value = {limits[op]} : i8",
+                [],
+                ((), ("i8",)),
+                where=op.where,
+            )
+            yield replace(_clean(op), args=[op.args[0], bound])
+        elif op.name == "arith.kfam":
             yield from tables.lower(f, op, fresh)
         elif op.name == "memref.load" and op.args[0] == f.symbols:
             yield mlir.Op(

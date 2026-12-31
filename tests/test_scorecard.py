@@ -14,7 +14,7 @@ import pytest
 from deity_informant import wholeprog
 from deity_informant.cgen import harness, inventory
 from deity_informant.cgen.access import AccessFacts
-from deity_informant.smc import audit, quality, scorecard
+from deity_informant.smc import audit, exercise, quality, scorecard
 from deity_informant.smc.asm import assemble
 from deity_informant.smc.playroutine import cases
 
@@ -160,6 +160,7 @@ def test_trace_and_synthetic():
     assert m["checked_calls"] == m["sanitized_calls"] == case.plays + 1
     assert m["play_instructions"] == len(trace) * case.plays
     assert m["io_writes_checked"] == 3 * case.plays
+    assert m["c_named_io_writes"] == m["c_io_writes"] > 0
     assert m["blocks"] >= m["blocks_covered"] > 0
     assert m["edges"] >= m["edges_covered"]
     assert m["c_statements"] and m["movement_counter"]
@@ -192,6 +193,7 @@ def test_score_manifest(tmp_path):
     report = json.loads((dest / "summary.json").read_text())
     assert report["states_available"] == 2 and report["states_checked"] == 1
     assert report["metrics"]["checked_calls"]["total"] == 5
+    assert report["metrics"]["c_named_io_writes"]["total"] == 1
     row = json.loads((dest / "measurements.jsonl").read_text())
     assert "digest" in scorecard._run((path, dict(row, sha256="bad")))["error"]
     with pytest.raises(ValueError, match="valid song"):
@@ -289,3 +291,13 @@ def test_batch_failure_and_resummary(tmp_path):
     assert not profile.exists() and json.loads((replay / "summary.json").read_text()) == summary
     with pytest.raises(FileExistsError):
         scorecard.main(command)
+
+
+def test_c64_registers():
+    names = exercise._C64.names
+    assert names(0xD412).name == "SID_V_CTRL" and names(0xD412).index == 2
+    assert names(0xD418).name == "SID_MODE_VOL"
+    assert names(0xD012).name == "VIC_RASTER"
+    assert names(0xDC04).name == "CIA1_TALO"
+    assert names(0xDD04).name == "CIA2_TALO"
+    assert names(0xD424) is None

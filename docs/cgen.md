@@ -2,8 +2,9 @@
 
 DI lifts 6502/6510 entry points, applies the machine's memory and I/O rules and
 produces executable MLIR. [deity-informant-emitc](https://github.com/anarkiwi/deity-informant-emitc)
-compiles each module to C99. The compiler receives only MLIR text. DI owns run
-facts, initialization, device behavior, traps and the division into compilation units.
+compiles each module to C99. DI supplies MLIR and optional names for address
+operands and storage views. DI owns run facts, initialization, device behavior,
+traps and the division into compilation units.
 
 ## LLVM tools
 
@@ -171,10 +172,18 @@ are recorded for each state under `inventory["layouts"]`.
 ## Multiple states and files
 
 Certified translations use `Output(compact=True)` by default. The code
-includes its initialized data header and keeps each MLIR function together.
-Use `Output(compact=False)` to allow helper outlining and retain explicit
-external declarations. Split files always include the declarations needed
-to compile each unit independently.
+includes its initialized data header. Use `Output(compact=False)` to retain
+explicit external declarations. Split files always include the declarations
+needed to compile each unit independently. Use `Output(outline=False)` to
+keep each MLIR function together. Outlining is enabled by default.
+
+`Model.names` supplies register names for constant I/O operands and bases
+of indexed accesses. A grouped base names the starting register and the
+expression adds a byte offset. Mirrors retain their actual bus addresses.
+Certified RAM accesses can use views named for a storage role and the
+hexadecimal address of the base. These macros refer to the original
+storage, including when two views overlap. Use the memory mapping in
+`info` for the physical layout.
 
 Supply `Translation(states=states, prologue="init")` to share code across
 initialized images. Select one value of `info["headers"]` by state label and
@@ -196,8 +205,8 @@ both accumulator and status. Inspect `.source_map` and `.diagnostics` directly.
 
 ## Migration
 
-The standalone compiler is required. The current compact option controls
-declarations and function outlining. Remove placement, custom storage
+The standalone compiler is required. The compact option controls
+declarations independently of function outlining. Remove placement, custom storage
 layouts, structure policies and printer-specific options from callers.
 Generated names, formatting, control flow and byte-for-byte equality across
 relocations are outside the API. Replace region macros and promoted record

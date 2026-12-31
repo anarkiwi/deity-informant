@@ -7,6 +7,7 @@ import tree_sitter_c
 from tree_sitter import Language, Parser, Query, QueryCursor
 
 _C = Language(tree_sitter_c.language())
+_IDENTIFIERS = Query(_C, "(identifier) @id")
 _IF = Query(_C, "(if_statement) @branch")
 _LOOPS = {"while_statement", "for_statement", "do_statement"}
 _CONTROL = _LOOPS | {"if_statement", "switch_statement"}
@@ -18,7 +19,7 @@ loops counted_for literal_tests switch_loops forward_blocks natural_loop_headers
 irreducible_regions gotos forward_gotos backward_gotos shared_target_gotos
 return_gotos irreducible_gotos unreachable_gotos
 casts byte_casts word_casts masks shifts byte_shifts bit_tests byte_limits
-word_join_calls wrapped_indices ternaries duplicate_functions duplicate_blocks specialized_functions
+io_writes named_io_writes io_reads named_io_reads updates word_join_calls wrapped_indices ternaries duplicate_functions duplicate_blocks specialized_functions
 """.split()
 
 
@@ -166,7 +167,7 @@ def _flow(body, labels, counts):
             counts["irreducible_gotos"] += sum(jumps.get(src) in region for src in region)
 
 
-def _expression(node, counts):
+def _expression(node, counts, addresses):
     """Count the operators used by the emitter's unsigned arithmetic."""
     if node.type == "cast_expression":
         counts["casts"] += 1
@@ -175,7 +176,17 @@ def _expression(node, counts):
         counts["word_casts"] += typ == b"uint16_t"
     elif node.type == "call_expression":
         callee = _field(node, "function").text
+        if callee in (b"io_write", b"io_read"):
+            key = callee.decode() + "s"
+            counts[key] += 1
+            arg = _field(node, "arguments").named_children[0]
+            counts["named_" + key] += any(
+                name.text in addresses
+                for name in QueryCursor(_IDENTIFIERS).captures(arg).get("id", ())
+            )
         counts["word_join_calls"] += callee == b"word_join" or callee.startswith(b"word_join_")
+    elif node.type == "update_expression":
+        counts["updates"] += 1
     elif node.type == "subscript_expression":
         index = _unwrap(_field(node, "index"))
         if index.type == "cast_expression":
@@ -212,13 +223,20 @@ def _control(node, counts):
         counts["forward_blocks"] += 1
     else:
         counts["loops"] += 1
-        counts["counted_for"] += bool(cond and _field(node, "update"))
+        counts["counted_for"] += bool(
+            kind == "for_statement"
+            and cond
+            and (
+                _field(node, "update")
+                or any(c.type == "update_expression" for c in cond.named_children)
+            )
+        )
         counts["cyclomatic"] += cond is not None and _integer(cond) is None
         if cond and _operator(cond) in (b"==", b"!="):
             counts["literal_tests"] += _integer(_field(cond, "right")) is not None
 
 
-def _function(fn, counts, seen):
+def _function(fn, counts, seen, addresses):
     params = _field(_field(fn, "declarator"), "parameters")
     names = {}
     for param in params.named_children:
@@ -276,7 +294,7 @@ def _function(fn, counts, seen):
             depth += 1
             counts["max_nesting"] = max(counts["max_nesting"], depth)
         if kind.endswith("_expression") and kind != "parenthesized_expression":
-            _expression(node, counts)
+            _expression(node, counts, addresses)
             expr += 1
             counts["max_expression_depth"] = max(counts["max_expression_depth"], expr)
         pending.extend((c, depth, expr, active) for c in reversed(node.children))
@@ -298,12 +316,19 @@ def _repeated(seen, kind, seq):
 def analyze(source: str) -> dict[str, int]:
     """Count static structure across emitted functions, ignoring global data."""
     root = _parse(source)
+    addresses = {
+        _field(node, "name").text
+        for node in root.named_children
+        if node.type == "preproc_def"
+        and _field(node, "value")
+        and _field(node, "value").text.startswith(b"0x")
+    }
     totals, seen = Counter(dict.fromkeys(_COUNTERS, 0)), {}
     for fn in root.named_children:
         if fn.type != "function_definition":
             continue
         counts = Counter(functions=1)
-        _function(fn, counts, seen)
+        _function(fn, counts, seen, addresses)
         for name in ("parameters", "statements", "locals", "cyclomatic"):
             counts["max_" + name] = counts[name]
         for key, value in counts.items():
