@@ -82,3 +82,12 @@ unambiguous destination. Merged values can lack a unique role. A byte
 assigned a constant can still be persistent mutable state. The fallback
 `global_XXXX` records its address and leaves the meaning unresolved.
 A supplied layout can name the byte explicitly.
+
+Private byte parameters can carry register offsets directly. For a
+parameter used to form an indexed device address, DI examines every
+call and follows forwarded parameters back to their callers. Every
+connected parameter must be private to the unit. All literal offsets
+must select known members of the same geometry at every use. DI passes
+the logical index along those edges and reconstructs the byte offset for
+ordinary memory access. Exported functions, unknown inputs and conflicting
+group layouts retain their original arguments.

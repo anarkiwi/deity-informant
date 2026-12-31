@@ -6,7 +6,7 @@ import re
 
 from deity_informant_emitc.ir import Block
 
-from . import arithmetic, mlir
+from . import arithmetic, mlir, portable_selectors
 
 
 def offsets(mod, images, targets):
@@ -58,7 +58,7 @@ def _selector(f, value, tables, reg, names):
     load = f.defining(value, "memref.load")
     if not load or not (tag := re.search(r'"tables:(\d+)"', load.where)):
         return None
-    row = tables.get(int(tag[1]))
+    row = tables.get(int(tag[1])) if tables else None
     source = f.defining(load.args[0], "memref.get_global")
     if not row or not source or source.prop("name") != "@" + row[0]:
         return None
@@ -71,7 +71,7 @@ def _selector(f, value, tables, reg, names):
     return index
 
 
-def _address(f, add, tables, names):
+def _address(f, add, names):
     ext = f.defining(add.args[0], "arith.extui")
     base = f.const_of(add.args[1])
     if not ext or base is None or f.types[ext.args[0]] != "i8":
@@ -85,9 +85,17 @@ def _address(f, add, tables, names):
         or reg.base + 255 * reg.stride > 65535
     ):
         return None
-    if index := _selector(f, ext.args[0], tables, reg, names):
-        return reg, index
-    return None
+    return reg, ext.args[0]
+
+
+def _operands(f, names):
+    result = {}
+    for op in f.walk():
+        if op.prop("callee") in ("@io_read", "@io_write"):
+            add = f.defining(op.args[0], "arith.addi")
+            if add and (pair := _address(f, add, names)):
+                result[add] = pair
+    return result
 
 
 def _fresh(name, reserved):
@@ -100,17 +108,14 @@ def _fresh(name, reserved):
     return candidate
 
 
-def _addresses(f, context, tables, names):
+def _addresses(f, context, tables, names, operands, direct):
     """Replace a base plus byte offset only when all producers imply the same index."""
     semantics, reserved, declarations = context
     found = {}
-    for op in f.walk():
-        if op.prop("callee") not in ("@io_read", "@io_write"):
+    for add, (reg, offset) in operands.items():
+        selector = direct.get(offset) or _selector(f, offset, tables, reg, names)
+        if not selector:
             continue
-        add = f.defining(op.args[0], "arith.addi")
-        if not add or not (pair := _address(f, add, tables, names)):
-            continue
-        reg, selector = pair
         if reg.name in reserved and reg not in declarations:
             continue
         if reg not in declarations:
@@ -123,7 +128,7 @@ def _addresses(f, context, tables, names):
         add.props = f"callee = @{declarations[reg]}"
         add.args = [selector]
         add.types = (["i8"], ["i16"])
-        found[add.res[0]] = pair
+        found[add.res[0]] = reg, selector
     return found
 
 
@@ -302,17 +307,25 @@ def _prune(f, found):
 
 def recover(ops, semantics, tables, names):
     """Keep the metadata and private declarations local to one translation unit."""
-    if not tables:
+    if not names:
         return {}
     reserved = {op.prop("sym_name") for op in ops} | set(semantics.views.values())
     declarations, helpers = {}, {}
     context = semantics, reserved, declarations
+    functions, private = {}, set()
     for fn in ops:
-        if fn.name != "func.func" or not fn.regions[0]:
-            continue
-        f = mlir.Values(fn.regions[0])
-        if found := _addresses(f, context, tables, names):
+        if fn.name == "func.func" and fn.regions[0] and fn.regions[0][0].ops:
+            name = fn.prop("sym_name")
+            functions[name] = mlir.Values(fn.regions[0])
+            if fn.prop("sym_visibility") == "private":
+                private.add(name)
+    operands = {name: _operands(f, names) for name, f in functions.items()}
+    direct = portable_selectors.recover(functions, private, operands, semantics, names)
+    for name, f in functions.items():
+        found = _addresses(f, context, tables, names, operands[name], direct.get(name, {}))
+        if found:
             _extract(f, found, context, helpers)
+        if found or name in direct:
             _prune(f, found)
     for symbol in declarations.values():
         props = f'function_type = (i8) -> i16, sym_name = "{symbol}", sym_visibility = "private"'
