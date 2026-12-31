@@ -236,8 +236,8 @@ def compile_units(
             semantics = replace(
                 semantics, parameters=parameters.copy(), indexed={}, sinks={}, values={}
             )
-            origins = portable_devices.recover(ops, semantics, tables, names)
             portable_names.hints(ops, entries, semantics, mod=sites.mod)
+            origins = portable_devices.recover(ops, semantics, tables, names)
         result = compile_module(_module(ops), body=True)
         suffix = key or "shared"
         if key and key.rstrip("_") in ("state", "shared"):

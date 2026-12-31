@@ -82,3 +82,23 @@ unambiguous destination. Merged values can lack a unique role. A byte
 assigned a constant can still be persistent mutable state. The fallback
 `global_XXXX` records its address and leaves the meaning unresolved.
 A supplied layout can name the byte explicitly.
+
+Private byte parameters can carry register offsets directly. For a
+parameter used to form an indexed device address, DI examines every
+call and follows forwarded parameters back to their callers. Every
+connected parameter must be private to the unit. All literal offsets
+must select known members of the same geometry at every use. DI passes
+the logical index along those edges and reconstructs the byte offset for
+ordinary memory access. Exported functions, unknown inputs and conflicting
+group layouts retain their original arguments.
+
+## Counted shifts
+
+A pure loop with a one-bit logical shift and byte decrement can use a
+bounded shift helper when only the shifted result escapes. A test for
+zero after the decrement performs 256 steps from a zero initial byte.
+If a unique entry guard bypasses the loop for zero and forwards the
+unchanged value to the same exit, the effective count is the original
+byte. The sign-tested variant instead executes one extra step up to
+and including an initial count of 128, and one step above it. The helper
+clamps to the original width and shifts a widened unsigned value.

@@ -4,8 +4,10 @@ from dataclasses import replace
 
 from . import arithmetic, mlir, portable_views, portable_words
 
-# (cmpi predicate, i8 bound) -> edge taken for a nonnegative decremented byte.
-_NONNEGATIVE = {
+# (cmpi predicate, i8 bound) -> backedge taken after decrement.
+_BACK = {
+    (0, 0): False,  # eq 0
+    (1, 0): True,  # ne 0
     (2, 0): False,  # slt 0
     (3, -1): False,  # sle -1
     (4, -1): True,  # sgt -1
@@ -45,7 +47,7 @@ def _loops(f):
         if (
             update.pop(n, None) != step.res[0]
             or f.const_of(delta) != (-1 if step.name == "arith.addi" else 1)
-            or _NONNEGATIVE.get(predicate) != back[2]
+            or _BACK.get(predicate) != back[2]
             or f.uses[step.res[0]] != 2
             or f.uses[test.res[0]] != 1
         ):
@@ -74,9 +76,62 @@ def counts(f):
         yield step.args[0]
 
 
-def _helper(name, kind, typ):
-    """The loop runs n+1 times for n <= 128, once otherwise. Widen so a
-    shift by the original width is defined and truncates to zero."""
+def _branch(term, edge):
+    dest, indices, _ = edge
+    return replace(
+        term,
+        name="cf.br",
+        args=[term.args[i] for i in indices],
+        types=([term.types[0][i] for i in indices], []),
+        succs=[dest],
+        props="",
+        attrs="",
+    )
+
+
+def _guard(f, shift, step, done):
+    """A single nonzero entry with the unshifted word on the bypass edge."""
+    block = shift.parent
+    inputs = [(op, i) for op, i, _ in f.arg_src[step.args[0]] if op.parent is not block]
+    if len(inputs) != 1 or len(done[1]) != 1 or block.ops[-1].args[done[1][0]] != shift.res[0]:
+        return None
+    term, count = inputs[0]
+    if term.name != "cf.cond_br":
+        return None
+    enter, skip = term.edges()
+    if enter[0] != block.name:
+        enter, skip = skip, enter
+    condition = f.defining(term.args[0], "arith.cmpi")
+    (value,) = (i for i in enter[1] if i != count)
+    if skip[0] != done[0] or len(skip[1]) != 1 or term.args[skip[1][0]] != term.args[value]:
+        return None
+    if (
+        condition
+        and condition.args[0] == term.args[count]
+        and f.const_of(condition.args[1]) == 0
+        and condition.int_prop("predicate") == int(enter[2])
+    ):
+        return condition, term, enter
+    return None
+
+
+def _distance(mode):
+    if mode == "countdown":
+        return """
+  %one = "arith.constant"() <{value = 1 : i8}> : () -> i8
+  %sign = "arith.constant"() <{value = -128 : i8}> : () -> i8
+  %high = "arith.cmpi"(%n, %sign) <{predicate = 8 : i64}> : (i8, i8) -> i1
+  %extra = "arith.select"(%high, %zero, %n) : (i1, i8, i8) -> i8
+  %times = "arith.addi"(%extra, %one) : (i8, i8) -> i8"""
+    if mode == "wrapping":
+        return """
+  %wrap = "arith.cmpi"(%n, %zero) <{predicate = 0 : i64}> : (i8, i8) -> i1
+  %times = "arith.select"(%wrap, %width, %n) : (i1, i8, i8) -> i8"""
+    return ""
+
+
+def _helper(name, kind, typ, mode):
+    """Clamp the distance to the original width and shift in a wider unsigned type."""
     width = mlir.WIDTH[typ]
     wide = f"i{2 * width}"
     signature = f"function_type = ({typ}, i8) -> {typ}"
@@ -84,13 +139,9 @@ def _helper(name, kind, typ):
 "func.func"() <{{{signature}, sym_name = "{name}", sym_visibility = "private"}}> ({{
 ^bb0(%x: {typ}, %n: i8):
   %zero = "arith.constant"() <{{value = 0 : i8}}> : () -> i8
-  %one = "arith.constant"() <{{value = 1 : i8}}> : () -> i8
   %width = "arith.constant"() <{{value = {width} : i8}}> : () -> i8
-  %sign = "arith.constant"() <{{value = -128 : i8}}> : () -> i8
-  %high = "arith.cmpi"(%n, %sign) <{{predicate = 8 : i64}}> : (i8, i8) -> i1
-  %extra = "arith.select"(%high, %zero, %n) : (i1, i8, i8) -> i8
-  %times = "arith.addi"(%extra, %one) : (i8, i8) -> i8
-  %distance = "arith.minui"(%times, %width) : (i8, i8) -> i8
+{_distance(mode)}
+  %distance = "arith.minui"({"%times" if mode else "%n"}, %width) : (i8, i8) -> i8
   %count = "arith.extui"(%distance) : (i8) -> {wide}
   %word = "arith.extui"(%x) : ({typ}) -> {wide}
   %shifted = "{kind}"(%word, %count) : ({wide}, {wide}) -> {wide}
@@ -100,16 +151,29 @@ def _helper(name, kind, typ):
 """)
 
 
-def _lower(shift, step, test, done, helpers):
+def _lower(f, loop, helpers):
+    shift, step, test, done = loop
     block = shift.parent
     term = block.ops[-1]
     typ = shift.types[1][0]
     direction = "right" if shift.name == "arith.shrui" else "left"
+    mode = "countdown"
+    origins = [step.where, test.where]
+    if test.int_prop("predicate") in (0, 1):
+        mode = "wrapping"
+        if guard := _guard(f, shift, step, done):
+            condition, branch, enter = guard
+            branch.parent.ops[-1] = _branch(branch, enter)
+            if f.uses[condition.res[0]] == 1:
+                condition.parent.ops.remove(condition)
+            origins.extend([condition.where, branch.where])
+            mode = ""
     name = helpers._name(
-        f"shift_{direction}_countdown{mlir.WIDTH[typ]}",
+        f"shift_{direction}_{mode}{mlir.WIDTH[typ]}",
         _helper,
         shift.name,
         typ,
+        mode,
         parameters=("value", "count"),
     )
     call = replace(
@@ -119,20 +183,8 @@ def _lower(shift, step, test, done, helpers):
         args=[shift.args[0], step.args[0]],
         types=([typ, "i8"], [typ]),
     )
-    portable_words._fuse(call, [step.where, test.where])
-    dest, indices, _ = done
-    block.ops = [
-        call,
-        replace(
-            term,
-            name="cf.br",
-            args=[term.args[i] for i in indices],
-            types=([term.types[0][i] for i in indices], []),
-            succs=[dest],
-            props="",
-            attrs="",
-        ),
-    ]
+    portable_words._fuse(call, origins)
+    block.ops = [call, _branch(term, done)]
 
 
 def fold(ops):
@@ -140,7 +192,8 @@ def fold(ops):
     helpers = portable_views.Views({op.prop("sym_name") for op in ops})
     for fn in ops:
         if fn.name == "func.func" and any(map(_candidate, fn.regions[0])):
-            for loop in _loops(mlir.Values(fn.regions[0])):
-                _lower(*loop, helpers)
+            f = mlir.Values(fn.regions[0])
+            for loop in list(_loops(f)):
+                _lower(f, loop, helpers)
     ops.extend(helpers.definitions())
     return helpers.parameters

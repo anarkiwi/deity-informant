@@ -159,3 +159,106 @@ def test_shared_accessor_preserves_each_origin(prefix):
         if op.prop("callee")
     ]
     assert calls.count("@write_pair_hi_lo") == 2
+
+
+_CALLS = """
+func.func private @io_write(i16,i8)
+func.func private @put(%offset:i8,%value:i8){
+  %wide = arith.extui %offset:i8 to i16
+  %port = arith.constant 4096:i16
+  %a = arith.addi %wide,%port:i16
+  %v = arith.xori %value,%offset:i8
+  func.call @io_write(%a,%v):(i16,i8)->()
+  return
+}
+func.func private @relay(%offset:i8, %value:i8) {
+  func.call @put(%offset,%value):(i8,i8)->()
+  return
+}
+func.func @play(%arg:i8) {
+  %fixed = arith.constant 5000:i16
+  %zero = arith.constant 0:i8
+  %two = arith.constant 2:i8
+  %four = arith.constant 4:i8
+  func.call @relay(%zero,%arg):(i8,i8)->()
+  func.call @relay(%two,%arg):(i8,i8)->()
+  func.call @put(%four,%arg):(i8,i8)->()
+  func.call @io_write(%fixed,%four):(i16,i8)->()
+  return
+}
+"""
+
+
+def _calls(prefix, source, names=_name):
+    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], source)
+    ops = mlir.parse(text).regions[0][0].ops
+    hints = Semantics(parameters={"put": ("x", "value"), "relay": ("x", "value")})
+    portable_devices.recover(ops, hints, {}, names)
+    return emit(portable_units._module(ops), semantics=hints)
+
+
+def test_private_calls_keep_byte_uses(prefix, tmp_path):
+    """Constants with unrelated uses retain the offset, including through a relay."""
+    result = _calls(prefix, _CALLS)
+    assert "io_write(PAIR_LO(slot)" in result.source
+    assert "relay(1u," in result.source and "put(2u," in result.source
+    assert "put(slot, value)" in result.source
+    _execute(
+        tmp_path,
+        result,
+        """
+        static unsigned phase, value;
+        void io_write(uint16_t at, uint8_t v) {
+            if (phase == 3) {
+                assert(at == 5000 && v == 4);
+            } else {
+                assert(at == 4096 + 2*phase && v == (value ^ (2*phase)));
+            }
+            ++phase;
+        }
+        int main(void) {
+            for (value=0; value<256; value++) {
+                phase=0;
+                play(value);
+                assert(phase == 4);
+            }
+        }
+    """,
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("@relay(%two,", "@relay(%arg,"),
+        ("private @relay", "@relay"),
+        ("private @put", "@put"),
+        ("constant 4:i8", "constant 3:i8"),
+        ("constant 4:i8", "constant 6:i8"),
+    ],
+)
+def test_unknown_call_edge_blocks_component(prefix, change):
+    result = _calls(prefix, _CALLS.replace(*change))
+    assert "PAIR_LO(" not in result.source
+    assert "put(uint8_t x," in result.source
+
+
+def test_incompatible_forwarded_groups(prefix):
+    """Two families with different spacing cannot share a selector."""
+    source = _CALLS.replace(
+        "  func.call @put(%offset",
+        """
+      %b = arith.constant 8192:i16
+      %w = arith.extui %offset:i8 to i16
+      %d = arith.addi %w,%b:i16
+      func.call @io_write(%d,%value):(i16,i8)->()
+      func.call @put(%offset""",
+    )
+
+    def names(address):
+        if 8192 <= address <= 8196:
+            return Named("PORT", address - 8192, 8192, 1, "slot")
+        return _name(address)
+
+    result = _calls(prefix, source, names)
+    assert "PAIR_LO(" not in result.source and "PORT(" not in result.source
