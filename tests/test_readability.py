@@ -208,3 +208,36 @@ def test_masked_high_byte_and_loop_updates():
     assert counts["c_word_splits"] == counts["c_masked_word_splits"] == 1
     assert counts["c_word_rejoins"] == 1
     assert counts["c_in_place_loop_shifts"] == 2
+
+
+def test_anonymous_storage_and_scoped_variables():
+    counts = analyze("""
+        #define literal_0100 (mlir_state.memory_0)
+        #define pitch (mlir_state.memory_1)
+        int f(int mlir_arg4, int voice) {
+            int mlir_v1 = literal_0100, mlir_load_byte_7 = pitch;
+            int mlir_load_memory_8 = 2, mlir_load_control = 1;
+            { int mlir_v1 = voice; use(mlir_v1); }
+            int sid_v_ctrl = mlir_load_control;
+            return mlir_arg4 + sid_v_ctrl;
+        }
+    """)
+    assert counts["c_temporaries"] == counts["c_locals"] == 6
+    assert counts["c_anonymous_locals"] == 4
+    assert counts["c_named_loads"] == 1
+    assert counts["c_anonymous_parameters"] == counts["c_anonymous_state_views"] == 1
+    assert counts["c_parameters"] == counts["c_state_views"] == 2
+
+
+def test_ordered_accessor_requires_two_writes_and_word_parameter():
+    counts = analyze("""
+        #define PORT(i) (0x1200u + 2u * (i))
+        static void write_pitch_hi_lo(int i, uint16_t pitch) {
+            io_write(PORT(i), pitch >> 8);
+            io_write(PORT(i) + 1, pitch);
+        }
+        static void write_fake_lo_hi(uint16_t x) { io_write(PORT(0), x); }
+        void run(void) { write_pitch_hi_lo(1, 300); write_fake_lo_hi(1); }
+    """)
+    assert counts["c_indexed_io_addresses"] == 2
+    assert counts["c_ordered_word_write_calls"] == 1

@@ -5,7 +5,16 @@ from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 
-from . import mlir, portable_shifts, portable_tails, portable_words, units, relocations
+from . import (
+    mlir,
+    portable_devices,
+    portable_names,
+    portable_shifts,
+    portable_tails,
+    portable_words,
+    units,
+    relocations,
+)
 
 _STATE = object()
 
@@ -160,6 +169,8 @@ def compile_units(
     preserve_loads=False,
     outline=False,
     semantics=None,
+    names=None,
+    tables=None,
 ):
     """Compile one common code body and one header per state. The state unit owns data."""
     from deity_informant_emitc import Options, emit  # pylint: disable=import-outside-toplevel
@@ -211,6 +222,11 @@ def compile_units(
         frames = () if relocatable else portable_tails.share(ops, sites)
         prelude = ("" if split else include) + _bus_aliases(ops)
         sites.annotate(ops, frames)
+        origins = {}
+        if semantics is not None:
+            semantics = replace(semantics, parameters={}, indexed={}, sinks={})
+            origins = portable_devices.recover(ops, semantics, tables, names)
+            portable_names.hints(ops, entries, semantics, mod=sites.mod)
         result = compile_module(_module(ops), body=True)
         suffix = key or "shared"
         if key and key.rstrip("_") in ("state", "shared"):
@@ -218,6 +234,11 @@ def compile_units(
         name = f"{stem}_{suffix}.c" if split else None
         files[name] = prelude + result.source
         maps[name] = {n + prelude.count("\n"): loc for n, loc in result.source_map.items()}
+        if origins:
+            for line, labels in maps[name].items():
+                maps[name][line] = tuple(
+                    v for label in labels for v in origins.get(label, (label,))
+                )
         sites.record(name, maps[name])
         for owner, pieces in result.pieces.items():
             sites.pieces.setdefault(owner, []).extend(pieces)

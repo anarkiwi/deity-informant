@@ -19,6 +19,7 @@ from . import (
     mlir,
     portable,
     portable_cost,
+    portable_devices,
     portable_inventory,
     portable_storage,
     portable_units,
@@ -340,6 +341,16 @@ def render(
         compact=compact,
         outline=outline,
         semantics=portable_inventory.semantics(mod, p, layout),
+        names=p.names,
+        tables=(
+            portable_devices.offsets(
+                mod,
+                (_held(p, row[1]) for row in prepared.states.values()),
+                portable_inventory._targets,
+            )
+            if mod.proof and p.names
+            else {}
+        ),
         preserve_loads=preserve_loads,
     )
     info = sites.finish(prepared, p, files, maps, lines)

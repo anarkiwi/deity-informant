@@ -14,7 +14,18 @@ _HEADER_MACROS = Query(
 _IF = Query(_C, "(if_statement) @branch")
 _LOOPS = {"while_statement", "for_statement", "do_statement"}
 _CONTROL = _LOOPS | {"if_statement", "switch_statement"}
-_TEMP = re.compile(rb"(?:mlir_+v|tmp|v)[0-9]+")
+_ORDINAL = re.compile(rb"(?:mlir_+)?(?:arg|v|tmp|temp|var|value|param|local)_?[0-9]+")
+_PLACEHOLDER = re.compile(
+    rb"(?:(?:byte|field|memory)_?[0-9]+|"
+    rb"(?:data|state|literal|global|table|records|io_data)_[a-fA-F0-9]{4})(?:_[0-9]+)?"
+)
+
+
+def _anonymous(name):
+    bare = name.removeprefix(b"mlir_load_")
+    return bool(_ORDINAL.fullmatch(bare) or _PLACEHOLDER.fullmatch(bare))
+
+
 _RAW = re.compile(rb"(?:memory_[0-9]+|(?:data|state|table|io_data)_[\da-fA-F]{4})")
 _FIELD = re.compile(rb"(?:field_?[0-9]+|byte_[0-9]+|records_[a-fA-F0-9]{4})")
 _MASK = {b"uint8_t": 255, b"uint16_t": 65535, b"bool": 1}
@@ -27,6 +38,7 @@ temporaries temp_definitions reused_temporaries temp_redefinitions max_temp_defi
 array_accesses generic_array_accesses io_data_accesses field_accesses named_field_accesses
 io_bus_reads named_io_bus_reads io_bus_writes named_io_bus_writes discarded_io_reads
 io_address_ops max_io_address_ops io_addresses
+anonymous_locals anonymous_parameters anonymous_state_views state_views indexed_io_addresses ordered_word_write_calls
 functions statements parameters locals max_parameters max_locals max_statements
 cyclomatic max_cyclomatic max_nesting max_expression_depth
 ifs switches trap_calls trap_branches mask_branches
@@ -265,10 +277,12 @@ class _Uses:
             self.types[decl] = _field(node, "type").text
             if node.type == "declaration":
                 self.counts["word_locals"] += self.types[decl] == b"uint16_t"
-                named = decl.text.startswith(b"mlir_load_")
-                self.counts["named_loads"] += named
-                if named or _TEMP.fullmatch(decl.text):
-                    self.temps[decl] = 0
+                anonymous = _anonymous(decl.text)
+                self.counts["anonymous_locals"] += anonymous
+                self.counts["named_loads"] += decl.text.startswith(b"mlir_load_") and not anonymous
+                self.temps[decl] = 0
+            else:
+                self.counts["anonymous_parameters"] += _anonymous(decl.text)
 
     def typeof(self, node, scope):
         node = _unwrap(node)
@@ -397,6 +411,10 @@ def _io(node, callee, counts, addresses):
     counts[key] += 1
     arg = _field(node, "arguments").named_children[0]
     counts["io_addresses"] += 1
+    address = _unwrap(arg)
+    counts["indexed_io_addresses"] += (
+        address.type == "call_expression" and _field(address, "function").text in addresses
+    )
     stack, size, named = [arg], 0, False
     while stack:
         term = stack.pop()
@@ -662,6 +680,11 @@ def analyze(source: str) -> dict[str, int]:
     }
     totals, seen = Counter(dict.fromkeys(_COUNTERS, 0)), {}
     totals["source_bytes"] = root.end_byte
+    for macro in root.named_children:
+        if macro.type == "preproc_def" and (value := _field(macro, "value")):
+            if value.text.lstrip(b" (\t").startswith(b"mlir_state."):
+                totals["state_views"] += 1
+                totals["anonymous_state_views"] += _anonymous(_field(macro, "name").text)
     functions = {
         _field(_field(fn, "declarator"), "declarator").text: fn
         for fn in root.named_children
@@ -684,6 +707,17 @@ def analyze(source: str) -> dict[str, int]:
             counts["max_" + name] = counts[name]
         for key, value in counts.items():
             totals[key] = max(totals[key], value) if key.startswith("max_") else totals[key] + value
+    totals["ordered_word_write_calls"] = sum(
+        calls[name].total()
+        for name in helpers
+        if calls[b"io_write"][name] == 2
+        and re.fullmatch(rb"write_.*_(?:hi_lo|lo_hi)(?:_[0-9]+)?", name)
+        and any(
+            _field(param, "type").text == b"uint16_t"
+            for param in _field(_field(functions[name], "declarator"), "parameters").named_children
+            if param.type == "parameter_declaration"
+        )
+    )
     totals["helper_functions"] = len(helpers)
     totals["single_caller_helpers"] = sum(len(calls[name]) == 1 for name in helpers)
     totals["single_call_helpers"] = sum(calls[name].total() == 1 for name in helpers)

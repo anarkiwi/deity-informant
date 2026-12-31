@@ -74,3 +74,22 @@ def test_strided_alias_in_dense_backing():
     assert layout.view(64, (64, 71, 79)) is None
     assert layout.view(64, (64, 71, 85)) == "frequency_lo"
     assert layout.view(71, (71, 78)) == "frequency_at1_lo"
+
+
+def test_persistent_constant_store_and_layout(prefix):
+    src = """
+init:   RTS
+play:   LDA flag
+        LDA #$FF
+        STA flag
+        RTS
+flag:   .byte 1
+end:
+"""
+    program, labels = lifted(src)
+    code, _, _ = cgen.render(program, "t.h", prefix)
+    tables = [Table(labels["flag"], 1, "player_status")]
+    custom, _, _ = cgen.render(program, "t.h", prefix, layout=tables)
+    tag = f'{labels["flag"]:04x}'
+    assert f"global_{tag} = 255u" in code and "literal_" not in code
+    assert "player_status = 255u" in custom

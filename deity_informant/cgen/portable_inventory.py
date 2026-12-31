@@ -462,7 +462,7 @@ def report(mod, program, info, *, sites=None):
 def _view_role(values, write):
     """Prefer the destination of a read to a copy of its value."""
     if write:
-        return next(iter(values)) if len(values) == 1 else None
+        return next(iter(values)) if len(values) == 1 and "literal" not in values else None
     for role in ("pointer", "io_selector", "selector", "io_data", "predicate"):
         if role in values:
             return role
@@ -506,7 +506,7 @@ def _views(mod, accesses, layout=None):
         elif len(common) == 1 and None not in common:
             role = common.pop()
         else:
-            role = "state" if obj.writable else "table"
+            role = ("global" if obj.size == 1 else "state") if obj.writable else "table"
         yield (obj.name, int(base - obj.low)), f"{role}_{base:04x}"
 
 

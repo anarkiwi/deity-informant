@@ -50,6 +50,9 @@ _RATES = {
     },
 }
 _COSTS = {
+    "anonymous_local_fraction": ("c_anonymous_locals", "c_locals"),
+    "anonymous_parameter_fraction": ("c_anonymous_parameters", "c_parameters"),
+    "anonymous_view_fraction": ("c_anonymous_state_views", "c_state_views"),
     "generic_array_fraction": ("c_generic_array_accesses", "c_array_accesses"),
     "rejoin_fraction": ("c_word_rejoins", "c_word_joins"),
     "loop_rejoins_per_pc": ("c_loop_word_rejoins", "executed_instructions"),
@@ -61,6 +64,7 @@ _COSTS = {
             "body_tokens",
             "functions",
             "single_call_helpers",
+            "anonymous_locals",
             "temporaries",
             "temp_redefinitions",
             "cyclomatic",
@@ -83,6 +87,7 @@ fragmented_words unresolved_cursors unresolved_table_reads raw_region_uses unmir
 overruns unknown_access unclassified_computed_words indexed_accesses_without_storage_identity
 excess_targets omitted_targets text_bytes block_visits mutable_bytes padding_bytes
 duplicate_immutable_bytes extra_instruction_copies extra_trap_paths
+c_anonymous_locals c_anonymous_parameters c_anonymous_state_views
 c_redundant_casts c_redundant_masks c_redundant_flag_tests c_max_io_address_ops
 c_word_rejoins c_loop_word_rejoins c_generic_array_accesses c_io_data_accesses
 c_gotos c_irreducible_regions c_duplicate_functions c_duplicate_blocks c_max_nesting

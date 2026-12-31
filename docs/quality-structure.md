@@ -94,6 +94,11 @@ statements. Other parse errors fail measurement.
   macro beginning with a hexadecimal constant. Register names passed
   through wrappers or defined only in headers may be missed. A wrapper
   calling `io_write` contributes one site even if called many times.
+* `indexed_io_addresses` counts addresses expressed directly as a call
+  of a named address macro. `ordered_word_write_calls` counts direct
+  calls to static `write_*_hi_lo` or `write_*_lo_hi` helpers with a
+  uint16_t parameter and exactly two direct writes. Execution and bus
+  order require separate replay checks.
 * `io_addresses` counts all four kinds of address operand.
   `io_address_ops` sums expression nodes excluding parentheses inside
   those operands. `max_io_address_ops` is the largest per-site count.
@@ -152,8 +157,14 @@ statements. Other parse errors fail measurement.
 * `helper_functions` counts static definitions. `single_caller_helpers`
   requires one distinct direct caller, while `single_call_helpers`
   requires one direct call site in the entire file.
-* `temporaries` counts local declarations using numeric `mlir_v`, `v`
-  and `tmp` names and named load snapshots. `named_loads` counts the latter.
+* `anonymous_locals` and `anonymous_parameters` count ordinal and
+  address-only identifiers, including load snapshots of unnamed fields.
+  Fractions use all local declarators and parameters respectively.
+  `anonymous_state_views` applies the same test to the `state_views`
+  macros rooted in `mlir_state`. A role or external name can be
+  ambiguous even if it passes this test.
+* `temporaries` counts all local identifiers. `named_loads` counts
+  explicitly prefixed load snapshots with a non-placeholder name.
   Declarations in nested scopes remain distinct.
   `temp_definitions` counts initializations, assignments, compound
   assignments and updates. `reused_temporaries` counts temporaries with
