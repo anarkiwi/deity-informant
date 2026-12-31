@@ -553,3 +553,32 @@ def test_unknown_access_respects_extent():
     assert not storage.unknown_access(mod)
     assert storage._pointer_span(memory, (1536, 1791), whole=True)
     assert not storage._pointer_span(memory, (1536, 1792), whole=True)
+
+
+@pytest.mark.parametrize(
+    "low, high, expected", [("0,255,14", "24,0,26", True), ("14,255,0", "26,0,24", False)]
+)
+def test_partial_pointer_selector(prefix, tmp_path, low, high, expected):
+    """A sparse selector must preserve the original field ranks in both start states."""
+    src = POINTER_FIELDS.replace(
+        "        INX",
+        """        TXA
+        AND #2
+        TAY
+        LDA partial_low,Y
+        STA $FD
+        LDA partial_high,Y
+        STA $FE
+        LDY #0
+        LDA #9
+        STA ($FD),Y
+        LDA $1800
+        STA $C000
+        LDA $1A0E
+        STA $C000
+        INX""",
+    ).replace("end:", f"partial_low: .byte {low}\npartial_high: .byte {high}\nend:")
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    assert ((0x1800, 0x1907, 0x1A0E) in info["state"]["fields"].values()) == expected
+    plays(tmp_path, image, labels, code, info, 12)
