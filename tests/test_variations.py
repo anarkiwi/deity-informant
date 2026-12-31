@@ -169,3 +169,14 @@ end:
     _classified(report)
     assert report["smc"]["promotion"]["scalars"] == 2
     assert report["metrics"]["unlifted_smc_operands"] == 0
+
+
+def test_operand_read_as_table_data():
+    """Read the patched immediate through both instruction fetch and indexed data access."""
+    case = next(c for c in variants(42) if c.name == "patch_object")
+    source = case.source.replace("STA take+1,X", "STA take+1\nLDA take+1,X\nSTA $D402").replace(
+        "spill: .byte 0,0", "spill: .byte 42,77"
+    )
+    report = _exercise_scalar(replace(case, source=source))
+    assert "read/operand+ram/absx/multi-address" in report["signatures"]
+    assert report["io_addresses"] == [0xD400, 0xD401, 0xD402]

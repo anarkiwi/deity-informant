@@ -392,7 +392,7 @@ def render(
         structure=portable_cost.structure(files, info["provenance"]["classes"]),
         code_span=mod.mem.code_span,
         ptr_sets={pc: sorted(v) for pc, v in (p.ptr_sets or {}).items()},
-        unmirrored=inventory.unmirrored(mod.storage, mod.backing_intervals, mod.scalar_writes),
+        unmirrored=inventory.unmirrored(mod.storage, mod.backing_intervals, mod.scalar_accesses),
         unknown_access=portable_storage.unknown_access(mod),
         overruns=(
             [] if mod.extents is None else [r.json() for r in mod.extents.overruns() if r.store]

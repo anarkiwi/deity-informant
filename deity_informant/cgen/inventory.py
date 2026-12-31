@@ -38,6 +38,7 @@ def _table(fn, op, obj, row, words):
         kind = "store"
     storage = {"region": obj.name, "offset": 0, "kind": kind}
     if direct is not None and obj.size > 1:
+        direct &= 0xFFFF
         storage["offset"] = obj.lane.rank(direct, obj.low) if obj.lane else direct - obj.low
     elif base:
         storage["base"] = base[0]
@@ -176,7 +177,7 @@ def report(mod, program, info, modules, sites):
     return result
 
 
-def unmirrored(storage, intervals, scalar_writes=None):
+def unmirrored(storage, intervals, scalar_accesses=None):
     """Stores reaching an address served by more than one independent object.
 
     Index actual memory operations so padding in overlapping hulls stays inert.
@@ -188,7 +189,7 @@ def unmirrored(storage, intervals, scalar_writes=None):
     def accesses():
         for op, runs in intervals.items():
             yield op, storage[op].name, runs
-        for op, scalars in (scalar_writes or {}).items():
+        for op, scalars in (scalar_accesses or {}).items():
             for scalar in scalars:
                 yield op, scalar.name, [(scalar.low, scalar.high + 1)]
 

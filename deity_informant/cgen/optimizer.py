@@ -135,7 +135,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.storage: dict
         self.intervals: dict
         self.backing_intervals: dict
-        self.scalar_writes: dict
+        self.scalar_accesses: dict
         self.mixed: dict
         self.instruction_cells: np.ndarray
         self.operand_cells = np.zeros(0x10000, dtype=bool)

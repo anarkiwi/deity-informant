@@ -9,7 +9,7 @@ from deity_informant_analysis import masks
 from deity_informant_emitc.ir import type_list
 
 from ..underlay import Unmapped
-from .func import held_runs
+from .func import held_runs, is_write
 from . import emit, mlir, portable_storage, portable_tables, portable_views, regions
 
 # Narrow C parameters and results require extension at both ends of the LLVM ABI.
@@ -264,6 +264,9 @@ def _access(op, obj, fresh, f, tables, selector=None):
         idx = constant(0, "index")
         if f.const_of(address) is None:
             op = replace(op, where=portable_views.located("tables", op))
+    elif obj.lane and (fixed := f.const_of(address)) is not None:
+        idx = constant(obj.lane.rank(fixed & 0xFFFF, obj.low), "index")
+        op = replace(op, where=portable_views.located("tables", op))
     elif selector is not None:
         idx = value("arith.index_castui", "index", [selector], ("i8",))
         op = replace(op, where=portable_views.located("tables", op))
@@ -353,7 +356,7 @@ def _dispatch(name, callee, obj, mem, patches=(), bus=False):
     args = "%a: i16" + (", %v: i8" if check or write else "")
     result = "" if write else " -> i8"
     yield f"func.func private @{name}({args}){result} {{"
-    if callee != "@store":
+    if callee not in ("@store", "@load"):
         # Device addresses may lie outside the backing object's RAM interval.
         if check:
             runs = masks.runs(mem.constant[obj.low : obj.high + 1])
@@ -378,8 +381,12 @@ def _dispatch(name, callee, obj, mem, patches=(), bus=False):
         yield f"^patch{i}:"
         yield f"%cell{i} = memref.get_global @{patch.name} : {patch.typ}"
         yield f"%index{i} = arith.constant 0 : index"
-        yield f"memref.store %v, %cell{i}[%index{i}] : {patch.typ}"
-        yield "return"
+        if write:
+            yield f"memref.store %v, %cell{i}[%index{i}] : {patch.typ}"
+            yield "return"
+        else:
+            yield f"%value{i} = memref.load %cell{i}[%index{i}] : {patch.typ}"
+            yield f"return %value{i} : i8"
         yield f"^other{i}:"
     yield f"%data = memref.get_global @{obj.name} : {obj.typ}"
     yield f"%base = arith.constant {obj.low} : i16"
@@ -657,18 +664,18 @@ def materialize(mod, states, prologue, *, stable=False, layout=None):
     mixed = {}
     mod.discards = set()
     original = dict(_intervals(mod, mixed))
-    parts, intervals = portable_storage.partition_writes(mod, original, mixed)
+    parts, intervals = portable_storage.partition_operands(mod, original, mixed)
     operands = mod.operand_cells if mod.proof is not None else None
     certified = portable_storage.certified_points(mod, intervals, mixed)
     for op in parts:
         certified.pop(op, None)
     storage = _storage(intervals, reserved, stable, mod.live, operands, certified)
     if parts:
-        patched = {storage[u] for users in parts.values() for u in users}
+        patched = {storage[u] for op, users in parts.items() if is_write(op) for u in users}
         for op, obj in storage.items():
             if obj in patched:
                 storage[op] = replace(obj, writable=True)
-    mod.scalar_writes = {op: tuple(storage[u] for u in users) for op, users in parts.items()}
+    mod.scalar_accesses = {op: tuple(storage[u] for u in users) for op, users in parts.items()}
     grouped = defaultdict(list)
     for op, obj in storage.items():
         grouped[obj].append(op)
@@ -723,7 +730,7 @@ def materialize(mod, states, prologue, *, stable=False, layout=None):
     mod.windows = {}
     mod.window_origins = {}
     for obj, ranges in portable_storage.windows(mod, intervals, grouped).items():
-        if any(op in mixed for op in grouped[obj]):
+        if any(op in mixed or op in parts for op in grouped[obj]):
             continue
         origin = obj.name + "_base"
         while origin in reserved:
@@ -764,10 +771,14 @@ def materialize(mod, states, prologue, *, stable=False, layout=None):
     for op in mod.discards:
         dispatch[op] = mod.volatile_readers[bool(op.prop("di.bus"))]
     for op, obj in storage.items():
-        patches = mod.scalar_writes.get(op, ())
+        patches = mod.scalar_accesses.get(op, ())
         if not patches and op not in mixed and op.name != "func.call":
             continue
-        callee = mixed.get(op) or op.prop("callee") or "@store"
+        callee = (
+            mixed.get(op)
+            or op.prop("callee")
+            or ("@load" if op.name == "memref.load" else "@store")
+        )
         key = callee, obj, patches, bool(op.prop("di.bus"))
         if key not in helpers:
             name = f"{obj.name}_{callee[1:]}"
@@ -786,7 +797,9 @@ def materialize(mod, states, prologue, *, stable=False, layout=None):
         mod.helper_parameters[name] = ("address",)
     for (callee, obj, patches, bus), name in helpers.items():
         body.extend(_dispatch(name, callee, obj, mod.mem, patches, bus))
-        mod.helper_parameters[name] = ("address",) if callee == "@io_read" else ("address", "value")
+        mod.helper_parameters[name] = (
+            ("address",) if callee in ("@io_read", "@load") else ("address", "value")
+        )
     modules = []
     for state, (label, image, rows) in enumerate(states):
         lines = ["module {"]

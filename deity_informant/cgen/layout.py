@@ -119,9 +119,9 @@ class Layout:
             renamed[obj] = replace(obj, name=name)
         for op, obj in storage.items():
             storage[op] = renamed.get(obj, obj)
-        mod.scalar_writes = {
+        mod.scalar_accesses = {
             op: tuple(renamed.get(obj, obj) for obj in objects)
-            for op, objects in mod.scalar_writes.items()
+            for op, objects in mod.scalar_accesses.items()
         }
         mod.padding = {self.storage.get(name, name): v for name, v in mod.padding.items()}
 
