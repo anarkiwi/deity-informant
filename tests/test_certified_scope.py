@@ -24,7 +24,9 @@ def certified(prefix, src, calls, accs=(0,)):
         img,
         [(labels["play"], "play")],
         [T.W.IO],
-        translation=cgen.Translation(proof=facts, loaded=loaded, states=states, prologue="init"),
+        translation=cgen.Translation(
+            proof=facts, loaded=loaded, states=states, prologue="init", iterator=True
+        ),
         output=cgen.Output(header="t.h", prefix=prefix),
     )
     return labels, img, c, info

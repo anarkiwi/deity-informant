@@ -66,6 +66,7 @@ def program(
                 states=states,
                 proof=proof,
                 prologue="init",
+                iterator=True,
                 devices=devices or _C64,
             ),
             sensitive=sensitive,

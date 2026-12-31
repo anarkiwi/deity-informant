@@ -63,6 +63,32 @@ proof supplies its own scope and excludes explicit live ranges. Keep the image,
 states, device model and proof consistent with the execution being compiled.
 Flat keywords for supported options are accepted when the corresponding group is omitted.
 
+## Periodic entry calls
+
+By default, C generation analyzes each entry without a periodic driver, even
+when you supply post-initialization states. Use `--iterator` when the host
+invokes a routine once per tick and the entries alone update the tracked
+RAM between calls. For example, a cursor initialized to zero and advanced
+modulo four can then be bounded to the four reachable positions.
+
+```bash
+python -m deity_informant.cgen program.bin --org 0x1000 --entry 0x1003:tick \
+  --state initialized.json --prologue init --iterator -o program.c
+```
+
+Use `cgen.Translation(iterator=True, states=states, prologue="init")` with
+`translate` or `translate_portable`, or pass `iterator=True` to `cgen.lift`.
+The replay tool accepts `--iterator` alongside `--init`. The tune scorecard
+and Gravity Inversion request this mode explicitly. The `translate` result
+records the setting in `info["iterator"]`.
+
+The [driver analysis](wholeprog.md#driver-loop) joins the initial values
+with values at returns to the host. With no initialization evidence the
+driver starts with unknown values. Proofs still apply only within their
+declared scope. The host remains responsible for scheduling interrupts
+and calling each entry. The entry ABI, init replay and folding of duplicate
+routine bodies are independent of this option.
+
 ## Calling the code
 
 Link the object with a host providing the external functions referenced by the program.

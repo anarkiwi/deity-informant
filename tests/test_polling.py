@@ -69,6 +69,7 @@ def lifted(src, **kw):
         loaded=(0x1000, labels["end"]),
         states=states,
         prologue="init",
+        iterator=True,
     )
     return p, labels
 

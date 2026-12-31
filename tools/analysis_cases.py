@@ -112,6 +112,7 @@ def _initialized(
         loaded=(ORIGIN, labels["end"]),
         states=states,
         prologue="init",
+        iterator=True,
         proof=facts,
         synthetic=extra,
     )

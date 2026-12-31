@@ -71,7 +71,9 @@ def certified(prefix, src, accs=(0, 1)):
         img,
         ents,
         [T.W.IO],
-        translation=cgen.Translation(loaded=loaded, states=states, prologue=name, proof=facts),
+        translation=cgen.Translation(
+            loaded=loaded, states=states, prologue=name, iterator=True, proof=facts
+        ),
         output=cgen.Output(prefix=prefix, header="t.h"),
     )
     return labels, img, c, info
@@ -330,7 +332,7 @@ def test_overlays_end_and_mix_no_two_states_code():
     names, accs = ("init", "play"), list(range(5))
     ents, states, name = C.started(img, labels, names, accs)
     facts = C.proof(img, labels, names, accs=accs)
-    kw = {"loaded": loaded, "states": states, "prologue": name, "proof": facts}
+    kw = {"loaded": loaded, "states": states, "prologue": name, "iterator": True, "proof": facts}
     prog, _ = cgen.lift(img, ents, [T.W.IO], **kw)
     ran = {pc for edge in facts.edges for pc in edge}
     assert set(prog.starts) <= ran and len(prog.starts) > 200

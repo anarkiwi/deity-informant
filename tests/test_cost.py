@@ -78,6 +78,7 @@ def lift(prefix, src, entries=("entry",), lines=False, **kw):
         lines=lines,
         states=states,
         prologue=name,
+        iterator=name is not None,
         **kw,
     )
     return (*out, labels)

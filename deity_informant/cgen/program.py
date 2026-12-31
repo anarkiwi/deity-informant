@@ -196,6 +196,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     tables=None,
     synthetic=None,
     under=None,
+    *,
+    iterator=False,
 ):
     """Lift ``entries`` into a :class:`Program` and report its statistics.
 
@@ -206,6 +208,8 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     Lift each supplied initialization state, defaulting to ``image``. Bytes written
     during initialization remain variable unless :func:`.wholeprog.lift` proves
     them constant. ``prologue`` names the function replaying volatile accesses.
+    With ``iterator=True`` the driver loop joins the initial memory and the states
+    left by successive entry calls. Without a start state the seed is unknown.
 
     ``proof`` combines certified facts across start states. ``tables`` supplies
     table extents. ``synthetic`` accepts a :class:`deity_informant_evidence.synth.Synthesized`
@@ -267,7 +271,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
                 holds=holds,
                 started=other is not None,
                 known=None if other is None else orbit_values(given, free, image),
-                driven=None if other is None else {},
+                driven={} if iterator else None,
             ),
             runs=wholeprog.Runs(
                 ran=None if paths is None else sorted(paths.executed - unproven),

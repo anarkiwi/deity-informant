@@ -78,7 +78,14 @@ def test_copies_covered_three_ways_name_each_copys_side(prefix, tmp_path, capsys
     ents, states, name = started(img, labels, ("init", "play"), [0])
     facts = proof(img, labels, ("init", "play"), accs=[0])
     syn = synth.synth(states, labels["play"], [T.W.IO], facts, quiet=True)
-    kw = {"loaded": loaded, "states": states, "prologue": name, "prefix": prefix, "proof": facts}
+    kw = {
+        "loaded": loaded,
+        "states": states,
+        "prologue": name,
+        "iterator": True,
+        "prefix": prefix,
+        "proof": facts,
+    }
     path = tmp_path / "info.json"
     cgen.translate(img, ents, [T.W.IO], (), header="t.h", synthetic=syn, info_path=path, **kw)
     (rec,) = [r for r in tool.load(path) if r["class"] == [labels[f"v{k}"] for k in range(3)]]

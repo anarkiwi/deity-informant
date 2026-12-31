@@ -195,3 +195,64 @@ end:
     assert harness.replay(
         lib, image, {"entry": labels["entry"]}, calls, [cg.W.IO], status={"entry"}
     ) == len(calls)
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_iterator_cli_preserves_generic_path(tmp_path, standalone):
+    """A driver starting at zero wraps before the exceptional output can run."""
+    source = """
+init:   LDX #0
+        STX position
+        RTS
+step:   LDX position
+        CPX #4
+        BCC output
+        STX $C011
+output: STX $C010
+        INX
+        CPX #4
+        BNE keep
+        LDX #0
+keep:   STX position
+        RTS
+position: .byte 0
+end:
+"""
+    image, labels, (org, end) = cg.assemble(source)
+    _, states, name = cg.starts(image, labels, ("init", "step"), 0)
+    binary = tmp_path / "step.bin"
+    binary.write_bytes(image[org:end])
+    state = cli.write_states(states, tmp_path)[0]
+    args = [
+        str(binary),
+        "--org",
+        str(org),
+        "--entry",
+        f"{labels['step']}:step",
+        "--state",
+        str(state),
+        "--prologue",
+        name,
+        "--volatile",
+        "0xc000-0xc100",
+    ]
+    if standalone:
+        args.append("--standalone")
+    for iterator in (False, True):
+        path = tmp_path / ("periodic.c" if iterator else "generic.c")
+        flags = ["--iterator"] if iterator else []
+        assert cli.main([*args, *flags, "-o", str(path)]) == 0
+        code = path.read_text()
+        assert f"io_write({0xC010}u," in code
+        assert (f"io_write({0xC011}u," in code) == (not iterator)
+        lib = harness.build(path, path.with_suffix(".so"))
+        calls = [("init", 0)] + [("step", 0)] * 9
+        assert harness.replay(
+            lib,
+            image,
+            {key: labels[key] for key in (name, "step")},
+            calls,
+            [cg.W.IO],
+            noarg={name},
+            status={"step"} if standalone else set(),
+        ) == len(calls)

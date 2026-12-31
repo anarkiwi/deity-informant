@@ -125,7 +125,9 @@ def translate(
         [W.IO],
         sensitive,
         facts,
-        translation=cgen.Translation(loaded=loaded, states=states, prologue=name),
+        translation=cgen.Translation(
+            loaded=loaded, states=states, prologue=name, iterator=name is not None
+        ),
         output=cgen.Output(prefix=prefix, header="t.h"),
     )
     return c, h if acc is None else info["headers"][acc], info
@@ -3027,7 +3029,7 @@ def test_split_units_replay_each_state(prefix, tmp_path):
     own ``.h`` as the one ``.c`` does."""
     img, labels, loaded = assemble(SHAREDOUT)
     ents, states, name = starts(img, labels, ("init", "play", "poke"), 0, range(2))
-    inputs = cgen.Translation(loaded=loaded, states=states, prologue=name)
+    inputs = cgen.Translation(loaded=loaded, states=states, prologue=name, iterator=True)
     files, _, info = cgen.translate(
         img,
         ents,
@@ -3076,7 +3078,11 @@ def test_cursor_stepped_by_a_modelled_read_replays(prefix, tmp_path):
             ents,
             [W.IO],
             translation=cgen.Translation(
-                loaded=loaded, states=states, prologue=name, devices=model
+                loaded=loaded,
+                states=states,
+                prologue=name,
+                iterator=True,
+                devices=model,
             ),
             output=cgen.Output(prefix=prefix, header="t.h"),
         )

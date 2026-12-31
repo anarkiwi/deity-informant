@@ -294,7 +294,9 @@ def test_mixed_indirect_store_keeps_bus_read(prefix, tmp_path):
             entries,
             [cg.W.IO],
             sensitive,
-            translation=cgen.Translation(loaded=loaded, states=states, prologue=name, proof=facts),
+            translation=cgen.Translation(
+                loaded=loaded, states=states, prologue=name, iterator=True, proof=facts
+            ),
             output=cgen.Output(prefix=prefix, header="t.h"),
         )
     calls = [("init", 0)] + [("play", 0)] * 8

@@ -26,6 +26,7 @@ def lifted(prefix, src, sensitive=()):
             loaded=loaded,
             states=states,
             prologue=name,
+            iterator=True,
             proof=C.proof(img, labels, ("init", "play"), accs=[0, 1]),
         ),
         output=cgen.Output(header="t.h", prefix=prefix),

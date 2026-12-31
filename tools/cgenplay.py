@@ -1,7 +1,7 @@
 """Translate a program with ``deity_informant.cgen`` and run the C against the reference.
 
 ``python tools/cgenplay.py FILE --org ORG --entry PC:NAME ... --volatile LO-HI
-[--calls NAME:A*N,...] [--proof] [-o DIR]``: the command line of
+[--calls NAME:A*N,...] [--proof] [--iterator] [-o DIR]``: the command line of
 :func:`deity_informant.cgen.harness.translate_and_replay`, with the ``.c``'s metrics
 (``tools/cmetrics.py``) and the translation's timings. The init's start states
 (deity_informant_evidence's ``provenance.starts``) and, with ``--proof``, the other entries'
@@ -19,7 +19,7 @@ import cmetrics
 from deity_informant_evidence import facts, provenance, runfacts
 from deity_informant.cgen import Translation, harness, inventory
 from deity_informant.smc.metrics import recovery
-from deity_informant.cgen.__main__ import addr_range
+from deity_informant.cgen.__main__ import add_iterator_option, addr_range
 
 
 def start(  # pylint: disable=too-many-arguments
@@ -60,6 +60,7 @@ def main(argv=None):
     )
     ap.add_argument("--sensitive", action="append", default=[], type=lambda s: int(s, 0))
     ap.add_argument("--calls", default="", help="NAME:A*N,...")
+    add_iterator_option(ap)
     ap.add_argument("--init", help="NAME of the entry called once, first")
     ap.add_argument(
         "--length", type=int, help="with --proof, facts of this many calls only (length mode)"
@@ -93,6 +94,7 @@ def main(argv=None):
                     states=states,
                     proof=proof,
                     prologue=args.init,
+                    iterator=args.iterator,
                 ),
             )
     except ValueError as e:
