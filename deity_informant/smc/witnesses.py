@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..call_layout import ENCODING, STACK
 from .asm import assemble
 from .banked import IDLE, BankedOracle
 from .machines import IRQ_HOOK, NMI_HOOK, PORT_MASK
@@ -19,7 +20,7 @@ __all__ = ["MachineWitness", "witnesses", "base_image"]
 def base_image():
     """RAM before a witness loads: zero, the port driving every bit with all paged in."""
     img = bytearray(0x10000)
-    img[0], img[1], img[IDLE] = PORT_MASK, PORT_MASK, 0x60
+    img[0], img[1], img[IDLE] = PORT_MASK, PORT_MASK, ENCODING["RTS", "impl"]
     return img
 
 
@@ -40,12 +41,12 @@ class MachineWitness:
     def image(self):
         img, labels = assemble(self.source, self.org)
         base = base_image()
-        for addr in range(0x200, 0x10000):
+        for addr in range(STACK.stop, len(base)):
             if img[addr]:
                 base[addr] = img[addr]
         for hook, label in self.hooks:
             tgt = labels[label]
-            base[hook : hook + 3] = bytes([0x4C, tgt & 0xFF, tgt >> 8])
+            base[hook : hook + 3] = bytes([ENCODING["JMP", "abs"], tgt & 0xFF, tgt >> 8])
         return base, labels
 
     def oracle_calls(self):

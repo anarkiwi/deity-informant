@@ -1,0 +1,84 @@
+"""Compile and replay guarded MLIR with a flat register file and a scripted port bus."""
+
+import ctypes as ct
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from deity_informant_emitc import emit
+
+from .portable import Result
+from . import shared
+
+_READ = ct.CFUNCTYPE(ct.c_uint8, ct.c_uint16)
+_WRITE = ct.CFUNCTYPE(None, ct.c_uint16, ct.c_uint8)
+_BRIDGE = """
+static uint8_t (*read_cb)(uint16_t);
+static void (*write_cb)(uint16_t, uint8_t);
+void bind_ports(uint8_t (*rd)(uint16_t), void (*wr)(uint16_t, uint8_t)) {
+    read_cb = rd;
+    write_cb = wr;
+}
+uint8_t port_read(uint16_t port) { return read_cb(port); }
+void port_write(uint16_t port, uint8_t value) { write_cb(port, value); }
+"""
+
+
+class _Native:
+    def __init__(self, program, lib):
+        self.lib = lib
+        self.memory = (ct.c_uint8 * program.modulus).in_dll(lib, "ram")
+        self.registers = (ct.c_uint8 * program.register_bytes).in_dll(lib, "regs")
+        lib.di_run.argtypes = ct.c_uint16, ct.c_uint16, ct.c_uint32
+        lib.di_run.restype = ct.c_uint32
+        lib.bind_ports.argtypes = _READ, _WRITE
+        lib.bind_ports.restype = None
+
+    def run(self, memory, registers, entry, stop, *, limit, inputs=b""):
+        if self.lib is None:
+            raise RuntimeError("compiled runner is closed")
+        if not 0 <= entry < len(self.memory) or not 0 <= stop < len(self.memory):
+            raise ValueError("invalid execution boundary")
+        if not 0 <= limit < 0xFFFFFFFE:
+            raise ValueError("invalid instruction limit")
+        self.memory[:] = memory
+        self.registers[:] = registers
+        ports = []
+        values = iter(inputs)
+
+        @_READ
+        def read(port):
+            value = next(values, None)
+            ports.append(("in", port, value))
+            return value or 0
+
+        @_WRITE
+        def write(port, value):
+            ports.append(("out", port, value))
+
+        self.lib.bind_ports(read, write)
+        steps = self.lib.di_run(entry, stop, limit)
+        if any(v is None for _, _, v in ports):
+            raise ValueError("missing port input")
+        if steps == 0xFFFFFFFF:
+            raise TimeoutError("instruction limit")
+        if steps == 0xFFFFFFFE:
+            raise ValueError("unlifted instruction")
+        if next(values, None) is not None:
+            raise ValueError("unused port inputs")
+        return Result(stop, bytes(self.registers), bytes(self.memory), tuple(ports), steps)
+
+
+@contextmanager
+def compiled(program):
+    """Compile the current variants to C99. Each instance owns its RAM and registers."""
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / "program.c"
+        library = source.with_suffix(".so")
+        source.write_text(emit(program.mlir()).source + _BRIDGE)
+        with shared.library(source, library) as lib:
+            runner = _Native(program, lib)
+            try:
+                yield runner
+            finally:
+                runner.lib = None

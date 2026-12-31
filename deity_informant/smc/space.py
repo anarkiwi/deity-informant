@@ -13,6 +13,8 @@ from itertools import product
 
 from deity_informant_6502.isa import OPCODES as OPS, is_rmw, sentinel_lift
 
+from ..call_layout import STACK, REGS
+
 __all__ = [
     "CHANNELS",
     "TIMINGS",
@@ -34,6 +36,9 @@ CHANNELS = (
     "unstable_high",
 )
 READ_CLASSES = ("data", "ptr_indirect", "stack_pull")
+
+
+_ADDRESS_REGS = {REGS[r]: r for r in ("a", "x", "y", "sp")}
 
 
 def _defs(ops):
@@ -63,7 +68,7 @@ def _features(ops, defs, prov, vn, acc):
         acc.add("word" if src == ([1, 2], "word") else "byte" if src else "const")
         return
     if sp == "r":
-        acc.add({0: "a", 1: "x", 2: "y", 3: "sp"}.get(off, "flag"))
+        acc.add(_ADDRESS_REGS.get(off, "flag"))
         return
     d = defs.get((sp, off))
     if d is None:
@@ -72,8 +77,8 @@ def _features(ops, defs, prov, vn, acc):
     if mn == "LOAD":
         acc.add("load")
         return
-    if mn == "INT_OR" and ins[1][0] == "c" and ins[1][1] == 0x100:
-        acc.add("or100")
+    if mn == "INT_OR" and ins[1][0] == "c" and ins[1][1] == STACK.start:
+        acc.add("stack_base")
     if mn == "INT_ZEXT" and _adds_bytes(ops, defs, ins[0]):
         acc.add("zext_add")
     for src in ins:
@@ -147,14 +152,14 @@ def _value_uses_hi1(rec, idx):
 def _classify_addr(feats):
     if "load" in feats:
         return "indirect"
-    if "sp" in feats and "or100" in feats:
+    if "sp" in feats and "stack_base" in feats:
         return "sp_rel"
     indexed = "x" in feats or "y" in feats
     if "word" in feats:
         return "abs_indexed" if indexed else "abs"
     if "byte" in feats or "const" in feats:
         return "zp_indexed_wrap" if (indexed and "zext_add" in feats) else "zp"
-    return "sp_rel" if "or100" in feats else "unknown"
+    return "sp_rel" if "stack_base" in feats else "unknown"
 
 
 @lru_cache(maxsize=None)
@@ -182,7 +187,7 @@ def load_class(op):
             continue
         feats = set()
         _features(ops, defs, prov, o[2][0], feats)
-        if "or100" in feats and "sp" in feats:
+        if "stack_base" in feats and "sp" in feats:
             out.append("stack_pull")
         elif _feeds_addr(ops, o[1]):
             out.append("ptr_indirect")

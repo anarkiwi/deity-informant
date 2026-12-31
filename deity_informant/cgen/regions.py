@@ -8,6 +8,7 @@ from deity_informant_analysis import masks
 from deity_informant_analysis.flow import graph as cfg
 
 from .. import _native
+from ..call_layout import STACK
 
 #: Widest address interval treated as bounded; wider accesses are of unknown address.
 BOUNDED = 0x200
@@ -25,7 +26,7 @@ def pointer_pairs(image, starts):
     """``{lo: hi}`` of the byte pairs instructions use as addresses: the lift's
     (``di_lift::analysis::pointer_pairs``: the zero-page pointers of ``(zp),Y``/``(zp,X)``,
     ``JMP (ind)`` vectors, the ``BRK`` vector and three-byte operands) and page-1 pairs."""
-    pairs = {p: p + 1 for p in range(0x100, 0x1FF)}
+    pairs = {p: p + 1 for p in STACK[:-1]}
     pairs.update(_native.pointer_pairs(bytes(image), sorted(int(pc) for pc in starts)))
     return pairs
 

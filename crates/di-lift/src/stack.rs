@@ -2,7 +2,7 @@
 
 use super::{analysis, dispatch, func, inst_index, vsa};
 use crate::addressing::is_stack_op;
-use crate::analysis::{page1_check, Check, Flow, Iv};
+use crate::analysis::{page1_check, Check, Flow, Iv, PAGE1};
 use crate::func::H;
 use fixedbitset::FixedBitSet;
 use rustc_hash::FxHashMap;
@@ -133,7 +133,7 @@ pub(super) fn byte_bounds(g: &analysis::Graph, free: &FxHashMap<u16, Vec<u8>>) -
             None => Some(Iv::exact(g.img[a] as u32)),
         })
         .collect();
-    held[0x100..0x200].fill(None);
+    held[PAGE1.0 as usize..PAGE1.1 as usize].fill(None);
     let stores = g.vars.values().flatten().flat_map(|v| &v.acc);
     for ac in stores.filter(|a| a.store) {
         if ac.addr.value().is_none() || ac.val.hi - ac.val.lo >= 0xff {
@@ -282,13 +282,13 @@ pub(super) fn extent(
         .try_fold(0, |m, d| d.map(|d| m.max(d)));
     let seen = || heights.iter().flat_map(|(_, hs)| hs).min();
     let d = d.or_else(|| seen().map(|&h| h.min(0).unsigned_abs() as u32));
-    let top = 0x100 + s as u32 + 1;
+    let top = PAGE1.0 + s as u32 + 1;
     Iv {
         lo: d
             .and_then(|d| top.checked_sub(d))
-            .filter(|&lo| lo >= 0x100)
-            .unwrap_or(0x100),
-        hi: 0x1ff,
+            .filter(|&lo| lo >= PAGE1.0)
+            .unwrap_or(PAGE1.0),
+        hi: PAGE1.1 - 1,
     }
 }
 
@@ -333,9 +333,13 @@ pub(super) fn stack_stores<'a>(
     s: u8,
     stack: Iv,
 ) -> impl Iterator<Item = (u16, (u16, u16))> + 'a {
-    let host = 0x100 + s as u16 + 1;
+    let host = PAGE1.0 as u16 + s as u16 + 1;
     ran.iter().filter(|e| e.1).filter_map(move |(pc, _, at)| {
-        let page = || at.iter().copied().filter(|a| (0x100..0x200).contains(a));
+        let page = || {
+            at.iter()
+                .copied()
+                .filter(|a| (PAGE1.0 as u16..PAGE1.1 as u16).contains(a))
+        };
         let (lo, hi) = (page().min()?, page().max()?);
         (hi < host && page().any(|a| a as u32 >= stack.lo)).then_some((*pc, (lo, hi)))
     })
@@ -348,7 +352,7 @@ pub(super) fn exposed(
     p: &func::Plan,
     seen: &FxHashMap<u16, (u16, u16)>,
 ) -> FixedBitSet {
-    let mut e = FixedBitSet::with_capacity(0x100);
+    let mut e = FixedBitSet::with_capacity(crate::ir::STACK_LEN);
     for (iv, _) in unguarded(img, g, p, seen) {
         e.insert_range(p.offsets(iv));
     }

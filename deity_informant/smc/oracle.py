@@ -15,13 +15,12 @@ from deity_informant_6502.isa import OPCODES
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
+from ..call_layout import BRK_VECTOR, DUMMY_RETURN, INITIAL, SP, frame
 from .classify import Classifier, expected_writes, insn_reads
 from .machines import FLAT
 from .space import store_channel
 
 __all__ = ["Run", "run_cpu", "label", "writer_of"]
-
-_HWVEC = {"BRK": 0xFFFE}
 
 
 @lru_cache(maxsize=None)
@@ -54,25 +53,24 @@ class Run:
 
 
 def _call(mpu, mem, shadow, cls, writes, pc, a, max_cycles):
-    sp0 = mpu.sp
-    for k, v in ((0, 0x00), (1, 0x01)):
-        addr = 0x100 | ((sp0 - k) & 0xFF)
+    pushes, entry_sp = frame(mpu.sp, DUMMY_RETURN)
+    for addr, v in pushes:
         mem.write(addr, bytes([v]))
         shadow[addr] = v
         cls.write(addr, "ctl", "", False, pc)
-    mpu.sp, mpu.pc, mpu.a = (sp0 - 2) & 0xFF, pc, a
+    mpu.sp, mpu.pc, mpu.a = entry_sp, pc, a
     writes.clear()
     s0 = mpu.steps
     a, x, y, sp = mpu.a, mpu.x, mpu.y, mpu.sp
-    reason, tr = mpu.run_until(max_cycles=max_cycles, sp_above=(sp0 - 2) & 0xFF, regs=True)
+    reason, tr = mpu.run_until(max_cycles=max_cycles, sp_above=entry_sp, regs=True)
     wi = 0
     for i in range(len(tr)):
         pc_i = tr.pc[i]
         for addr, role in insn_reads(shadow, pc_i, x, sp):
             cls.fetch(addr, shadow[addr], role, pc_i)
         mn = OPCODES[shadow[pc_i]][0]
-        if mn in _HWVEC:
-            for va in (_HWVEC[mn], _HWVEC[mn] + 1):
+        if mn == "BRK":
+            for va in BRK_VECTOR:
                 cls.fetch(va, shadow[va], "hw_vector", pc_i)
         expect = None
         while wi < len(writes) and writes[wi][0] - s0 <= i:
@@ -94,7 +92,7 @@ def run_cpu(image, entries, calls, init=(), max_cycles=200_000):
     """Run ``init`` then ``calls`` (``[(entry_index, a)]``) on jennings; the :class:`Run`."""
     mem = NativeMemory(bytes(image))
     mpu = NativeMPU(memory=mem)
-    mpu.sp = 0xFF
+    mpu.sp = INITIAL[SP]
     shadow = bytearray(image)
     cls = Classifier(image, FLAT)
     writes = []

@@ -28,6 +28,7 @@ dependencies = [
     "deity-informant-evidence[cpu]>=0.1.0,<0.2",
     "deity-informant-memory>=0.1.0,<0.2",
     "dejennings>=0.15.0",
+    "msgspec>=0.19",
     "numpy",
     "networkx",
     "tqdm",

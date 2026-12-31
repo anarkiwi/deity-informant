@@ -51,7 +51,7 @@ impl<'a> Em<'a, '_> {
         if !self.reaches(iv) {
             return;
         }
-        let rts = Template::of(0x60).cyc as u32;
+        let rts = Template::of(*crate::encoding::RTS).cyc as u32;
         if self.sh.cycles {
             self.emit(Opc::IntSub, cy(), cy(), k(rts, 4), 0);
         }

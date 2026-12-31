@@ -10,12 +10,15 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 import numpy as np
+from deity_informant_6502.vm import PcodeMPU
+
+from ..call_layout import ENCODING, STACK as STACK_RANGE
 
 __all__ = ["Machine", "FLAT", "BANKED", "MACHINES", "banked_view", "banked_rom", "banked_map"]
 
-ANY = (0x0000, 0xFFFF)
-STACK = (0x0100, 0x01FF)
-HW_VECTORS = (0xFFFA, 0xFFFF)
+ANY = (0, (1 << PcodeMPU.ADDR_WIDTH) - 1)
+STACK = (STACK_RANGE.start, STACK_RANGE[-1])
+HW_VECTORS = (PcodeMPU.NMI, ANY[1])
 
 #: The roles every 6502 has: the bytes an instruction fetches and its control reads.
 CPU_ROLES = {
@@ -121,8 +124,13 @@ def banked_rom():
     rom = np.zeros(0x10000, np.uint8)
     for lo, hi in (ROM_LO_WINDOW, ROM_HI_WINDOW):
         rom[lo : hi + 1] = (np.arange(hi + 1 - lo, dtype=np.int64) * 7 + 3) & 0xFF
-    rom[ROM_RTS : ROM_RTS + 4] = (0x60, 0xA9, 0x5A, 0x60)
-    for at, to in ((0xFFFA, NMI_HOOK), (0xFFFC, RESET_ENTRY), (0xFFFE, IRQ_HOOK)):
+    rts = ENCODING["RTS", "impl"]
+    rom[ROM_RTS : ROM_RTS + 4] = (rts, ENCODING["LDA", "imm"], 0x5A, rts)
+    for at, to in (
+        (PcodeMPU.NMI, NMI_HOOK),
+        (PcodeMPU.RESET, RESET_ENTRY),
+        (PcodeMPU.IRQ, IRQ_HOOK),
+    ):
         rom[at : at + 2] = (to & 0xFF, to >> 8)
     return rom.tobytes()
 

@@ -15,6 +15,7 @@ cranelift-module = "0.138"
 cranelift-native = "0.138"
 di-analysis.workspace = true
 di-pcode.workspace = true
+deity-informant-ir = { git = "https://github.com/anarkiwi/deity-informant-ir", tag = "v0.1.0" }
 fixedbitset = "0.5"
 petgraph = { version = "0.8", default-features = false, features = ["graphmap", "std"] }
 rayon = "1.10"

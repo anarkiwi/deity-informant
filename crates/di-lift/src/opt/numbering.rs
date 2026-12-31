@@ -41,7 +41,7 @@ impl Sym {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MemKey {
     Const(u16),
-    /// `0x100 | (base + off) & 0xff`.
+    /// Stack-relative address with a wrapping offset.
     Stack(u32, u8),
     Other(u32),
 }
@@ -373,7 +373,7 @@ impl Lvn<'_> {
                 if let Some(SKey {
                     opc: Opc::IntOr,
                     a: Val::S(z),
-                    b: Val::K(0x100),
+                    b: Val::K(crate::ir::STACK_BASE),
                     ..
                 }) = self.syms[s as usize].key
                 {

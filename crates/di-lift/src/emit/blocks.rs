@@ -176,7 +176,7 @@ impl<'a> Em<'a, '_> {
             let i = i as u32;
             let a = self.op(Opc::IntSub, 2, reg(E, 2), k(i + 2, 2));
             let a = self.op(Opc::IntAnd, 2, a, k(0xff, 2));
-            let a = self.op(Opc::IntOr, 2, a, k(0x100, 2));
+            let a = self.op(Opc::IntOr, 2, a, k(PAGE1.lo, 2));
             let v = self.load(a, PAGE1, mem::STACK);
             self.emit(Opc::Copy, reg((NREG as u32 + i) as u16, 1), v, NONE, 0);
         }

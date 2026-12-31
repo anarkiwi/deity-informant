@@ -1,7 +1,9 @@
 //! Executing a lifted program over a [`Bus`], leaving for the reference [`Cpu`] at deopts.
 
 use crate::bank::{Back, BankMap, Banked};
+use crate::encoding::{CALL, INTERRUPT};
 use crate::ir::{mask, mem, other, Function, Program, CY, E, NREG};
+use crate::ir::{STACK_BASE, STACK_LEN};
 use crate::jit::Jit;
 use crate::opt::{budget_points, checkpoints, sp_effect, sp_offsets};
 use di_pcode::{reg as R, Bus, Cpu, Halt, Lead, Opc, Space, Vn, RETURN};
@@ -526,7 +528,16 @@ impl<'a> Runner<'a> {
         }) {
             return self.fallback(cpu, bus, pc, sp_above, end);
         }
-        if self.invalid || sp_above != sp + 1 + self.irq as i32 || sp > 0xfd || sp > sp_above {
+        let frame = if self.irq {
+            INTERRUPT.bytes
+        } else {
+            CALL.bytes
+        };
+        if self.invalid
+            || sp_above != sp + i32::from(frame) - 1
+            || sp + i32::from(frame) >= STACK_LEN as i32
+            || sp > sp_above
+        {
             return self.fallback(cpu, bus, pc, sp_above, end);
         }
         let budget = (end - c0).min(SPAN) as u32;
@@ -635,7 +646,7 @@ impl<'a> Runner<'a> {
                     }
                     Opc::Call => {
                         let tail = get(f, o.b) as u8;
-                        let sp = (f[R::SP] as u8).wrapping_add(2 * (1 - tail));
+                        let sp = (f[R::SP] as u8).wrapping_add(CALL.bytes * (1 - tail));
                         self.frames.push(Frame {
                             ip: ip as u32,
                             callee: o.aux,
@@ -686,7 +697,7 @@ impl<'a> Runner<'a> {
         if cyc {
             cpu.cycles = c0 + f[CY as usize] as u64;
         }
-        if stop == Stop::Exit && self.ret.is_none_or(|r| dpc == r.wrapping_add(1)) {
+        if stop == Stop::Exit && self.ret.is_none_or(|r| dpc == r.wrapping_add(CALL.bias)) {
             return Outcome {
                 halt: Halt::Sp,
                 deopt: None,
@@ -713,7 +724,7 @@ impl<'a> Runner<'a> {
                     if !slotted.contains(i as usize) {
                         continue;
                     }
-                    let a = 0x100 | e.wrapping_sub(i as u8) as u16;
+                    let a = STACK_BASE as u16 | e.wrapping_sub(i as u8) as u16;
                     bus.ram_write(a, f[(base + i) as usize] as u8);
                 }
                 if let Some(&Frame {
@@ -735,9 +746,9 @@ impl<'a> Runner<'a> {
                         }
                         None => ra.to_le_bytes(),
                     };
-                    bus.ram_write(0x100 | s as u16, hi);
-                    bus.ram_write(0x100 | s.wrapping_sub(1) as u16, lo);
-                    (e, fun) = (s.wrapping_sub(2), c);
+                    bus.ram_write(STACK_BASE as u16 | s as u16, hi);
+                    bus.ram_write(STACK_BASE as u16 | s.wrapping_sub(1) as u16, lo);
+                    (e, fun) = (s.wrapping_sub(CALL.bytes), c);
                 }
             }
         }

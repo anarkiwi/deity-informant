@@ -7,12 +7,13 @@ so different architectures can use the same graph and dataflow algorithms.
 | CPU | Provider | Stack support |
 |---|---|---|
 | NMOS 6502 and 6510 | [deity-informant-6502](https://github.com/anarkiwi/deity-informant-6502) | Instruction effects, reference execution, whole-program lifting, replay and C99 generation |
-| Z80 subset | [deity-informant-z80](https://github.com/anarkiwi/deity-informant-z80) | Instruction effects, ordered memory and port accesses, IR snapshots and [register liveness analysis](https://github.com/anarkiwi/deity-informant-z80/blob/main/tests/test_pipeline.py) |
+| Z80 | [deity-informant-z80](https://github.com/anarkiwi/deity-informant-z80) | [Flat program lifting, replay and C99 generation](docs/instruction-programs.md), register aliases and ordered port I/O |
 
-This repository provides the **NMOS 6502/6510 whole-program lifter**. It produces
-native code and executable MLIR. The standalone [EmitC compiler](https://github.com/anarkiwi/deity-informant-emitc)
-translates that MLIR to C99. See the [stack guide](docs/stack.md#cpu-support)
-for the scope of each provider.
+The [flat program backend](docs/instruction-programs.md) consumes instruction
+effects from either provider. The native NMOS 6502/6510 backend also supports
+whole-program optimization and certified run facts. Both use
+[EmitC](https://github.com/anarkiwi/deity-informant-emitc) for C99 output.
+See the [stack guide](docs/stack.md#cpu-support) for provider limits.
 
 ## Install the NMOS lifter
 
@@ -21,7 +22,7 @@ pip install deity-informant                  # from PyPI
 pip install -e ".[dev]" && maturin develop --profile dev-release   # from a checkout, with the native extension
 ```
 
-C generation requires the native extension and LLVM 22. Put `mlir-opt` on `PATH`
+Optimized NMOS C generation requires the native extension and LLVM 22. Put `mlir-opt` on `PATH`
 and follow the [toolchain setup](docs/cgen.md).
 
 ## Use
@@ -53,6 +54,7 @@ c, h, info = cgen.translate(
 |---|---|---|
 | `cli`, `sleigh/` | console script and SLEIGH overlay over deity-informant-6502's instruction lifter (`deity_informant_6502.isa`), VM and SLEIGH module | [lifter](docs/lifter.md) |
 | `crates/`, `_native` | whole-program lifting and replay over deity-informant-6502's P-Code IR | [native](docs/native.md) |
+| `portable`, `portable_replay` | Flat instruction programs, IR observations, MLIR and C99 replay | [instruction programs](docs/instruction-programs.md) |
 | `wholeprog` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |
 | `cgen/` | machine code to executable MLIR and C99 | [cgen](docs/cgen.md) |

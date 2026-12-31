@@ -2,6 +2,7 @@
 
 use super::{Em, Ret, NONE};
 use crate::analysis::{Iv, PAGE1_IV as PAGE1};
+use crate::encoding::CALL;
 use crate::func::{Key, H};
 use crate::ir::{k, mem, r1, KREG, OPHI, OPLO, XREG};
 use crate::why::{Kind, Why};
@@ -21,11 +22,11 @@ impl<'a> Em<'a, '_> {
         (cyc, maxpen): (u32, u32),
     ) {
         let Ret { ret, to, port } = back;
-        let ra = ret.wrapping_sub(1) as u32;
+        let ra = ret.wrapping_sub(CALL.bias) as u32;
         // In an instance function the return address is the current copy's.
         let (rav, rlo, rhi) = match self.mem.clone() {
             Some((rep, _, _)) => {
-                let w = self.here(rep as u32 + 2, 2);
+                let w = self.here(rep as u32 + u32::from(CALL.saved), 2);
                 let lo = self.op(Opc::Copy, 1, w, NONE);
                 let hi = self.op(Opc::IntRight, 2, w, k(8, 1));
                 let hi = self.op(Opc::Copy, 1, hi, NONE);
@@ -48,7 +49,13 @@ impl<'a> Em<'a, '_> {
                 self.emit(Opc::IntSub, r1(R::SP), r1(R::SP), k(1, 1), 0);
             }
             if !kept {
-                self.emit(Opc::IntSub, r1(R::SP), r1(R::SP), k(2, 1), 0);
+                self.emit(
+                    Opc::IntSub,
+                    r1(R::SP),
+                    r1(R::SP),
+                    k(CALL.bytes.into(), 1),
+                    0,
+                );
             }
         } else {
             self.push(rhi, &mut chk);
@@ -83,7 +90,7 @@ impl<'a> Em<'a, '_> {
         let pulled = |em: &mut Self| {
             let s1 = em.op(Opc::IntSub, 1, r1(R::SP), k(1, 1));
             let a = em.zext(s1, 2);
-            let a = em.op(Opc::IntOr, 2, a, k(0x100, 2));
+            let a = em.op(Opc::IntOr, 2, a, k(PAGE1.lo, 2));
             let lo = em.load(a, PAGE1, mem::STACK);
             let a = em.sp_addr();
             let hi = em.load(a, PAGE1, mem::STACK);
@@ -96,7 +103,7 @@ impl<'a> Em<'a, '_> {
                 false => pulled(self),
             };
             self.touch_ret(w, Iv::full(2));
-            let t = self.op(Opc::IntAdd, 2, w, k(1, 2));
+            let t = self.op(Opc::IntAdd, 2, w, k(CALL.bias.into(), 2));
             let tb = self.table(&[to], false);
             self.emit(Opc::BranchInd, NONE, t, NONE, tb);
             return;
@@ -117,7 +124,7 @@ impl<'a> Em<'a, '_> {
             };
             self.side_exit(bad, false, |em| {
                 em.touch_ret(w, Iv::full(2));
-                let t = em.op(Opc::IntAdd, 2, w, k(1, 2));
+                let t = em.op(Opc::IntAdd, 2, w, k(CALL.bias.into(), 2));
                 em.deopt(t, vec![why]);
             });
         }
@@ -146,17 +153,9 @@ impl<'a> Em<'a, '_> {
         mut chk: Vec<(Vn, Why)>,
         (cyc, maxpen): (u32, u32),
     ) {
-        const FLAGS: [(usize, u32); 6] = [
-            (R::C, 0),
-            (R::Z, 1),
-            (R::I, 2),
-            (R::D, 3),
-            (R::V, 6),
-            (R::N, 7),
-        ];
-        let mut p = k(0x30, 1);
-        for (r, b) in FLAGS {
-            let sh = self.op(Opc::IntLeft, 1, r1(r), k(b, 1));
+        let mut p = k(di_pcode::Cpu::default().status(true).into(), 1);
+        for (r, b) in R::STATUS_BITS {
+            let sh = self.op(Opc::IntLeft, 1, r1(r), k(b.into(), 1));
             p = self.op(Opc::IntOr, 1, p, sh);
         }
         let h0 = self.h;
@@ -176,7 +175,7 @@ impl<'a> Em<'a, '_> {
         let at = |em: &mut Self, d: u32| {
             let a = em.op(Opc::IntSub, 1, r1(R::SP), k(d, 1));
             let a = em.zext(a, 2);
-            em.op(Opc::IntOr, 2, a, k(0x100, 2))
+            em.op(Opc::IntOr, 2, a, k(PAGE1.lo, 2))
         };
         if self.sh.ret_guard.contains(fi as usize) {
             let a = at(self, 1);
@@ -198,8 +197,8 @@ impl<'a> Em<'a, '_> {
                 self.load(a, PAGE1, mem::STACK)
             }
         };
-        for (r, b) in FLAGS {
-            let v = self.op(Opc::IntRight, 1, pv, k(b, 1));
+        for (r, b) in R::STATUS_BITS {
+            let v = self.op(Opc::IntRight, 1, pv, k(b.into(), 1));
             self.emit(Opc::IntAnd, r1(r), v, k(1, 1), 0);
         }
         let b = self.to(ret);
@@ -224,13 +223,13 @@ impl<'a> Em<'a, '_> {
             let hi = self.load(hi, PAGE1, mem::STACK);
             let lo = self.op(Opc::IntSub, 1, r1(R::SP), k(1, 1));
             let lo = self.zext(lo, 2);
-            let lo = self.op(Opc::IntOr, 2, lo, k(0x100, 2));
+            let lo = self.op(Opc::IntOr, 2, lo, k(PAGE1.lo, 2));
             let lo = self.load(lo, PAGE1, mem::STACK);
             let tgt = self.word(lo, hi);
             if !self.host_return() {
                 self.touch(tgt, NONE, Iv::full(2));
             }
-            let tgt = self.op(Opc::IntAdd, 2, tgt, k(1, 2));
+            let tgt = self.op(Opc::IntAdd, 2, tgt, k(CALL.bias.into(), 2));
             self.emit(Opc::Return, NONE, tgt, NONE, 0);
         } else {
             self.emit(Opc::Return, NONE, NONE, NONE, 0);

@@ -289,6 +289,7 @@ dependencies = [
  "cranelift-native",
  "deity-informant-6502",
  "deity-informant-analysis",
+ "deity-informant-ir",
  "fixedbitset",
  "petgraph",
  "rayon",

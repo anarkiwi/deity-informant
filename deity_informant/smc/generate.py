@@ -12,6 +12,7 @@ import random
 
 from tqdm import tqdm
 
+from ..call_layout import ENCODING, RETURN_BIAS, return_slots
 from .asm import assemble
 from .expect import feasible_sids
 from .machines import MACHINES
@@ -140,15 +141,16 @@ r_op:   LDA #$10
         RTS
 """
 
-_RET_ADDR = """
+_LO, _HI = return_slots(0)
+_RET_ADDR = f"""
 entry:  JSR sub
         STA $C000
         RTS
 sub:    TSX
-        LDA #lo(dest-1)
-        STA $0101,X
-        LDA #hi(dest-1)
-        STA $0102,X
+        LDA #lo(dest-{RETURN_BIAS})
+        STA ${_LO:04X},X
+        LDA #hi(dest-{RETURN_BIAS})
+        STA ${_HI:04X},X
         RTS
 dest:   LDA #$77
         STA $C001
@@ -225,7 +227,15 @@ def _rand_prog(rng, n):
             ]
         elif kind == "op":
             lines += [
-                "        LDA #$%02X" % rng.choice([0xEA, 0x18, 0x38, 0xA9]),
+                "        LDA #$%02X"
+                % rng.choice(
+                    [
+                        ENCODING["NOP", "impl"],
+                        ENCODING["CLC", "impl"],
+                        ENCODING["SEC", "impl"],
+                        ENCODING["LDA", "imm"],
+                    ]
+                ),
                 "        STA %s" % tag,
                 "%s:  NOP" % tag,
             ]

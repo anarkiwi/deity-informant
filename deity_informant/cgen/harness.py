@@ -7,13 +7,8 @@ writes (and reads of sensitive addresses) against :func:`deity_informant.wholepr
 as the original's was, and :func:`translate_and_replay` runs a program through both.
 """
 
-import _ctypes
 import ctypes
-import os
-import subprocess
-import tempfile
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,7 +17,9 @@ from deity_informant_6502.vm import PcodeVM, run_sub
 from deity_informant_analysis.masks import within
 from tqdm import tqdm
 
-from .. import wholeprog
+from .. import shared, wholeprog
+from ..call_layout import INITIAL, REGS
+from ..shared import CFLAGS, fresh
 from . import Output, Translation, translate
 
 __all__ = [
@@ -42,39 +39,22 @@ __all__ = [
 ]
 
 
-def fresh(out):
-    """A new file named after ``out`` in its directory: the dynamic loader hands back the
-    library it already loaded from a path, whatever the file there holds now."""
-    out = Path(out)
-    fd, path = tempfile.mkstemp(prefix=f"{out.stem}-", suffix=out.suffix, dir=out.parent)
-    os.close(fd)
-    return Path(path)
-
-
 #: The host harness each build links: the I/O array, the access log and the entry calls.
 HARNESS = Path(__file__).with_name("harness.c")
-#: The compiler flags of :func:`build`.
-CFLAGS = ("-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC")
+
+
+def _sources(src):
+    return [*(src if isinstance(src, list) else [src]), HARNESS]
 
 
 def build(src, out, flags=CFLAGS):
-    """Compile the generated ``src`` (a path, or a list of translation units) with the
-    harness to a new shared library named after ``out`` (:func:`fresh`); the loaded
-    library."""
-    out = fresh(out)
-    srcs = [str(x) for x in (src if isinstance(src, list) else [src])]
-    subprocess.run(["gcc", *flags, "-o", str(out), *srcs, str(HARNESS)], check=True)
-    return ctypes.CDLL(str(out))
+    """Compile the translation and its replay harness."""
+    return shared.build(_sources(src), out, flags)
 
 
-@contextmanager
 def library(src, out):
-    """Keep a generated library mapped only while its functions and data are in use."""
-    lib = build(src, out)
-    try:
-        yield lib
-    finally:
-        _ctypes.dlclose(lib._handle)  # pylint: disable=protected-access
+    """Scope the lifetime of the compiled translation and its harness."""
+    return shared.library(_sources(src), out)
 
 
 #: The status byte the host passes each entry: the flags clear, as :func:`entry_regs` has them.
@@ -83,8 +63,8 @@ ENTRY_P = 0
 
 def entry_regs(a):
     """The register file an entry starts from: ``A``, ``SP`` $FF before the return address."""
-    reg = [0] * 16
-    reg[0], reg[3] = a, 0xFF
+    reg = list(INITIAL)
+    reg[REGS["a"]] = a
     return reg
 
 
