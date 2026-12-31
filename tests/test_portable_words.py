@@ -396,3 +396,77 @@ def test_byte_extraction_keeps_one_table_site(prefix):
     assert any('"lane"("output")' in op.where for op in f.walk() if op.name == "arith.trunci")
     locations = [loc for row in result.source_map.values() for loc in row]
     assert sum('"tables:17"' in loc for loc in locations) == 1
+
+
+def test_conditional_entry_unconditional_header_pack(prefix, tmp_path):
+    result, f = _module(
+        prefix,
+        """
+    func.func @play(%lo:i8, %hi:i8, %n:i8) -> i16 {
+        %zero=arith.constant 0:i8
+        %one=arith.constant 1:i8
+        %bits=arith.constant 8:i16
+        %step=arith.constant 257:i16
+        %skip=arith.cmpi eq,%n,%zero:i8
+        cf.cond_br %skip,^empty,^loop(%lo,%hi,%n:i8,i8,i8)
+    ^loop(%x:i8,%y:i8,%i:i8):
+        %word=func.call @pack(%x,%y):(i8,i8)->i16
+        %next=arith.addi %word,%step:i16
+        %upper=arith.shrui %next,%bits:i16
+        %h=arith.trunci %upper:i16 to i8
+        %l=arith.trunci %next:i16 to i8
+        %j=arith.subi %i,%one:i8
+        %done=arith.cmpi eq,%j,%zero:i8
+        cf.cond_br %done,^exit,^loop(%l,%h,%j:i8,i8,i8)
+    ^empty:
+        return %step:i16
+    ^exit:
+        return %next:i16
+    }
+    """,
+    )
+    assert [t for _, t in f.blocks[1].args] == ["i16", "i8"]
+    assert [op.parent for op in f.walk() if op.prop("callee") == "@pack"] == [f.blocks[0]]
+    _execute(
+        tmp_path,
+        result,
+        """
+    int main(void) {
+        assert(play(1,255,0)==257);
+        for(unsigned n=1;n<256;n++)
+            assert(play(1,255,n)==(uint16_t)(65281+257*n));
+    }
+    """,
+    )
+
+
+@pytest.mark.parametrize("lower,signature", [("%p", ["i16"]), ("%l", ["i8", "i8"])])
+def test_poison_pair_preserves_each_defined_lane(prefix, lower, signature):
+    source = DISPATCH.replace(
+        "  cf.switch", "  %p = ub.poison : i8\n  %l = arith.constant 9:i8\n  cf.switch"
+    ).replace("%hy,%ly:", f"%p,{lower}:")
+    _, f = _module(prefix, source)
+    assert [t for _, t in f.blocks[1].args] == signature
+    if lower == "%p":
+        assert any(op.name == "ub.poison" and op.types[1] == ["i16"] for op in f.walk())
+
+
+def test_literal_word_on_parallel_edge(prefix, tmp_path):
+    source = DISPATCH.replace(
+        "  cf.switch",
+        """  %literal_hi = arith.constant -1:i8
+  %b = arith.constant -128:i8
+  cf.switch""",
+    ).replace("%hy,%ly:", "%literal_hi,%b:")
+    result, f = _module(prefix, source)
+    assert [t for _, t in f.blocks[1].args] == ["i16"]
+    _execute(
+        tmp_path,
+        result,
+        """
+        int main(void) {
+            assert(play(0,257,0)==257);
+            assert(play(2,0,0)==0xff80);
+        }
+    """,
+    )

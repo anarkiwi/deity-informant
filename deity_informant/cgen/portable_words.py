@@ -40,6 +40,17 @@ def _whole(f, pair):
     return None
 
 
+def _literal(f, inputs):
+    """Compose like-kind literals, retaining poison only when both bytes are undefined."""
+    if all(f.defining(v, "ub.poison") for v in inputs):
+        return f.defs[inputs[0]]
+    low, high = map(f.const_of, inputs)
+    if low is not None and high is not None:
+        word = (low & 255) | ((high & 255) << 8)
+        return replace(f.defs[inputs[0]], props=f"value = {word} : i16")
+    return None
+
+
 def _incoming(f, pair, available, joins, dom):
     """Require a word on every edge, distinguishing parallel edges of a terminator."""
     low, high = pair
@@ -49,6 +60,10 @@ def _incoming(f, pair, available, joins, dom):
     for (term, i, _), (_, j, _) in zip(f.arg_src[low], f.arg_src[high], strict=True):
         inputs = term.args[i], term.args[j]
         word = available.get(inputs) or _whole(f, inputs)
+        if word is None:
+            word = _literal(f, inputs)
+        if word is None and any(f.defining(v, "ub.poison") for v in inputs):
+            return []
         if not word and inputs in joins:
             block = term.parent.name
             while block in dom:
@@ -60,12 +75,19 @@ def _incoming(f, pair, available, joins, dom):
         edges.append((term, i, j, word))
     seeds = sum(not w for _, _, _, w in edges)
     if seeds:
-        # Complete a mixed merge when edge packs replace more distinct downstream joins.
-        if seeds < len(edges) and seeds < len(joins.get(pair, ())):
-            return edges
-        # Form the seed once on a dedicated entry edge to a natural loop.
         header = f.arg_block[low].name
-        if pair not in joins or seeds != 1:
+        only_pack = all(f.uses[v] == 1 for v in pair)
+        # Replacing a lone join on its own edge also saves the split on the other paths.
+        dedicated = (
+            seeds == 1
+            and only_pack
+            and header in joins.get(pair, ())
+            and all(word or term.name == "cf.br" for term, _, _, word in edges)
+        )
+        if seeds < len(edges) and (dedicated or seeds < len(joins.get(pair, ()))):
+            return edges
+        # A conditional seed must replace a header pack or the sole use of both lanes.
+        if pair not in joins or (seeds != 1 and not only_pack):
             return []
         carried = False
         for term, _, _, word in edges:
@@ -73,10 +95,10 @@ def _incoming(f, pair, available, joins, dom):
             while block in dom and block != header and dom[block] != block:
                 block = dom[block]
             if block == header:
-                if not word:
+                if not word and not only_pack:
                     return []
-                carried = True
-            elif not word and term.name != "cf.br":
+                carried |= isinstance(word, str)
+            elif not word and term.name != "cf.br" and header not in joins[pair] and not only_pack:
                 return []
         if not carried:
             return []
@@ -220,7 +242,12 @@ def _rewrite(f, calls):
     blocks = {b.name: b for b in f.blocks}
     available, edits = direct.copy(), defaultdict(dict)
     for term, i, j, source in _promotions(f, pending, blocks, available, joins, dom, fresh):
-        if not source:
+        if isinstance(source, mlir.Op):
+            literal, source = source, fresh()
+            term.parent.ops.insert(
+                -1, replace(literal, res=[source], types=([], ["i16"]), parent=term.parent)
+            )
+        elif not source:
             source = fresh()
             seed = replace(
                 calls[0],
