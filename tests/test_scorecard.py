@@ -378,3 +378,26 @@ end:
     metrics = scorecard._psid(path, row)["metrics"]
     assert metrics["io_writes_checked"] == 12
     assert metrics["c_named_io_writes"] == 3
+
+
+def test_scalar_global_names_are_scored_only_with_evidence():
+    def result(key, fields, unresolved):
+        return {
+            "sha256": key,
+            "song": 1,
+            "plays": 1,
+            "metrics": {
+                "checked_calls": 2,
+                "c_scalar_globals": fields,
+                "c_unresolved_scalar_globals": unresolved,
+            },
+        }
+
+    before = [result(1, 2, 1), result(2, 4, 2), result(3, 0, 0)]
+    after = [result(1, 2, 2), result(2, 4, 0), result(3, 0, 0)]
+    summary = scorecard.summarize(after, before)["metrics"]
+    frac = summary["unresolved_scalar_global_fraction"]
+    assert frac["n"] == frac["paired"] == 2
+    assert frac["improved"] == frac["regressed"] == 1
+    assert frac["rate"] == pytest.approx(2 / 6)
+    assert summary["c_unresolved_scalar_globals"]["total"] == 2

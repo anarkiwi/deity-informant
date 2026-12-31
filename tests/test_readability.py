@@ -255,3 +255,37 @@ def test_register_provenance_separate_from_role_and_ordinal():
     assert counts["c_locals"] == 4
     assert counts["c_register_locals"] == 2
     assert counts["c_anonymous_locals"] == 1
+
+
+def test_scalar_globals_count_objects_with_and_without_views():
+    member = {"mutable": True, "kind": "field", "backing": "mlir_state", "bytes": 1}
+    storage = {
+        "mlir_state": dict(member, kind="struct", bytes=6),
+        "memory_0": dict(member, roles=["literal_store"]),
+        "memory_1": member,
+        "memory_2": member,
+        "volume": member,
+        "memory_3": dict(member, bytes=2),
+        "memory_4": dict(member, mutable=False, backing="memory_4"),
+        "memory_5": dict(member, kind="scalar", backing="memory_5"),
+    }
+    source = """
+        #define global_abcd (mlir_state.memory_0)
+        #define phase (mlir_state.memory_1)
+        #define phase_copy (mlir_state.memory_1)
+        #define offset (mlir_state.memory_2 + 1)
+        #define global_4444 (memory_4)
+        #define global_5555 (memory_5)
+        void play(void) {
+            global_abcd = 1;
+            global_abcd = phase;
+            mlir_state.memory_2 = mlir_state.volume;
+            global_5555 = global_4444;
+        }
+    """
+    counts = analyze(source, storage=storage)
+    assert counts["c_scalar_globals"] == 5
+    assert counts["c_unresolved_scalar_globals"] == 3
+    assert counts["c_address_only_globals"] == 2
+    assert analyze(source, storage={})["c_scalar_globals"] == 0
+    assert "c_scalar_globals" not in analyze(source)

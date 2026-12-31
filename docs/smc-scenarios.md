@@ -240,7 +240,7 @@ also fail with `--require-coverage`. For metrics present in both runs,
 | `fragmented_words`, `unresolved_table_reads`, `unresolved_cursors` | Considered sites minus recovered sites for each category |
 | `position_reads`, `cursor_steps` | Position reads and the subset with a proven step |
 | `mutable_globals`, `mutable_bytes` | Writable allocations and physical bytes, counting each backing object once |
-| `unclassified_globals`, `unclassified_fields` | Allocations and individual fields without a role |
+| `unclassified_globals`, `unclassified_fields` | Physical allocations and individual fields without a role. See [scalar names](quality-structure.md#scalar-global-names) for unresolved globals inside grouped storage |
 | `unknown_access`, `unbounded`, `overruns`, `unmirrored` | Unknown access flag, unbounded accesses, store overruns and write sites with overlapping independent storage |
 | `certified_io_sites` | Distinct instruction addresses accessing the volatile range |
 | `smc_opcodes`, `smc_operands` | Byte counts for the two fetch classifications above |

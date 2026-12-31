@@ -181,3 +181,27 @@ It is disjoint from `anonymous_locals`. A known register destination gives
 a debugger a source instruction to inspect. It does not establish the
 application role of the value. The count measures syntax and can include
 an external layout name if it uses that convention.
+
+## Scalar global names
+
+The scorecard passes the inventory's storage mapping to
+`structure.analyze(source, storage=storage)`. Without it the scalar
+measurements are absent. An empty mapping gives zero objects and no rate.
+
+* `c_scalar_globals` counts writable one-byte storage objects once each,
+  including state members and standalone objects. Aggregate containers,
+  constants and slices of larger arrays are excluded.
+* `c_unresolved_scalar_globals` counts these objects whose emitted name
+  is a placeholder. A direct object macro supplies the name for a member
+  or standalone object. With no macro the storage name itself counts,
+  including a name from an external layout. Multiple references and
+  aliases of one object contribute at most once.
+* `c_address_only_globals` counts the `global_XXXX` subset. A bare
+  `memory_N` or a `literal_XXXX` alias still counts as unresolved.
+* `unresolved_scalar_global_fraction` divides unresolved objects by
+  eligible objects. Both the count and rate are lower-is-better.
+
+Semantic roles and source names are independent. A literal store can
+classify a field whose purpose remains unknown. A caller can also supply
+a name for a field with no recovered role. Array views and record members
+have separate counters.

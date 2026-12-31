@@ -11,6 +11,8 @@ from test_extents import PARALLEL
 from test_portable_storage import LANES
 from deity_informant import cgen
 from deity_informant.cgen.layout import Layout, Table
+from deity_informant.cgen import inventory
+from deity_informant.smc import structure
 
 
 def test_offsets_and_input_forms():
@@ -87,9 +89,19 @@ flag:   .byte 1
 end:
 """
     program, labels = lifted(src)
-    code, _, _ = cgen.render(program, "t.h", prefix)
     tables = [Table(labels["flag"], 1, "player_status")]
-    custom, _, _ = cgen.render(program, "t.h", prefix, layout=tables)
+
+    def measured(layout):
+        with inventory.collect():
+            text, _, info = cgen.render(program, "t.h", prefix, layout=layout)
+        storage = info["inventory"]["layouts"][0]["storage"]
+        return text, structure.analyze(text, storage=storage)
+
+    code, default = measured(None)
+    custom, named = measured(tables)
+    assert default["c_scalar_globals"] == named["c_scalar_globals"] == 1
+    assert default["c_address_only_globals"] == default["c_unresolved_scalar_globals"] == 1
+    assert named["c_address_only_globals"] == named["c_unresolved_scalar_globals"] == 0
     tag = f'{labels["flag"]:04x}'
     assert f"global_{tag} = 255u" in code and "literal_" not in code
     assert "player_status = 255u" in custom

@@ -670,8 +670,37 @@ def _repeated(seen, kind, seq):
     return 0
 
 
-def analyze(source: str) -> dict[str, int]:
-    """Count static structure across emitted functions, ignoring global data."""
+def scalar_global_names(root, storage):
+    """Resolve direct EmitC aliases for writable byte objects in one inventory layout."""
+    objects = {}
+    for name, row in storage.items():
+        if row["mutable"] and row["kind"] != "struct" and row["bytes"] == 1:
+            owner = row["backing"]
+            target = name if owner == name else f"{owner}.{name}"
+            objects[target.encode()] = name
+    names = {name: name for name in objects.values()}
+    for macro in root.named_children:
+        if macro.type != "preproc_def" or not (value := _field(macro, "value")):
+            continue
+        name = objects.get(value.text.strip(b" ()\t"))
+        if name is not None:
+            alias = _field(macro, "name").text.decode()
+            if names[name] == name or _anonymous(names[name].encode()):
+                names[name] = alias
+    return names
+
+
+def _global_counts(names):
+    unresolved = [s for s in names.values() if _anonymous(s.encode())]
+    return {
+        "scalar_globals": len(names),
+        "unresolved_scalar_globals": len(unresolved),
+        "address_only_globals": sum(s.startswith("global_") for s in unresolved),
+    }
+
+
+def analyze(source: str, *, storage=None) -> dict[str, int]:
+    """Count static structure and, with inventory storage, scalar global names."""
     root = _parse(source)
     addresses = {
         _field(node, "name").text
@@ -682,6 +711,8 @@ def analyze(source: str) -> dict[str, int]:
     }
     totals, seen = Counter(dict.fromkeys(_COUNTERS, 0)), {}
     totals["source_bytes"] = root.end_byte
+    if storage is not None:
+        totals.update(_global_counts(scalar_global_names(root, storage)))
     for macro in root.named_children:
         if macro.type == "preproc_def" and (value := _field(macro, "value")):
             if value.text.lstrip(b" (\t").startswith(b"mlir_state."):
