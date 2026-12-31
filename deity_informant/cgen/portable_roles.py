@@ -98,6 +98,23 @@ def classify(mod, accesses, *, label=_role):
     return roles, local, {a for a, v in feeds.items() if "selector" in v}, operands
 
 
+def store_only(mod, operands, accesses):
+    """Emitted stores without a surviving load, treating unknown reads as may-alias."""
+    written, read = set(), set()
+    for rows in accesses.values():
+        for op, targets in rows:
+            if is_write(op):
+                written.update(targets)
+            elif targets:
+                read.update(targets)
+            else:
+                for obj in (mod.storage[op], *mod.scalar_accesses.get(op, ())):
+                    if obj.name in mod.scalars:
+                        read.add(mod.scalars[obj.name])
+                    read.update(mod.fields.get(obj.name, ()))
+    return sorted(a for a in written - read if a in operands and not operands[a])
+
+
 def alternatives(fn, value, *, selects=True):
     """Value alternatives at a store, through block arguments and optionally selects."""
     todo, seen = [value], set()

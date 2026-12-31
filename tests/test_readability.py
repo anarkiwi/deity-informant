@@ -289,3 +289,45 @@ def test_scalar_globals_count_objects_with_and_without_views():
     assert counts["c_address_only_globals"] == 2
     assert analyze(source, storage={})["c_scalar_globals"] == 0
     assert "c_scalar_globals" not in analyze(source)
+
+
+def test_smc_storage_uses_exact_bytes_and_whole_object_names():
+    member = {"kind": "field", "mutable": True, "backing": "mlir_state", "bytes": 1}
+    storage = {
+        "mlir_state": dict(member, kind="struct", address=None, bytes=20),
+        "memory_0": dict(member, address=10, bytes=3, addresses=[10, 13, 18]),
+        "memory_1": dict(member, address=11, bytes=8, access_runs=[[11, 15]], padding=[[13, 14]]),
+        "memory_2": dict(member, address=15),
+        "memory_3": dict(member, address=16, mutable=False, backing="memory_3"),
+        "memory_4": dict(member, address=17, access_runs=[]),
+        "memory_5": dict(member, address=19, bytes=2, runs=[[20, 21]]),
+    }
+    source = """
+        #define shifted (mlir_state.memory_0 + 1)
+        #define opcode (mlir_state.memory_2)
+        #define table_0010 (memory_3)
+        #define operands (mlir_state.memory_1)
+        void play(int i) {
+            mlir_state.memory_0[i] = opcode;
+            operands[i] = table_0010;
+            opcode = mlir_state.memory_5[i];
+        }
+    """
+    fetches = {a: (1, 2) for a in range(10, 21)}
+    counts = analyze(source, storage=storage, fetches=fetches)
+    assert counts["c_stored_smc_bytes"] == 8
+    assert counts["c_scalar_smc_bytes"] == 2
+    assert counts["c_unresolved_smc_bytes"] == 5
+    assert counts["c_unresolved_scalar_smc_bytes"] == 1
+    assert counts["c_unrepresented_smc_bytes"] == 3
+    assert counts["c_scalar_globals"] == 2
+    assert "c_stored_smc_bytes" not in analyze(source, storage=storage)
+
+
+def test_smc_counts_copies_but_only_absent_addresses_are_unrepresented():
+    row = {"kind": "scalar", "mutable": True, "bytes": 1, "address": 20}
+    storage = {key: dict(row, backing=key) for key in ("memory_1", "pitch")}
+    counts = analyze("", storage=storage, fetches={20, 21})
+    assert counts["c_stored_smc_bytes"] == 2
+    assert counts["c_unresolved_smc_bytes"] == 1
+    assert counts["c_unrepresented_smc_bytes"] == 1

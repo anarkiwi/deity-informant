@@ -123,6 +123,7 @@ def analyze(report):
     rejected = Counter(r["reason"] for r in semantic["cursors"] if not r["recovered"])
     steps = Counter(r["kind"] for r in semantic["position_reads"] if r["recovered"])
     uses = Counter(k for sinks in report["operand_sinks"].values() for k in sinks)
+    missing = sum(not sinks for sinks in report["operand_sinks"].values())
     smc = report["smc"]
     promoted = smc["scalars"] + smc["fields"]
     return {
@@ -150,7 +151,15 @@ def analyze(report):
         "scalar_smc_operands": smc["scalars"],
         "field_smc_operands": smc["fields"],
         "unread_smc_operands": smc["unread"],
-        "smc_operands_without_sink": sum(not sinks for sinks in report["operand_sinks"].values()),
+        "smc_operands_without_sink": missing,
+        **(
+            {
+                "smc_store_only_operands": len(report["store_only_operands"]),
+                "smc_unexplained_operands": missing - len(report["store_only_operands"]),
+            }
+            if "store_only_operands" in report
+            else {}
+        ),
         **{
             f"smc_sink_{k}": uses[k]
             for k in (

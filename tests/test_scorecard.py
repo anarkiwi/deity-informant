@@ -16,7 +16,7 @@ from deity_informant.cgen import harness, inventory
 from deity_informant.cgen.access import AccessFacts
 from deity_informant.smc import audit, exercise, quality, scorecard
 from deity_informant.smc.asm import assemble
-from deity_informant.smc.playroutine import cases
+from deity_informant.smc.playroutine import Case, cases
 
 
 def test_paired_population():
@@ -160,11 +160,27 @@ def test_trace_and_synthetic():
     assert m["checked_calls"] == m["sanitized_calls"] == case.plays + 1
     assert m["play_instructions"] == len(trace) * case.plays
     assert m["io_writes_checked"] == 3 * case.plays
+    assert m["c_stored_smc_bytes"] == m["c_unrepresented_smc_bytes"] == 0
     assert m["c_named_io_writes"] == m["c_io_writes"] > 0
     assert m["blocks"] >= m["blocks_covered"] > 0
     assert m["edges"] >= m["edges_covered"]
     assert m["c_statements"] and m["movement_counter"]
     assert m["cpu_ns"] > 0 and m["translation_seconds"] > 0
+
+
+def test_smc_score_includes_instruction_and_immediate():
+    case = Case(
+        "patch",
+        "init: RTS\nplay: LDA op\nEOR #$40\nSTA op\nINC op+1\n"
+        "LDA #1\nop: EOR #0\nSTA $D400\nRTS\nend:\n",
+        ("opcode", "operand"),
+        4,
+    )
+    data = exercise.exercise(case, score=True)["metrics"]
+    assert data["smc_opcodes"] == data["smc_operands"] == 1
+    assert data["c_stored_smc_bytes"] == 2
+    assert data["c_unresolved_smc_bytes"] == 0
+    assert data["c_unrepresented_smc_bytes"] == 0
 
 
 def test_score_manifest(tmp_path):
@@ -401,3 +417,29 @@ def test_scalar_global_names_are_scored_only_with_evidence():
     assert frac["improved"] == frac["regressed"] == 1
     assert frac["rate"] == pytest.approx(2 / 6)
     assert summary["c_unresolved_scalar_globals"]["total"] == 2
+
+
+def test_smc_name_rates_exclude_empty_populations():
+    def result(key, stored, unresolved, scalar, anonymous):
+        return {
+            "sha256": key,
+            "song": 1,
+            "plays": 1,
+            "metrics": {
+                "checked_calls": 2,
+                "c_stored_smc_bytes": stored,
+                "c_unresolved_smc_bytes": unresolved,
+                "c_scalar_smc_bytes": scalar,
+                "c_unresolved_scalar_smc_bytes": anonymous,
+            },
+        }
+
+    before = [result(1, 4, 3, 2, 1), result(2, 1, 0, 0, 0)]
+    after = [result(1, 4, 1, 2, 0), result(2, 1, 1, 0, 0)]
+    summary = scorecard.summarize(after, before)["metrics"]
+    overall = summary["unresolved_smc_fraction"]
+    assert overall["improved"] == overall["regressed"] == 1
+    assert overall["rate"] == pytest.approx(2 / 5)
+    scalar = summary["unresolved_scalar_smc_fraction"]
+    assert scalar["paired"] == scalar["improved"] == scalar["missing"] == 1
+    assert scalar["rate"] == 0

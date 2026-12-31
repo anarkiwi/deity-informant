@@ -7,7 +7,13 @@ import pytest
 from test_certified import translated, plays
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 
-from deity_informant.cgen import mlir, portable, portable_storage as storage, rendering
+from deity_informant.cgen import (
+    mlir,
+    portable,
+    portable_inventory,
+    portable_storage as storage,
+    rendering,
+)
 from deity_informant.cgen.access import AccessFacts
 from deity_informant.cgen.portable import Storage
 
@@ -628,7 +634,12 @@ def test_operand_instances_require_exact_address_sets():
     mod = SimpleNamespace(proof=True, funcs=[fn], operand_cells=cells, certified=lambda *_: None)
     runs = {op: [(int(a), int(a) + 1) for a in points]}
     assert storage.certified_points(mod, runs, {}) == {op: True}
+    mod.storage = {op: Storage("field", 9, 107, True, storage.Lane(0, 4, tuple(points)))}
+    mod.instruction_cells = cells
+    fn.mod = mod
+    assert portable_inventory._targets(fn, op) == tuple(points)
     fn.kvec = lambda _: points[:-1]
+    assert portable_inventory._targets(fn, op) == tuple(points[:-1])
     assert not storage.certified_points(mod, runs, {})
     fn.kvec = lambda _: points
     cells[13] = False
