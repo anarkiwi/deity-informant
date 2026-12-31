@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..call_layout import ENCODING, STACK
+from deity_informant_6502.call_layout import ENCODING, STACK
+
 from .asm import assemble
 from .banked import IDLE, BankedOracle
 from .machines import IRQ_HOOK, NMI_HOOK, PORT_MASK

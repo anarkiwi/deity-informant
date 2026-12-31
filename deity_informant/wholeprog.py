@@ -11,12 +11,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 
 import numpy as np
+from deity_informant_6502.call_layout import REGS, unused_stack
 from deity_informant_evidence.trace import Facts
 from tqdm import tqdm
 
 from . import _native
 from .devices import Model
-from .call_layout import REGS, unused_stack
 from .portable import Program as PortableProgram
 
 _observer = ContextVar("analysis_observer", default=None)

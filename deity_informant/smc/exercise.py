@@ -99,7 +99,16 @@ def program(
             from . import quality  # pylint: disable=import-outside-toplevel
 
             report["metrics"].update(
-                quality.measure(result, image, entries, calls, volatile, proof, sensitive=sensitive)
+                quality.measure(
+                    result,
+                    image,
+                    entries,
+                    calls,
+                    volatile,
+                    proof,
+                    sensitive=sensitive,
+                    start=states[0].memory,
+                )
             )
         elif timed:
             report["metrics"]["cpu_ns"] = metrics.play_time(result, image, plays)

@@ -82,6 +82,8 @@ pub mod mem {
     pub const BANK: u32 = 16;
     /// A device in a bank's I/O window.
     pub const IO: u32 = 32;
+    /// A bus-only access identified by the instruction provider.
+    pub const BUS_ONLY: u32 = 64;
     /// A store made only where its address lies inside its table object ([`crate::Opts::guarded`]):
     /// a later load of its address reads memory, whether the store was made or not.
     pub const GUARD: u32 = 128;

@@ -55,9 +55,10 @@ class Output:
     lines: bool = False
     split: bool = False
     compact: bool = True
-    outline: bool = True
+    outline: bool | None = False
     preserve_loads: bool = False
     info_path: Path | str | None = None
+    layout: Iterable | None = None
 
 
 def translate(
@@ -90,6 +91,7 @@ def translate(
         emit.compact,
         emit.preserve_loads,
         emit.outline,
+        emit.layout,
     )
     parts = {f"lift.{k}": v for k, v in (p.times or {}).items()}
     info["times"] = {"lift": lift_time, **parts, **info["times"]}
@@ -150,6 +152,7 @@ def translate_portable(
     facts=None,
     *,
     translation: Translation | None = None,
+    layout: Iterable | None = None,
 ):
     """Return one standalone C99 result per initial state label (None without states).
 
@@ -159,5 +162,5 @@ def translate_portable(
     from deity_informant_emitc import emit  # pylint: disable=import-outside-toplevel
 
     p, _, _ = _lift(image, entries, volatile, sensitive_reads, facts, translation or Translation())
-    modules = structure.deep(portable_modules, p)
+    modules = structure.deep(portable_modules, p, layout=layout)
     return {m["state"]: emit(m["module"]) for m in modules}

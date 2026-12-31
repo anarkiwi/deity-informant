@@ -197,7 +197,7 @@ class Fn:
         if name == "STORE":
             addr, val = op[2]
             value = self.vn(val, env)
-            if op[3] == "volatile":
+            if op[3] in ("volatile", "bus_write"):
                 return [f"io_write({self.vn(addr, env)}, {value});"]
             if val[2] == 2:
                 return [f"WR16({self.vn(addr, env)}, {value});"]
@@ -226,7 +226,7 @@ class Fn:
         kept only when volatile."""
         addr = self.vn(op[2][0], env)
         pred = self.vn(op[2][1], env) if len(op[2]) > 1 and op[2][1] else None
-        if op[3] != "volatile":
+        if op[3] not in ("volatile", "bus_read"):
             return []
         read = f"io_read({addr});"
         return [f"if ({pred}) {read}" if pred else read]

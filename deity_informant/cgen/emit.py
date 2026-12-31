@@ -13,11 +13,10 @@ from __future__ import annotations
 from collections import Counter
 from functools import partial
 
+from deity_informant_6502.call_layout import ENTRY_FLAGS, ENTRY_SP, INITIAL, REGS, SP
 from deity_informant_analysis import masks
 
 from .._native import NREG  # pylint: disable=import-error
-
-from ..call_layout import ENTRY_FLAGS, ENTRY_SP, INITIAL, REGS, SP
 from ..integer_ops import BIN, CMP, SHIFT, ty
 
 BOOL = {"BOOL_AND": "andi", "BOOL_OR": "ori"}
@@ -132,7 +131,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
     @staticmethod
     def volatile(op):
         """Whether access ``op`` may be volatile."""
-        return op[3] == "volatile"
+        return op[3] in ("volatile", "bus_read", "bus_write")
 
     def space(self, op):
         """What access ``op`` that may be volatile reaches there (``Below.space``): a device
@@ -226,7 +225,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
         a, value = self.read(addr), self.read(val)
         if self.volatile(op):
             assert val[2] == 1, op
-            space, device = self.space(op), partial(self.device, a, value)
+            space, device = self.space(op), partial(self.device, a, value, bus=op[3] == "bus_write")
             if space == "io":
                 device()
                 return
@@ -245,11 +244,12 @@ class Body:  # pylint: disable=too-many-instance-attributes
                 continue
             self.keep(a, part, k)
 
-    def device(self, addr, value=None):
+    def device(self, addr, value=None, *, bus=False):
         """The device's byte at ``addr``, or the write of ``value`` to it."""
+        role = " {di.bus = true}" if bus else ""
         if value is None:
-            return self.op(f"func.call @io_read({addr}) : (i16) -> i8")
-        return self.put(f"func.call @io_write({addr}, {value}) : (i16, i8) -> ()")
+            return self.op(f"func.call @io_read({addr}){role} : (i16) -> i8")
+        return self.put(f"func.call @io_write({addr}, {value}){role} : (i16, i8) -> ()")
 
     def byte(self, addr, k=0):
         """The byte of memory ``k`` past ``addr``."""
@@ -263,12 +263,12 @@ class Body:  # pylint: disable=too-many-instance-attributes
 
     def dummy(self, op):
         """A throw-away read: an ``io_read`` when kept, made when its predicate is nonzero."""
-        if op[3] != "volatile" or not self.ctx.keep_dummy:
+        if op[3] not in ("bus_read", "volatile") or not self.ctx.keep_dummy:
             return
         space = self.space(op)
         if space not in ("io", "either"):
             return
-        made = partial(self.device, self.read(op[2][0]))
+        made = partial(self.device, self.read(op[2][0]), bus=op[3] == "bus_read")
         if space == "either":
             made = partial(self.either, made, lambda: None)
         pred = (*op[2], None)[1]

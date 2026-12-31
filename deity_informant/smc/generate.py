@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import random
 
+from deity_informant_6502.call_layout import ENCODING, RETURN_BIAS, return_slots
 from tqdm import tqdm
 
-from ..call_layout import ENCODING, RETURN_BIAS, return_slots
 from .asm import assemble
 from .expect import feasible_sids
+from .gadgets import witness
 from .machines import MACHINES
 from .oracle import run_cpu
-from .gadgets import witness
 from .witnesses import witnesses as machine_witnesses
 
 __all__ = ["Program", "MachineProgram", "targeted", "fuzz", "banked", "generate", "coverage"]

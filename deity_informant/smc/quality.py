@@ -1,6 +1,7 @@
 """Collect a scorecard for one certified init/play translation."""
 
 import gateburner as gb
+from deity_informant_6502.isa import bus_roles
 
 from ..cgen import cost
 from . import audit, metrics, semantics, structure
@@ -31,7 +32,7 @@ def weighted(report, visits):
     return result
 
 
-def measure(result, image, entries, calls, volatile, proof, *, sensitive=()):
+def measure(result, image, entries, calls, volatile, proof, *, sensitive=(), start=None):
     """Extend metrics.measure for a checked, single-state, inventory-enabled lift."""
     if (
         not calls
@@ -41,6 +42,7 @@ def measure(result, image, entries, calls, volatile, proof, *, sensitive=()):
     ):
         raise ValueError("expected checked init followed by play(0) calls")
     info = result.info
+    start = image if start is None else start
     report = info["inventory"]
     peak = gb.high_water() // 1024
     checks, visits = audit.replay(
@@ -57,6 +59,9 @@ def measure(result, image, entries, calls, volatile, proof, *, sensitive=()):
         **{f"guard_{k}": v for k, v in info["trap_kinds"].items()},
         **checks,
         **weighted(report, visits),
+        **io_roles(
+            report["io"], {pc: (proof.fetches or {}).get(pc, (start[pc],)) for pc in proof.executed}
+        ),
         **report["address_projection"],
         **semantics.analyze(report),
         **structure.analyze(result.c),
@@ -73,3 +78,26 @@ def measure(result, image, entries, calls, volatile, proof, *, sensitive=()):
         **{f"native_{k}_seconds": v for k, v in info["phase_times"].items()},
         "cpu_ns": metrics.play_time(result, image, len(calls) - 1),
     }
+
+
+def io_roles(sites, forms):
+    """Classify inventory sites only when all possible instruction accesses agree."""
+    counts = {
+        f"io_{role}_{kind}_sites": 0
+        for role in ("bus", "data", "unknown")
+        for kind in ("read", "write")
+    }
+    for row in sites:
+        direction = row["operation"].rsplit("_", 1)[-1]
+        roles = set()
+        for pc in row["pcs"]:
+            opcodes = forms.get(pc)
+            if not opcodes:
+                roles.add("unknown")
+            for opcode in opcodes or ():
+                roles.update(bus_roles(opcode, direction) or ("unknown",))
+        role = row.get("access_role")
+        if role is None:
+            role = next(iter(roles)) if len(roles) == 1 else "unknown"
+        counts[f"io_{role}_{direction}_sites"] += 1
+    return counts

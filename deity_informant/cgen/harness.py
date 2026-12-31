@@ -12,13 +12,13 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from deity_informant_6502.call_layout import INITIAL, REGS
 from deity_informant_6502.isa import lift
 from deity_informant_6502.vm import PcodeVM, run_sub
 from deity_informant_analysis.masks import within
 from tqdm import tqdm
 
 from .. import shared, wholeprog
-from ..call_layout import INITIAL, REGS
 from ..shared import CFLAGS, fresh
 from . import Output, Translation, translate
 

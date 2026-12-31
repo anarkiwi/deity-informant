@@ -7,7 +7,7 @@
 use crate::addressing::stack_delta;
 use crate::analysis::PAGE1_IV as PAGE1;
 use crate::analysis::{
-    absint, operand_bytes, page1_check, Access, Check, Env, Facts, Flow, Graph, Iv, Tg, Var,
+    absint_opcode, operand_bytes, page1_check, Access, Check, Env, Facts, Flow, Graph, Iv, Tg, Var,
     TOP_ENV,
 };
 use crate::bank::{Back, BankMap};
@@ -396,8 +396,8 @@ impl Plan {
                 let mut x = e;
                 let prior = &v.acc;
                 arm.acc.clear();
-                absint(
-                    t.ops(),
+                absint_opcode(
+                    v.op,
                     operand_bytes(img, &g.cells, pc, t.len),
                     &mut x,
                     &mut arm.acc,
@@ -501,8 +501,8 @@ fn saved_sp(g: &Graph, pc: u16, nodes: &BTreeSet<Key>) -> Option<H> {
         let vs = g.vars.get(&q)?;
         matches!(&vs[..], [v] if v.op == op).then(|| vs[0].clone())
     };
-    let ldx = pc.wrapping_sub(Template::of(*encoding::LDX_ABS).len.into());
-    let v = only(ldx, *encoding::LDX_ABS)?;
+    let ldx = pc.wrapping_sub(Template::of(encoding::LDX_ABS).len.into());
+    let v = only(ldx, encoding::LDX_ABS)?;
     let into: Vec<u16> = g
         .vars
         .iter()
@@ -527,9 +527,9 @@ fn saved_sp(g: &Graph, pc: u16, nodes: &BTreeSet<Key>) -> Option<H> {
         if !hits {
             continue;
         }
-        let tsx = q.wrapping_sub(Template::of(*encoding::TSX).len.into());
-        let stx = only(q, *encoding::STX_ABS)?;
-        let t = only(tsx, *encoding::TSX)?;
+        let tsx = q.wrapping_sub(Template::of(encoding::TSX).len.into());
+        let stx = only(q, encoding::STX_ABS)?;
+        let t = only(tsx, encoding::TSX)?;
         if stx.acc.iter().any(|x| x.store && x.addr.value() != Some(a))
             || !matches!(t.flow, Flow::Next(n) if n == q)
         {
@@ -897,7 +897,7 @@ pub fn plan(
     // `RTS`/`RTI` whose targets the code gives goes to them alone, not to the return sites of
     // the inline `JSR`s at its height.
     let restore = |mut s: Step, v: &Var, p: u16, c: u8, nodes: &BTreeSet<Key>| {
-        if let (true, [(n, H::Unknown)]) = (v.op == *encoding::TXS, &s.succ[..]) {
+        if let (true, [(n, H::Unknown)]) = (v.op == encoding::TXS, &s.succ[..]) {
             if let Some(h) = saved_sp(g, p, nodes) {
                 s.succ = vec![(*n, h)];
                 s.exit = exit_of(top, h, false);

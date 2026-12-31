@@ -67,7 +67,7 @@ class Storage:
     def typ(self):
         return f"memref<{self.size}xi8>"
 
-    def declaration(self, image, state, padding=()):
+    def declaration(self, image, state, padding=(), *, public=False):
         step = self.lane.step if self.lane else 1
         lo, hi = self.origins[state] if self.origins else (self.low, self.high)
         if self.lane and self.lane.points:
@@ -84,8 +84,9 @@ class Storage:
             yield f'memref.global "private" constant @{self.origin} : memref<1xi16> = dense<{lo}>'
 
         const = "" if self.writable else "constant "
+        visibility = "" if public else '"private" '
         yield (
-            f'memref.global "private" {const}@{self.name} : {self.typ} '
+            f"memref.global {visibility}{const}@{self.name} : {self.typ} "
             f'= dense<"0x{data.hex()}">'
         )
 
@@ -100,12 +101,38 @@ def _storage(intervals, reserved, stable=False, live=None, operands=None, certif
         while name in reserved:
             name += "_"
         writable = any(o.name == "memref.store" or o.prop("callee") == "@io_write" for o in ops)
-        writable |= live is not None and live[lo : hi + 1].any()
         if any(o.name == "func.call" for o in ops):
             lane = None
+        if not writable and live is not None:
+            if lane and lane.points:
+                writable = live[list(lane.points)].any()
+            elif lane:
+                writable = live[lo : hi + 1 : lane.step].any()
+            else:
+                writable = any(live[a:b].any() for a, b in runs)
         obj = Storage(name, lo, hi, writable, lane)
         out.update(dict.fromkeys(ops, obj))
     return out
+
+
+def _carried(mod, intervals, states, reserved):
+    """Export live RAM with no remaining access only when all stores preserve its value."""
+    if mod.proof is None or not mod.live.any() or not mod.proof.cells:
+        return
+    missing = mod.live & ~mod.mem.io
+    for runs in intervals.values():
+        for lo, stop in runs:
+            missing[lo:stop] = False
+    for addr in missing.nonzero()[0].tolist():
+        values = mod.proof.cells.get(addr, ())
+        if len(values) != 1 or any(image[addr] not in values for _, image, _ in states):
+            missing[addr] = False
+    for low, size in masks.runs(missing):
+        name = f"carried_{low:04x}"
+        while name in reserved:
+            name += "_"
+        reserved.add(name)
+        yield Storage(name, low, low + size - 1, False)
 
 
 def _coalesce(mod, grouped, storage):
@@ -306,12 +333,12 @@ def _inside(runs):
     yield f"cf.cond_br %hit{len(runs)}, ^yes, ^no"
 
 
-def _discarded(name, runs):
+def _discarded(name, runs, bus):
     """Preserve volatile bus effects, with no RAM read for an unused result."""
     yield f"func.func private @{name}(%a: i16) -> i8 {{"
     yield from _inside(runs)
     yield "^yes:"
-    yield mlir.generic(_host("@io_read", ["%a"], ["%byte"]))
+    yield mlir.generic(_host("@io_read", ["%a"], ["%byte"], '"bus"' if bus else ""))
     yield "return %byte : i8"
     yield "^no:"
     yield "%unused = arith.constant 0 : i8"
@@ -319,7 +346,7 @@ def _discarded(name, runs):
     yield "}"
 
 
-def _dispatch(name, callee, obj, mem, patches=()):
+def _dispatch(name, callee, obj, mem, patches=(), bus=False):
     """Resolve a possible device access or constant-byte check inside the module."""
     check = callee == "@codechk"
     write = callee in ("@io_write", "@store")
@@ -338,10 +365,10 @@ def _dispatch(name, callee, obj, mem, patches=()):
             yield "%zero = arith.constant 0 : i8"
             yield "return %zero : i8"
         elif write:
-            yield mlir.generic(_host(callee, ["%a", "%v"]))
+            yield mlir.generic(_host(callee, ["%a", "%v"], where='"bus"' if bus else ""))
             yield "return"
         else:
-            yield mlir.generic(_host(callee, ["%a"], ["%byte"]))
+            yield mlir.generic(_host(callee, ["%a"], ["%byte"], '"bus"' if bus else ""))
             yield "return %byte : i8"
         yield "^yes:" if check else "^no:"
     for i, patch in enumerate(patches):
@@ -439,13 +466,20 @@ def _ranges(mod, f, op):
 
 
 def _edge_addresses(f, op):
-    """Keep constant indices on emitted CFG edges even outside a certified run."""
+    """Keep constant indices on emitted control-flow and call edges even outside a certified run."""
     if pair := f.byte_index(op):
         base, index = pair
-        for branch, pos, _ in f.arg_src.get(index, ()):
-            if (value := f.const_of(branch.args[pos])) is not None:
-                address = (base + (value & 0xFF)) & 0xFFFF
-                yield address, address + 1
+        incoming = [(f, branch.args[pos]) for branch, pos, _ in f.arg_src.get(index, ())]
+        if f.private and f.arg_block.get(index) is f.blocks[0]:
+            pos = [v for v, _ in f.blocks[0].args].index(index)
+            incoming.extend((caller, call.args[pos]) for caller, call in f.mod.sites[f.name])
+        values = {v for owner, arg in incoming if (v := owner.const_of(arg)) is not None}
+        term = op.parent.ops[-1]
+        if term.name == "cf.switch" and term.args[0] == index:
+            values.update(key for _, _, key in term.edges()[1:])
+        for value in sorted(values):
+            address = (base + (value & 0xFF)) & 0xFFFF
+            yield address, address + 1
 
 
 def _ram_bounds(mod, f, op, mixed):
@@ -530,6 +564,19 @@ def _table_limits(f, storage):
             break
 
 
+def _host_args(f, op):
+    """Drop address masks only when every possible address already satisfies them."""
+    if op.prop("di.bus") and (mask := f.defining(op.args[0], "arith.andi")):
+        address, bits = mask.args
+        value = f.const_of(bits)
+        if value is not None:
+            lo, hi = map(int, f.iv_at(address, f.where[id(op)][0].name))
+            possible = hi | ((1 << (hi ^ lo).bit_length()) - 1)
+            if not possible & ~value:
+                return [address, *op.args[1:]]
+    return op.args
+
+
 def _function(f, storage, tables, dispatch, views, selectors):
     fresh = (f"%local{i}" for i in count() if f"%local{i}" not in f.types).__next__
 
@@ -593,7 +640,8 @@ def _function(f, storage, tables, dispatch, views, selectors):
         elif op in storage:
             yield from _access(op, storage[op], fresh, f, tables)
         elif op.name == "func.call" and op.prop("callee") in _HOST:
-            yield _host(op.prop("callee"), op.args, op.res, op.where)
+            where = portable_views.located("bus", op) if op.prop("di.bus") else op.where
+            yield _host(op.prop("callee"), _host_args(f, op), op.res, where)
         elif op.name != "memref.get_global":
             yield _clean(op)
 
@@ -601,7 +649,7 @@ def _function(f, storage, tables, dispatch, views, selectors):
     return mlir.generic(replace(_clean(f.op), regions=[blocks]))
 
 
-def materialize(mod, states, prologue, *, stable=False):
+def materialize(mod, states, prologue, *, stable=False, layout=None):
     """Emit and verify a self-contained module per initial state, with ordinary host calls."""
     reserved = {o.prop("sym_name") for o in mod.top.regions[0][0].ops} | {prologue}
     for i, op in enumerate(op for f in mod.funcs for op in f.walk()):
@@ -689,10 +737,13 @@ def materialize(mod, states, prologue, *, stable=False):
         for op in grouped[obj]:
             mod.slices.pop(op.view_id, None)
         storage.update(dict.fromkeys(grouped[obj], replace(obj, origins=ranges, origin=origin)))
-    mod.allocations = {obj.name: (obj.low, obj.high) for obj in storage.values()}
+    if layout is not None:
+        layout.bind(mod, storage, reserved)
     mod.storage, mod.intervals, mod.mixed = storage, original, mixed
     mod.backing_intervals = intervals
-    objects = list(dict.fromkeys(storage.values()))
+    mod.carried = tuple(_carried(mod, intervals, states, reserved))
+    objects = [*dict.fromkeys(storage.values()), *mod.carried]
+    mod.allocations = {obj.name: (obj.low, obj.high) for obj in objects}
     members = tuple(obj.name for obj in objects if obj.writable)
     mod.group_state = members if mod.proof is not None and len(members) > 1 else ()
     mod.strides = {obj.name: obj.lane.step for obj in objects if obj.lane and obj.lane.step}
@@ -704,19 +755,21 @@ def materialize(mod, states, prologue, *, stable=False):
     mod.smc_operands = portable_storage.operand_counts(mod, original, mixed)
     tables = portable_tables.Tables(reserved=reserved)
     dispatch, helpers = {}, {}
-    if mod.discards:
-        name = "read_volatile_window"
+    mod.volatile_readers = {}
+    for bus in sorted({bool(op.prop("di.bus")) for op in mod.discards}):
+        name = "read_bus_window" if bus else "read_volatile_window"
         while name in reserved:
             name += "_"
         reserved.add(name)
-        mod.volatile_reader = name
-        dispatch.update(dict.fromkeys(mod.discards, name))
+        mod.volatile_readers[bus] = name
+    for op in mod.discards:
+        dispatch[op] = mod.volatile_readers[bool(op.prop("di.bus"))]
     for op, obj in storage.items():
         patches = mod.scalar_writes.get(op, ())
         if not patches and op not in mixed and op.name != "func.call":
             continue
         callee = mixed.get(op) or op.prop("callee") or "@store"
-        key = callee, obj, patches
+        key = callee, obj, patches, bool(op.prop("di.bus"))
         if key not in helpers:
             name = f"{obj.name}_{callee[1:]}"
             while name in reserved:
@@ -728,10 +781,10 @@ def materialize(mod, states, prologue, *, stable=False):
     functions = [_function(f, storage, tables, dispatch, views, selectors) for f in mod.funcs]
     body = [mlir.generic(o) for o in tables.globals]
     body.extend(views.definitions())
-    if mod.discards:
-        body.extend(_discarded(mod.volatile_reader, masks.runs(mod.mem.io)))
-    for (callee, obj, patches), name in helpers.items():
-        body.extend(_dispatch(name, callee, obj, mod.mem, patches))
+    for bus, name in mod.volatile_readers.items():
+        body.extend(_discarded(name, masks.runs(mod.mem.io), bus))
+    for (callee, obj, patches, bus), name in helpers.items():
+        body.extend(_dispatch(name, callee, obj, mod.mem, patches, bus))
     modules = []
     for state, (label, image, rows) in enumerate(states):
         lines = ["module {"]
@@ -739,7 +792,12 @@ def materialize(mod, states, prologue, *, stable=False):
         lines.extend(
             line
             for obj in objects
-            for line in obj.declaration(image, state, mod.padding.get(obj.name, ()))
+            for line in obj.declaration(
+                image,
+                state,
+                mod.padding.get(obj.name, ()),
+                public=mod.proof is not None and (obj.writable or obj in mod.carried),
+            )
         )
         lines.extend(body)
         lines.extend(functions)

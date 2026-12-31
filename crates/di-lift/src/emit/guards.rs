@@ -31,7 +31,7 @@ impl<'a> Em<'a, '_> {
             return;
         }
         let f = self.store_flags(iv);
-        self.emit(Opc::Load, NONE, addr, pred, f);
+        self.emit(Opc::Load, NONE, addr, pred, f | mem::BUS_ONLY);
     }
     /// The entry's return address is still the host's (`Program.call`'s `$0001`, never
     /// volatile) at an exit: nothing but pushes reaches page 1 and none lands above the entry.
@@ -51,7 +51,7 @@ impl<'a> Em<'a, '_> {
         if !self.reaches(iv) {
             return;
         }
-        let rts = Template::of(*crate::encoding::RTS).cyc as u32;
+        let rts = Template::of(crate::encoding::RTS).cyc as u32;
         if self.sh.cycles {
             self.emit(Opc::IntSub, cy(), cy(), k(rts, 4), 0);
         }

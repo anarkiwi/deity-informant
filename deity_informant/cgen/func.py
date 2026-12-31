@@ -10,7 +10,7 @@ from collections import Counter
 import networkx as nx
 import numpy as np
 from deity_informant_analysis import strided
-from deity_informant_6502.isa import OPCODES as OPS
+from deity_informant_6502.isa import addressing
 from deity_informant_emitc.ir import type_list
 
 from . import mlir, regions
@@ -1058,13 +1058,15 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 continue
             ok = all(
                 mod.fixed[q]
-                and OPS.get(mod.mem.image[q], ("", ""))[1] == "indx"
+                and addressing(mod.mem.image[q]).pointer_index is not None
                 and mod.mem.image[(q + 1) & 0xFFFF] == c & 0xFF
                 and q in regs
                 for q in pcs
             )
             if ok:
-                vals = set().union(*(regs[q][1] for q in pcs))
+                vals = set().union(
+                    *(regs[q][addressing(mod.mem.image[q]).pointer_index] for q in pcs)
+                )
                 return np.array(sorted(vals), dtype=np.int64) if vals else None
         return None
 

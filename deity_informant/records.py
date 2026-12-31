@@ -10,9 +10,9 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import numpy as np
+from deity_informant_6502.call_layout import DATA, INITIAL
 from deity_informant_6502.isa import pack_status, unpack_status
-
-from .call_layout import DATA, INITIAL, PcodeMPU
+from deity_informant_6502.vm import PcodeMPU
 
 __all__ = [
     "PHASES",

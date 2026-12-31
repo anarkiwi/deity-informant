@@ -10,10 +10,9 @@ from __future__ import annotations
 import re
 
 from deity_informant_6502 import isa
+from deity_informant_6502.call_layout import ENCODING, REGS
 from deity_informant_6502.sleigh import stock
 from deity_informant_analysis.flow import memory
-
-from ..call_layout import ENCODING, REGS
 
 PRE = "local smcp:2 = inst_start + 1; "
 BYTE = "*:1 smcp"

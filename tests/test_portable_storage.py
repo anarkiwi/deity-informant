@@ -8,6 +8,7 @@ from test_certified import translated, plays
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 
 from deity_informant.cgen import mlir, portable, portable_storage as storage, rendering
+from deity_informant.cgen.access import AccessFacts
 from deity_informant.cgen.portable import Storage
 
 
@@ -505,8 +506,7 @@ def test_pointer_slots_keep_data_aliases():
     slots = {(20, False, i): at for i, at in enumerate(({4}, {5}, {4, 40}, {41}))}
     mod = SimpleNamespace(
         proof=SimpleNamespace(slots=slots),
-        access=SimpleNamespace(last_slots=lambda _: {(20, False): 3}),
-        modes=lambda _: {"indy"},
+        access=AccessFacts(bytes(20) + bytes([0xB1])),
         copy_ivs=lambda *_: [(20, (1, 50))],
         path_accesses={(20, False): {4, 5, 40, 41}},
     )

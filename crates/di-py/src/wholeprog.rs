@@ -642,7 +642,7 @@ impl Program {
     /// Functions: ``{"pc", "entry", "blocks": [{"pc", "ops"}], "tables", "whys", "exits"}``;
     /// an op is ``[name, out, ins, aux, pc]``, varnodes ``[space, offset, size]``; ``aux`` is
     /// the target block, table, callee, ``CALLOTHER`` name,
-    /// ``"volatile"`` or of a two-byte access the instruction of each byte, ``pc`` the instruction the op was emitted for (0: made by the optimizer); a deopt or
+    /// ``"volatile"``, ``"bus_read"``, ``"bus_write"`` or of a two-byte access the instruction of each byte, ``pc`` the instruction the op was emitted for (0: made by the optimizer); a deopt or
     /// ``BRANCHIND`` standing for guards or a transfer has a sixth element, its index into
     /// ``exits``, each a list of indices into ``whys``, the guards (``docs/cgen.md``, *Trap
     /// metadata*).
@@ -666,7 +666,16 @@ impl Program {
                         Opc::Load | Opc::Store => (
                             op.opc.name(),
                             if op.aux & mem::VOLATILE != 0 {
-                                "volatile".into_pyobject(py)?.into_any()
+                                let kind = if op.aux & mem::BUS_ONLY != 0 {
+                                    if op.opc == Opc::Load {
+                                        "bus_read"
+                                    } else {
+                                        "bus_write"
+                                    }
+                                } else {
+                                    "volatile"
+                                };
+                                kind.into_pyobject(py)?.into_any()
                             } else {
                                 py.None().into_bound(py)
                             },

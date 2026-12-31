@@ -167,3 +167,31 @@ def test_common_code_is_relocatable(tmp_path, split):
         )
     assert versions[0][0] == versions[1][0]
     assert versions[0][1] != versions[1][1]
+
+
+def test_portable_layout(tmp_path):
+    image, labels, loaded = cg.assemble("""
+entry:  TAX
+        LDA field
+        STA $c000
+        STX field
+        RTS
+field:  .byte 0
+end:
+""")
+    entries = [(labels["entry"], "entry")]
+    unit = cgen.translate_portable(
+        image,
+        entries,
+        [cg.W.IO],
+        translation=cgen.Translation(loaded=loaded),
+        layout=[(labels["field"], 1, "instrument")],
+    )[None]
+    assert "instrument" in unit.source
+    src = tmp_path / "entry.c"
+    src.write_text(unit.source)
+    lib = harness.build(src, src.with_suffix(".so"))
+    calls = [("entry", a) for a in (0, 127, 255)]
+    assert harness.replay(
+        lib, image, {"entry": labels["entry"]}, calls, [cg.W.IO], status={"entry"}
+    ) == len(calls)

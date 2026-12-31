@@ -301,3 +301,52 @@ def test_c64_registers():
     assert names(0xDC04).name == "CIA1_TALO"
     assert names(0xDD04).name == "CIA2_TALO"
     assert names(0xD424) is None
+
+
+def test_readability_pairing(tmp_path):
+    def row(key, joins, splits, visits):
+        return {
+            "sha256": key,
+            "song": 1,
+            "plays": 1,
+            "metrics": {
+                "checked_calls": 2,
+                "executed_instructions": visits,
+                "c_word_joins": joins,
+                "c_word_rejoins": splits,
+            },
+        }
+
+    old = [row("a", 4, 1, 20), row("b", 1, 0, 2), row("c", 4, 0, 1)]
+    new = [row("a", 3, 2, 20), row("b", 0, 0, 2), dict(old[2], error="mismatch", failure="ram")]
+    result = scorecard.summarize(new, old)
+    assert result["paired_passes"] == 2
+    ratio = result["metrics"]["rejoin_fraction"]
+    assert ratio["paired_before"] == 0.25 and ratio["paired_after"] == 2 / 3
+    assert ratio["missing"] == 1 and ratio["worst_regression"] == ["a", 1, 1]
+    assert ratio["denominator"] == 3 and ratio["numerator"] == 2
+    left, right = tmp_path / "before", tmp_path / "after"
+    for path, rows in ((left, old), (right, new)):
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert scorecard.main(["--input", str(right), "--baseline", str(left), "--out", str(tmp_path)])
+    with (tmp_path / "regressions.csv").open(encoding="utf-8") as stream:
+        changes = list(csv.DictReader(stream))
+    assert [(r["sha256"], r["metric"]) for r in changes] == [
+        ("a", "c_word_rejoins"),
+        ("a", "rejoin_fraction"),
+        ("c", "replay"),
+    ]
+
+
+def test_bus_site_attribution():
+    forms = {1: [0x99], 2: [0xAD], 3: [0xBD], 4: [0xAD, 0x99]}
+    sites = [
+        {"operation": "io_read", "pcs": pcs} for pcs in ([1], [2], [3], [4], [], [1, 2], [1, 5])
+    ]
+    sites.append({"operation": "io_write", "pcs": [1]})
+    sites.append({"operation": "io_bus_read", "access_role": "bus", "pcs": [3]})
+    result = quality.io_roles(sites, forms)
+    assert result["io_bus_read_sites"] == 2
+    assert result["io_data_read_sites"] == 1
+    assert result["io_unknown_read_sites"] == 5
+    assert result["io_data_write_sites"] == 1

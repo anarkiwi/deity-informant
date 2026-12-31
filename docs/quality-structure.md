@@ -72,3 +72,85 @@ numeric literals with a placeholder and mapping generated parameter
 and local names to declaration order. It includes exact repeats with
 the same normalized shape. Matching shapes suggest specialization and
 do not establish behavioral equivalence.
+
+## Reading the structural scorecard
+
+The [lift scorecard](lift-quality.md) uses `smc.structure.analyze(source)` on
+the generated C translation unit. All counter names below have the prefix
+`c_`. Counts are static. They do not measure execution frequency or certify
+replay. The parser uses tree-sitter C without expanding included headers.
+For legacy input, the standalone `CGEN_STORAGE` and `CGEN_IO_INIT` header
+placeholders occupy their original byte positions and contribute no body
+statements. Other parse errors fail measurement.
+
+## Device calls and storage
+
+* `io_reads`, `io_writes`, `io_bus_reads` and `io_bus_writes` count direct
+  calls to the corresponding APIs. `discarded_io_reads` counts direct
+  expression statements and casts to void. A discarded value gives no
+  evidence that the read was bus-only.
+* The `named_` subset for each API requires an identifier in the address
+  operand defined in this file as a hexadecimal constant or an indexed
+  macro beginning with a hexadecimal constant. Register names passed
+  through wrappers or defined only in headers may be missed. A wrapper
+  calling `io_write` contributes one site even if called many times.
+* `io_addresses` counts all four kinds of address operand.
+  `io_address_ops` sums expression nodes excluding parentheses inside
+  those operands. `max_io_address_ops` is the largest per-site count.
+* `array_accesses` counts subscripts. `generic_array_accesses` counts
+  ordinal memory objects and address-tagged data, state, table and I/O
+  data views. `io_data_accesses` counts the `io_data_` views specifically.
+  `field_accesses` counts member selections with either dot or arrow.
+  `named_field_accesses` excludes ordinal fields and the generic storage
+  names above, including address-only record names and ordinal byte fields.
+  These naming conventions do not prove a role is correct.
+
+## Word continuity and expressions
+
+* `word_locals` counts scalar 16-bit unsigned locals. `word_arithmetic`
+  counts additions, subtractions and multiplications, including compound
+  assignments, with a directly recognized unsigned word operand.
+* `byte_carry_tests` and `word_carry_tests` count unsigned sums compared
+  to an input of the same width with `sum < input` or `input > sum`.
+  Both locals must survive in the same straight-line region. A comparison
+  can be necessary when the program consumes the carry.
+* `word_join_calls` counts calls using the emitter's word-join name.
+  `word_joins` also recognizes two-byte helpers returning a high byte
+  shifted by eight plus or ORed with a low byte, and direct assembly from
+  typed byte operands. Recognized helper bodies count at their call sites.
+* `word_splits` pairs writes to two different byte locals or parameters
+  from the same word in straight-line code. The source and first lane
+  must survive to the second write. Low-byte truncation and masking by
+  255 are recognized, as is the high byte shifted right by eight.
+* `word_rejoins` counts join sites reachable from a split with both
+  lanes in order and no intervening direct write to either lane.
+  `loop_word_rejoins` requires a path crossing a backedge to a header
+  dominating the split. This is path evidence in the statement CFG.
+  It does not prove path feasibility, track aliasing through pointers or
+  infer whether a split was necessary across an ABI boundary.
+* `expressions` counts expression nodes except parentheses.
+  `redundant_casts` compares directly known types. `redundant_masks`
+  counts masks retaining every bit of the operand width or inner mask.
+  `redundant_flag_tests` recognizes boolean identities and explicit
+  nonzero tests in truth contexts. These are structural indicators.
+  C promotions can still constrain legal rewrites.
+
+## Size, functions and temporaries
+
+* `source_bytes` measures UTF-8 source bytes including comments, global
+  declarations and whitespace. `function_bytes` sums function definition
+  spans, including signatures. `body_tokens` counts syntax leaves within
+  the bodies after removing comments and preprocessor calls.
+  `identifier_bytes` sums identifier and field name bytes in those bodies.
+* `helper_functions` counts static definitions. `single_caller_helpers`
+  requires one distinct direct caller, while `single_call_helpers`
+  requires one direct call site in the entire file.
+* `temporaries` counts local declarations using numeric `mlir_v`, `v`
+  and `tmp` names and named load snapshots. `named_loads` counts the latter.
+  Declarations in nested scopes remain distinct.
+  `temp_definitions` counts initializations, assignments, compound
+  assignments and updates. `reused_temporaries` counts temporaries with
+  more than one definition. `temp_redefinitions` counts definitions
+  after the first for each temporary. `max_temp_definitions` gives the
+  largest count for one temporary. Branch alternatives and legitimate
+  counter updates can both contribute.

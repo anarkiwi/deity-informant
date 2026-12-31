@@ -232,3 +232,51 @@ observe reads. EmitC retains explicit loads and passes loaded values into
 outlined helpers. This exposes the reads still present in the lowered MLIR.
 It does not recover reads eliminated earlier in lifting or make storage
 volatile. Apply instrumentation before compiling the C.
+
+### External data names
+
+Pass a layout to the output stage when a format reader knows the data.
+For example, two tables of interleaved bytes can describe a record.
+
+```python
+from deity_informant import cgen
+from deity_informant.cgen.layout import Table
+
+layout = [
+    Table(0x3000, 32, "instruments", stride=2),
+    Table(0x3001, 32, "envelopes", stride=2),
+    Table(0x3200, 64, "pitch", before=1),
+]
+code, header, info = cgen.translate(
+    image, entries, volatile, translation=inputs, output=cgen.Output(layout=layout)
+)
+```
+
+The `layout=` keyword also works on `translate`, `render` and `render_portable`.
+For standalone MLIR with `translate_portable`, the same keyword names
+physical storage. Logical C views require the shared C output path.
+Each entry may be a Table, a tuple in field order, a mapping, or an object
+with the same attributes. A table describes `length` byte positions at
+`address + n * stride`. The optional `before` permits an index base below
+the first entry. An interior reference receives an offset suffix.
+Use valid, distinct C identifiers and distinct table origins.
+
+DI resolves overlapping declarations at the nearest covering origin.
+A complete physical array or scalar can take its table name. Indexed
+views and fields within a shared object need matching byte evidence.
+Irregular or relocating storage retains its generated name when the
+declaration cannot establish the same identity across states.
+`info["layout"]["storage"]` maps original storage symbols to their new
+names. `info["layout"]["views"]` maps caller-supplied field and view
+names to base addresses. Data names leave execution proofs, the hardware
+map, and `Translation.tables` unchanged. The optional `points`, `values`
+and `index` fields are available to format-aware clients.
+
+### Bus operations and control flow
+
+`io_bus_read` and `io_bus_write` name explicitly identified bus cycles.
+They use the same host callbacks as the ordinary data operations. Sensitive
+reads retain their order even when no computation uses their result.
+The default keeps structured branches in their original functions.
+`Output(outline=None)` extracts shared continuations and
+`Output(outline=True)` also permits separate branch helpers.

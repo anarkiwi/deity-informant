@@ -1,6 +1,6 @@
 """Instruction-level memory facts shared by scratch, optimization and emission."""
 
-from deity_informant_6502.isa import OPCODES
+from deity_informant_6502.isa import addressing, pointer_pair
 
 
 class AccessFacts:
@@ -16,9 +16,21 @@ class AccessFacts:
         self.forms = forms or {}
         self._last = {}
 
-    def modes(self, pc):
-        """Addressing modes over all lifted opcode variants."""
-        return {OPCODES[op][1] for op in self.forms.get(pc, (self.image[pc],))}
+    def codes(self, pc):
+        return self.forms.get(pc) or (self.image[pc],)
+
+    def layouts(self, pc):
+        return tuple(addressing(op) for op in self.codes(pc))
+
+    def indirect(self, pc):
+        return all(form.indirect for form in self.layouts(pc))
+
+    def slot(self, pc, index):
+        """Return the logged access role when every opcode variant agrees."""
+        roles = {
+            form.slots[index] if 0 <= index < len(form.slots) else None for form in self.layouts(pc)
+        }
+        return roles.pop() if len(roles) == 1 else None
 
     def last_slots(self, facts):
         """Last slot per instruction and direction for this certificate."""
@@ -33,19 +45,18 @@ class AccessFacts:
     def data(self, facts, pc, store):
         """Data targets, including pointer reads when not separately witnessed."""
         at = facts.accesses.get((pc, store), frozenset())
-        if store or not self.modes(pc) <= {"indx", "indy"}:
+        if store or not self.indirect(pc):
             return at
         i = self.last_slots(facts).get((pc, False))
-        return at if i is None or i < 2 else facts.slots[(pc, False, i)]
+        return at if i is None or self.slot(pc, i) != "data" else facts.slots[(pc, False, i)]
 
     def pointer(self, pc):
         """Operand or zero-page pointer coordinates for a single addressing form."""
-        modes = self.modes(pc)
-        if modes <= {"indx", "indy"}:
-            base = self.image[(pc + 1) & 0xFFFF]
-            return base, (base + 1) & 255
-        if modes <= {"abs", "absx", "absy"}:
-            return (pc + 1) & 0xFFFF, (pc + 2) & 0xFFFF
+        lo = (pc + 1) & 0xFFFF
+        if self.indirect(pc):
+            return pointer_pair(next(iter(self.codes(pc))), self.image[lo])
+        if all(form.absolute for form in self.layouts(pc)):
+            return lo, (pc + 2) & 0xFFFF
         return ()
 
     def dynamic(self, paths, pcs, stored):
@@ -55,7 +66,10 @@ class AccessFacts:
         slots = paths.slots or {}
         common = None
         for q in pcs:
-            if self.modes(q) != {"indy"} or (q + 1) & 0xFFFF in stored:
+            if (
+                any(form.indirect != "post" for form in self.layouts(q))
+                or (q + 1) & 0xFFFF in stored
+            ):
                 return targets
             pair = self.pointer(q)
             if common is not None and pair != common:
@@ -68,6 +82,7 @@ class AccessFacts:
         data = set()
         for q in pcs:
             data.update(paths.accesses.get((q, True), ()))
-            for i in range(2, self.last_slots(paths).get((q, False), 1) + 1):
-                data.update(slots.get((q, False, i), ()))
+            for i in range(self.last_slots(paths).get((q, False), -1) + 1):
+                if self.slot(q, i) not in ("pointer-low", "pointer-high"):
+                    data.update(slots.get((q, False, i), ()))
         return targets - (set(common) - data)

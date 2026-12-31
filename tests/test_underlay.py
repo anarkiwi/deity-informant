@@ -271,7 +271,7 @@ def test_a_throw_away_read_reaches_what_the_port_maps(prefix, tmp_path):
     src = BOTH.replace("play:", "play: LDA #$05\n STA $C010\n")
     src = src.replace("put:    STA $C010", "put:    LDX #$00\n STA $C010,X")
     c, h, _, img, labels = translated(prefix, src, sensitive=(0xC010,))
-    assert len(re.findall(r"io_read\(R?", c)) >= 2
+    assert len(re.findall(r"^ +io_bus_read\(", c, re.M)) >= 1
     assert replay(tmp_path, c, h, img, labels, sensitive=(0xC010,)) == CALLS
 
 

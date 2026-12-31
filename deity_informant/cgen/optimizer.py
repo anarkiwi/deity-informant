@@ -5,12 +5,10 @@ from __future__ import annotations
 from collections import Counter
 
 import numpy as np
+from deity_informant_6502.call_layout import BYTE_MAX, REGS, RETURNS, STACK
 from deity_informant_analysis import masks
 from deity_informant_analysis.flow import semantics
-from deity_informant_6502.isa import pointer_bytes
 
-from ..call_layout import BYTE_MAX, REGS, RETURNS, STACK
-from .access import AccessFacts
 from . import (
     arithmetic,
     flags,
@@ -21,6 +19,7 @@ from . import (
     regions,
     unused,
 )
+from .access import AccessFacts
 from .func import Found, Func, held_runs, indexed_base, is_write
 
 
@@ -231,7 +230,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         pcs = self.copies_of(f.name, o.pc)
         # An indirect load can fetch its pointer and its data under the same PC.
         if not store and (
-            o.name == "func.call" or any(not self.modes(q) <= {"zp", "abs"} for q in pcs)
+            o.name == "func.call"
+            or any(not form.direct for q in pcs for form in self.access.layouts(q))
         ):
             return (), None
         targets = set().union(*(self.path_accesses.get((q, store), ()) for q in pcs))
@@ -338,14 +338,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
 
     @staticmethod
     def discarded(f, o):
-        """Whether ``o`` of function ``f`` is an I/O read whose value nothing uses: a
-        throw-away read, no data access of its instruction."""
-        return o.name == "func.call" and not is_write(o) and not f.uses.get(o.res[0])
-
-    def modes(self, pc):
-        """The addressing modes of the instruction at ``pc``: those of the opcodes the lift gives
-        it (:attr:`forms`), which start states of unlike code tell apart, else its one."""
-        return self.access.modes(pc)
+        """Whether the provider marked a tentative read with no data access."""
+        return o.prop("callee") == "@io_read" and o.prop("di.bus") == "true"
 
     def clamped(self, f, o):
         """Whether indexed access ``o`` of function ``f`` (:func:`indexed_base`) is made in its
@@ -603,7 +597,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         their data address instead of the data: an operand byte (a patched one), or a pointer's
         byte of an indirect mode."""
         lo, hi = f.iv(f.address(o))
-        indirect = pointer_bytes(self.mem.image, min(pcs)) is not None
+        indirect = self.access.indirect(min(pcs))
         return indirect and hi <= BYTE_MAX or min(pcs) < lo and hi < max(pcs) + n
 
     def entry_iv(self, name, j):

@@ -22,12 +22,13 @@ impl<'a> Em<'a, '_> {
         umap: &mut FxHashMap<u32, Vn>,
     ) -> Vec<(Vn, Why)> {
         let ops = Template::of(opc).ops();
+        let bus_slots = di_pcode::sem::bus_slots(opc);
         let stack = is_stack_op(opc);
         let mut chk = Vec::new();
         let mut ai = 0;
         let mut zone = NONE;
         let mut zwhy = Vec::new();
-        for op in ops {
+        for (index, op) in ops.iter().enumerate() {
             let mut map = |em: &mut Self, v: Vn| -> Vn {
                 match v.space() {
                     _ if v.is_none() => NONE,
@@ -73,7 +74,7 @@ impl<'a> Em<'a, '_> {
                     store: op.opc == Opc::Store,
                     addr: Iv::full(2),
                     val: Iv::full(1),
-                    dummy: op.out.is_none(),
+                    dummy: bus_slots[index],
                     back: false,
                     defd: false,
                     above: false,
@@ -112,9 +113,9 @@ impl<'a> Em<'a, '_> {
                         self.replay_guard(zone, pc, whys);
                     }
                 }
-                if op.opc == Opc::Load && op.out.is_none() {
+                if op.opc == Opc::Load && bus_slots[index] {
                     ai += 1;
-                    if !ac.zone {
+                    if !ac.zfree {
                         self.touch(a, b, ac.addr);
                     }
                     continue;
@@ -172,6 +173,9 @@ impl<'a> Em<'a, '_> {
                 };
                 if op.opc == Opc::Store {
                     let guard = mem::GUARD * u32::from(self.sh.guarded.contains(&pc));
+                    if aux & mem::VOLATILE != 0 && bus_slots[index] {
+                        aux |= mem::BUS_ONLY;
+                    }
                     self.emit(Opc::Store, out, a, b, aux | guard);
                     if self.sh.hits_code(ac.addr) && !self.sh.g.nocode.contains(&(pc, opc, ai - 1))
                     {
