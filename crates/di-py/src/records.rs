@@ -6,7 +6,8 @@
 //! and the RAM changes ``idx`` (u16 LE) and ``vals`` ending at ``delta_end`` (u64 LE each).
 
 use crate::wholeprog::{halt_name, start_reg};
-use di_pcode::Halt;
+use di_lift::analysis::PAGE1;
+use di_pcode::{reg as R, Halt};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -94,7 +95,7 @@ impl RecView<'_> {
 }
 
 /// The register-file indices a check compares: A X Y SP and C Z I D V N.
-pub(crate) const REGS: [usize; 10] = [0, 1, 2, 3, 8, 9, 10, 11, 13, 14];
+pub(crate) const REGS: [usize; 10] = [R::A, R::X, R::Y, R::SP, R::C, R::Z, R::I, R::D, R::V, R::N];
 const HALTS: [&str; 3] = ["return", "cycles", "jam"];
 
 /// A mismatch's fields after its call index, as ``Program.check`` gives them.
@@ -147,11 +148,11 @@ pub(crate) fn mismatch(
         return Some(Bad::Reg(("reg", pick(&want_reg), pick(reg))));
     }
     let dead = if frame {
-        0x200
+        PAGE1.1 as usize
     } else {
-        0x101 + want_reg[3] as usize
+        PAGE1.0 as usize + 1 + want_reg[R::SP] as usize
     };
-    [0..0x100, dead..0x10000]
+    [0..PAGE1.0 as usize, dead..m.len()]
         .into_iter()
         .find(|s| m[s.clone()] != refm[s.clone()])
         .and_then(|s| s.into_iter().find(|&a| m[a] != refm[a]))

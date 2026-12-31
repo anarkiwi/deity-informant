@@ -5,8 +5,15 @@ from collections import defaultdict
 from deity_informant_analysis.flow.graph import LEN
 from deity_informant_analysis.masks import mask
 
+from ..call_layout import ENCODING, RETURN_BIAS
 from .display import snapshot
 from .extents import observed
+
+_INDEXED = {ENCODING["LDA", m]: ENCODING["STA", m] for m in ("absx", "absy")}
+_JUMP = ENCODING["JMP", "ind"]
+_WRITE = ENCODING["STA", "indy"]
+_PUSH = ENCODING["PHA", "impl"]
+_SAVE = ENCODING["STA", "zp"]
 
 
 def _chain(pc, facts, mem, pred, written, length):
@@ -40,22 +47,22 @@ def _pair(path, facts, mem):
     if mem[a] != mem[b]:
         return None
     ops = mem[first], mem[second], mem[use]
-    if ops == (0x48, 0x48, 0x60):
+    if ops == (_PUSH, _PUSH, ENCODING["RTS", "impl"]):
         return b, a, "RTS"
-    if ops[:2] == (0x85, 0x85) and mem[use] in (0xB1, 0x91, 0x6C):
+    if ops[:2] == (_SAVE, _SAVE) and mem[use] in (ENCODING["LDA", "indy"], _WRITE, _JUMP):
         ptr = mem[use + 1]
-        if mem[use] == 0x6C and mem[use + 2]:
+        if mem[use] == _JUMP and mem[use + 2]:
             return None
         stores = (facts.accesses.get((p, True), ()) for p in (first, second))
         if 2 <= ptr < 255 and all(set(s) == {v} for s, v in zip(stores, (ptr, ptr + 1))):
-            return a, b, "JMP" if mem[use] == 0x6C else f"(${ptr:02X}),Y"
+            return a, b, "JMP" if mem[use] == _JUMP else f"(${ptr:02X}),Y"
     return None
 
 
 def _text(facts, mem, cells, screen, pred, written):
     """Immutable source bytes delivered to the text matrix by matching indexed sites."""
     for pc in sorted(facts.executed):
-        store = {0xBD: 0x9D, 0xB9: 0x99}.get(mem[pc])
+        store = _INDEXED.get(mem[pc])
         path = store and _chain(pc, facts, mem, pred, written, 2)
         if not path or mem[path[1]] != store:
             continue
@@ -85,7 +92,7 @@ def _index(facts):
 
 def _pointers(facts, mem, cells, pred, succ, written):
     for pc in sorted(facts.executed):
-        if mem[pc] not in (0xBD, 0xB9):
+        if mem[pc] not in _INDEXED:
             continue
         path = _chain(pc, facts, mem, pred, written, 5)
         pair = path and _pair(path, facts, mem)
@@ -102,11 +109,11 @@ def _pointers(facts, mem, cells, pred, succ, written):
         use = path[-1]
         words = {mem[lo + i] | mem[hi + i] << 8 for i in ix}
         if sink in ("RTS", "JMP"):
-            targets = {(w + (sink == "RTS")) & 65535 for w in words}
+            targets = {(w + (RETURN_BIAS if sink == "RTS" else 0)) & 65535 for w in words}
             if targets != succ[use] or not targets <= facts.executed:
                 continue
         else:
-            actual = facts.accesses.get((use, mem[use] == 0x91), ())
+            actual = facts.accesses.get((use, mem[use] == _WRITE), ())
             if not actual or not all(any(((a - w) & 65535) < 256 for w in words) for a in actual):
                 continue
         for i in sorted(ix):

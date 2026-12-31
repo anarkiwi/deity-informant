@@ -349,7 +349,7 @@ fn remap(blocks: &mut [Block], from: std::ops::Range<u32>, to: u32) {
 
 /// The register a continuation function's low return-address byte is emitted in (the high
 /// byte's is the next), numbered past its stack slots once they are known.
-const ABOVE: u16 = NREG as u16 + 0x100;
+const ABOVE: u16 = NREG as u16 + crate::ir::STACK_LEN as u16;
 /// The register a function's first carry ([`crate::carry`]) is emitted in, numbered past its
 /// stack slots once they are known.
-const CARRY: u16 = NREG as u16 + 0x200;
+const CARRY: u16 = ABOVE + crate::ir::STACK_LEN as u16;

@@ -8,13 +8,14 @@ and ``bank`` track the machine's bank map. Events the axes cannot express go to
 
 from __future__ import annotations
 
-from deity_informant_6502.isa import MEM_MODES, OPCODES, addresses, length, pointer_bytes
+from deity_informant_6502.isa import addresses, length, pointer_bytes
 
+from ..call_layout import PUSHES, RETURNS, return_slots
 from .space import Cell
 
 __all__ = ["Classifier", "insn_reads", "expected_writes", "expected_reads"]
 
-_PUSHERS_MN = frozenset(("PHA", "PHP", "JSR", "BRK"))
+_RETURN_SIZE = len(return_slots(0))
 
 
 def insn_reads(mem, pc, x, sp):
@@ -22,28 +23,25 @@ def insn_reads(mem, pc, x, sp):
     op = mem[pc]
     out = [(pc, "opcode")] + [((pc + k) & 0xFFFF, "operand") for k in range(1, length(op))]
     out += [(a, "ptr_indirect") for a in pointer_bytes(mem, pc, x) or ()]
-    if OPCODES[op][0] in ("RTS", "RTI"):
-        out += [(a, "ret_addr") for a in addresses(mem, pc, x, 0, sp)["stack"][-2:]]
+    if op in RETURNS:
+        out += [(a, "ret_addr") for a in addresses(mem, pc, x, 0, sp)["stack"][-_RETURN_SIZE:]]
     return out
 
 
 def expected_writes(mem, pc, x, y, sp, a=None):
     """The addresses an instruction at ``pc`` may store to: its stack pushes, else its data
     address by its addressing form (``a`` needed by a ``SHA``/``TAS`` crossing a page)."""
-    mn, mode = OPCODES[mem[pc]]
-    if mn in _PUSHERS_MN:
-        return set(addresses(mem, pc, x, y, sp)["stack"])
-    return set(addresses(mem, pc, x, y, sp, a)["data"]) if mode in MEM_MODES else set()
+    role = "stack" if mem[pc] in PUSHES else "data"
+    return set(addresses(mem, pc, x, y, sp, a)[role])
 
 
 def expected_reads(mem, pc, x, y, sp, store=False, a=None):
     """The data addresses an instruction at ``pc`` reads (pointer bytes, operand), by its
     addressing form; ``store`` marks a store that does not read its operand. Stack pulls and
     return-address reads are not data reads."""
-    mn, mode = OPCODES[mem[pc]]
     out = set(pointer_bytes(mem, pc, x) or ())
-    if mode in MEM_MODES and mn not in ("JSR", "JMP") and not store:
-        out |= expected_writes(mem, pc, x, y, sp, a)
+    if not store:
+        out.update(addresses(mem, pc, x, y, sp, a)["data"])
     return out
 
 

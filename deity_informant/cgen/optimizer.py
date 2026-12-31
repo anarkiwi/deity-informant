@@ -7,8 +7,9 @@ from collections import Counter
 import numpy as np
 from deity_informant_analysis import masks
 from deity_informant_analysis.flow import semantics
-from deity_informant_6502.isa import OPCODES as OPS
+from deity_informant_6502.isa import pointer_bytes
 
+from ..call_layout import BYTE_MAX, REGS, RETURNS, STACK
 from .access import AccessFacts
 from . import (
     arithmetic,
@@ -29,7 +30,7 @@ def loaded_register(op):
     """
     r = semantics.role(op)
     name = "X" if r.value == "lax" else r.arg if r.value == "load" else None
-    return "AXY".index(name) if r.loads and name in ("A", "X", "Y") else None
+    return REGS[name.lower()] if r.loads and name else None
 
 
 def met(runs, iv):
@@ -602,8 +603,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
         their data address instead of the data: an operand byte (a patched one), or a pointer's
         byte of an indirect mode."""
         lo, hi = f.iv(f.address(o))
-        indirect = OPS[self.mem.image[min(pcs)]][1] in ("indx", "indy")
-        return indirect and hi < 0x100 or min(pcs) < lo and hi < max(pcs) + n
+        indirect = pointer_bytes(self.mem.image, min(pcs)) is not None
+        return indirect and hi <= BYTE_MAX or min(pcs) < lo and hi < max(pcs) + n
 
     def entry_iv(self, name, j):
         """The interval of register-file position ``j`` at the entry of lifted function
@@ -626,7 +627,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         out = []
         for o in (o for o in f.walk() if o.name == "func.return"):
             pcs = self.copies_of(name, o.pc)
-            rts = pcs and all(self.fixed[q] and self.mem.image[q] in (0x40, 0x60) for q in pcs)
+            rts = pcs and all(self.fixed[q] and self.mem.image[q] in RETURNS for q in pcs)
             r = self.reg_iv(name, pcs, f.gives[j]) if rts else None
             d = f.defs.get(o.args[j])
             out.append(r if r or d is not None and d.name == "ub.poison" else f.iv0(o.args[j]))
@@ -714,7 +715,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         may = self.stored()
         if may is not None:
             may |= self.mem.vol | self.init_stored
-            masks.mask([(0x100, 0x200), *self.mem.written], out=may)
+            masks.mask([(STACK.start, STACK.stop), *self.mem.written], out=may)
         self.free = None if may is None else ~may
         return self.free
 

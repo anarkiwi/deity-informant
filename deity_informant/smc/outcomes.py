@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from deity_informant_evidence import trace
 from deity_informant import wholeprog
+from ..call_layout import unused_stack
 
 from .banked import lift_check
 from .expect import lift_reason
@@ -72,8 +73,8 @@ def classify(prog, max_cycles=2_000_000):
         for k in ("log", "reg", "pc", "halt"):
             if r[k] != o[k]:
                 return "inexact", sum(lifted.deopts.values())
-        sp = r["reg"][3]
-        if any(m1[i] != m2[i] and not 0x100 <= i <= 0x100 + sp for i in range(0x10000)):
+        unused = unused_stack(r["reg"])
+        if m1[: unused.start] != m2[: unused.start] or m1[unused.stop :] != m2[unused.stop :]:
             return "inexact", sum(lifted.deopts.values())
         s1 = {"reg": list(r["reg"]), "cycles": r["cycles"]}
         s2 = {"reg": list(o["reg"]), "cycles": r["cycles"]}

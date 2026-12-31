@@ -8,10 +8,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
 
 FROM compiler AS pydeps
 WORKDIR /src
-COPY pyproject.toml .
+COPY pyproject.toml docker/z80-requirements.txt ./
 RUN python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; \
 print('\n'.join(p['dependencies'] + p['optional-dependencies']['dev']))" > /requirements.txt \
-    && pip install --no-cache-dir -r /requirements.txt
+    && pip install --no-cache-dir -r /requirements.txt -r z80-requirements.txt
+
+FROM pydeps AS corpus
+RUN apt-get update && apt-get install -y --no-install-recommends pasmo sdcc ca-certificates \
+    && python -m deity_informant_z80.corpus /corpus
 
 FROM compiler AS toolchain
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
@@ -49,6 +53,8 @@ COPY docker/build-di-state.sh docker/di-state.cpp /src/
 RUN sh /src/build-di-state.sh /di-state
 
 FROM mlir AS test
+COPY --from=corpus /corpus /corpus
+ENV Z80_CORPUS=/corpus
 COPY --from=analyzer /di-state /usr/local/bin/
 ENV OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
 COPY --from=build /wheels /wheels

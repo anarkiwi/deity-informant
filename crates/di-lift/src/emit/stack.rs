@@ -9,7 +9,7 @@ use di_pcode::{reg as R, Opc, Vn};
 impl<'a> Em<'a, '_> {
     pub(super) fn sp_addr(&mut self) -> Vn {
         let z = self.zext(r1(R::SP), 2);
-        self.op(Opc::IntOr, 2, z, k(0x100, 2))
+        self.op(Opc::IntOr, 2, z, k(PAGE1.lo, 2))
     }
     pub(super) fn store_stack(&mut self, v: Vn) -> Vn {
         let a = self.sp_addr();

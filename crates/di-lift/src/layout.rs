@@ -5,7 +5,7 @@ use super::export::{sorted, sorted_set};
 use super::stack::{exposed, extent, ind_ptr, sites, stack_stores, zone_checks};
 use super::{analysis, certified, declared, func, inst, inst_index, plan, vsa, Opts};
 use crate::addressing::is_stack_op;
-use crate::analysis::{discover, AccessKey, Entry, Facts, Flow, Iv};
+use crate::analysis::{discover, AccessKey, Entry, Facts, Flow, Iv, PAGE1};
 use crate::bank::BankMap;
 use crate::func::H;
 use fixedbitset::FixedBitSet;
@@ -219,7 +219,7 @@ impl Layout {
         let slots: Vec<FixedBitSet> = (plans.iter().enumerate())
             .map(|(i, p)| {
                 if recursive.contains(i) {
-                    return FixedBitSet::with_capacity(0x100);
+                    return FixedBitSet::with_capacity(crate::ir::STACK_LEN);
                 }
                 let mut s = p.pushed(&g);
                 if p.top {
@@ -236,8 +236,11 @@ impl Layout {
             .inp
             .volatile
             .iter()
-            .any(|&(lo, hi)| lo < 0x200 && 0x100 < hi)
-            && !g.code.ones().any(|a| (0x100..0x200).contains(&a))
+            .any(|&(lo, hi)| lo < PAGE1.1 && PAGE1.0 < hi)
+            && !g
+                .code
+                .ones()
+                .any(|a| (PAGE1.0 as usize..PAGE1.1 as usize).contains(&a))
             && plans
                 .iter()
                 .all(|p| p.nodes.keys().all(|k| k.1 != H::Unknown))

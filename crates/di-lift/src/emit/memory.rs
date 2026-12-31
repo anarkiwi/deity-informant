@@ -1,7 +1,7 @@
 //! Memory accesses, backing selection and code reads.
 
 use super::{Em, ABOVE, NONE};
-use crate::analysis::{Iv, Vars};
+use crate::analysis::{Iv, Vars, PAGE1_IV as PAGE1};
 use crate::bank::{Back, BankMap};
 use crate::ir::{k, mem, r1, reg, tmp, LOp, KREG, NREG};
 use crate::why::{complement, Kind, Why};
@@ -134,9 +134,9 @@ impl<'a> Em<'a, '_> {
             self.n.slot_ops += 1;
             return Some(reg(ABOVE + d as u16 - 1, 1));
         }
-        let i = u32::try_from(-d)
-            .ok()
-            .filter(|&i| i < 0x100 && self.h.is_some() && self.slots.contains(i as usize))?;
+        let i = u32::try_from(-d).ok().filter(|&i| {
+            i < crate::ir::STACK_LEN as u32 && self.h.is_some() && self.slots.contains(i as usize)
+        })?;
         self.f.nslots = self.f.nslots.max(i + 1);
         self.n.slot_ops += 1;
         Some(reg((NREG as u32 + i) as u16, 1))
@@ -167,14 +167,19 @@ impl<'a> Em<'a, '_> {
     /// Deopt to `pc` before the access at `addr` (interval `iv`) when it reaches page 1
     /// (outside `allow`).
     pub(super) fn page1_guard(&mut self, addr: Vn, iv: Iv, pc: u16, allow: Option<Iv>) {
-        let page = self.op(Opc::IntAnd, 2, addr, k(0xff00, 2));
-        let mut hit = self.op(Opc::IntEqual, 1, page, k(0x100, 2));
+        let page = self.op(
+            Opc::IntAnd,
+            2,
+            addr,
+            k(!(crate::ir::STACK_LEN as u32 - 1) & u16::MAX as u32, 2),
+        );
+        let mut hit = self.op(Opc::IntEqual, 1, page, k(PAGE1.lo, 2));
         if let Some(r) = allow {
             let off = self.op(Opc::IntSub, 2, addr, k(r.lo, 2));
             let out = self.op(Opc::IntLess, 1, k(r.hi - r.lo, 2), off);
             hit = self.op(Opc::IntAnd, 1, hit, out);
         }
-        let mut ok = complement(vec![(0x100, 0x1ff)], 0xffff);
+        let mut ok = complement(vec![(PAGE1.lo, PAGE1.hi)], 0xffff);
         ok.extend(allow.map(|r| (r.lo, r.hi)));
         ok.sort_unstable();
         self.stack_guard(hit, iv, pc, ok);

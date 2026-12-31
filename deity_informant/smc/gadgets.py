@@ -8,6 +8,8 @@ combination (then the cell is a documented gap).
 
 from __future__ import annotations
 
+from ..call_layout import DUMMY_RETURN, ENCODING, ENTRY_SP, RETURN_BIAS, frame, return_slots
+
 _RD_ABS = 0x1400
 _RD_ZP = 0x40
 _PTR = 0xF0
@@ -79,12 +81,12 @@ def _reader_at(rd, role):
     org = "        .org $%04X" % rd
     body = ["rd:     LDA #$11", "        STA $C000", "        RTS"]
     tgt = rd + (1 if role == "operand" else 0)
-    orig = 0x11 if role == "operand" else 0xA9
+    orig = 0x11 if role == "operand" else ENCODING["LDA", "imm"]
     return [org] + body, tgt, orig
 
 
 def _value(role, orig):
-    return 0x60 if role == "opcode" else (0x2A if orig != 0x2A else 0x2B)
+    return ENCODING["RTS", "impl"] if role == "opcode" else (0x2A if orig != 0x2A else 0x2B)
 
 
 def _timed(writer, reader, timing):
@@ -176,8 +178,8 @@ def _ptr_witness(channel, timing):
     return _patched(channel, ptr, value, reader, timing)
 
 
-# The return address of entry's JSR sits at $01FC/$01FD under run_sub's deterministic SP.
-_RET_LO, _RET_HI = 0x01FC, 0x01FD
+_RET_LO, _RET_HI = return_slots(frame(ENTRY_SP, DUMMY_RETURN)[1])
+_INDEX_LO, _INDEX_HI = return_slots(0)
 
 
 def _ret_addr(channel, timing):
@@ -186,26 +188,26 @@ def _ret_addr(channel, timing):
         return None
     if channel == "abs":
         sub = [
-            "sub:    LDA #lo(dest-1)",
+            f"sub:    LDA #lo(dest-{RETURN_BIAS})",
             "        STA $%04X" % _RET_LO,
-            "        LDA #hi(dest-1)",
+            f"        LDA #hi(dest-{RETURN_BIAS})",
             "        STA $%04X" % _RET_HI,
             "        RTS",
         ]
     elif channel == "abs_rmw":
         sub = [
-            "sub:    LDA #lo(dest-2)",
+            f"sub:    LDA #lo(dest-{RETURN_BIAS + 1})",
             "        STA $%04X" % _RET_LO,
-            "        LDA #hi(dest-1)",
+            f"        LDA #hi(dest-{RETURN_BIAS})",
             "        STA $%04X" % _RET_HI,
             "        INC $%04X" % _RET_LO,
             "        RTS",
         ]
     elif channel == "abs_indexed_rmw":
         sub = [
-            "sub:    LDA #lo(dest-2)",
+            f"sub:    LDA #lo(dest-{RETURN_BIAS + 1})",
             "        STA $%04X" % _RET_LO,
-            "        LDA #hi(dest-1)",
+            f"        LDA #hi(dest-{RETURN_BIAS})",
             "        STA $%04X" % _RET_HI,
             "        LDX #$01",
             "        INC $%04X,X" % (_RET_LO - 1),
@@ -214,23 +216,23 @@ def _ret_addr(channel, timing):
     elif channel == "abs_indexed":
         sub = [
             "sub:    TSX",
-            "        LDA #lo(dest-1)",
-            "        STA $0101,X",
-            "        LDA #hi(dest-1)",
-            "        STA $0102,X",
+            f"        LDA #lo(dest-{RETURN_BIAS})",
+            f"        STA ${_INDEX_LO:04X},X",
+            f"        LDA #hi(dest-{RETURN_BIAS})",
+            f"        STA ${_INDEX_HI:04X},X",
             "        RTS",
         ]
     elif channel == "indirect":
         sub = [
             "sub:    LDA #$%02X" % (_RET_LO & 0xFF),
             "        STA $%02X" % _PTR,
-            "        LDA #$01",
+            f"        LDA #${_RET_LO >> 8:02X}",
             "        STA $%02X" % (_PTR + 1),
             "        LDY #$00",
-            "        LDA #lo(dest-1)",
+            f"        LDA #lo(dest-{RETURN_BIAS})",
             "        STA ($%02X),Y" % _PTR,
             "        INY",
-            "        LDA #hi(dest-1)",
+            f"        LDA #hi(dest-{RETURN_BIAS})",
             "        STA ($%02X),Y" % _PTR,
             "        RTS",
         ]

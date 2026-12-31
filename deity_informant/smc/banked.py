@@ -17,6 +17,17 @@ from deity_informant_6502.isa import OPCODES, unpack_status
 from deity_informant_6502.vm import PcodeMPU, PcodeVM
 
 from .. import records, wholeprog
+from ..call_layout import (
+    BRK_VECTOR,
+    DATA,
+    ENCODING,
+    INITIAL,
+    RETURN_BIAS,
+    SP,
+    STACK,
+    STACK_OPS,
+    frame,
+)
 from .classify import Classifier, expected_reads, expected_writes, insn_reads
 from .machines import BANKED, PORT_MASK, PULL, banked_map, banked_rom
 from .oracle import Run, writer_of
@@ -27,9 +38,8 @@ __all__ = ["BankedMemory", "BankedOracle", "SENTINEL", "IDLE", "LiftCheck", "lif
 SENTINEL = 0x7FF0
 #: An ``RTS`` beside the sentinel, run as init so a lift check's calls start from known state.
 IDLE = SENTINEL + 3
-_VECTOR = {"irq": 0xFFFE, "nmi": 0xFFFA}
+_VECTOR = {"irq": PcodeMPU.IRQ, "nmi": PcodeMPU.NMI}
 _PUSH = {"irq": "irq_push", "nmi": "nmi_push"}
-_STACK_MN = frozenset(("PHA", "PHP", "PLA", "PLP", "JSR", "RTS", "RTI", "BRK"))
 
 
 class BankedMemory:
@@ -150,7 +160,7 @@ class _Facts:
 
     def touch(self, pc, addrs):
         for a in addrs:
-            if 0x100 <= a < 0x200:
+            if a in STACK:
                 lo, hi = self.page1.get(pc, (a, a))
                 self.page1[pc] = (min(lo, a), max(hi, a))
 
@@ -169,7 +179,10 @@ class _Facts:
 
 def _regs(mpu):
     """The ``Program.call`` register file of ``mpu``."""
-    return unpack_status(mpu.p, [mpu.a, mpu.x, mpu.y, mpu.sp] + [0] * 12)
+    reg = list(INITIAL)
+    for index, value in zip(DATA, (mpu.a, mpu.x, mpu.y, mpu.sp), strict=True):
+        reg[index] = value
+    return unpack_status(mpu.p, reg)
 
 
 class BankedOracle:  # pylint: disable=too-many-instance-attributes
@@ -179,12 +192,14 @@ class BankedOracle:  # pylint: disable=too-many-instance-attributes
 
     def __init__(self, image, machine=BANKED, sentinel=SENTINEL):
         img = bytearray(image)
-        img[sentinel : sentinel + 3] = bytes([0x4C, sentinel & 0xFF, sentinel >> 8])
+        img[sentinel : sentinel + 3] = bytes(
+            [ENCODING["JMP", "abs"], sentinel & 0xFF, sentinel >> 8]
+        )
         self.machine = machine
         self.mem = BankedMemory(img, machine)
         self.seen = self.mem
         self.mpu = _BusMPU(memory=self.mem, pc=sentinel)
-        self.mpu.sp = 0xFF
+        self.mpu.sp = INITIAL[SP]
         self.cls = Classifier(img, machine)
         self.sentinel = sentinel
         self.origin = bytes(img)
@@ -244,7 +259,7 @@ class BankedOracle:  # pylint: disable=too-many-instance-attributes
             v, fv = mem.peek(addr)
             cls.fetch(addr, v, role, pc, fv, from_rom)
         if OPCODES[op][0] == "BRK":
-            for va in (0xFFFE, 0xFFFF):
+            for va in BRK_VECTOR:
                 v, fv = mem.peek(va)
                 cls.fetch(va, v, "hw_vector", pc, fv)
         cls.bank(bits, pc)
@@ -276,7 +291,7 @@ class BankedOracle:  # pylint: disable=too-many-instance-attributes
         g, seen = self.gathered, self.seen
         g.starts[pc].add(sp - self.sp0)
         g.banks[pc].add(bits)
-        if OPCODES[op][0] in _STACK_MN:
+        if op in STACK_OPS:
             return
         w = writer_of(op)
         store = w is not None and w[0] == "cpu" and not w[2]
@@ -287,12 +302,12 @@ class BankedOracle:  # pylint: disable=too-many-instance-attributes
     def _call(self, phase, pc, a, max_cycles):
         """Run one call, returning to the sentinel; whether it returned."""
         mpu, mem, cls = self.mpu, self.mem, self.cls
-        sp, ret = mpu.sp, self.sentinel - 1
-        for k, v in ((0, ret >> 8), (1, ret & 0xFF)):
-            addr = 0x100 | ((sp - k) & 0xFF)
+        sp = mpu.sp
+        pushes, entry_sp = frame(sp, self.sentinel)
+        for addr, v in pushes:
             mem.ram[addr] = v
             cls.write(addr, "ctl", "", False, pc)
-        mpu.sp, mpu.a, mpu.pc = (sp - 2) & 0xFF, a, pc
+        mpu.sp, mpu.a, mpu.pc = entry_sp, a, pc
         self.phase, self.sp0 = phase, mpu.sp
         if phase == "call":
             self.gathered.entry_sp[pc].add(mpu.sp)
@@ -374,7 +389,7 @@ def lift_check(image, calls, fact_calls=None, cycles=False, max_cycles=2_000_000
     through :func:`~.machines.banked_map` from the banked oracle's facts over ``fact_calls``
     (default ``calls``) and checked against its records of ``calls``."""
     image = bytearray(image)
-    image[IDLE] = 0x60
+    image[IDLE] = ENCODING["RTS", "impl"]
     entry = calls[0][0]
     seen = BankedOracle(image)
     seen.run(fact_calls or calls, init=[(IDLE, 0)], call_cycles=max_cycles)
@@ -387,6 +402,6 @@ def lift_check(image, calls, fact_calls=None, cycles=False, max_cycles=2_000_000
     prog = wholeprog.lift(init["ram"], entries, [io], facts, cycles=cycles, bank=banked_map())
     packed = records.pack(init["ram"], oracle.records[1:])
     accs = [a for _, a in calls]
-    ret = oracle.sentinel - 1
+    ret = oracle.sentinel - RETURN_BIAS
     bad = records.check(prog, init["ram"], init["reg"], packed, None, max_cycles, accs, ret)
     return LiftCheck(bad, prog, packed, init)

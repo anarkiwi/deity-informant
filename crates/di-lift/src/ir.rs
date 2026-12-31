@@ -5,13 +5,15 @@ use di_pcode::{Opc, Space, Vn};
 use fixedbitset::FixedBitSet;
 
 /// Exit threshold: the entry returns once `SP >= E` (2 bytes).
-pub const E: u16 = 16;
+pub const E: u16 = di_pcode::ir::SLOT_BASE as u16;
 /// Cycles since the entry started, at the start of the next unaccounted instruction (4 bytes).
-pub const CY: u16 = 17;
+pub const CY: u16 = E + 1;
 /// The file's carry registers (`FCARRY..NREG`): indices computed transfers switch on past
 /// their register's write in another function ([`crate::carry`]), never machine state.
-pub const FCARRY: usize = 18;
+pub const FCARRY: usize = CY as usize + 1;
 pub const NFCARRY: usize = 8;
+pub(crate) const STACK_BASE: u32 = crate::analysis::PAGE1_IV.lo;
+pub(crate) const STACK_LEN: usize = (crate::analysis::PAGE1.1 - STACK_BASE) as usize;
 /// Register varnodes: the `lift()` file (0-15), `E`, `CY` and the file's carry registers; a
 /// function's promoted stack slots follow (`NREG + i` holds the byte `i` below its entry SP).
 pub const NREG: usize = FCARRY + NFCARRY;

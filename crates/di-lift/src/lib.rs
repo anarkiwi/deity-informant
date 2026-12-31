@@ -9,6 +9,7 @@
 pub mod carry;
 mod coverage;
 pub mod emit;
+mod encoding;
 pub mod exec;
 mod export;
 pub mod func;

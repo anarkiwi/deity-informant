@@ -12,7 +12,10 @@ from deity_informant_evidence import banked, runfacts
 from deity_informant_6502 import isa
 from deity_informant_analysis import masks
 
-_PHP, _PLP, _LDA, _STA, _JMP = 0x08, 0x28, 0xA9, 0x85, 0x4C
+from .call_layout import ENCODING, MAX_INSTRUCTION, STACK
+
+_PHP, _PLP = ENCODING["PHP", "impl"], ENCODING["PLP", "impl"]
+_LDA, _STA, _JMP = ENCODING["LDA", "imm"], ENCODING["STA", "zp"], ENCODING["JMP", "abs"]
 #: What the read-modify-writes add to the port.
 _STEP = {"INC": 1, "DEC": -1}
 
@@ -107,8 +110,8 @@ def _run(image, entry, port, calls):
     enter = [_PHP, _LDA, image[port.dir], _STA, port.dir, _LDA, image[port.data], _STA, port.data]
     enter = bytes([*enter, _LDA, 0, _PLP, _JMP, *entry.to_bytes(2, "little")])
     used = masks.mask(at=sorted(set().union(*facts.accesses.values())), size=65536)
-    used[:0x200] = True
-    used[[pc + k & 0xFFFF for pc in facts.executed for k in range(3)]] = True
+    used[: STACK.stop] = True
+    used[[pc + k & 0xFFFF for pc in facts.executed for k in range(MAX_INSTRUCTION)]] = True
     free = np.flatnonzero(~np.lib.stride_tricks.sliding_window_view(used, len(enter)).any(axis=1))
     if not free.size:
         raise runfacts.Unproven("no memory is free to set the port from")

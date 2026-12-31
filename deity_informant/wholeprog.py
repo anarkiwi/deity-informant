@@ -16,11 +16,14 @@ from tqdm import tqdm
 
 from . import _native
 from .devices import Model
+from .call_layout import REGS, unused_stack
+from .portable import Program as PortableProgram
 
 _observer = ContextVar("analysis_observer", default=None)
 
 __all__ = [
     "REGS",
+    "PortableProgram",
     "Host",
     "Runs",
     "Options",
@@ -31,9 +34,6 @@ __all__ = [
     "reference_call",
     "reference_calls",
 ]
-
-#: Register-file indices of ``lift()`` registers by name.
-REGS = {"a": 0, "x": 1, "y": 2, "sp": 3, "c": 8, "z": 9, "i": 10, "d": 11, "v": 13, "n": 14}
 
 
 def _native_or_raise():
@@ -319,7 +319,7 @@ def check(img, prog, calls, volatile, progress=True):
             if r[k] != o[k]:
                 return n, k, r[k] if k == "reg" else None, o[k] if k == "reg" else None
         diff = np.frombuffer(m1, np.uint8) != np.frombuffer(m2, np.uint8)
-        diff[0x100 : 0x101 + r["reg"][3]] = False
+        diff[unused_stack(r["reg"])] = False
         if diff.any():
             return n, "memory@%04x" % int(np.argmax(diff))
         s1 = {"reg": list(r["reg"]), "cycles": r["cycles"]}

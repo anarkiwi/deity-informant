@@ -12,3 +12,8 @@ target
 dist
 .claude
 .romcache
+
+.scratch
+.worktrees
+.agent-tmp
+build

@@ -10,10 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from deity_informant_analysis.strided import meet
 
+from ..call_layout import BYTE_MAX
+from .machines import STACK as _STACK
+
 __all__ = ["Verdict", "decide", "refuted_cells"]
 
-_ZP = (0x0000, 0x00FF)
-_STACK = (0x0100, 0x01FF)
+_ZP = (0, BYTE_MAX)
 
 _REACH = {"zp": _ZP, "zp_indexed_wrap": _ZP, "sp_rel": _STACK}
 

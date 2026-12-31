@@ -12,6 +12,8 @@ from typing import NamedTuple
 import numpy as np
 from deity_informant_6502.isa import pack_status, unpack_status
 
+from .call_layout import DATA, INITIAL, PcodeMPU
+
 __all__ = [
     "PHASES",
     "HALTS",
@@ -73,7 +75,12 @@ def pack(origin, records):
     for rec in records:
         r = rec["reg"]
         meta.append(
-            (PHASES.index(rec["phase"]), HALTS.index(rec["halt"]), *r[:4], pack_status(r, 0x20))
+            (
+                PHASES.index(rec["phase"]),
+                HALTS.index(rec["halt"]),
+                *(r[i] for i in DATA),
+                pack_status(r, PcodeMPU.UNUSED),
+            )
         )
         logs.extend(np.fromiter(map(tuple, rec["log"]), _LOG))
         ends.append(len(logs) // _LOG.itemsize)
@@ -108,11 +115,14 @@ def unpack(records):
         d = slice(dlo, int(delta_end[k]))
         ram[idx[d]] = vals[d]
         entries = log[lo : int(log_end[k])]
+        reg = list(INITIAL)
+        for index, value in zip(DATA, m[2:6], strict=True):
+            reg[index] = value
         out.append(
             {
                 "phase": PHASES[m[0]],
                 "halt": HALTS[m[1]],
-                "reg": unpack_status(m[6], m[2:6] + [0] * 12),
+                "reg": unpack_status(m[6], reg),
                 "log": [(int(a), int(v), bool(w)) for a, v, w in entries.tolist()],
                 "ram": ram.tobytes(),
             }

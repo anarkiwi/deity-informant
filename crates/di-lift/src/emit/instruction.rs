@@ -2,6 +2,7 @@
 
 use super::{runs, Em, Ret, ABOVE, NONE};
 use crate::analysis::{operand_bytes, Access, Iv, Tg, PAGE1_IV as PAGE1};
+use crate::encoding;
 use crate::func::{Arm, Ctl, Exit, Key, H};
 use crate::ir::{k, r1, reg, KREG, OPHI, OPLO};
 use crate::why::{Kind, Why};
@@ -206,8 +207,8 @@ impl<'a> Em<'a, '_> {
         }
         // A `TXS` restoring a saved stack pointer in a callee: `X` must be SP at the saved
         // height, else deopt before it.
-        if let (0x9a, false, H::Known(h), [(_, H::Known(hs), _)]) =
-            (*op, self.plan.top, self.nh, self.succ)
+        if let (true, false, H::Known(h), [(_, H::Known(hs), _)]) =
+            (*op == *encoding::TXS, self.plan.top, self.nh, self.succ)
         {
             let want = self.op(Opc::IntAdd, 1, r1(R::SP), k((hs - h) as u32 & 0xff, 1));
             let bad = self.op(Opc::IntNotEqual, 1, r1(R::X), want);
@@ -246,7 +247,7 @@ impl<'a> Em<'a, '_> {
         match ctl {
             Ctl::Next(n) => {
                 self.account(cyc, maxpen);
-                if *op == 0x28 && self.sh.g.pull_clear {
+                if *op == *encoding::PLP && self.sh.g.pull_clear {
                     chk.push((r1(R::D), Why::new(Kind::Decimal, pc)));
                 }
                 self.check(chk, k(next as u32, 2));
@@ -424,7 +425,7 @@ impl<'a> Em<'a, '_> {
                 self.call(fs, Some(tv), back, *c, chk, (cyc, maxpen));
             }
             Ctl::PushJmp { t: tg, ret } => {
-                let ra = ret.wrapping_sub(1) as u32;
+                let ra = ret.wrapping_sub(encoding::CALL.bias) as u32;
                 let tv = matches!(tg, Tg::Calc(_)).then(|| slot(self, Slot::Word, 2));
                 self.push(k(ra >> 8, 1), &mut chk);
                 self.push(k(ra & 0xff, 1), &mut chk);
@@ -439,7 +440,13 @@ impl<'a> Em<'a, '_> {
             }
             Ctl::BrkCall { f, ret } => self.brk_call(*f, *ret, chk, (cyc, maxpen)),
             Ctl::ReturnI => {
-                self.emit(Opc::IntAdd, r1(R::SP), r1(R::SP), k(3, 1), 0);
+                self.emit(
+                    Opc::IntAdd,
+                    r1(R::SP),
+                    r1(R::SP),
+                    k(encoding::INTERRUPT.bytes.into(), 1),
+                    0,
+                );
                 self.account(cyc, maxpen);
                 self.flush();
                 self.emit(Opc::Return, NONE, NONE, NONE, 0);
@@ -449,14 +456,20 @@ impl<'a> Em<'a, '_> {
                     self.emit(Opc::Copy, r1(OPLO), reg(ABOVE, 1), NONE, 0);
                     self.emit(Opc::Copy, r1(OPHI), reg(ABOVE + 1, 1), NONE, 0);
                 }
-                self.emit(Opc::IntAdd, r1(R::SP), r1(R::SP), k(2, 1), 0);
+                self.emit(
+                    Opc::IntAdd,
+                    r1(R::SP),
+                    r1(R::SP),
+                    k(encoding::CALL.bytes.into(), 1),
+                    0,
+                );
                 self.account(cyc, maxpen);
                 self.flush();
                 self.emit(Opc::Return, NONE, NONE, NONE, 0);
             }
             Ctl::Rts(ts) | Ctl::Rti(ts) => {
                 if matches!(ctl, Ctl::Rti(_)) {
-                    let _ = self.stack_ops(pc, 0x28, &[]);
+                    let _ = self.stack_ops(pc, *encoding::PLP, &[]);
                 }
                 let lo = self.pull();
                 let hi = self.pull();
@@ -465,7 +478,7 @@ impl<'a> Em<'a, '_> {
                     if !(exit == Exit::Static && self.host_return()) {
                         self.touch(tgt, NONE, Iv::full(2));
                     }
-                    tgt = self.op(Opc::IntAdd, 2, tgt, k(1, 2));
+                    tgt = self.op(Opc::IntAdd, 2, tgt, k(encoding::CALL.bias.into(), 2));
                 }
                 self.account(cyc, maxpen);
                 if matches!(ctl, Ctl::Rti(_)) && self.sh.g.pull_clear {
@@ -480,7 +493,7 @@ impl<'a> Em<'a, '_> {
                 });
             }
             Ctl::Brk(ts) => {
-                let ra = pc.wrapping_add(2) as u32;
+                let ra = pc.wrapping_add(encoding::INTERRUPT.saved) as u32;
                 self.push(k(ra >> 8, 1), &mut chk);
                 self.push(k(ra & 0xff, 1), &mut chk);
                 let acc = [Access {
@@ -495,14 +508,11 @@ impl<'a> Em<'a, '_> {
                     zone: false,
                     zfree: false,
                 }];
-                chk.extend(self.stack_ops(pc, 0x08, &acc));
+                chk.extend(self.stack_ops(pc, *encoding::PHP, &acc));
                 self.emit(Opc::Copy, r1(R::I), k(1, 1), NONE, 0);
-                let vec = Iv {
-                    lo: 0xfffe,
-                    hi: 0xffff,
-                };
-                let lo = self.load(k(0xfffe, 2), vec, 0);
-                let hi = self.load(k(0xffff, 2), vec, 0);
+                let vec = *encoding::VECTOR;
+                let lo = self.load(k(vec.lo, 2), vec, 0);
+                let hi = self.load(k(vec.hi, 2), vec, 0);
                 let tgt = self.word(lo, hi);
                 self.account(cyc, maxpen);
                 self.check(chk, tgt);

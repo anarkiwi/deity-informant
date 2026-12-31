@@ -1,0 +1,220 @@
+"""Lower byte-addressed DI instructions to integer MLIR with checked dispatch."""
+
+from .integer_ops import BIN, CMP, SHIFT
+
+
+class _Body:
+    def __init__(self, program):
+        self.lines = []
+        self.memory = f"memref<{program.modulus}xi8>"
+        self.regs = f"memref<{program.register_bytes}xi8>"
+        self.modulus = program.modulus
+        self.bytes = {}
+        self.block = None
+
+    def value(self, text):
+        name = f"%v{len(self.lines)}"
+        self.lines.append(f"{name} = {text}")
+        return name
+
+    def cast(self, name, src, dst):
+        if src == dst:
+            return name
+        op = "extui" if src < dst else "trunci"
+        return self.value(f"arith.{op} {name} : i{src} to i{dst}")
+
+    def index(self, offset):
+        return self.value(f"arith.constant {offset} : index")
+
+    def literal(self, number, bits):
+        return self.value(f"arith.constant {number} : i{bits}")
+
+    def read(self, v):
+        bits = 8 * v.width
+        if v.space == "c":
+            return self.literal(v.offset, bits)
+        word = None
+        for i in reversed(range(v.width)):
+            key = (v.space, self.block.offset(v) + i)
+            if key not in self.bytes:
+                at = self.index(key[1])
+                self.bytes[key] = self.value(f"memref.load %regs[{at}] : {self.regs}")
+            part = self.cast(self.bytes[key], 8, bits)
+            if word is None:
+                word = part
+            else:
+                shift = self.literal(8, bits)
+                word = self.value(f"arith.shli {word}, {shift} : i{bits}")
+                word = self.value(f"arith.ori {word}, {part} : i{bits}")
+        return word
+
+    def write(self, dst, value):
+        bits = dst.width * 8
+        for i in range(dst.width):
+            if i:
+                shift = self.literal(8, bits)
+                value = self.value(f"arith.shrui {value}, {shift} : i{bits}")
+            byte = self.cast(value, bits, 8)
+            self.bytes[dst.space, self.block.offset(dst) + i] = byte
+            if dst.space == "r":
+                at = self.index(dst.offset + i)
+                self.lines.append(f"memref.store {byte}, %regs[{at}] : {self.regs}")
+
+    def bus(self, op, args, access):
+        addr = self.cast(args[0], op.inputs[0].width * 8, 16)
+        if access.role == "port":
+            if op.opcode == "LOAD":
+                return self.value(f"func.call @port_read({addr}) : (i16) -> i8")
+            self.lines.append(f"func.call @port_write({addr}, {args[1]}) : (i16, i8) -> ()")
+        else:
+            at = self.value(f"arith.index_castui {addr} : i16 to index")
+            if op.opcode == "LOAD":
+                return self.value(f"memref.load %ram[{at}] : {self.memory}")
+            self.lines.append(f"memref.store {args[1]}, %ram[{at}] : {self.memory}")
+        return None
+
+    def integer(self, op, args):
+        kind = op.opcode
+        bits = op.inputs[0].width * 8
+        result = op.output.width * 8
+        if kind in ("COPY", "INT_ZEXT"):
+            return self.cast(args[0], bits, result)
+        left, right = args
+        other = op.inputs[1].width * 8
+        if kind in SHIFT:
+            limit = self.literal(bits, other)
+            valid = self.value(f"arith.cmpi ult, {right}, {limit} : i{other}")
+            right = self.cast(right, other, bits)
+            shifted = self.value(f"arith.{SHIFT[kind]} {left}, {right} : i{bits}")
+            zero = self.literal(0, bits)
+            value = self.value(f"arith.select {valid}, {shifted}, {zero} : i{bits}")
+        else:
+            width = max(bits, other, result) if kind in BIN else max(bits, other)
+            left, right = self.cast(left, bits, width), self.cast(right, other, width)
+            bits = width
+            if kind in CMP or kind == "INT_CARRY":
+                if kind == "INT_CARRY":
+                    right = self.value(f"arith.addi {left}, {right} : i{bits}")
+                    left, right = right, left
+                pred = CMP.get(kind, "ult")
+                value = self.value(f"arith.cmpi {pred}, {left}, {right} : i{bits}")
+                bits = 1
+            else:
+                value = self.value(f"arith.{BIN[kind]} {left}, {right} : i{bits}")
+        return self.cast(value, bits, result)
+
+    def condition(self, arg, v):
+        bits = 8 * v.width
+        zero = self.literal(0, bits)
+        return self.value(f"arith.cmpi ne, {arg}, {zero} : i{bits}")
+
+    def direct(self, pc):
+        target = self.literal(pc, 32)
+        self.lines.append(f"func.return {target} : i32")
+
+    def body(self, block):
+        self.block = block
+        self.bytes.clear()
+        for i, op in enumerate(block.instruction.operations):
+            args = [self.read(v) for v in op.inputs]
+            kind = op.opcode
+            if kind in ("BRANCH", "CALL"):
+                self.direct(op.aux)
+                return
+            if kind in ("RETURN", "BRANCHIND"):
+                target = self.cast(args[0], 8 * op.inputs[0].width, 32)
+                self.lines.append(f"func.return {target} : i32")
+                return
+            if kind == "CBRANCH":
+                test = self.condition(args[0], op.inputs[0])
+                label = len(self.lines)
+                self.lines.extend(
+                    [f"cf.cond_br {test}, ^taken{label}, ^next{label}", f"^taken{label}:"]
+                )
+                self.direct(op.aux)
+                self.lines.append(f"^next{label}:")
+                continue
+            if kind in ("LOAD", "STORE"):
+                predicated = kind == "LOAD" and len(args) == 2
+                if predicated:
+                    test = self.condition(args[1], op.inputs[1])
+                    label = len(self.lines)
+                    self.lines.extend(
+                        [f"cf.cond_br {test}, ^read{label}, ^next{label}", f"^read{label}:"]
+                    )
+                value = self.bus(op, args, block.accesses[i])
+                if predicated:
+                    self.lines.extend([f"cf.br ^next{label}", f"^next{label}:"])
+            else:
+                value = self.integer(op, args)
+            if op.output is not None:
+                self.write(op.output, value)
+        self.direct(block.fall)
+
+    def guarded(self, pc, variants):
+        for n, block in enumerate(variants):
+            label = f"v{pc}_{n}"
+            self.lines.append(f"^{label}:")
+            matches = None
+            for i, expected in enumerate(block.code):
+                at = self.index((pc + i) % self.modulus)
+                byte = self.value(f"memref.load %ram[{at}] : {self.memory}")
+                constant = self.literal(expected, 8)
+                equal = self.value(f"arith.cmpi eq, {byte}, {constant} : i8")
+                matches = (
+                    equal if matches is None else self.value(f"arith.andi {matches}, {equal} : i1")
+                )
+            miss = f"v{pc}_{n+1}" if n + 1 < len(variants) else "unknown"
+            self.lines.extend([f"cf.cond_br {matches}, ^body{label}, ^{miss}", f"^body{label}:"])
+            self.body(block)
+
+
+def emit(program):
+    """Return an MLIR module. The host supplies RAM, registers and port callbacks."""
+    b = _Body(program)
+    cases = ["default: ^unknown"] + [f"{pc}: ^v{pc}_0" for pc in sorted(program.blocks)]
+    for pc in sorted(program.blocks):
+        b.guarded(pc, program.blocks[pc])
+    code = "\n    ".join(b.lines)
+    return f"""module {{
+  memref.global @ram : {b.memory} = dense<0>
+  memref.global @regs : {b.regs} = dense<0>
+  func.func private @port_read(i16) -> i8
+  func.func private @port_write(i16, i8)
+  func.func @di_step(%pc: i16) -> i32 {{
+    %ram = memref.get_global @ram : {b.memory}
+    %regs = memref.get_global @regs : {b.regs}
+    cf.switch %pc : i16, [{', '.join(cases)}]
+    ^unknown:
+    %miss = arith.constant 65536 : i32
+    func.return %miss : i32
+    {code}
+  }}
+  func.func @di_run(%entry: i16, %stop: i16, %fuel: i32) -> i32 {{
+    %zero = arith.constant 0 : i32
+    %one = arith.constant 1 : i32
+    %limit = arith.constant 65536 : i32
+    cf.br ^loop(%entry, %fuel : i16, i32)
+  ^loop(%pc: i16, %left: i32):
+    %done = arith.cmpi eq, %pc, %stop : i16
+    cf.cond_br %done, ^success, ^check
+  ^success:
+    %count = arith.subi %fuel, %left : i32
+    func.return %count : i32
+  ^check:
+    %empty = arith.cmpi eq, %left, %zero : i32
+    cf.cond_br %empty, ^timeout, ^step
+  ^timeout:
+    %exhausted = arith.constant -1 : i32
+    func.return %exhausted : i32
+  ^step:
+    %target = func.call @di_step(%pc) : (i16) -> i32
+    %unknown = arith.cmpi eq, %target, %limit : i32
+    %next = arith.trunci %target : i32 to i16
+    %less = arith.subi %left, %one : i32
+    cf.cond_br %unknown, ^deopt, ^loop(%next, %less : i16, i32)
+  ^deopt:
+    %unlifted = arith.constant -2 : i32
+    func.return %unlifted : i32
+  }}
+}}"""

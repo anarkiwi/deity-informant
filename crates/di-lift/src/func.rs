@@ -5,12 +5,15 @@
 //! each instruction lifts to.
 
 use crate::addressing::stack_delta;
+use crate::analysis::PAGE1_IV as PAGE1;
 use crate::analysis::{
     absint, operand_bytes, page1_check, Access, Check, Env, Facts, Flow, Graph, Iv, Tg, Var,
     TOP_ENV,
 };
 use crate::bank::{Back, BankMap};
+use crate::encoding;
 use crate::inst::{Class, Succ};
+use crate::ir::STACK_LEN;
 use di_pcode::{reg as R, Template};
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -221,12 +224,12 @@ impl Plan {
     }
     /// Slot indices (offset `-i` from the entry SP) the plan pushes to.
     pub fn pushed(&self, g: &Graph) -> FixedBitSet {
-        let mut p = FixedBitSet::with_capacity(0x100);
+        let mut p = FixedBitSet::with_capacity(STACK_LEN);
         for (&(pc, h, _), n) in &self.nodes {
             let H::Known(h) = h else { continue };
             for (v, a) in g.vars[&pc].iter().zip(&n.arms) {
                 for i in -h..-h + stack_bytes(v.op, &a.ctl).0 {
-                    if (0..0x100).contains(&i) {
+                    if (0..STACK_LEN as i32).contains(&i) {
                         p.insert(i as usize);
                     }
                 }
@@ -250,20 +253,20 @@ impl Plan {
             lo: lo as u32,
             hi: hi as u32,
         };
-        let wider = addr.lo.max(0x100) < r.lo || addr.hi.min(0x1ff) > r.hi;
+        let wider = addr.lo.max(PAGE1.lo) < r.lo || addr.hi.min(PAGE1.hi) > r.hi;
         (self.top && self.sp.is_some() && wider && page1_check(op, i) != Check::No).then_some(r)
     }
     /// Slot indices an access at `addr` may hit: located from the entry SP when the plan is
     /// specialized to it, else any.
     pub fn offsets(&self, addr: Iv) -> std::ops::Range<usize> {
-        let (lo, hi) = (addr.lo.max(0x100) as i64, addr.hi.min(0x1ff) as i64);
+        let (lo, hi) = (addr.lo.max(PAGE1.lo) as i64, addr.hi.min(PAGE1.hi) as i64);
         match self.sp {
             _ if lo > hi => 0..0,
             Some(s) => {
-                let i = |a: i64| (s as i64 + 0x100 - a).max(0) as usize;
+                let i = |a: i64| (s as i64 + PAGE1.lo as i64 - a).max(0) as usize;
                 i(hi)..i(lo - 1)
             }
-            None => 0..0x100,
+            None => 0..STACK_LEN,
         }
     }
     /// Whether an access at `addr` from a node at height `h` may hit a stack byte kept out of
@@ -282,26 +285,26 @@ impl Plan {
     /// Slot indices a pull may read before this call pushed them (only after SP is set): a
     /// forward must-analysis of the pushed slots over the nodes, whose sets only shrink.
     pub fn pulled_unpushed(&self, g: &Graph) -> FixedBitSet {
-        let mut out = FixedBitSet::with_capacity(0x100);
+        let mut out = FixedBitSet::with_capacity(STACK_LEN);
         if !self.sets_sp {
             return out;
         }
         let mut w: FxHashMap<Key, FixedBitSet> = FxHashMap::default();
         let mut work: Vec<Key> = self.roots().collect();
         for &k in &work {
-            w.insert(k, FixedBitSet::with_capacity(0x100));
+            w.insert(k, FixedBitSet::with_capacity(STACK_LEN));
         }
         while let Some(k) = work.pop() {
             let (pc, H::Known(h), _) = k else { continue };
             let cur = w[&k].clone();
             let mut transfer = |succ: &[Key], (push, pull): (i32, i32)| {
                 let mut next = cur.clone();
-                for i in (-h - pull..-h).filter(|i| (0..0x100).contains(i)) {
+                for i in (-h - pull..-h).filter(|i| (0..STACK_LEN as i32).contains(i)) {
                     if !cur.contains(i as usize) {
                         out.insert(i as usize);
                     }
                 }
-                for i in (-h..-h + push).filter(|i| (0..0x100).contains(i)) {
+                for i in (-h..-h + push).filter(|i| (0..STACK_LEN as i32).contains(i)) {
                     next.insert(i as usize);
                 }
                 for s in succ {
@@ -382,7 +385,7 @@ impl Plan {
             let (pc, h, _) = keys[i];
             let mut e = env[i].unwrap();
             e[R::SP] = match h {
-                H::Known(x) if (0..0x100).contains(&(s as i32 + x)) => {
+                H::Known(x) if (0..STACK_LEN as i32).contains(&(s as i32 + x)) => {
                     Iv::exact((s as i32 + x) as u32)
                 }
                 _ => TOP_ENV[R::SP],
@@ -498,8 +501,8 @@ fn saved_sp(g: &Graph, pc: u16, nodes: &BTreeSet<Key>) -> Option<H> {
         let vs = g.vars.get(&q)?;
         matches!(&vs[..], [v] if v.op == op).then(|| vs[0].clone())
     };
-    let ldx = pc.wrapping_sub(3);
-    let v = only(ldx, 0xae)?;
+    let ldx = pc.wrapping_sub(Template::of(*encoding::LDX_ABS).len.into());
+    let v = only(ldx, *encoding::LDX_ABS)?;
     let into: Vec<u16> = g
         .vars
         .iter()
@@ -512,7 +515,10 @@ fn saved_sp(g: &Graph, pc: u16, nodes: &BTreeSet<Key>) -> Option<H> {
     if into != [ldx] || !matches!(v.flow, Flow::Next(n) if n == pc) {
         return None;
     }
-    let a = u16::from_le_bytes([g.img[ldx as usize + 1], g.img[ldx as usize + 2]]) as u32;
+    let a = u16::from_le_bytes([
+        g.img[ldx.wrapping_add(1) as usize],
+        g.img[ldx.wrapping_add(2) as usize],
+    ]) as u32;
     let mut hs = BTreeSet::new();
     for (&q, vs) in &g.vars {
         let hits = vs
@@ -521,9 +527,9 @@ fn saved_sp(g: &Graph, pc: u16, nodes: &BTreeSet<Key>) -> Option<H> {
         if !hits {
             continue;
         }
-        let tsx = q.wrapping_sub(1);
-        let stx = only(q, 0x8e)?;
-        let t = only(tsx, 0xba)?;
+        let tsx = q.wrapping_sub(Template::of(*encoding::TSX).len.into());
+        let stx = only(q, *encoding::STX_ABS)?;
+        let t = only(tsx, *encoding::TSX)?;
         if stx.acc.iter().any(|x| x.store && x.addr.value() != Some(a))
             || !matches!(t.flow, Flow::Next(n) if n == q)
         {
@@ -891,7 +897,7 @@ pub fn plan(
     // `RTS`/`RTI` whose targets the code gives goes to them alone, not to the return sites of
     // the inline `JSR`s at its height.
     let restore = |mut s: Step, v: &Var, p: u16, c: u8, nodes: &BTreeSet<Key>| {
-        if let (0x9a, [(n, H::Unknown)]) = (v.op, &s.succ[..]) {
+        if let (true, [(n, H::Unknown)]) = (v.op == *encoding::TXS, &s.succ[..]) {
             if let Some(h) = saved_sp(g, p, nodes) {
                 s.succ = vec![(*n, h)];
                 s.exit = exit_of(top, h, false);

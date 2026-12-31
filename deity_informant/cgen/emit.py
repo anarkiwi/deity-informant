@@ -17,16 +17,9 @@ from deity_informant_analysis import masks
 
 from .._native import NREG  # pylint: disable=import-error
 
-BIN = {
-    "INT_ADD": "addi",
-    "INT_SUB": "subi",
-    "INT_AND": "andi",
-    "INT_OR": "ori",
-    "INT_XOR": "xori",
-    "INT_MULT": "muli",
-}
-SHIFT = {"INT_LEFT": "shli", "INT_RIGHT": "shrui"}
-CMP = {"INT_EQUAL": "eq", "INT_NOTEQUAL": "ne", "INT_LESS": "ult", "INT_LESSEQUAL": "ule"}
+from ..call_layout import ENTRY_FLAGS, ENTRY_SP, INITIAL, REGS, SP
+from ..integer_ops import BIN, CMP, SHIFT, ty
+
 BOOL = {"BOOL_AND": "andi", "BOOL_OR": "ori"}
 EXTERNS = {
     "io_read": "(i16) -> i8",
@@ -35,21 +28,14 @@ EXTERNS = {
     "codechk": "(i16, i8) -> i8",
 }
 #: Entry register values besides ``A`` (index: value; others 0): ``SP`` below the return address.
-ENTRY_REGS = {3: 0xFD, 16: 0xFF}
-#: The bit of the status byte ``p`` an entry takes each flag register from: ``C``, ``Z``, ``V``
-#: and ``N``, which the host's code before the call leaves; ``I`` and ``D`` enter clear.
-ENTRY_FLAGS = {8: 0, 9: 1, 13: 6, 14: 7}
+EXIT_THRESHOLD = len(INITIAL)
+ENTRY_REGS = {SP: ENTRY_SP, EXIT_THRESHOLD: INITIAL[SP]}
 #: The first register past the register file: a function's stack slots, carries and lanes.
 NSLOT = NREG
 #: The register holding an instance function's copy index.
 KREG = 4
 #: The first register past the stack slots: a scratch byte at address ``a`` is ``SCRATCH + a``.
 SCRATCH = 0x10000
-
-
-def ty(size):
-    """The MLIR integer type of ``size`` bytes."""
-    return f"i{8 * size}"
 
 
 def _key(v):
@@ -507,7 +493,7 @@ class Context:  # pylint: disable=too-few-public-methods
     def __init__(
         self, funcs, keep_dummy, symbols, scratch=frozenset(), dead=frozenset(), below=None
     ):
-        sizes = {r: {2 if r == 16 else 1} for r in (0, *ENTRY_REGS)}
+        sizes = {r: {2 if r == EXIT_THRESHOLD else 1} for r in (REGS["a"], *ENTRY_REGS)}
         sizes.update({SCRATCH + a: {1} for a in scratch})
         for fn in funcs:
             for op in ops(fn):
@@ -552,7 +538,7 @@ def emit(funcs, entries, keep_dummy, symbols, scratch=frozenset(), dead=frozense
         out.append(f"  func.func @{label}(%a: i8, %p: i8) {{")
         args = []
         for r, s in ctx.regfile:
-            args.append("%a" if r == 0 else f"%e{r}")
+            args.append("%a" if r == REGS["a"] else f"%e{r}")
             if r in ENTRY_FLAGS and s == 1:
                 out += [
                     f"    %s{r} = arith.constant {ENTRY_FLAGS[r]} : i8",
@@ -560,7 +546,7 @@ def emit(funcs, entries, keep_dummy, symbols, scratch=frozenset(), dead=frozense
                     f"    %h{r} = arith.shrui %p, %s{r} : i8",
                     f"    %e{r} = arith.andi %h{r}, %one{r} : i8",
                 ]
-            elif r:
+            elif r != REGS["a"]:
                 out.append(f"    %e{r} = arith.constant {ENTRY_REGS.get(r, 0)} : {ty(s)}")
         callee = f"@{ctx.names[by_pc[pc]]}({', '.join(args)})"
         out.append(f"    %r:{len(args)} = func.call {callee} : ({t}) -> ({t})")

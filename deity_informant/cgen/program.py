@@ -20,11 +20,12 @@ from deity_informant_memory.extents import Layout, NONE as NO_TABLES
 from deity_informant_memory.cells import cells as decide_cells
 
 from .. import underlay, wholeprog
+from ..call_layout import ENCODING
 from ..memory_adapter import extents as table_extents
 from . import emit, portable_inventory, traps as trapinfo
 from .regions import code_bytes
 
-_JMP, _JSR = 0x4C, 0x20
+_JMP, _JSR = ENCODING["JMP", "abs"], ENCODING["JSR", "abs"]
 
 
 #: Opcodes leaving through a computed target: ``JMP (ind)``, ``RTS``, ``RTI``, ``BRK``, the JAMs.
