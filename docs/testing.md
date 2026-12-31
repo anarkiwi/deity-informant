@@ -5,6 +5,7 @@
 For C replay tests, install the [C toolchain](cgen.md) and make LLVM 22’s `mlir-opt` available on `PATH` to the standalone compiler.
 
 ```bash
+pip install -e ".[dev,disasm]"
 black --check deity_informant/ tests/ tools/ && pylint deity_informant/
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 deity-informant emit-sleigh

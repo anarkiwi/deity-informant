@@ -350,3 +350,31 @@ def test_bus_site_attribution():
     assert result["io_data_read_sites"] == 1
     assert result["io_unknown_read_sites"] == 5
     assert result["io_data_write_sites"] == 1
+
+
+def test_header_selects_extra_banks(tmp_path):
+    image, labels = assemble("""
+init:   RTS
+play:   LDA #1
+        STA $D400
+        STA $D427
+        STA $DE03
+        RTS
+end:
+""")
+    path = tmp_path / "banks.sid"
+    path.write_bytes(
+        write_psid(
+            load=4096,
+            init=4096,
+            play=labels["play"],
+            version=4,
+            second_sid=0x42,
+            third_sid=0xE0,
+            image=bytes(image[4096 : labels["end"]]),
+        )
+    )
+    row = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "song": 1, "plays": 4}
+    metrics = scorecard._psid(path, row)["metrics"]
+    assert metrics["io_writes_checked"] == 12
+    assert metrics["c_named_io_writes"] == 3

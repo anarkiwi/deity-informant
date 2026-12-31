@@ -18,6 +18,7 @@ __all__ = [
     "Reg",
     "Model",
     "Named",
+    "ValuePart",
     "State",
     "submasks",
     "latch",
@@ -123,6 +124,15 @@ def bitmap(values):
     return np.packbits(bits, bitorder="little").tobytes()
 
 
+class ValuePart(NamedTuple):
+    """Logical register and the bits supplied by one physical byte."""
+
+    name: str
+    width: int
+    shift: int
+    mask: int
+
+
 class Named(NamedTuple):
     """Register ``name`` at an address: item ``index`` of a group whose item 0 is at ``base``,
     its items ``stride`` apart, or (``index`` None) the one register at ``base``."""
@@ -132,11 +142,17 @@ class Named(NamedTuple):
     base: int
     stride: int = 0
     selector: str = "index"
+    part: ValuePart | None = None
 
     @property
     def addr(self):
         """The register's address."""
         return self.base + self.stride * (self.index or 0)
+
+
+def _numbered(name, number):
+    head, sep, tail = name.partition("_")
+    return f"{head}{number}{sep}{tail}"
 
 
 class _BankState:
@@ -235,9 +251,13 @@ class Model:
                     member = self.names(a)
                     names[target] = None
                     if member is not None and member.addr == a:
-                        head, sep, tail = member.name.partition("_")
+                        part = member.part
+                        if part:
+                            part = part._replace(name=_numbered(part.name, number))
                         names[target] = member._replace(
-                            name=f"{head}{number}{sep}{tail}", base=member.base + extra - primary
+                            name=_numbered(member.name, number),
+                            base=member.base + extra - primary,
+                            part=part,
                         )
 
         def named(addr):

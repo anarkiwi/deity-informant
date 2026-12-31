@@ -18,14 +18,17 @@ See the [stack guide](docs/stack.md#cpu-support) for provider limits.
 ## Install the NMOS lifter
 
 ```bash
-pip install deity-informant                  # from PyPI
-pip install -e ".[dev]" && maturin develop --profile dev-release   # from a checkout, with the native extension
+pip install deity-informant
+pip install "deity-informant[disasm]"       # disasm and pcode commands
+pip install -e ".[dev,disasm]" && maturin develop --profile dev-release   # from a checkout, with the native extension
 ```
 
 Optimized NMOS C generation requires the native extension and LLVM 22. Put `mlir-opt` on `PATH`
 and follow the [toolchain setup](docs/cgen.md).
 
 ## Use
+
+[Machine profiles](docs/machine-profiles.md) cover C64, ZX Spectrum 48K, Atari 2600 and Atari 7800.
 
 ```bash
 deity-informant disasm IMAGE --org 0x1000    # illegal-aware disassembly; see docs/lifter.md

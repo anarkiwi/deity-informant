@@ -1,6 +1,7 @@
 """CLI smoke tests: disasm / pcode over a hand-assembled illegal snippet, emit-sleigh."""
 
 import argparse
+import sys
 
 import pytest
 
@@ -84,3 +85,9 @@ def test_emit_sleigh_volatile_ranges(tmp_path):
 def test_volatile_range_rejects_what_is_not_a_range(text):
     with pytest.raises(argparse.ArgumentTypeError):
         build.volatile_range(text)
+
+
+def test_missing_disassembler(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "dejennings", None)
+    with pytest.raises(SystemExit, match=r"deity-informant\[disasm\]"):
+        cli.main(["disasm", _prg(tmp_path)])

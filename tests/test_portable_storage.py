@@ -633,3 +633,61 @@ def test_operand_instances_require_exact_address_sets():
     fn.kvec = lambda _: points
     cells[13] = False
     assert not storage.certified_points(mod, runs, {})
+
+
+def test_successor_table_indexes_operands(prefix, tmp_path):
+    """An offset chain carries a sign sentinel past the last immediate byte."""
+    src = """
+init:   RTS
+play:   LDX #0
+update: INC field+1,X
+        LDA field+1,X
+        STA $C000
+        LDA next,X
+        TAX
+        BPL update
+field:  LDA #1
+        STA $C001
+        LDA #2
+        STA $C002
+        LDA #3
+        STA $C003
+        RTS
+next:   .byte 5,0,0,0,0,10,0,0,0,0,255
+end:
+"""
+    labels, image, *units = translated(prefix, src, {})
+    code, _, info = units[0]
+    first = labels["field"] + 1
+    assert (first, first + 5, first + 10) in info["state"]["fields"].values()
+    assert info["state"]["smc_operands"]["unlifted"] == 0
+    plays(tmp_path, image, labels, code, info, 20)
+
+
+def test_offset_sources_require_immutable_values():
+    """A writable or live load cannot certify the value at a later branch."""
+    load = mlir.Op("memref.load", ["%next"], ["%array", "%i"], "", [])
+    fn = SimpleNamespace(
+        name="play",
+        private=False,
+        arg_src={},
+        const_of=lambda _: None,
+        kvec=lambda _: None,
+        defining=lambda value, kind: load if value == "%next" and kind == load.name else None,
+        mod=SimpleNamespace(
+            live=np.zeros(2, bool),
+            mem=SimpleNamespace(vol=np.zeros(2, bool)),
+            starts=np.array([[7, 14], [7, 255]], dtype=np.uint8),
+        ),
+    )
+
+    def sources(writable=False):
+        return storage.offset_sources(
+            fn, "%next", {load: [(0, 2)]}, {load: Storage("offset", 0, 1, writable)}
+        )
+
+    assert sources() == {7, 14, 255}
+    assert sources(True) is None
+    fn.mod.live[1] = True
+    assert sources() is None
+    assert storage.offset_sources(fn, "%other", {}, {}) is None

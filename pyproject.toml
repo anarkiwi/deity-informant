@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.104.3"
+version = "0.105.0"
 description = "NMOS 6510 toolkit on the CPU provider's P-Code: whole-program lifting to native code and C, and a 6510 Ghidra/pypcode SLEIGH module with self-modifying-code constructors."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -27,7 +27,6 @@ dependencies = [
     "deity-informant-analysis[nmos]>=0.2.1,<0.3",
     "deity-informant-evidence[cpu]>=0.1.0,<0.2",
     "deity-informant-memory>=0.1.0,<0.2",
-    "dejennings>=0.15.0",
     "msgspec>=0.19",
     "numpy",
     "networkx",
@@ -37,8 +36,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+disasm = ["dejennings>=0.15.0"]
 ghidra = ["pypcode"]
-dev = ["vagrant-moses>=0.70,<1", "pypsid>=0.1.1,<0.2", "tree-sitter>=0.25,<0.28", "tree-sitter-c>=0.24,<0.25", "pystoneburner==0.5.0", "stoneburner-mlir==0.3.0", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.17"]
+dev = ["pypsid>=0.1.1,<0.2", "tree-sitter>=0.25,<0.28", "tree-sitter-c>=0.24,<0.25", "pystoneburner==0.5.0", "stoneburner-mlir==0.3.0", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.17"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/deity-informant"
@@ -51,12 +51,13 @@ deity-informant = "deity_informant.cli:main"
 include = ["deity_informant*"]
 
 [tool.setuptools.package-data]
-deity_informant = ["_llvm/mlir.Dockerfile", "_llvm/build-di-state.sh", "_llvm/di-state.cpp"]
+deity_informant = ["data/*.json", "_llvm/mlir.Dockerfile", "_llvm/build-di-state.sh", "_llvm/di-state.cpp"]
 
 # Wheels carry the native IR as `deity_informant._native`: `maturin build --release` (CI) or
 # `maturin develop`. The sdist builds with setuptools above and installs pure Python only.
 [tool.maturin]
 include = [
+    "deity_informant/data/*.json",
     "deity_informant/_llvm/mlir.Dockerfile",
     "deity_informant/_llvm/di-state.cpp",
     "deity_informant/_llvm/build-di-state.sh",
