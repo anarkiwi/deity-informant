@@ -106,7 +106,7 @@ def _collect(mod, program, sites):
                 continue
             targets = _targets(f, op)
             if obj is not None:
-                objects = (obj, *mod.scalar_writes.get(op, ()))
+                objects = (obj, *mod.scalar_accesses.get(op, ()))
                 for member in objects:
                     owners[member.name].add(f.name)
                 accesses[f].append(
@@ -333,7 +333,7 @@ def _regions(mod, accesses, roles, local):
             obj = mod.storage[op]
             if obj.name in mod.scalars or obj.name in mod.fields:
                 continue
-            if op in mod.scalar_writes:
+            if op in mod.scalar_accesses:
                 at = tuple(a for a in at if obj.low <= a <= obj.high)
             fixed = fn.const_of(fn.address(op))
             index = None
@@ -395,7 +395,7 @@ def _indexed(accesses, changes, evidence, signatures, flows):
                 continue
             grouped[base].update(targets)
             owners[base].add(fn.name)
-            if op in fn.mod.scalar_writes:
+            if op in fn.mod.scalar_accesses:
                 for a in targets:
                     if a in flows:
                         roles[base][a].add(flows[a])
@@ -476,6 +476,9 @@ def _views(mod, accesses, layout=None):
     for change in portable_roles.movements(accesses, selectors):
         for addr in change["targets"]:
             movements[addr].add(change["role"])
+    shared = {
+        cell.low for op, cells in mod.scalar_accesses.items() if not is_write(op) for cell in cells
+    }
     grouped = defaultdict(set)
     for fn, rows in accesses.items():
         for op, targets in rows:
@@ -501,7 +504,9 @@ def _views(mod, accesses, layout=None):
         if len(changes) > 1:
             changes.discard("latch")
         common = {roles.get(a) for a in cells}
-        if len(changes) == 1:
+        if obj.size == 1 and base in shared:
+            role = "shared_operand"
+        elif len(changes) == 1:
             role = changes.pop()
         elif len(common) == 1 and None not in common:
             role = common.pop()

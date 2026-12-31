@@ -610,3 +610,26 @@ def test_sparse_ram_crossing_device(targets):
         assert runs == [(1, 2), (7, 8)] and not mixed
     else:
         assert runs == [(1, 8)] and mixed == {load: "@io_read"}
+
+
+def test_operand_instances_require_exact_address_sets():
+    """A copied instruction fetch can lack separate data-bus evidence."""
+    op = mlir.Op("memref.load", ["%v"], ["%m", "%i"], "", [])
+    cells = np.zeros(128, bool)
+    points = np.array([9, 13, 65, 107])
+    cells[points] = True
+    fn = SimpleNamespace(
+        kparam="%instance",
+        address=lambda _: "%i",
+        const_of=lambda _: None,
+        walk=lambda: [op],
+        kvec=lambda _: points,
+    )
+    mod = SimpleNamespace(proof=True, funcs=[fn], operand_cells=cells, certified=lambda *_: None)
+    runs = {op: [(int(a), int(a) + 1) for a in points]}
+    assert storage.certified_points(mod, runs, {}) == {op: True}
+    fn.kvec = lambda _: points[:-1]
+    assert not storage.certified_points(mod, runs, {})
+    fn.kvec = lambda _: points
+    cells[13] = False
+    assert not storage.certified_points(mod, runs, {})

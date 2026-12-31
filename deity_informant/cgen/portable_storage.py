@@ -180,12 +180,11 @@ def unknown_access(mod):
     return False
 
 
-def partition_writes(mod, intervals, mixed):
-    """Split fixed instruction operands out of certified stores that also address data.
+def partition_operands(mod, intervals, mixed):
+    """Share directly used operands with certified accesses that also reach data.
 
-    A scalar needs a direct user and every indexed access must be a write
-    with an exact RAM target set. Keep one target as the default store
-    when all destinations are directly accessed operands.
+    Every alias needs exact RAM targets. Keep reads of pure operand arrays
+    together and leave a default target for each dispatched access.
     """
     if mod.proof is None or not mod.operand_cells.any():
         return {}, intervals
@@ -197,7 +196,7 @@ def partition_writes(mod, intervals, mixed):
     cells = sorted(direct)
     if not cells:
         return {}, intervals
-    writes, blocked = {}, set()
+    aliases, blocked = {}, set()
     for f in mod.funcs:
         for op in f.walk():
             runs = intervals.get(op)
@@ -208,18 +207,18 @@ def partition_writes(mod, intervals, mixed):
             ]
             if not candidates:
                 continue
-            if is_write(op) and op not in mixed:
-                targets = mod.certified(f, op)
+            if (is_write(op) or op.name == "memref.load") and op not in mixed:
+                targets = mod.run_reads(f, op) if op.name == "memref.load" else mod.certified(f, op)
                 if targets:
                     ram = [a for a in targets if not mod.mem.io[a]]
                     if ram == [a for lo, hi in runs for a in range(lo, hi)] and (
-                        ram == candidates or not mod.operand_cells[ram].all()
+                        (is_write(op) and ram == candidates) or not mod.operand_cells[ram].all()
                     ):
-                        writes[op] = candidates
+                        aliases[op] = candidates
                         continue
             blocked.update(candidates)
-    parts, main = {}, intervals.copy() if writes else intervals
-    for op, candidates in writes.items():
+    parts, main = {}, intervals.copy() if aliases else intervals
+    for op, candidates in aliases.items():
         selected = [a for a in candidates if a not in blocked]
         if len(selected) == sum(hi - lo for lo, hi in intervals[op]):
             selected.pop()
@@ -242,6 +241,14 @@ def certified_points(mod, intervals, mixed):
                     continue
                 if f.const_of(f.address(op)) is not None:
                     certified[op] = False
+                elif (
+                    len(runs) > 1
+                    and f.kparam is not None
+                    and all(hi == lo + 1 and mod.operand_cells[lo] for lo, hi in runs)
+                    and (values := f.kvec(f.address(op))) is not None
+                    and np.array_equal(np.unique(values), [lo for lo, _ in runs])
+                ):
+                    certified[op] = True
                 elif len(runs) > 1 and mod.certified(f, op) == [
                     a for lo, hi in runs for a in range(lo, hi)
                 ]:
