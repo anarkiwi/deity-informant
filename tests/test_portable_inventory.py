@@ -357,7 +357,7 @@ def test_record_evidence(prefix):
     play = funcs["play"]
     call = next(op for op in play.walk() if op.name == "func.call")
     f.mod = SimpleNamespace(sites={"output": [(play, call)]})
-    assert list(portable._edge_addresses(f, first)) == []
+    assert not list(portable._edge_addresses(f, first))
     direct = funcs_of(parsed(prefix, body.replace("extui %s", "extui %i")))["output"]
     direct.mod = f.mod
     load = next(op for op in direct.walk() if op.name == "memref.load")

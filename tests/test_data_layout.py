@@ -14,7 +14,7 @@ from deity_informant.cgen.layout import Layout, Table
 
 
 def test_offsets_and_input_forms():
-    layout = Layout([(15, 4, "instrument_lo", 3, 1), dict(address=16, length=3, name="speed")])
+    layout = Layout([(15, 4, "instrument_lo", 3, 1), {"address": 16, "length": 3, "name": "speed"}])
     table, index = layout.locate(14)
     assert table.spelled(index) == "instrument_less1_lo"
     assert layout.locate(18)[0].name == "speed"
