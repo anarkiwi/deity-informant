@@ -32,12 +32,12 @@ dependencies = [
     "networkx",
     "tqdm",
     "gateburner>=0.9,<0.10",
-    "deity-informant-emitc>=0.2.5,<0.3",
+    "deity-informant-emitc>=0.2.6,<0.3",
 ]
 
 [project.optional-dependencies]
 ghidra = ["pypcode"]
-dev = ["pypsid>=0.1.1,<0.2", "tree-sitter>=0.25,<0.28", "tree-sitter-c>=0.24,<0.25", "pystoneburner==0.5.0", "stoneburner-mlir==0.3.0", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.17"]
+dev = ["vagrant-moses>=0.70,<1", "pypsid>=0.1.1,<0.2", "tree-sitter>=0.25,<0.28", "tree-sitter-c>=0.24,<0.25", "pystoneburner==0.5.0", "stoneburner-mlir==0.3.0", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.17"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/deity-informant"

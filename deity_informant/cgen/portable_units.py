@@ -126,7 +126,17 @@ def _body_key(ops):
 
 
 def compile_units(
-    modules, entries, init, header, split, sites, *, compact=True, preserve_loads=False
+    modules,
+    entries,
+    init,
+    header,
+    split,
+    sites,
+    *,
+    compact=True,
+    preserve_loads=False,
+    outline=True,
+    semantics=None,
 ):
     """Compile one common code body and one header per state. The state unit owns data."""
     from deity_informant_emitc import Options, emit  # pylint: disable=import-outside-toplevel
@@ -140,10 +150,10 @@ def compile_units(
             scalarize=not relocatable,
             group_state=bool(members),
             preserve_loads=preserve_loads,
-            outline=relocatable or not compact,
+            outline=outline,
             imported_data=body and compact and not split and not relocatable,
         )
-        result = emit(text, options=options)
+        result = emit(text, options=options, semantics=semantics)
         for diagnostic in result.diagnostics:
             warnings.warn(diagnostic, RuntimeWarning, stacklevel=3)
         return result

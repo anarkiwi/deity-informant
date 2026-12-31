@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 from pypsid import PSID_MAGIC, SidFile
+from vagrant_moses import memmap
 
 from .. import batch
 from ..cgen.infojson import plain
@@ -18,6 +19,8 @@ from .playroutine import Case, cases
 
 # Numerator, eligible population. Empty populations have no rate.
 _RATES = {
+    "named_write_fraction": ("c_named_io_writes", "c_io_writes"),
+    "named_read_fraction": ("c_named_io_reads", "c_io_reads"),
     "word_recovery": ("words_recovered", "words_considered"),
     "paired_table_fraction": ("paired_table_accesses", "tables_considered"),
     "paired_word_fraction": ("paired_words", "words_considered"),
@@ -227,7 +230,7 @@ def _psid(path, row):
         (start, end),
         row["plays"],
         initial=row["song"] - 1,
-        volatile=[(0xD000, 0xE000)],
+        volatile=memmap.VOLATILE,
         score=True,
     )
 

@@ -15,7 +15,8 @@ from test_unused import funcs_of, parsed
 from deity_informant.cgen.access import AccessFacts
 from deity_informant.smc.metrics import recovery
 from deity_informant import devices
-from deity_informant.cgen import inventory, portable_inventory as inv
+from deity_informant.cgen import inventory, portable, portable_inventory as inv
+from deity_informant.cgen.program import Program
 
 
 def _named(addr):
@@ -193,3 +194,46 @@ def test_missing_emission_is_a_miss(prefix, monkeypatch):
     report = info["inventory"]
     assert recovery(report)["unresolved_table_reads"] == 1
     assert report["semantic"]["tables"][0]["reason"] == "missing_output"
+
+
+def test_reach_singleton():
+    program = Program(
+        [],
+        [],
+        b"",
+        set(),
+        [],
+        reach={1: (10, 10, 8, 8), 2: (10, 12, 8, 8), 3: (10, 12, 8, 8)},
+        addr_sets={(3, False): [(10, 13)]},
+    )
+    assert program.unbounded() == [(2, "no set")]
+
+
+def test_compact_guard(prefix):
+    body = """
+    func.func private @trap(i16)
+    memref.global @ram : memref<65536xi8>
+    func.func @load(%x: i8) {
+      %limit = arith.constant 165 : i8
+      %base = arith.constant 256 : i16
+      %test = arith.cmpi ugt, %x, %limit : i8
+      cf.cond_br %test, ^fail, ^access
+    ^fail:
+      func.call @trap(%base) : (i16) -> ()
+      return
+    ^access:
+      %ram = memref.get_global @ram : memref<65536xi8>
+      %wide = arith.extui %x : i8 to i16
+      %addr = arith.addi %wide, %base : i16
+      %i = arith.index_castui %addr : i16 to index
+      %v = memref.load %ram[%i] : memref<65536xi8>
+      func.call @io_write(%base,%v) : (i16,i8) -> ()
+      return
+    }
+    """
+    fn = funcs_of(parsed(prefix, body))["load"]
+    load = next(op for op in fn.walk() if op.name == "memref.load")
+    test = next(op for op in fn.walk() if op.name == "arith.cmpi")
+    limits = portable._table_limits
+    assert dict(limits(fn, {load: portable.Storage("data", 256, 338, False)})) == {test: 82}
+    assert not dict(limits(fn, {load: portable.Storage("data", 256, 511, False)}))

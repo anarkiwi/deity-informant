@@ -72,7 +72,7 @@ def _role(values, write):
     return "_".join(sorted(values)) + ("_store" if values and write else "")
 
 
-def classify(mod, accesses):
+def classify(mod, accesses, *, label=_role):
     """Return roles per storage byte and the independent evidence per operation."""
     inputs, feeds, local = defaultdict(set), defaultdict(set), {}
     for fn, rows in accesses.items():
@@ -91,8 +91,8 @@ def classify(mod, accesses):
             if not write and slot in (0, 1) and mod.modes(pc) <= {"indx", "indy"}:
                 for a in at:
                     feeds[int(a)].add("pointer")
-    roles = {a: _role(v, True) for a, v in inputs.items() if v}
-    roles.update((a, _role(v, False)) for a, v in feeds.items() if v)
+    roles = {a: label(v, True) for a, v in inputs.items() if v}
+    roles.update((a, label(v, False)) for a, v in feeds.items() if v)
     promoted = set(mod.scalars.values()).union(*mod.fields.values())
     operands = {int(a): sorted(feeds.get(a, ())) for a in sorted(promoted) if mod.operand_cells[a]}
     return roles, local, {a for a, v in feeds.items() if "selector" in v}, operands

@@ -19,6 +19,7 @@ from . import (
     mlir,
     portable,
     portable_cost,
+    portable_inventory,
     portable_storage,
     portable_units,
     optimizer,
@@ -299,7 +300,14 @@ def _incoming(prepared, image, functions):
 
 
 def render(
-    p, header="cgen.h", prefix=None, lines=False, split=False, compact=True, preserve_loads=False
+    p,
+    header="cgen.h",
+    prefix=None,
+    lines=False,
+    split=False,
+    compact=True,
+    preserve_loads=False,
+    outline=True,
 ):
     """Compile standard MLIR into shared C, per-state storage, and execution metadata."""
     times = {}
@@ -323,6 +331,8 @@ def render(
         split,
         sites,
         compact=compact,
+        outline=outline,
+        semantics=portable_inventory.semantics(mod, p),
         preserve_loads=preserve_loads,
     )
     info = sites.finish(prepared, p, files, maps, lines)

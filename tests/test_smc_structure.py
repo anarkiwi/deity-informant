@@ -126,3 +126,21 @@ def test_deep_branches():
     code = "void f(int x) {" + "if(x) goto end; else " * n + "return; end:return;}"
     counts = analyze(code)
     assert counts["c_shared_target_gotos"] == counts["c_max_nesting"] == n
+
+
+def test_named_operands_and_countdown():
+    counts = analyze("""
+        #define MODE 0xd418u
+        #define DATA 0xd400u
+        #define counter (state[0])
+        void f(void) {
+            for (uint8_t i = 3; i-- > 0u;) {
+                io_write(DATA + i, io_read(MODE));
+                io_write(counter, MODE);
+                io_write(54272u, DATA);
+            }
+        }
+    """)
+    assert counts["c_counted_for"] == counts["c_updates"] == 1
+    assert counts["c_io_writes"] == 3
+    assert counts["c_named_io_writes"] == counts["c_named_io_reads"] == 1
