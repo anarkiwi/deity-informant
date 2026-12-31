@@ -542,44 +542,6 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
                 self.uses[a] = self.uses.get(a, 0) + 1
                 self.users.setdefault(a, []).append(o)
 
-    def return_columns(self):
-        """One tuple per result, over exits reachable without passing through a trap."""
-        exits, seen, todo = [], set(), [self.blocks[0].name]
-        while todo:
-            name = todo.pop()
-            if name in seen:
-                continue
-            seen.add(name)
-            block = self.block_of[name]
-            if self.traps(block):
-                continue
-            term = block.ops[-1]
-            if term.name == "func.return":
-                exits.append(term.args)
-            else:
-                todo.extend(term.succs)
-        return tuple(zip(*exits, strict=True))
-
-    def param_of(self, v, through, seen):
-        """The index of the parameter value ``v`` always equals, or None: the parameter, a
-        block argument every edge gives one, or a call's result its callee returns from the
-        parameter (``through``) the call passes one."""
-        params = [a for a, _ in self.blocks[0].args]
-        if v in params:
-            return params.index(v)
-        if v in seen:
-            return None
-        seen.add(v)
-        d = self.defs.get(v)
-        if d is None:
-            srcs = self.arg_src.get(v)
-            ps = {self.param_of(o.args[i], through, seen) for o, i, _ in srcs or ()}
-            return ps.pop() if len(ps) == 1 else None
-        if d.name == "func.call":
-            p = through.get(d.prop("callee")[1:], {}).get(d.res.index(v))
-            return None if p is None else self.param_of(d.args[p], through, seen)
-        return None
-
     def dominators(self):
         """``{block name: immediate dominator name}``."""
         g = nx.DiGraph()

@@ -152,6 +152,25 @@ class Values:
         for blk in self.blocks:
             yield from blk.ops
 
+    def erase_unused(self, candidates):
+        """Erase only single-result operations proven discardable by a late rewrite."""
+        defs = {op.res[0]: op for op in candidates if len(op.res) == 1}
+        if not defs:
+            return
+        users = Counter(arg for op in self.walk() for arg in op.args)
+        pending = list(defs.keys() - users.keys())
+        dead = set()
+        while pending:
+            op = defs[pending.pop()]
+            dead.add(op)
+            for arg in op.args:
+                users[arg] -= 1
+                if not users[arg] and arg in defs:
+                    pending.append(arg)
+        if dead:
+            for block in self.blocks:
+                block.ops = [op for op in block.ops if op not in dead]
+
     def width(self, v):
         """The bit width of value ``v``."""
         return WIDTH[self.types[v]]

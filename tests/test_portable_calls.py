@@ -142,3 +142,33 @@ def test_nonreturning_paths_and_shared_actual(prefix):
     trace = portable_calls.Contributors(mod, _inputs)
     assert _sinks(entry, trace) == [set()]
     assert _sinks(mod.by_name["cycle"], trace) == [{(_loads(entry)[0], "source")}]
+
+
+def test_trap_cannot_forward_to_a_reachable_join(prefix):
+    mod = _module(
+        prefix,
+        """
+        func.func private @trap(i16)
+        func.func private @pick(%a: i8, %b: i8, %flag: i1) -> i8 {
+          cf.cond_br %flag, ^bad, ^done(%a: i8)
+        ^bad:
+          %id = arith.constant 0 : i16
+          call @trap(%id) : (i16) -> ()
+          cf.br ^done(%b: i8)
+        ^done(%v: i8):
+          return %v : i8
+        }
+        """,
+        """
+        %p = call @pick(%x, %y, %flag) : (i8, i8, i1) -> i8
+        call @sink(%p) : (i8) -> ()
+        """,
+    )
+    entry = mod.by_name["entry"]
+    trace = portable_calls.Contributors(mod, _inputs)
+    assert _sinks(entry, trace) == [{(_loads(entry)[0], "source")}]
+    assert mod.by_name["pick"].blocks[1].ops[-1].name == "cf.br"
+    assert mod.forward()
+    assert next(op for op in entry.walk() if op.prop("callee") == "@sink").args == [
+        _loads(entry)[0].res[0]
+    ]

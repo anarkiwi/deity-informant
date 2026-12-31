@@ -52,3 +52,30 @@ def test_forward_only_across_returning_paths(prefix, exit_path):
     else:
         assert helper.gives == [0, 1, 2, 3]
         assert observe.args == call.res
+
+
+@pytest.mark.parametrize("other, forwarded", [("%b", False), ("%a", True)])
+def test_result_through_recursive_swap(prefix, other, forwarded):
+    """An exit through a recursive call must preserve the same formal on every path."""
+    source = f"""
+    func.func private @helper(%a: i8, %b: i8, %c: i1) -> i8 {{
+      cf.cond_br %c, ^again, ^done(%a : i8)
+    ^again:
+      %stop = arith.constant false
+      %r = call @helper({other}, %a, %stop) : (i8, i8, i1) -> i8
+      cf.br ^done(%r : i8)
+    ^done(%value: i8):
+      return %value : i8
+    }}
+    func.func @entry(%x: i8, %y: i8, %flag: i1) -> i8 {{
+      %r = call @helper(%x, %y, %flag) : (i8, i8, i1) -> i8
+      return %r : i8
+    }}
+    """
+    top = mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], source))
+    mem = regions.Memory(bytes(65536), np.zeros(65536, dtype=bool), [], (0, 0))
+    mod = optimizer.Module(top, mem)
+    assert mod.forward() == forwarded
+    entry = mod.by_name["entry"].blocks[0]
+    call, ret = entry.ops
+    assert ret.args == ([entry.args[0][0]] if forwarded else call.res)

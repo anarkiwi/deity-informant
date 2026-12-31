@@ -22,13 +22,18 @@ class Effects:
         return not (self.barrier or other.barrier or self.conflicts(other))
 
 
+def propagate(facts, parents):
+    """Union facts into every upstream node until no edge adds information."""
+    pending = {node for node, values in facts.items() if values}
+    while pending:
+        node = pending.pop()
+        for parent in parents.get(node, ()):
+            if not facts[node] <= facts[parent]:
+                facts[parent] |= facts[node]
+                pending.add(parent)
+    return facts
+
+
 def propagate_writes(writes, callers):
     """Close direct may-write sets over a reverse call graph, including cycles."""
-    pending = {name for name in writes if writes[name]}
-    while pending:
-        callee = pending.pop()
-        for name in callers.get(callee, ()):
-            if not writes[callee] <= writes[name]:
-                writes[name] |= writes[callee]
-                pending.add(name)
-    return writes
+    return propagate(writes, callers)
