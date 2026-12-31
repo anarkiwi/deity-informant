@@ -490,13 +490,12 @@ def _ram_bounds(mod, f, op, mixed):
     if mod.below is None:
         if any(mod.mem.io[a:b].any() for a, b in runs):
             certified = mod.certified(f, op)
-            if certified and not mod.mem.io[certified].any():
-                return [(lo, hi + 1)]
-            mixed[op] = "@io_read" if op.name == "memref.load" else "@io_write"
-            if targets := portable_storage.rmw_targets(f, op):
-                ram = [a for a in targets if not mod.mem.io[a]]
-                if ram:
-                    return [(ram[0], ram[-1] + 1)]
+            if not certified or mod.mem.io[certified].any():
+                mixed[op] = "@io_read" if op.name == "memref.load" else "@io_write"
+                if targets := portable_storage.rmw_targets(f, op):
+                    ram = [a for a in targets if not mod.mem.io[a]]
+                    if ram:
+                        return [(ram[0], ram[-1] + 1)]
     elif mod.below.space(mod.copies_of(f.name, op.pc)) in ("ram", "either"):
         start, stop = f.addr_iv(op)
         if mod.mem.vol[start : stop + 1].any():

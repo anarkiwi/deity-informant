@@ -582,3 +582,31 @@ def test_partial_pointer_selector(prefix, tmp_path, low, high, expected):
     code, _, info = units[0]
     assert ((0x1800, 0x1907, 0x1A0E) in info["state"]["fields"].values()) == expected
     plays(tmp_path, image, labels, code, info, 12)
+
+
+@pytest.mark.parametrize("targets", [[1, 7], [1, 4, 7], None])
+def test_sparse_ram_crossing_device(targets):
+    """Preserve holes when a pointer can only access RAM on the certified paths."""
+    load = mlir.Op("memref.load", ["%v"], ["%m", "%i"], "", [])
+    fn = SimpleNamespace(
+        addr_iv=lambda _: (1, 7),
+        kivs=lambda _: None,
+        address=lambda _: "%i",
+        byte_index=lambda _: None,
+    )
+    mod = SimpleNamespace(
+        proof=SimpleNamespace(slots=None),
+        mem=SimpleNamespace(io=np.arange(8) == 4),
+        below=None,
+        addr_set=lambda *_: None,
+        reach_of=lambda *_: None,
+        certified=lambda *_: targets,
+        copy_ivs=lambda *_: [(20, (1, 7))],
+        path_accesses={(20, False): set(targets or ())},
+    )
+    mixed = {}
+    runs = portable._ram_bounds(mod, fn, load, mixed)
+    if targets == [1, 7]:
+        assert runs == [(1, 2), (7, 8)] and not mixed
+    else:
+        assert runs == [(1, 8)] and mixed == {load: "@io_read"}
