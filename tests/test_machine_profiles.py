@@ -13,12 +13,16 @@ from deity_informant.portable_replay import compiled
 
 def test_sid_banks():
     primary = profiles.builtin("c64")
+    assert primary.resolve("memory", 1, "write").fixed
+    assert not primary.resolve("memory", 3, "write").fixed
     multi = primary.with_banks("SID", [0xD420, 0xD500, 0xDE00])
     assert multi.spaces["memory"].volatile == ((0xD000, 0xE000),)
     assert primary.resolve("memory", 0xD427, "write").name == "SID_V_FREQ_LO"
     for i, base in enumerate((0xD400, 0xD420, 0xD500, 0xDE00), 1):
         prefix = "SID" if i == 1 else f"SID{i}"
         reg = multi.resolve("memory", base + 17, "write")
+        packed = multi.resolve("memory", base + 23, "write")
+        assert dict(packed.fields) == {f"{prefix}_RESONANCE": 240, f"{prefix}_FILTER_ROUTING": 15}
         assert reg.index == 2 and reg.name == f"{prefix}_V_PW_HI"
         assert reg.part == ValuePart(f"{prefix}_V_PW", 12, 8, 15)
         assert multi.resolve("memory", base + 22, "write").part == ValuePart(
@@ -56,6 +60,11 @@ def test_custom_profile(tmp_path):
         {"mirrors": [[10, 11, 2]]},
         {"parts": [["A", "B", 9, 8, 255]]},
         {"parts": [["A", "B", 16, 8, 255]]},
+        {"fixed": ["UNKNOWN"]},
+        {"fields": [["A", "HIGH", 255]]},
+        {"registers": [[1, "A"]], "fields": [["A", "HIGH", 240], ["A", "LOW", 31]]},
+        {"registers": [[1, "A"]], "fields": [["A", "HIGH", 0]]},
+        {"registers": [[1, "A"]], "fields": [["A", "HIGH", 240], ["A", "HIGH", 15]]},
         {"banks": {"A": [3, 4]}},
         {"decode": [[1, 2, "A", None]]},
         {"decode": [[1, 0, "A", None], [255, 254, "B", None]]},

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["vagrant-moses==0.71.0"]
+# dependencies = ["vagrant-moses==0.72.0"]
 # ///
 """Export the C64 machine configuration. Run with --check to verify the shipped file."""
 
@@ -17,9 +17,10 @@ def export():
     vm = import_module("vagrant_moses")
     mm, regs = vm.memmap, vm.regnames
     names = regs.names(roms=())
-    lanes = {}
+    lanes, fields = {}, {}
     for addr, name in names.items():
         if reg := regs.lookup(addr):
+            fields.update({(reg.name, f.name): f.mask for f in regs.bit_fields(addr)})
             part = regs.value_part(addr)
             if lanes.setdefault(reg.name, part) != part:
                 raise ValueError(f"Inconsistent value parts for {name}")
@@ -42,8 +43,10 @@ def export():
     memory = {
         "volatile": mm.VOLATILE,
         "registers": sorted(names.items()),
+        "fixed": [names[mm.CPU_DDR], names[mm.CPU_PORT]],
         "groups": sorted(groups),
         "parts": sorted((name, *part) for name, part in lanes.items() if part is not None),
+        "fields": sorted((reg, name, mask) for (reg, name), mask in fields.items()),
         "mirrors": sorted(mirrors),
         "banks": {regs.SID.name: (mm.SID_BASE, mm.SID_STRIDE)},
     }

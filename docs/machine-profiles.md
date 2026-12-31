@@ -30,7 +30,7 @@ the host. The static model has no read-side effects of its own.
 
 | Key | Scope and source |
 |---|---|
-| `c64` | Canonical names, repeated registers, volatile windows, mirrors and SID field packing from [Vagrant Moses](https://github.com/anarkiwi/vagrant-moses/releases/tag/v0.71.0) |
+| `c64` | Canonical names, repeated registers, volatile windows, mirrors and SID field packing from [Vagrant Moses](https://github.com/anarkiwi/vagrant-moses/releases/tag/v0.72.0) |
 | `spectrum48` | [ZX Spectrum 48K](https://worldofspectrum.org/faq/reference/48kreference.htm) screen and attribute regions, even ULA ports with separate read and write names |
 | `atari2600` | [TIA, RIOT](https://www.atariage.com/2600/programming/2600_101/docs/stella.html) and principal RAM with partial address decoding |
 | `atari7800` | [Native 7800](https://7800.8bitdev.org/index.php/7800_Software_Guide) TIA, MARIA, RIOT and principal RAM windows, including the conventional INPTCTRL setup address |
@@ -51,8 +51,10 @@ be identifiers. See the [Spectrum example](https://github.com/anarkiwi/deity-inf
 | `volatile` | `[start, end]` |
 | `regions` | `[start, end, name]` for `space.region(address)` |
 | `registers` | `[address, name]` |
+| `fixed` | Names of hardware registers that retain their identity in scalar storage, such as a CPU bank port |
 | `groups` | `[base, stride, count, selector, field_names]` with consecutive byte fields per item |
 | `parts` | `[register_name, logical_name, width, shift, mask]`, contributing `(byte & mask) << shift` |
+| `fields` | `[register_name, field_name, mask]` for disjoint masks in bus bit positions |
 | `mirrors` | `[start, end, period]` mapping onto the first period |
 | `banks` | Object mapping a device key to `[primary, size]` |
 | `decode` | `[mask, match, read_name, write_name]` matches `address & mask == match`. A null name disables that direction. |
