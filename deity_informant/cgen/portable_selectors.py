@@ -82,6 +82,9 @@ def _adapt(functions, params, semantics, incoming):
         semantics.parameters[fn] = tuple(labels)
         tag = f"offset:{fn}:{i}"
         semantics.values[tag] = f"{selector}_offset"
+        if semantics.flow is not None:
+            semantics.flow.weak.discard(key)
+            semantics.flow.origins.add(tag)
         scale = literal(fn, stride)
         prefixes[fn].append(
             mlir.Op(

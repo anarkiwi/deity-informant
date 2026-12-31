@@ -26,11 +26,13 @@ def _register(slot):
 _DESTINATION = re.compile(r'"register:(\d+):([\w.]+)"\("0x([a-f0-9]+)"')
 
 
-def _destinations(fn):
+def _destinations(fn, flow):
     """Match the original producer, excluding callers, address calculations and fused sites."""
     for block in fn.regions[0]:
         for op in block.ops:
             if op.where == '"field_index"':
+                if flow is not None:
+                    flow.origins.add("field_index")
                 yield "field_index", "field_index"
                 continue
             if not op.where.startswith('"site:') or tuple(op.types[1]) != ("i8",):
@@ -56,8 +58,11 @@ def hints(ops, entries, semantics, *, mod=None):
     for fn in ops:
         if fn.name != "func.func":
             continue
-        semantics.values.update(_destinations(fn))
+        semantics.values.update(_destinations(fn, semantics.flow))
         name, signature = fn.prop("sym_name"), fn.prop("function_type")
+        if name in semantics.parameters:
+            continue
+        weak = ()
         if name in entries:
             params = _ENTRY.get(signature)
         elif name in lifted:
@@ -70,8 +75,12 @@ def hints(ops, entries, semantics, *, mod=None):
                 or any(not 0 <= i < len(mod.regfile) for i in original.takes)
             ):
                 continue
-            params = tuple(_register(mod.regfile[i]) for i in original.takes)
+            slots = [mod.regfile[i] for i in original.takes]
+            params = tuple(map(_register, slots))
+            weak = ((name, i) for i, slot in enumerate(slots) if slot in REGISTER_NAMES)
         else:
             continue
         if params and all(params):
-            semantics.parameters.setdefault(name, params)
+            semantics.parameters[name] = params
+            if semantics.flow is not None:
+                semantics.flow.weak.update(weak)

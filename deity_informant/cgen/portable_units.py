@@ -59,9 +59,13 @@ def _entry(op):
     return replace(op, props=props, regions=[[replace(entry, args=entry.args[:1]), *blocks[1:]]])
 
 
-def _partition(text, entries, init, split, *, relocatable=True, members=(), parameters=None):
+def _partition(
+    text, entries, init, split, *, relocatable=True, members=(), parameters=None, joins=None
+):
     ops = mlir.parse(text).regions[0][0].ops
-    portable_words.carry(ops)
+    proven = portable_words.carry(ops)
+    if joins is not None:
+        joins.update(proven)
     shifts = portable_shifts.fold(ops)
     if parameters is not None:
         parameters.update(shifts)
@@ -201,6 +205,7 @@ def compile_units(
     stem = Path(header).stem
     include = f'#include "{header}"\n'
     parameters = dict(getattr(sites.mod, "helper_parameters", {}))
+    joins = set()
     for item in modules:
         groups = dict(
             _partition(
@@ -211,6 +216,7 @@ def compile_units(
                 relocatable=relocatable,
                 members=members,
                 parameters=parameters,
+                joins=joins,
             )
         )
         state = groups.pop(_STATE, None)
@@ -233,8 +239,12 @@ def compile_units(
         sites.annotate(ops, frames)
         origins = {}
         if semantics is not None:
+            flow = semantics.flow
+            if flow is not None:
+                local = joins.intersection(op.prop("sym_name") for op in ops) if joins else set()
+                flow = replace(flow, weak=set(), origins=set(), joins=local)
             semantics = replace(
-                semantics, parameters=parameters.copy(), indexed={}, sinks={}, values={}
+                semantics, parameters=parameters.copy(), indexed={}, sinks={}, values={}, flow=flow
             )
             portable_names.hints(ops, entries, semantics, mod=sites.mod)
             origins = portable_devices.recover(ops, semantics, tables, names)

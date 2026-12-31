@@ -517,13 +517,14 @@ def _views(mod, accesses, layout=None):
 
 def semantics(mod, program, layout=None):
     """Pass names for canonical addresses and logical views without moving storage."""
-    from deity_informant_emitc import Semantics  # pylint: disable=import-outside-toplevel
+    from deity_informant_emitc import Flow, Semantics  # pylint: disable=import-outside-toplevel
 
-    addresses, views, records = {}, {}, {}
+    addresses, outputs, views, records = {}, {}, {}, {}
     if program.names:
         for addr in mod.mem.io.nonzero()[0].tolist():
             if (reg := program.names(addr)) and reg.addr == addr:
                 addresses[addr] = reg.name if reg.index is None else f"{reg.name}{reg.index}"
+                outputs[addr] = reg.name.lower()
     counts = Counter(addresses.values())
     addresses = {a: name for a, name in addresses.items() if counts[name] == 1}
     if mod.proof:
@@ -541,8 +542,15 @@ def semantics(mod, program, layout=None):
             for key, name in _views(mod, accesses, layout)
             if key[0] not in records
         }
+    flow = Flow()
+    if addresses:
+        flow.outputs["io_write", 0, 1] = {a: outputs[a] for a in addresses}
+    if layout is not None:
+        flow.storage.update(layout.storage.values())
+        flow.views.update(layout.views)
     return Semantics(
         {(call, 0): addresses for call in ("io_read", "io_write", "io_bus_read", "io_bus_write")},
         views,
         records,
+        flow=flow,
     )
