@@ -160,7 +160,7 @@ def test_certified_command_line_replay(tmp_path, capsys):
         "init",
         "--calls",
         "init:7,tick:0*8",
-        "--iterator",
+        "--playroutine-iterator",
         "--proof",
         "--length",
         "8",

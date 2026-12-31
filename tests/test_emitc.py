@@ -240,7 +240,7 @@ end:
         args.append("--standalone")
     for iterator in (False, True):
         path = tmp_path / ("periodic.c" if iterator else "generic.c")
-        flags = ["--iterator"] if iterator else []
+        flags = ["--playroutine-iterator"] if iterator else []
         assert cli.main([*args, *flags, "-o", str(path)]) == 0
         code = path.read_text()
         assert f"io_write({0xC010}u," in code

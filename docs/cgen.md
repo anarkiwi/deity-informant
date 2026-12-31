@@ -66,19 +66,19 @@ Flat keywords for supported options are accepted when the corresponding group is
 ## Periodic entry calls
 
 By default, C generation analyzes each entry without a periodic driver, even
-when you supply post-initialization states. Use `--iterator` when the host
+when you supply post-initialization states. Use `--playroutine-iterator` when the host
 invokes a routine once per tick and the entries alone update the tracked
 RAM between calls. For example, a cursor initialized to zero and advanced
 modulo four can then be bounded to the four reachable positions.
 
 ```bash
 python -m deity_informant.cgen program.bin --org 0x1000 --entry 0x1003:tick \
-  --state initialized.json --prologue init --iterator -o program.c
+  --state initialized.json --prologue init --playroutine-iterator -o program.c
 ```
 
 Use `cgen.Translation(iterator=True, states=states, prologue="init")` with
 `translate` or `translate_portable`, or pass `iterator=True` to `cgen.lift`.
-The replay tool accepts `--iterator` alongside `--init`. The tune scorecard
+The replay tool accepts `--playroutine-iterator` alongside `--init`. The tune scorecard
 and Gravity Inversion request this mode explicitly. The `translate` result
 records the setting in `info["iterator"]`.
 

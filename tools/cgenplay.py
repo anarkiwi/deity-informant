@@ -1,7 +1,7 @@
 """Translate a program with ``deity_informant.cgen`` and run the C against the reference.
 
 ``python tools/cgenplay.py FILE --org ORG --entry PC:NAME ... --volatile LO-HI
-[--calls NAME:A*N,...] [--proof] [--iterator] [-o DIR]``: the command line of
+[--calls NAME:A*N,...] [--proof] [--playroutine-iterator] [-o DIR]``: the command line of
 :func:`deity_informant.cgen.harness.translate_and_replay`, with the ``.c``'s metrics
 (``tools/cmetrics.py``) and the translation's timings. The init's start states
 (deity_informant_evidence's ``provenance.starts``) and, with ``--proof``, the other entries'

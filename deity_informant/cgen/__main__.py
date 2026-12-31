@@ -55,7 +55,8 @@ def write_states(states, out):
 def add_iterator_option(parser):
     """Select the host model shared by translation and replay."""
     parser.add_argument(
-        "--iterator",
+        "--playroutine-iterator",
+        dest="iterator",
         action="store_true",
         help="analyze repeated entry calls that carry memory forward after initialization",
     )
