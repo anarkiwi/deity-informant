@@ -12,7 +12,7 @@ The [analysis study](architecture-analysis.md) compares algorithms and implement
 2. Keep the coupled discovery loop in one Rust crate. Splitting reachable instructions, code writes, value flow and computed targets across Python package calls would require materializing partial solutions at each iteration.
 3. Separate the execution evidence from the static conclusions. A proof about one initial state, driver and horizon has a different domain from a static upper bound for every retained branch.
 4. Keep device models and the machine bus outside the CPU contract. Expose CPU-visible accesses and their actual backing objects separately. The 6510 port is an adapter concern. C64 hardware, video, ROM and chip mappings remain host concerns.
-5. Retain the existing P-Code executor and Cranelift JIT in DI through the migration. Keep the boundary to `deity-informant-emitc` at executable MLIR alone. No new emitter input, Wayward Eagle integration, generic arithmetic package or simultaneous JIT rewrite.
+5. Retain the existing P-Code executor and Cranelift JIT in DI through the migration. Keep the boundary to `deity-informant-emitc` at executable MLIR alone. No new emitter input, `c_clearly` integration, generic arithmetic package or simultaneous JIT rewrite.
 
 ## Distribution boundaries
 
