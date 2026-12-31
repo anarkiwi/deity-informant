@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 import numpy as np
+from deity_informant_emitc.ir import type_list
 
 from . import arithmetic, portable_arrays, portable_cursors, portable_inventory, portable_origins
 from .func import is_write
@@ -136,6 +137,19 @@ def _semantic(mod, origins, locations):
     return decisions
 
 
+def _locations(source_maps):
+    """Collect view tags from distinct emitted locations, including fused origins."""
+    pending = {loc for unit in source_maps.values() for group in unit.values() for loc in group}
+    tags = set()
+    while pending:
+        loc = pending.pop()
+        if loc.startswith("fused[") and loc.endswith("]"):
+            pending.update(type_list(loc[6:-1]))
+        else:
+            tags.add(loc.partition("(")[0])
+    return tags
+
+
 def report(mod, program, info, modules, sites):
     """Join physical storage and MLIR decisions to the emitted C locations."""
     result = portable_inventory.report(mod, program, info, sites=sites)
@@ -143,12 +157,7 @@ def report(mod, program, info, modules, sites):
         result["address_projection"] = _projection(
             mod.access, program.proof, program.addr_sets or {}
         )
-    locations = {
-        loc.partition("(")[0]
-        for unit in info["source_maps"].values()
-        for group in unit.values()
-        for loc in group
-    }
+    locations = _locations(info["source_maps"])
     origins = portable_origins.Origins(modules[0]["module"])
     decisions = _semantic(mod, origins, locations)
     decisions.update(portable_cursors.report(mod, origins, locations, modules=modules))

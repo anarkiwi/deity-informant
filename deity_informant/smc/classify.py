@@ -8,9 +8,9 @@ and ``bank`` track the machine's bank map. Events the axes cannot express go to
 
 from __future__ import annotations
 
+from deity_informant_6502.call_layout import PUSHES, RETURNS, return_slots
 from deity_informant_6502.isa import addresses, length, pointer_bytes
 
-from ..call_layout import PUSHES, RETURNS, return_slots
 from .space import Cell
 
 __all__ = ["Classifier", "insn_reads", "expected_writes", "expected_reads"]

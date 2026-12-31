@@ -10,19 +10,22 @@ from types import SimpleNamespace
 from typing import Callable
 
 import numpy as np
-from deity_informant_evidence import facts as certified, synth
-from deity_informant_evidence.provenance import gather
-from deity_informant_evidence.trace import Facts
+from deity_informant_6502.call_layout import ENCODING
+from deity_informant_6502.isa import addressing, pointer_bytes
 from deity_informant_analysis import frontier, masks, ranges
 from deity_informant_analysis.flow.graph import STOPS
-from deity_informant_6502.isa import OPCODES
-from deity_informant_memory.extents import Layout, NONE as NO_TABLES
+from deity_informant_evidence import facts as certified
+from deity_informant_evidence import synth
+from deity_informant_evidence.provenance import gather
+from deity_informant_evidence.trace import Facts
 from deity_informant_memory.cells import cells as decide_cells
+from deity_informant_memory.extents import NONE as NO_TABLES
+from deity_informant_memory.extents import Layout
 
 from .. import underlay, wholeprog
-from ..call_layout import ENCODING
 from ..memory_adapter import extents as table_extents
-from . import emit, portable_inventory, traps as trapinfo
+from . import emit, portable_inventory
+from . import traps as trapinfo
 from .regions import code_bytes
 
 _JMP, _JSR = ENCODING["JMP", "abs"], ENCODING["JSR", "abs"]
@@ -512,12 +515,13 @@ def orbit_values(given, free, image):
     pairs, bases = {}, facts.bases or {}
     last = {}
     for pc, store, i in bases:
-        if not store and OPCODES.get(image[pc], ("", ""))[1] == "indy":
+        if not store and addressing(image[pc]).indirect == "post":
             last[pc] = max(i, last.get(pc, i))
     for pc, i in last.items():
-        got, q = bases[(pc, False, i)], image[(pc + 1) & 0xFFFF]
+        got = bases[(pc, False, i)]
+        q, high = pointer_bytes(image, pc)
         pairs.setdefault(q, set()).update(b & 0xFF for b, _ in got)
-        pairs.setdefault((q + 1) & 0xFF, set()).update(b >> 8 for b, _ in got)
+        pairs.setdefault(high, set()).update(b >> 8 for b, _ in got)
     for a, v in pairs.items():
         if a in free and a in stored and a not in out:
             out[a] = v

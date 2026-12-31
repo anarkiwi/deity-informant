@@ -10,9 +10,9 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 import numpy as np
+from deity_informant_6502.call_layout import ENCODING
+from deity_informant_6502.call_layout import STACK as STACK_RANGE
 from deity_informant_6502.vm import PcodeMPU
-
-from ..call_layout import ENCODING, STACK as STACK_RANGE
 
 __all__ = ["Machine", "FLAT", "BANKED", "MACHINES", "banked_view", "banked_rom", "banked_map"]
 

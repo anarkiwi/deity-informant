@@ -58,3 +58,27 @@ For each promoted operand byte, `operand_sinks` lists distinct SSA consumers.
 `smc_sink_*` counts bytes feeding each category, including predicates, selectors,
 arguments and device writes. A byte may feed several kinds of consumer.
 `smc_operands_without_sink` counts promoted bytes with no known consumer.
+
+## Register and state provenance
+
+The machine model supplies each indexed register's name, index, base,
+stride and selector label through `devices.Named`. The C64 adapter uses
+Vagrant Moses for the register groups. A table lookup can become a direct
+selector when every reachable offset equals its index times the group
+stride, the model identifies every resulting member, the table is stable
+across initial states and the certified program never writes its cells.
+Other addresses keep the original calculation.
+
+An ordered word accessor requires complementary byte extractions of one
+SSA word for adjacent low and high registers of one group with the same
+selector. Its body preserves the observed order of state stores, bus
+reads and register writes. Intervening effects prevent extraction.
+Equivalent helper bodies share a definition and retain all source sites.
+
+Public inputs follow the entry ABI. Private parameter names come from
+retained register slots and the CPU provider's register file. Names for
+local snapshots and direct call operands use a known view, field or
+unambiguous destination. Merged values can lack a unique role. A byte
+assigned a constant can still be persistent mutable state. The fallback
+`global_XXXX` records its address and leaves the meaning unresolved.
+A supplied layout can name the byte explicitly.

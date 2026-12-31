@@ -19,6 +19,9 @@ from .playroutine import Case, cases
 
 # Numerator, eligible population. Empty populations have no rate.
 _RATES = {
+    "named_bus_read_fraction": ("c_named_io_bus_reads", "c_io_bus_reads"),
+    "named_bus_write_fraction": ("c_named_io_bus_writes", "c_io_bus_writes"),
+    "named_field_fraction": ("c_named_field_accesses", "c_field_accesses"),
     "named_write_fraction": ("c_named_io_writes", "c_io_writes"),
     "named_read_fraction": ("c_named_io_reads", "c_io_reads"),
     "word_recovery": ("words_recovered", "words_considered"),
@@ -47,6 +50,27 @@ _RATES = {
     },
 }
 _COSTS = {
+    "anonymous_local_fraction": ("c_anonymous_locals", "c_locals"),
+    "anonymous_parameter_fraction": ("c_anonymous_parameters", "c_parameters"),
+    "anonymous_view_fraction": ("c_anonymous_state_views", "c_state_views"),
+    "generic_array_fraction": ("c_generic_array_accesses", "c_array_accesses"),
+    "rejoin_fraction": ("c_word_rejoins", "c_word_joins"),
+    "loop_rejoins_per_pc": ("c_loop_word_rejoins", "executed_instructions"),
+    "operators_per_address": ("c_io_address_ops", "c_io_addresses"),
+    **{
+        f"{k}_per_pc": (f"c_{k}", "executed_instructions")
+        for k in (
+            "source_bytes",
+            "body_tokens",
+            "functions",
+            "single_call_helpers",
+            "anonymous_locals",
+            "temporaries",
+            "temp_redefinitions",
+            "cyclomatic",
+            "expressions",
+        )
+    },
     "text_per_pc": ("text_bytes", "executed_instructions"),
     "statements_per_pc": ("c_statements", "executed_instructions"),
     "blocks_per_instruction": ("block_visits", "reference_instructions"),
@@ -63,6 +87,9 @@ fragmented_words unresolved_cursors unresolved_table_reads raw_region_uses unmir
 overruns unknown_access unclassified_computed_words indexed_accesses_without_storage_identity
 excess_targets omitted_targets text_bytes block_visits mutable_bytes padding_bytes
 duplicate_immutable_bytes extra_instruction_copies extra_trap_paths
+c_anonymous_locals c_anonymous_parameters c_anonymous_state_views
+c_redundant_casts c_redundant_masks c_redundant_flag_tests c_max_io_address_ops
+c_word_rejoins c_loop_word_rejoins c_generic_array_accesses c_io_data_accesses
 c_gotos c_irreducible_regions c_duplicate_functions c_duplicate_blocks c_max_nesting
 c_max_cyclomatic c_max_expression_depth cpu_ns translation_seconds process_peak_kib
 """.split())
@@ -175,6 +202,7 @@ def summarize(rows, baseline=None):
         "metrics": {},
     }
     if prior is not None:
+        result["paired_passes"] = sum(bool(previous[k]) for k in columns.get("plays", {}))
         result["new_failures"] = [k for k in failed if previous[k]]
         result["fixed"] = [k for k in columns.get("plays", {}) if not previous[k]]
     if len(songs) == len({key[0] for key in current}):
@@ -186,6 +214,7 @@ def summarize(rows, baseline=None):
     for name, column in columns.items():
         lower = True if name in _LOWER else False if name in _RATES else None
         stats = _distribution(column, players, lower)
+        stats["missing"] = result["passed"] - len(column)
         if name in ratios:
             num, den = ratios[name]
             stats["numerator"] = sum(columns[num][k] for k in column)
@@ -199,10 +228,33 @@ def summarize(rows, baseline=None):
             stats.update(
                 paired=len(delta), unchanged=len(delta) - pos - neg, increased=pos, decreased=neg
             )
+            if delta:
+                stats["paired_before"] = sum(previous[k][name] for k in delta) / len(delta)
+                stats["paired_after"] = sum(column[k] for k in delta) / len(delta)
             if lower is not None:
                 stats.update(improved=neg if lower else pos, regressed=pos if lower else neg)
+                if stats["regressed"]:
+                    worst = (max if lower else min)(delta, key=delta.get)
+                    stats.update(worst_regression=worst, worst_delta=delta[worst])
         result["metrics"][name] = stats
     return plain(result)
+
+
+def regressions(rows, baseline):
+    """Directional per-input regressions on matched checks, with both observations."""
+    before = _index(baseline)
+    for row in rows:
+        key = _key(row)
+        left, right = _values(before[key]), _values(row)
+        if not left:
+            continue
+        if not right:
+            yield (*key, "replay", "pass", row.get("failure", "unknown"))
+            continue
+        for metric in sorted(left.keys() & right.keys()):
+            a, b = left[metric], right[metric]
+            if (metric in _LOWER and b > a) or (metric in _RATES and b < a):
+                yield (*key, metric, a, b)
 
 
 def _psid(path, row):
@@ -325,6 +377,11 @@ def main(argv=None):
     (args.out / "summary.json").write_text(
         json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+    if previous is not None:
+        with (args.out / "regressions.csv").open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("sha256", "song", "plays", "metric", "before", "after"))
+            writer.writerows(regressions(rows, previous))
     print(f"{len(rows)} inputs, {len(result['failed'])} failed")
     return int(bool(result["failed"]))
 

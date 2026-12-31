@@ -251,16 +251,16 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "deity-informant-6502"
-version = "0.2.0"
-source = "git+https://github.com/anarkiwi/deity-informant-6502?tag=v0.2.0#7c1b731ff158eabbc123559977a5b6d3c5d544b6"
+version = "0.2.1"
+source = "git+https://github.com/anarkiwi/deity-informant-6502?tag=v0.2.1#a51ddd142d3f498295153a50feee752106ee6eb2"
 dependencies = [
  "deity-informant-ir",
 ]
 
 [[package]]
 name = "deity-informant-analysis"
-version = "0.2.0"
-source = "git+https://github.com/anarkiwi/deity-informant-analysis?tag=v0.2.0#2a927d3616f08cf348da32c40e2627a7572d6cdb"
+version = "0.2.1"
+source = "git+https://github.com/anarkiwi/deity-informant-analysis?tag=v0.2.1#fbcd0e18921f52d032dad4e5925e2c71bb603ce3"
 dependencies = [
  "deity-informant-6502",
  "deity-informant-ir",
@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "di-lift"
-version = "0.103.1"
+version = "0.104.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "di-py"
-version = "0.103.1"
+version = "0.104.0"
 dependencies = [
  "deity-informant-6502",
  "di-lift",

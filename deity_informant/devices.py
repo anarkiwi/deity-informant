@@ -131,6 +131,7 @@ class Named(NamedTuple):
     index: int | None
     base: int
     stride: int = 0
+    selector: str = "index"
 
     @property
     def addr(self):

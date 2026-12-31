@@ -5,10 +5,11 @@ from __future__ import annotations
 import collections
 from types import SimpleNamespace
 
-import numpy as np
-
 import deity_informant_ir as ir
 import deity_informant_memory as layout_engine
+import numpy as np
+from deity_informant_6502.call_layout import BYTE_MAX, STACK
+from deity_informant_6502.isa import REGISTER_NAMES, addressing, pointer_pair
 from deity_informant_analysis import ranges
 from deity_informant_analysis.flow import memory, program, semantics
 from deity_informant_analysis.flow.graph import branch_target, copies, inductions
@@ -44,7 +45,7 @@ __all__ = [
 ]
 
 #: Locations that hold no data value.
-NONVALUE = frozenset({"N", "Z", "C", "V", "D", "I", "B", "SP", "PC"})
+NONVALUE = frozenset(REGISTER_NAMES.values()) - {"A", "X", "Y"} | {"PC"}
 DERIVED = semantics.DERIVED
 
 
@@ -116,6 +117,7 @@ def _classes(P, graph):  # pylint: disable=too-many-branches
     for pc, forms in P.insn.items():
         for v in forms:
             mn = v["mn"]
+            form = addressing(v["op"])
             for o, ins in v["defs"].items():
                 if o in NONVALUE:
                     continue
@@ -130,16 +132,16 @@ def _classes(P, graph):  # pylint: disable=too-many-branches
                 if t:
                     tag([me], t, pc)
             for ins, ptr in v["addrs"]:
-                for r in ("X", "Y"):
-                    if r in ins:
+                for register in (form.pointer_index, form.index):
+                    if register is not None and (r := REGISTER_NAMES[register]) in ins:
                         tag(P.reach(pc, r), "index", pc)
-                if v["mode"] in ("indy", "indx", "ind"):
+                if form.indirect or form.jump_pointer:
                     for k, loc in enumerate(ptr[:2]):
                         tag(P.sources(pc, loc), "alo" if k == 0 else "ahi", pc)
                 for off, loc in v["operands"].items():
                     if loc in ins:
                         tag(P.reach(pc, loc), "alo" if off == 1 else "ahi", pc)
-            if mn in ("JMP", "JSR"):
+            if semantics.role(v["op"]).ctrl[0] in ("jmp", "jmpind", "jsr"):
                 for off, loc in v["operands"].items():
                     tag(P.reach(pc, loc), "alo" if off == 1 else "ahi", pc)
         for i, store, at in P.accesses(pc):
@@ -149,7 +151,7 @@ def _classes(P, graph):  # pylint: disable=too-many-branches
                         graph.edge(("s", pc, i), P.ids[(None, a)])
         if pc in P.stored:
             tag(P.reach(pc, pc), "opcode", pc)
-        if forms[0]["mode"] == "rel" and pc + 1 in P.stored:
+        if addressing(forms[0]["op"]).relative and pc + 1 in P.stored:
             tag(P.reach(pc, pc + 1), "branch", pc)
     return tagged
 
@@ -169,11 +171,13 @@ def _pointers(P):
     the facts, at each operand the runs fetch."""
     out = set()
     for pc, forms in P.insn.items():
-        if any(v["mode"] == "ind" for v in forms):
+        if (
+            op := next((v["op"] for v in forms if addressing(v["op"]).jump_pointer), None)
+        ) is not None:
             lows, highs = (
                 (P.f.fetches or {}).get(a, {P.mem[a]}) for a in ((pc + 1) & 65535, (pc + 2) & 65535)
             )
-            out |= {h << 8 | x for h in highs for lo in lows for x in (lo, (lo + 1) & 0xFF)}
+            out |= {x for h in highs for lo in lows for x in pointer_pair(op, lo, h)}
     return out
 
 
@@ -196,7 +200,7 @@ def _mapped(facts, machine):
 
 
 def _accesses(P, pc, forms, node):
-    indirect = forms[0]["mode"] in ("indx", "indy")
+    layouts = [addressing(v["op"]).slots for v in forms]
     for i, store, at in P.accesses(pc):
         loc = P.loc(pc, i, at)
         if store:
@@ -209,26 +213,34 @@ def _accesses(P, pc, forms, node):
                 for o, ins in v["defs"].items()
                 if loc in ins and o not in NONVALUE and (pc, o) in P.ids
             )
-        pointer = indirect and not store and pc in P.slots and i < len(P.slots[pc]) - 1
+        pointer = (
+            not store
+            and pc in P.slots
+            and all(
+                0 <= i < len(slots) and slots[i] in ("pointer-low", "pointer-high")
+                for slots in layouts
+            )
+        )
         yield layout_engine.Access(i, store, tuple(sorted(at)), nodes, not pointer)
 
 
-def _transfer(P, pc, mn, mode):
+def _transfer(P, pc, op):
     lo, hi = (pc + 1) & 65535, (pc + 2) & 65535
-    if mode == "rel" and lo in P.stored:
-        return layout_engine.Transfer((lo,), tuple(branch_target(pc, i) for i in range(256)))
-    if mode == "abs" and mn in ("JMP", "JSR") and (lo in P.stored or hi in P.stored):
+    if addressing(op).relative and lo in P.stored:
+        return layout_engine.Transfer(
+            (lo,), tuple(branch_target(pc, i) for i in range(BYTE_MAX + 1))
+        )
+    if semantics.role(op).ctrl[0] in ("jmp", "jsr") and (lo in P.stored or hi in P.stored):
         return layout_engine.Transfer((lo, hi))
     return None
 
 
 def _instruction(P, pc, forms, node):
-    mode, mn = forms[0]["mode"], forms[0]["mn"]
-    reg = {"STA": "A", "STX": "X", "STY": "Y"}.get(mn)
+    op = forms[0]["op"]
+    form = addressing(op)
+    reg = semantics.role(op).stored
     sources = {P.defs[d][0] for d in P.sources(pc, reg)} if reg else set()
-    modulus = None
-    if mode in memory.INDEXED:
-        modulus = 256 if mode.startswith("zp") else 65536
+    modulus = form.modulus if form.index is not None and not form.indirect else None
     defs = tuple(sorted(P.index_defs(pc))) if modulus else ()
     cyclic = any(q in P.insn and d in P.reach(q, r) for d in defs for q, r in [P.defs[d]])
     return layout_engine.Instruction(
@@ -236,12 +248,12 @@ def _instruction(P, pc, forms, node):
         length=max(v["len"] for v in forms),
         accesses=tuple(_accesses(P, pc, forms, node)),
         modulus=modulus,
-        indirect={"indx": "pre", "indy": "post"}.get(mode),
+        indirect=form.indirect,
         definitions=defs,
         cyclic=cyclic,
         sources=tuple(sorted(q for q in sources if isinstance(q, int))),
-        immediate=(pc + 1) & 65535 if mode == "imm" else None,
-        transfer=_transfer(P, pc, mn, mode),
+        immediate=(pc + 1) & 65535 if form.immediate else None,
+        transfer=_transfer(P, pc, op),
     )
 
 
@@ -270,7 +282,7 @@ def normalize(P, code=None, machine=None):
     mapped = machine is not None and P.f.banks is not None
     return layout_engine.MemoryInput(
         size=65536,
-        index_count=256,
+        index_count=BYTE_MAX + 1,
         instructions=instructions,
         bases=bases,
         accesses=tuple(
@@ -282,7 +294,7 @@ def normalize(P, code=None, machine=None):
         data=tuple(np.flatnonzero(P.song).tolist()),
         pointers=tuple(sorted(_pointers(P))),
         volatile=tuple(_span(lo, hi) for lo, hi in P.volatile),
-        reserved=((_span(256, 512), "$0100 is the stack page"),),
+        reserved=((_span(STACK.start, STACK.stop), f"${STACK.start:04x} is the stack page"),),
         links=tuple(
             sorted(
                 (node(src), node(dst))
@@ -332,5 +344,5 @@ def observed(facts, image, volatile=()):
         facts.accesses,
         np.flatnonzero(code).tolist(),
         np.flatnonzero(loaded | stored).tolist(),
-        ((256, 512), *volatile),
+        ((STACK.start, STACK.stop), *volatile),
     )

@@ -208,7 +208,7 @@ impl<'a> Em<'a, '_> {
         // A `TXS` restoring a saved stack pointer in a callee: `X` must be SP at the saved
         // height, else deopt before it.
         if let (true, false, H::Known(h), [(_, H::Known(hs), _)]) =
-            (*op == *encoding::TXS, self.plan.top, self.nh, self.succ)
+            (*op == encoding::TXS, self.plan.top, self.nh, self.succ)
         {
             let want = self.op(Opc::IntAdd, 1, r1(R::SP), k((hs - h) as u32 & 0xff, 1));
             let bad = self.op(Opc::IntNotEqual, 1, r1(R::X), want);
@@ -247,7 +247,7 @@ impl<'a> Em<'a, '_> {
         match ctl {
             Ctl::Next(n) => {
                 self.account(cyc, maxpen);
-                if *op == *encoding::PLP && self.sh.g.pull_clear {
+                if *op == encoding::PLP && self.sh.g.pull_clear {
                     chk.push((r1(R::D), Why::new(Kind::Decimal, pc)));
                 }
                 self.check(chk, k(next as u32, 2));
@@ -469,7 +469,7 @@ impl<'a> Em<'a, '_> {
             }
             Ctl::Rts(ts) | Ctl::Rti(ts) => {
                 if matches!(ctl, Ctl::Rti(_)) {
-                    let _ = self.stack_ops(pc, *encoding::PLP, &[]);
+                    let _ = self.stack_ops(pc, encoding::PLP, &[]);
                 }
                 let lo = self.pull();
                 let hi = self.pull();
@@ -508,9 +508,13 @@ impl<'a> Em<'a, '_> {
                     zone: false,
                     zfree: false,
                 }];
-                chk.extend(self.stack_ops(pc, *encoding::PHP, &acc));
+                chk.extend(self.stack_ops(pc, encoding::PHP, &acc));
                 self.emit(Opc::Copy, r1(R::I), k(1, 1), NONE, 0);
-                let vec = *encoding::VECTOR;
+                let [lo, hi] = encoding::VECTOR;
+                let vec = Iv {
+                    lo: lo.into(),
+                    hi: hi.into(),
+                };
                 let lo = self.load(k(vec.lo, 2), vec, 0);
                 let hi = self.load(k(vec.hi, 2), vec, 0);
                 let tgt = self.word(lo, hi);

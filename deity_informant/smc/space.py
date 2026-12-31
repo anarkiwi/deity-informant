@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from itertools import product
 
-from deity_informant_6502.isa import OPCODES as OPS, is_rmw, sentinel_lift
-
-from ..call_layout import STACK, REGS
+from deity_informant_6502.call_layout import REGS, STACK
+from deity_informant_6502.isa import OPCODES as OPS
+from deity_informant_6502.isa import is_rmw, sentinel_lift
 
 __all__ = [
     "CHANNELS",

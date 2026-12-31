@@ -9,7 +9,7 @@
 pub mod carry;
 mod coverage;
 pub mod emit;
-mod encoding;
+use di_pcode::encoding;
 pub mod exec;
 mod export;
 pub mod func;

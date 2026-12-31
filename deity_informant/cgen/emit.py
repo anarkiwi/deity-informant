@@ -13,11 +13,11 @@ from __future__ import annotations
 from collections import Counter
 from functools import partial
 
+from deity_informant_6502.call_layout import ENTRY_FLAGS, ENTRY_SP, INITIAL, REGS, SP
+from deity_informant_6502.isa import REGISTER_NAMES
 from deity_informant_analysis import masks
 
 from .._native import NREG  # pylint: disable=import-error
-
-from ..call_layout import ENTRY_FLAGS, ENTRY_SP, INITIAL, REGS, SP
 from ..integer_ops import BIN, CMP, SHIFT, ty
 
 BOOL = {"BOOL_AND": "andi", "BOOL_OR": "ori"}
@@ -132,7 +132,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
     @staticmethod
     def volatile(op):
         """Whether access ``op`` may be volatile."""
-        return op[3] == "volatile"
+        return op[3] in ("volatile", "bus_read", "bus_write")
 
     def space(self, op):
         """What access ``op`` that may be volatile reaches there (``Below.space``): a device
@@ -226,7 +226,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
         a, value = self.read(addr), self.read(val)
         if self.volatile(op):
             assert val[2] == 1, op
-            space, device = self.space(op), partial(self.device, a, value)
+            space, device = self.space(op), partial(self.device, a, value, bus=op[3] == "bus_write")
             if space == "io":
                 device()
                 return
@@ -245,17 +245,17 @@ class Body:  # pylint: disable=too-many-instance-attributes
                 continue
             self.keep(a, part, k)
 
-    def device(self, addr, value=None):
+    def device(self, addr, value=None, *, bus=False):
         """The device's byte at ``addr``, or the write of ``value`` to it."""
+        role = " {di.bus = true}" if bus else ""
         if value is None:
-            return self.op(f"func.call @io_read({addr}) : (i16) -> i8")
-        return self.put(f"func.call @io_write({addr}, {value}) : (i16, i8) -> ()")
+            return self.op(f"func.call @io_read({addr}){role} : (i16) -> i8")
+        return self.put(f"func.call @io_write({addr}, {value}){role} : (i16, i8) -> ()")
 
     def byte(self, addr, k=0):
         """The byte of memory ``k`` past ``addr``."""
-        at, byte = self.index(addr, k), self.new()
-        self.put(f"{byte} = memref.load %M[{at}] : memref<65536xi8>")
-        return byte
+        at = self.index(addr, k)
+        return self.op(f"memref.load %M[{at}] : memref<65536xi8>")
 
     def keep(self, addr, value, k=0):
         """The store of ``value`` to memory ``k`` past ``addr``."""
@@ -263,12 +263,12 @@ class Body:  # pylint: disable=too-many-instance-attributes
 
     def dummy(self, op):
         """A throw-away read: an ``io_read`` when kept, made when its predicate is nonzero."""
-        if op[3] != "volatile" or not self.ctx.keep_dummy:
+        if op[3] not in ("bus_read", "volatile") or not self.ctx.keep_dummy:
             return
         space = self.space(op)
         if space not in ("io", "either"):
             return
-        made = partial(self.device, self.read(op[2][0]))
+        made = partial(self.device, self.read(op[2][0]), bus=op[3] == "bus_read")
         if space == "either":
             made = partial(self.either, made, lambda: None)
         pred = (*op[2], None)[1]
@@ -350,7 +350,9 @@ class Body:  # pylint: disable=too-many-instance-attributes
         self.env, part, self.block_id = {}, 0, i
         self.lines.append(f"  ^b{i}:")
         blk = self.fn["blocks"][i]
-        for op, self.node in zip(blk["ops"], blk.get("nodes") or [i] * len(blk["ops"])):
+        for j, (op, self.node) in enumerate(
+            zip(blk["ops"], blk.get("nodes") or [i] * len(blk["ops"]))
+        ):
             name, self.pc = op[0], op[4] if len(op) > 4 else 0
             if self.pc in self.ctx.dead:
                 # An instruction the run facts show no copy of ran: it traps before any effect.
@@ -388,10 +390,11 @@ class Body:  # pylint: disable=too-many-instance-attributes
                 self.store(op)
             elif op[1] is None:
                 self.dummy(op)
-            elif name == "LOAD":
-                self.write(op[1], self.load(op))
             else:
-                self.write(op[1], self.value(op))
+                val = self.load(op) if name == "LOAD" else self.value(op)
+                copied = blk["copied_to"][j] if "copied_to" in blk else None
+                self._destination(op[1], val, copied)
+                self.write(op[1], val)
         if i + 1 < len(self.fn["blocks"]):
             return self.put(f"cf.br ^b{i + 1}")
         return self.ret()
@@ -428,6 +431,18 @@ class Body:  # pylint: disable=too-many-instance-attributes
         self.put(f"cf.switch {target} : {t}, [default: ^b{i}_d{cases}]")
         self.lines.append(f"  ^b{i}_d:")
         return self.trap(("ind", self.fn["blocks"][i]["pc"], self.fn["pc"], i), op)
+
+    def _destination(self, out, value, copied):
+        """Keep the destination on a register's defining operation through promotion."""
+        slot = out[1] if out[0] == "r" else copied
+        if not self.pc or slot not in REGISTER_NAMES or not self.lines:
+            return
+        text, loc, origin = self.lines[-1].rpartition(" loc(")
+        prefix = f"    {value} = "
+        if loc and text.startswith(prefix):
+            kind = text[len(prefix) :].partition(" ")[0]
+            if kind != "arith.constant":
+                self.lines[-1] = f'{text} loc("register:{slot}:{kind}"({origin})'
 
     def emit(self):
         """The MLIR text of the function."""

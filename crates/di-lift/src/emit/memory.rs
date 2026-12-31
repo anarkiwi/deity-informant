@@ -26,7 +26,21 @@ impl<'a> Em<'a, '_> {
             node: self.inode,
             ..LOp::new(opc, out, a, b, aux)
         };
-        self.f.blocks[self.cur].ops.push(op);
+        let ops = &mut self.f.blocks[self.cur].ops;
+        if opc == Opc::Copy
+            && out.space() == Space::Reg
+            && out.off() < crate::ir::E as u32
+            && a.space() == Space::Unique
+            && a.size() == out.size()
+        {
+            if let Some(producer) = ops
+                .last_mut()
+                .filter(|p| p.pc == op.pc && p.node == op.node && p.out == a)
+            {
+                producer.copied_to = Some(out.off() as u8);
+            }
+        }
+        ops.push(op);
     }
     /// The tag ([`LOp::why`]) of an exit standing for `whys`.
     pub(super) fn exit(&mut self, whys: Vec<Why>) -> u32 {

@@ -191,7 +191,7 @@ def test_rmw_writes_back_before_result(optimize):
     img[0x1000:0x1007] = bytes.fromhex("ee00c0ee04c560")  # INC $C000; INC $C504; RTS
     prog = wholeprog.lift(img, [0x1000], [DEV], optimize=optimize)
     stores = [op[3] for f in prog.functions for op in ops_of(f) if op[0] == "STORE"]
-    assert stores == [None] * (1 if optimize else 2) + ["volatile"] * 2
+    assert stores == [None] * (1 if optimize else 2) + ["bus_write", "volatile"]
     want = [(0xC504, 0, False), (0xC504, 0, True), (0xC504, 1, True)]
     for mem, out in (
         (m := bytearray(img), prog.call(m, 0, log=True)),
@@ -224,7 +224,11 @@ def test_stack_traffic(cycles):
     # Only the entry's return reads its caller's return address from memory.
     assert st["stack_private"] and st["slot_ops"] == 8 and st["stack_ops"] == 2
     callee = prog.functions[1]
-    assert not [op for op in ops_of(callee) if op[0] in ("STORE", "LOAD") and op[3] != "volatile"]
+    assert not [
+        op
+        for op in ops_of(callee)
+        if op[0] in ("STORE", "LOAD") and op[3] not in ("volatile", "bus_read", "bus_write")
+    ]
     prog = lifted("tsx", cycles=cycles)[3]
     st = prog.stats
     assert not st["stack_private"] and st["page1_sites"] == 2 and st["stack_guards"] == 0

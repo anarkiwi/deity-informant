@@ -8,7 +8,14 @@ combination (then the cell is a documented gap).
 
 from __future__ import annotations
 
-from ..call_layout import DUMMY_RETURN, ENCODING, ENTRY_SP, RETURN_BIAS, frame, return_slots
+from deity_informant_6502.call_layout import (
+    DUMMY_RETURN,
+    ENCODING,
+    ENTRY_SP,
+    RETURN_BIAS,
+    frame,
+    return_slots,
+)
 
 _RD_ABS = 0x1400
 _RD_ZP = 0x40

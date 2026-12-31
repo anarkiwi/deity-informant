@@ -8,11 +8,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 
 import numpy as np
-from deity_informant_evidence import banked, runfacts
 from deity_informant_6502 import isa
+from deity_informant_6502.call_layout import ENCODING, MAX_INSTRUCTION, STACK
 from deity_informant_analysis import masks
-
-from .call_layout import ENCODING, MAX_INSTRUCTION, STACK
+from deity_informant_evidence import banked, runfacts
 
 _PHP, _PLP = ENCODING["PHP", "impl"], ENCODING["PLP", "impl"]
 _LDA, _STA, _JMP = ENCODING["LDA", "imm"], ENCODING["STA", "zp"], ENCODING["JMP", "abs"]

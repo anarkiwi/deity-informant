@@ -55,15 +55,20 @@ def narrow(mod, f, op, runs):
 
     def targets(pc):
         points = mod.path_accesses.get((pc, store), ())
-        if not indirect or not mod.modes(pc) <= {"indy", "indx"}:
+        if not indirect or not mod.access.indirect(pc):
             return points
         last = mod.access.last_slots(mod.proof).get((pc, False), -1)
-        if last < 2:
+        if last < 0:
             return points
         slots = [mod.proof.slots.get((pc, False, i)) for i in range(last + 1)]
         if not all(slots) or set(points) != set().union(*slots):
             return points
-        return set().union(*slots[2:])
+        data = [
+            s
+            for i, s in enumerate(slots)
+            if mod.access.slot(pc, i) not in ("pointer-low", "pointer-high")
+        ]
+        return set().union(*data) if data else points
 
     edges = [n for run in runs for n in run]
     at = {

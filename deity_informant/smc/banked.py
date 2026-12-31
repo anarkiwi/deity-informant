@@ -12,12 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from deity_informant_evidence.trace import Facts
-from deity_informant_6502.isa import OPCODES, unpack_status
-from deity_informant_6502.vm import PcodeMPU, PcodeVM
-
-from .. import records, wholeprog
-from ..call_layout import (
+from deity_informant_6502.call_layout import (
     BRK_VECTOR,
     DATA,
     ENCODING,
@@ -28,6 +23,11 @@ from ..call_layout import (
     STACK_OPS,
     frame,
 )
+from deity_informant_6502.isa import OPCODES, unpack_status
+from deity_informant_6502.vm import PcodeMPU, PcodeVM
+from deity_informant_evidence.trace import Facts
+
+from .. import records, wholeprog
 from .classify import Classifier, expected_reads, expected_writes, insn_reads
 from .machines import BANKED, PORT_MASK, PULL, banked_map, banked_rom
 from .oracle import Run, writer_of

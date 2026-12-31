@@ -8,14 +8,17 @@ import pytest
 import test_cgen as cg
 from test_cell_reach import INPUT_RETURN
 
-from test_certified import translated
+from test_certified import proof, started, translated
+from test_certified_scope import POINTED
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from test_portable_storage import LANES, WINDOW
 from test_unused import funcs_of, parsed
 from deity_informant.cgen.access import AccessFacts
 from deity_informant.smc.metrics import recovery
-from deity_informant import devices
+from deity_informant import cgen, devices
 from deity_informant.cgen import inventory, portable, portable_inventory as inv
+from deity_informant.cgen import portable_records
+from deity_informant.cgen.layout import Layout, Table
 from deity_informant.cgen.program import Program
 
 
@@ -126,10 +129,11 @@ def test_volatile_return_guard(prefix):
     img, labels, loaded = cg.assemble(INPUT_RETURN)
     with inventory.collect():
         code, _, info = cg.translate(prefix, img, labels, loaded, sensitive=(0xC0FF,))
-    assert "read_volatile_window" in code
+    assert "read_bus_window(uint16_t address)" in code and "io_bus_read(" in code
     io = info["inventory"]["io"]
     guards = [x for x in io if x["form"] == "volatile_window"]
-    assert guards and all(x["windows"] == [cg.W.IO] for x in guards)
+    assert guards and all(x["access_role"] == "bus" for x in guards)
+    assert all(x["windows"] == [cg.W.IO] for x in guards)
     assert all(x["operation"] == "io_read" and not x["targets"] for x in guards)
     assert all(hi - lo < 0x10000 - 1 for lo, hi in info["memory"].values())
 
@@ -170,7 +174,6 @@ def test_overlapping_pointer_and_data():
         mod=SimpleNamespace(
             access=access,
             proof=SimpleNamespace(slots=slots),
-            modes=access.modes,
             copy_ivs=lambda *_: [(0, (0, 65535))],
         )
     )
@@ -237,3 +240,179 @@ def test_compact_guard(prefix):
     limits = portable._table_limits
     assert dict(limits(fn, {load: portable.Storage("data", 256, 338, False)})) == {test: 82}
     assert not dict(limits(fn, {load: portable.Storage("data", 256, 511, False)}))
+
+
+def test_dead_read_is_data_and_rmw_write_is_bus(prefix, tmp_path):
+    source = """
+    entry: LDA $C010
+           LDA #1
+           STA $C000,X
+           INC $C011
+           RTS
+    end:
+    """
+    image, labels, loaded = cg.assemble(source)
+    sensitive = tuple(range(0xC000, 0xC100))
+    with inventory.collect():
+        code, header, info = cg.translate(prefix, image, labels, loaded, sensitive=sensitive)
+    cg.play(tmp_path, code, header, image, labels, cg.entry_calls([0, 255]), sensitive)
+    roles = [(r["operation"], r["access_role"]) for r in info["inventory"]["io"]]
+    assert roles == [
+        ("io_read", "data"),
+        ("io_read", "bus"),
+        ("io_write", "data"),
+        ("io_read", "data"),
+        ("io_write", "bus"),
+        ("io_write", "data"),
+    ]
+    assert "io_bus_write(" in code and "io_bus_read(" in code
+
+
+def test_slot_direction_and_pointer_alias():
+    access = AccessFacts(bytes([0xB1, 0xFF]))
+    assert access.pointer(0) == (255, 0)
+    assert [access.slot(0, i) for i in range(4)] == ["pointer-low", "pointer-high", "data", None]
+    facts = SimpleNamespace(
+        slots={(0, False, 0): {255}, (0, False, 1): {0}, (0, False, 2): {0, 1}},
+        accesses={(0, False): {255, 0, 1}},
+    )
+    assert access.data(facts, 0, False) == {0, 1}
+    mixed = AccessFacts(bytes([0xB1, 0xFF]), {0: [0xB1, 0xAD]})
+    assert mixed.slot(0, 0) is None and mixed.data(facts, 0, False) == {255, 0, 1}
+    partial = SimpleNamespace(slots={(0, False, 1): {0}}, accesses=facts.accesses)
+    assert access.data(partial, 0, False) == {255, 0, 1}
+
+
+def test_mixed_indirect_store_keeps_bus_read(prefix, tmp_path):
+    image, labels, loaded = cg.assemble(POINTED)
+    entries, states, name = started(image, labels, ("init", "play"), [0])
+    facts = proof(image, labels, ("init", "play"), accs=[0])
+    sensitive = (0xC011, 0xC013)
+    with inventory.collect():
+        code, _, info = cgen.translate(
+            image,
+            entries,
+            [cg.W.IO],
+            sensitive,
+            translation=cgen.Translation(loaded=loaded, states=states, prologue=name, proof=facts),
+            output=cgen.Output(prefix=prefix, header="t.h"),
+        )
+    calls = [("init", 0)] + [("play", 0)] * 8
+    assert cg.play(tmp_path, code, info["headers"], image, labels, calls, sensitive) == len(calls)
+    assert any(
+        row["access_role"] == "bus" and labels["put"] in row["pcs"]
+        for row in info["inventory"]["io"]
+    )
+
+
+def test_record_evidence(prefix):
+    body = """
+    func.func private @output(%i:i8,%j:i8,%buf:memref<65536xi8>) {
+      %one=arith.constant 1:i8
+      %s=arith.shli %i,%one:i8
+      %t=arith.shli %j,%one:i8
+      %a=arith.extui %s:i8 to i16
+      %b=arith.extui %t:i8 to i16
+      %p=arith.constant 32:i16
+      %q=arith.constant 33:i16
+      %r=arith.addi %a,%p:i16
+      %u=arith.addi %a,%q:i16
+      %v=arith.addi %b,%q:i16
+      %x=arith.index_castui %r:i16 to index
+      %y=arith.index_castui %u:i16 to index
+      %z=arith.index_castui %v:i16 to index
+      %d=memref.load %buf[%x]:memref<65536xi8>
+      %e=memref.load %buf[%y]:memref<65536xi8>
+      %f=memref.load %buf[%z]:memref<65536xi8>
+      %io=arith.constant -16368:i16
+      func.call @io_write(%io,%d):(i16,i8)->()
+      return
+    }
+    func.func @play(%buf:memref<65536xi8>) {
+      %i=arith.constant 3:i8
+      func.call @output(%i,%i,%buf):(i8,i8,memref<65536xi8>)->()
+      return
+    }
+    """
+    funcs = funcs_of(parsed(prefix, body))
+    f = funcs["output"]
+    first, second, other = loads = [op for op in f.walk() if op.name == "memref.load"]
+    obj = portable.Storage("ram", 32, 39, True)
+    mod = SimpleNamespace(storage=dict.fromkeys(loads, obj), group_state=("ram",), funcs=[f])
+    sources = portable_records.destinations(mod, MODEL, lambda *_: [0xC010])
+    assert sources[0][first] == {"test_mode"}
+    sources[1][second].update(("test_data", "test_mode"))
+
+    def recover(*ops, layout=None):
+        return portable_records.recover(mod, {f: [(op, ()) for op in ops]}, sources, layout)
+
+    assert not recover(first)[1]
+    assert not recover(first, other)[1]
+    labels, records = recover(*loads)
+    assert labels["ram", 1] == "test_offset"
+    assert records["ram"] == ("records_0020", ("test_mode", "test_offset"))
+    given = Layout([Table(32, 4, "instrument", stride=2)])
+    assert recover(*loads, layout=given)[1]["ram"][1] == ("instrument", "test_offset")
+    assert given.views == {"instrument": 32}
+    play = funcs["play"]
+    call = next(op for op in play.walk() if op.name == "func.call")
+    f.mod = SimpleNamespace(sites={"output": [(play, call)]})
+    assert not list(portable._edge_addresses(f, first))
+    direct = funcs_of(parsed(prefix, body.replace("extui %s", "extui %i")))["output"]
+    direct.mod = f.mod
+    load = next(op for op in direct.walk() if op.name == "memref.load")
+    assert list(portable._edge_addresses(direct, load)) == [(35, 36)]
+
+
+def test_switch_selector_bounds(prefix):
+    body = """
+    func.func @play(%x:i8,%ram:memref<65536xi8>)->i8 {
+      %base=arith.constant 256:i16
+      %w=arith.extui %x:i8 to i16
+      %a=arith.addi %w,%base:i16
+      %i=arith.index_castui %a:i16 to index
+      %v=memref.load %ram[%i]:memref<65536xi8>
+      cf.switch %x:i8, [default: ^end(%x:i8), 1: ^end(%v:i8), 255: ^end(%v:i8)]
+    ^end(%r:i8):
+      return %r:i8
+    }
+    """
+    f = funcs_of(parsed(prefix, body))["play"]
+    load = next(op for op in f.walk() if op.name == "memref.load")
+    assert set(portable._edge_addresses(f, load)) == {(257, 258), (511, 512)}
+
+
+@pytest.mark.parametrize(("other", "role"), [(4, "flags"), (12, "packed_bits"), (3, None)])
+def test_bitfield_evidence(prefix, other, role):
+    f = funcs_of(
+        parsed(
+            prefix,
+            f"""
+    func.func @play(%x:i8) -> (i8,i8) {{
+        %a=arith.constant 1:i8
+        %b=arith.constant {other}:i8
+        %lo=arith.andi %x,%a:i8
+        %hi=arith.andi %b,%x:i8
+        return %lo,%hi:i8,i8
+    }}
+    """,
+        )
+    )["play"]
+    assert portable_records._masked(f, f.blocks[0].args[0][0]) == role
+
+
+def test_player_preserves_consumed_reads_without_bus_reads(prefix, tmp_path):
+    image, labels, loaded = cg.assemble("""
+    entry: LDA $C010
+           STA $C000,X
+           RTS
+    end:
+    """)
+    with inventory.collect():
+        code, header, info = cg.translate(prefix, image, labels, loaded)
+    assert "io_bus_read(" not in code
+    assert [(r["operation"], r["access_role"]) for r in info["inventory"]["io"]] == [
+        ("io_read", "data"),
+        ("io_write", "data"),
+    ]
+    cg.play(tmp_path, code, header, image, labels, cg.entry_calls([0, 255]), ())

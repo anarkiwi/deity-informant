@@ -232,3 +232,72 @@ observe reads. EmitC retains explicit loads and passes loaded values into
 outlined helpers. This exposes the reads still present in the lowered MLIR.
 It does not recover reads eliminated earlier in lifting or make storage
 volatile. Apply instrumentation before compiling the C.
+
+### External data names
+
+Pass a layout to the output stage when a format reader knows the data.
+For example, two tables of interleaved bytes can describe a record.
+
+```python
+from deity_informant import cgen
+from deity_informant.cgen.layout import Table
+
+layout = [
+    Table(0x3000, 32, "instruments", stride=2),
+    Table(0x3001, 32, "envelopes", stride=2),
+    Table(0x3200, 64, "pitch", before=1),
+]
+code, header, info = cgen.translate(
+    image, entries, volatile, translation=inputs, output=cgen.Output(layout=layout)
+)
+```
+
+The `layout=` keyword also works on `translate`, `render` and `render_portable`.
+For standalone MLIR with `translate_portable`, the same keyword names
+physical storage. Logical C views require the shared C output path.
+Each entry may be a Table, a tuple in field order, a mapping, or an object
+with the same attributes. A table describes `length` byte positions at
+`address + n * stride`. The optional `before` permits an index base below
+the first entry. An interior reference receives an offset suffix.
+Use valid, distinct C identifiers and distinct table origins.
+
+DI resolves overlapping declarations at the nearest covering origin.
+A complete physical array or scalar can take its table name. Indexed
+views and fields within a shared object need matching byte evidence.
+Irregular or relocating storage retains its generated name when the
+declaration cannot establish the same identity across states.
+`info["layout"]["storage"]` maps original storage symbols to their new
+names. `info["layout"]["views"]` maps caller-supplied field and view
+names to base addresses. Data names leave execution proofs, the hardware
+map, and `Translation.tables` unchanged. The optional `points`, `values`
+and `index` fields are available to format-aware clients.
+
+### Bus operations and control flow
+
+`io_bus_read` and `io_bus_write` name explicitly identified bus cycles.
+They use the same host callbacks as the ordinary data operations. Sensitive
+reads retain their order even when no computation uses their result.
+
+Use the default `sensitive_reads=()` on `translate` for a player when
+the device model has no read-sensitive addresses. This permits unused
+bus reads to disappear. The model's sensitive reads are always included.
+To check an exact bus trace, pass every volatile address in
+`sensitive_reads`. The full replay scorecard uses this mode.
+A word can cross branches as a single value even when the high byte
+has a mask. The output still performs each byte store in program order.
+Record names such as `flags`, `packed_bits` and `shift_count` describe
+observed operations. A supplied layout can provide format-specific names.
+The default keeps structured branches in their original functions.
+`Output(outline=None)` extracts shared continuations and
+`Output(outline=True)` also permits separate branch helpers.
+
+### Source registers in C
+
+For a byte written directly to a register or copied there from the
+immediately preceding result of the same instruction, DI retains the
+destination alongside the producer's MLIR location. If the operation
+and result width survive, EmitC can use a name such as `reg_a_1234`
+for a local that holds the value written to A at $1234. Storage,
+record and operand roles take precedence. A name refers to the source
+operation, not to a register assignment in the compiled C. Fused or
+ambiguous origins and unproven merges can leave ordinal names.

@@ -82,6 +82,8 @@ pub mod mem {
     pub const BANK: u32 = 16;
     /// A device in a bank's I/O window.
     pub const IO: u32 = 32;
+    /// A bus-only access identified by the instruction provider.
+    pub const BUS_ONLY: u32 = 64;
     /// A store made only where its address lies inside its table object ([`crate::Opts::guarded`]):
     /// a later load of its address reads memory, whether the store was made or not.
     pub const GUARD: u32 = 128;
@@ -104,6 +106,8 @@ pub struct LOp {
     pub ins: [Vn; 2],
     pub aux: u32,
     pub pc: u16,
+    /// Register receiving the result through a same-instruction copy, before pruning.
+    pub copied_to: Option<u8>,
     pub why: u32,
     /// The plan node emitting the op, numbered in its function's emission order (0: none).
     pub node: u32,
@@ -125,6 +129,7 @@ impl LOp {
             ins: [a, b],
             aux,
             pc: 0,
+            copied_to: None,
             why: 0,
             node: 0,
         }

@@ -189,6 +189,10 @@ def test_indexed_word_wraps_before_storage_offset(prefix, monkeypatch, runs, cer
     mod.addr_sets = {(0x1000, False): runs, (0x1001, True): runs}
     monkeypatch.setattr(mod, "certified", lambda _fn, _op: certified)
     text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
+    assert mod.helper_parameters["word_join_"] == ("low", "high")
+    assert "word_join" not in mod.helper_parameters
+    assert mod.helper_parameters["read_data_0002_at"] == ("base", "position")
+    assert mod.helper_parameters["store_data_0002_at"] == ("base", "position", "value")
     assert "callee = @word_join_" in text
     assert "callee = @read_data_0002_at" in text
     assert "callee = @store_data_0002_at" in text

@@ -154,3 +154,28 @@ regressed and worst input where a direction is defined. Legacy JSONL rows
 with a verified `calls` count support shared metrics only. Missing historical
 checks supply no coverage evidence. A replay establishes agreement only
 for the states, calls and observable data checked.
+
+## Paired readability
+
+The source metrics include [temporary lifetimes, single-use helpers, word
+continuity, field accesses and effective address complexity](quality-structure.md).
+An inventory word recognized by the lifter can still be split and joined
+on a loop backedge in C. Compare `loop_rejoins_per_pc` and `rejoin_fraction`
+with `word_recovery`. The per-PC costs use distinct executed play PCs,
+including for source bytes, temporaries, expressions and helper counts.
+
+`io_bus_read_sites` and `io_bus_write_sites` count bus-only inventory
+operations. The corresponding `io_data_*` counts cover data operations.
+When explicit roles are unavailable the scorer uses the CPU provider's
+bus classifications across all recorded opcode variants and copies. An
+ambiguous direction, missing opcode or missing PC contributes to
+`io_unknown_*`. A C call with an unused result can still be a data read.
+
+Each metric reports missing observations among strict passes. Empty
+populations have no rate. With a baseline, `paired_before` and
+`paired_after` are means over identical eligible workloads for that
+metric. `regressions.csv` records directional changes and new failures,
+keyed by digest, song and play count. Interpret timings separately from
+syntax changes. A fall in the number of functions can increase the maximum
+statements per function. Inspect both the per-function maxima and whole
+translation counts.

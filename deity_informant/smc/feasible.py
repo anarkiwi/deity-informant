@@ -8,9 +8,10 @@ refuted cell records the first rule it fails.
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+from deity_informant_6502.call_layout import BYTE_MAX
 from deity_informant_analysis.strided import meet
 
-from ..call_layout import BYTE_MAX
 from .machines import STACK as _STACK
 
 __all__ = ["Verdict", "decide", "refuted_cells"]

@@ -11,11 +11,11 @@ import weakref
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+from deity_informant_6502.call_layout import BRK_VECTOR, DUMMY_RETURN, INITIAL, SP, frame
 from deity_informant_6502.isa import OPCODES
 from jennings.devices.mpu6502 import NativeMPU
 from jennings.memory import NativeMemory
 
-from ..call_layout import BRK_VECTOR, DUMMY_RETURN, INITIAL, SP, frame
 from .classify import Classifier, expected_writes, insn_reads
 from .machines import FLAT
 from .space import store_channel

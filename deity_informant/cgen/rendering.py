@@ -19,6 +19,7 @@ from . import (
     mlir,
     portable,
     portable_cost,
+    portable_devices,
     portable_inventory,
     portable_storage,
     portable_units,
@@ -26,6 +27,7 @@ from . import (
 )
 from .access import AccessFacts
 from .func import site_pc
+from .layout import Layout
 from .program import code_facts, layout_facts, prologue_name
 from .regions import Memory, code_bytes, pointer_pairs
 from .scratch import cyclic_scratch, scratch_bytes
@@ -130,7 +132,9 @@ def _module(p, top, memory, symbols, regfile):
         mod.paths = code_facts(p)
         mod.path_accesses = mod.paths.accesses
     mod.extents = p.extents
-    mod.live = masks.mask(p.live, size=65536)
+    certificates = p.proof.certificates if p.proof is not None else ()
+    carried = (a for cert in certificates for a in cert.get("own", {}).get("live", ()))
+    mod.live = masks.mask(p.live, at=carried, size=65536)
     mod.insn, mod.fixed = insn, mem.code
     if p.fixed is not None:
         folded = masks.mask(at=p.fixed, size=65536)
@@ -246,22 +250,24 @@ def _prepare(p, prefix, timed):
     return _Prepared(mod, states, funcs, traps, whys)
 
 
-def _materialize(p, mod, states, *, stable=False):
+def _materialize(p, mod, states, *, stable=False, layout=None):
     modules = portable.materialize(
         mod,
         ((key, _held(p, image), rows) for key, (_, image, rows) in states.items()),
         prologue_name(p),
         stable=stable,
+        layout=layout,
     )
 
     planner.record(modules)
     return modules
 
 
-def portable_modules(p, prefix=None, *, stable=True):
+def portable_modules(p, prefix=None, *, stable=True, layout=None):
     """Emit the initialized MLIR of each state directly, without constructing C syntax."""
     prepared = _prepare(p, prefix, lambda _: None)
-    return _materialize(p, prepared.mod, prepared.states, stable=stable)
+    names = Layout(layout) if layout is not None else None
+    return _materialize(p, prepared.mod, prepared.states, stable=stable, layout=names)
 
 
 def _incoming(prepared, image, functions):
@@ -307,7 +313,8 @@ def render(
     split=False,
     compact=True,
     preserve_loads=False,
-    outline=True,
+    outline=False,
+    layout=None,
 ):
     """Compile standard MLIR into shared C, per-state storage, and execution metadata."""
     times = {}
@@ -320,7 +327,8 @@ def render(
 
     prepared = _prepare(p, prefix, timed)
     mod = prepared.mod
-    modules = _materialize(p, mod, prepared.states, stable=True)
+    layout = Layout(layout) if layout is not None else None
+    modules = _materialize(p, mod, prepared.states, stable=True, layout=layout)
     timed("lower")
     sites = portable_cost.Sites(mod)
     files, headers, maps = portable_units.compile_units(
@@ -332,10 +340,22 @@ def render(
         sites,
         compact=compact,
         outline=outline,
-        semantics=portable_inventory.semantics(mod, p),
+        semantics=portable_inventory.semantics(mod, p, layout),
+        names=p.names,
+        tables=(
+            portable_devices.offsets(
+                mod,
+                (_held(p, row[1]) for row in prepared.states.values()),
+                portable_inventory._targets,
+            )
+            if mod.proof and p.names
+            else {}
+        ),
         preserve_loads=preserve_loads,
     )
     info = sites.finish(prepared, p, files, maps, lines)
+    if layout is not None:
+        info["layout"] = {"storage": layout.storage, "views": layout.views}
     timed("emit")
     functions = {
         f.name: {
@@ -408,7 +428,7 @@ def render(
     return files if split else files[None], next(iter(headers.values())), info
 
 
-def render_portable(program, header="cgen.h", *, prefix=None, split=False):
+def render_portable(program, header="cgen.h", *, prefix=None, split=False, layout=None):
     """Return common C, initialized headers by state, and code source maps by filename."""
-    code, _, info = render(program, header, prefix, split=split)
+    code, _, info = render(program, header, prefix, split=split, layout=layout)
     return code, info["headers"], info["source_maps"]

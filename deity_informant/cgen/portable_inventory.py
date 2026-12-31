@@ -2,10 +2,11 @@
 
 from collections import Counter, defaultdict
 
-from deity_informant_6502.isa import OPCODES
+from deity_informant_6502.call_layout import PUSHES, STACK, STACK_OPS
+from deity_informant_6502.isa import addressing
 from deity_informant_analysis import masks
 
-from . import portable_roles, portable_storage, regions
+from . import portable_records, portable_roles, portable_storage, regions
 from .emit import SCRATCH
 from .func import is_write
 
@@ -74,7 +75,9 @@ def _emitted(mod, sites):
             if rec[0] == "pc":
                 _, name, _, _, ops = rec
                 for op in ops:
-                    kept[name, op.pc].add(op.prop("callee") or op.name)
+                    kept[name, op.pc].add(
+                        (op.prop("callee") or op.name).replace("@io_bus_", "@io_")
+                    )
             elif rec[0] == "check":
                 _, _, op, name, _ = rec
                 kept[name, op.pc].add(op.prop("callee"))
@@ -119,11 +122,12 @@ def _collect(mod, program, sites):
             device = tuple(a for a in targets if mod.mem.io[a])
             form, group = _register(program, device, f.addr_iv(op))
             if op in mod.discards:
-                form, group = "volatile_window", mod.volatile_reader
+                form, group = "volatile_window", mod.volatile_readers[bool(op.prop("di.bus"))]
             io.append(
                 {
                     "function": name,
                     "operation": call[1:],
+                    "access_role": "bus" if op.prop("di.bus") else "data",
                     "form": form,
                     "group": group,
                     "pcs": mod.copies_of(f.name, op.pc),
@@ -137,7 +141,7 @@ def _collect(mod, program, sites):
 def _evidence(mod, program):
     sites = defaultdict(set)
     for (pc, write), targets in mod.path_accesses.items():
-        mode = OPCODES[program.image[pc]][1] if pc in program.starts else "unknown"
+        mode = addressing(program.image[pc]).mode if pc in program.starts else "unknown"
         row = (int(pc), "write" if write else "read", len(targets) > 1, mode)
         for a in targets:
             sites[int(a)].add(row)
@@ -236,7 +240,10 @@ def _stacks(mod, accesses):
     for fn, rows in accesses.items():
         for op, _ in rows:
             obj = mod.storage[op]
-            if (obj.low, obj.high) != (256, 511) or op.name not in ("memref.load", "memref.store"):
+            if (obj.low, obj.high) != (STACK.start, STACK.stop - 1) or op.name not in (
+                "memref.load",
+                "memref.store",
+            ):
                 continue
             address = fn.address(op)
             addition = fn.defining(address, "arith.ori", "arith.addi")
@@ -244,19 +251,15 @@ def _stacks(mod, accesses):
                 continue
             for x, y in (addition.args, reversed(addition.args)):
                 if (
-                    fn.const_of(y) != 256
+                    fn.const_of(y) != STACK.start
                     or not (ext := fn.defining(x, "arith.extui"))
                     or fn.types[ext.args[0]] != "i8"
                 ):
                     continue
                 pcs = mod.copies_of(fn.name, op.pc)
-                names = (
-                    {"PHA", "PHP", "JSR", "BRK"} if is_write(op) else {"PLA", "PLP", "RTS", "RTI"}
-                )
+                opcodes = PUSHES if is_write(op) else STACK_OPS - PUSHES
                 if all(
-                    pc is not None
-                    and pc not in mod.opcodes
-                    and OPCODES[mod.mem.image[pc]][0] in names
+                    pc is not None and pc not in mod.opcodes and mod.mem.image[pc] in opcodes
                     for pc in pcs
                 ):
                     sites[obj.name].update(pcs)
@@ -283,6 +286,13 @@ def _layout(mod, state, owners, evidence, roles, signatures, stacks):
             modes = sorted({site[3] for site in row["sites"]})
             if modes:
                 signatures.add(f"modes/{row['kind']}/{row['lifetime']}/" + "+".join(modes))
+    for obj in mod.carried:
+        row = rows[obj.name] = _row(obj, state, mod)
+        row["runs"] = [[obj.low, obj.high + 1]]
+        held = {a: ("constant_state",) for a in range(obj.low, obj.high + 1)}
+        _describe(row, evidence, held, ())
+        row["lifetime"] = "carried"
+        signatures.add(_signature(row))
     unclassified = [r["backing"] for r in mutable if not r["roles"]]
     if mod.group_state and len(mutable) > 1:
         rows["mlir_state"] = _state(mutable)
@@ -304,7 +314,7 @@ def _slot(fn, op, targets):
         return "data"
     names = set()
     for pc, (lo, hi) in mod.copy_ivs(fn, op):
-        if not mod.modes(pc) <= {"indx", "indy"}:
+        if not mod.access.indirect(pc):
             names.add("data")
             continue
         if not mod.proof or not mod.proof.slots:
@@ -313,11 +323,7 @@ def _slot(fn, op, targets):
         for i in range(last + 1):
             at = mod.proof.slots.get((pc, False, i), ())
             if any(lo <= a <= hi and a in targets for a in at):
-                names.add(
-                    ("pointer_low", "pointer_high")[i]
-                    if i < 2
-                    else "data" if i == last else "unknown"
-                )
+                names.add((mod.access.slot(pc, i) or "unknown").replace("-", "_"))
     return names.pop() if len(names) == 1 else "unknown"
 
 
@@ -344,7 +350,7 @@ def _regions(mod, accesses, roles, local):
                 "targets": list(at),
             }
             if origin["pcs"] and all(
-                pc is not None and mod.modes(pc) <= {"indx", "indy"} for pc in origin["pcs"]
+                pc is not None and mod.access.indirect(pc) for pc in origin["pcs"]
             ):
                 origin.update(indirect=True, view_id=getattr(op, "view_id", None))
             row = {"function": fn.name, "name": obj.name, "index": index, "origins": [origin]}
@@ -456,14 +462,14 @@ def report(mod, program, info, *, sites=None):
 def _view_role(values, write):
     """Prefer the destination of a read to a copy of its value."""
     if write:
-        return next(iter(values)) if len(values) == 1 else None
+        return next(iter(values)) if len(values) == 1 and "literal" not in values else None
     for role in ("pointer", "io_selector", "selector", "io_data", "predicate"):
         if role in values:
             return role
     return None
 
 
-def _views(mod, accesses):
+def _views(mod, accesses, layout=None):
     """Role-qualified names for flat storage with exact fixed or byte-indexed bases."""
     roles, _, selectors, _ = portable_roles.classify(mod, accesses, label=_view_role)
     movements = defaultdict(set)
@@ -485,6 +491,12 @@ def _views(mod, accesses):
             if obj.low <= base <= obj.high:
                 grouped[obj, base].update(targets)
     for (obj, base), cells in grouped.items():
+        if layout is not None:
+            if obj.name in layout.storage.values():
+                continue
+            if name := layout.view(base, cells):
+                yield (obj.name, int(base - obj.low)), name
+                continue
         changes = set.intersection(*(movements[a] for a in cells))
         if len(changes) > 1:
             changes.discard("latch")
@@ -494,15 +506,15 @@ def _views(mod, accesses):
         elif len(common) == 1 and None not in common:
             role = common.pop()
         else:
-            role = "state" if obj.writable else "table"
+            role = ("global" if obj.size == 1 else "state") if obj.writable else "table"
         yield (obj.name, int(base - obj.low)), f"{role}_{base:04x}"
 
 
-def semantics(mod, program):
+def semantics(mod, program, layout=None):
     """Pass names for canonical addresses and logical views without moving storage."""
     from deity_informant_emitc import Semantics  # pylint: disable=import-outside-toplevel
 
-    addresses, views = {}, {}
+    addresses, views, records = {}, {}, {}
     if program.names:
         for addr in mod.mem.io.nonzero()[0].tolist():
             if (reg := program.names(addr)) and reg.addr == addr:
@@ -511,5 +523,21 @@ def semantics(mod, program):
     addresses = {a: name for a, name in addresses.items() if counts[name] == 1}
     if mod.proof:
         _, accesses, _ = _collect(mod, program, None)
-        views = dict(_views(mod, accesses))
-    return Semantics({(call, 0): addresses for call in ("io_read", "io_write")}, views)
+        if layout is not None:
+            layout.taken.update(addresses.values())
+        sources = portable_records.destinations(mod, program, _targets)
+        labels, records = portable_records.recover(mod, accesses, sources, layout)
+        views = {
+            key: (
+                f"{labels[key]}_{name[-4:]}"
+                if key in labels and not (layout and name in layout.views)
+                else name
+            )
+            for key, name in _views(mod, accesses, layout)
+            if key[0] not in records
+        }
+    return Semantics(
+        {(call, 0): addresses for call in ("io_read", "io_write", "io_bus_read", "io_bus_write")},
+        views,
+        records,
+    )

@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-
 import numpy as np
+from deity_informant_6502.call_layout import STACK
 from deity_informant_analysis import masks
 from deity_informant_analysis.flow import graph as cfg
 
 from .. import _native
-from ..call_layout import STACK
 
 #: Widest address interval treated as bounded; wider accesses are of unknown address.
 BOUNDED = 0x200

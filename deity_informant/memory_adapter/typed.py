@@ -2,10 +2,10 @@
 
 from collections import defaultdict
 
+from deity_informant_6502.call_layout import ENCODING, RETURN_BIAS
 from deity_informant_analysis.flow.graph import LEN
 from deity_informant_analysis.masks import mask
 
-from ..call_layout import ENCODING, RETURN_BIAS
 from .display import snapshot
 from .extents import observed
 

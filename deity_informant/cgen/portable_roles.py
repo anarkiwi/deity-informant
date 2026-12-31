@@ -52,7 +52,7 @@ def _feeds(f):
 
 def _inputs(f, value):
     """All immediate producers flowing into a store, through incoming CFG edges."""
-    for v in _arms(f, value, selects=False):
+    for v in alternatives(f, value, selects=False):
         if (op := f.defs.get(v)) is None:
             yield "parameter"
         elif op.name == "arith.constant":
@@ -88,7 +88,7 @@ def classify(mod, accesses, *, label=_role):
                 (inputs if write else feeds)[a].update(values)
     if mod.proof:
         for (pc, write, slot), at in (mod.proof.slots or {}).items():
-            if not write and slot in (0, 1) and mod.modes(pc) <= {"indx", "indy"}:
+            if not write and mod.access.slot(pc, slot) in ("pointer-low", "pointer-high"):
                 for a in at:
                     feeds[int(a)].add("pointer")
     roles = {a: label(v, True) for a, v in inputs.items() if v}
@@ -98,7 +98,7 @@ def classify(mod, accesses, *, label=_role):
     return roles, local, {a for a, v in feeds.items() if "selector" in v}, operands
 
 
-def _arms(fn, value, *, selects=True):
+def alternatives(fn, value, *, selects=True):
     """Value alternatives at a store, through block arguments and optionally selects."""
     todo, seen = [value], set()
     while todo:
@@ -180,7 +180,7 @@ def movements(accesses, selectors):
             if op.name != "memref.store" or not at:
                 continue
             cells = set(at)
-            changes = {_update(fn, op, v, cells, targets) for v in _arms(fn, op.args[0])}
+            changes = {_update(fn, op, v, cells, targets) for v in alternatives(fn, op.args[0])}
             if not changes or None in changes:
                 continue
             kinds = {kind for kind, _ in changes}

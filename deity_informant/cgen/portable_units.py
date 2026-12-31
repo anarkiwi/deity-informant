@@ -5,7 +5,16 @@ from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 
-from . import mlir, portable_tails, units, relocations
+from . import (
+    mlir,
+    portable_devices,
+    portable_names,
+    portable_shifts,
+    portable_tails,
+    portable_words,
+    units,
+    relocations,
+)
 
 _STATE = object()
 
@@ -50,8 +59,12 @@ def _entry(op):
     return replace(op, props=props, regions=[[replace(entry, args=entry.args[:1]), *blocks[1:]]])
 
 
-def _partition(text, entries, init, split, *, relocatable=True, members=()):
+def _partition(text, entries, init, split, *, relocatable=True, members=(), parameters=None):
     ops = mlir.parse(text).regions[0][0].ops
+    portable_words.carry(ops)
+    shifts = portable_shifts.fold(ops)
+    if parameters is not None:
+        parameters.update(shifts)
     if relocatable:
         ops = relocations.separate(ops, init)
     symbols = {op.prop("sym_name"): op for op in ops}
@@ -125,6 +138,27 @@ def _body_key(ops):
                 )
 
 
+def _bus_aliases(ops):
+    """Expose bus cycles in C while keeping the host ABI of the portable module."""
+    bindings = {}
+    for fn in ops:
+        if fn.name == "func.func":
+            for block in fn.regions[0]:
+                for op in block.ops:
+                    if op.name != "func.call" or not op.where.startswith(('"bus:', '"bus"')):
+                        continue
+                    host = op.prop("callee")
+                    if host in ("@io_read", "@io_write"):
+                        alias = host.replace("@io_", "@io_bus_")
+                        bindings[host[1:]] = alias[1:]
+                        op.props = op.props.replace(host, alias)
+    if bindings:
+        for fn in tuple(ops):
+            if alias := bindings.get(fn.prop("sym_name")):
+                ops.append(replace(fn, props=fn.props.replace(fn.prop("sym_name"), alias)))
+    return "".join(f"#define {alias} {name}\n" for name, alias in bindings.items())
+
+
 def compile_units(
     modules,
     entries,
@@ -135,8 +169,10 @@ def compile_units(
     *,
     compact=True,
     preserve_loads=False,
-    outline=True,
+    outline=False,
     semantics=None,
+    names=None,
+    tables=None,
 ):
     """Compile one common code body and one header per state. The state unit owns data."""
     from deity_informant_emitc import Options, emit  # pylint: disable=import-outside-toplevel
@@ -150,7 +186,9 @@ def compile_units(
             scalarize=not relocatable,
             group_state=bool(members),
             preserve_loads=preserve_loads,
-            outline=outline,
+            outline=outline is not False,
+            shared_only=outline is None,
+            reuse_temporaries=False,
             imported_data=body and compact and not split and not relocatable,
         )
         result = emit(text, options=options, semantics=semantics)
@@ -162,10 +200,17 @@ def compile_units(
     reference = None
     stem = Path(header).stem
     include = f'#include "{header}"\n'
+    parameters = dict(getattr(sites.mod, "helper_parameters", {}))
     for item in modules:
         groups = dict(
             _partition(
-                item["module"], entries, init, split, relocatable=relocatable, members=members
+                item["module"],
+                entries,
+                init,
+                split,
+                relocatable=relocatable,
+                members=members,
+                parameters=parameters,
             )
         )
         state = groups.pop(_STATE, None)
@@ -184,14 +229,27 @@ def compile_units(
     files = {}
     for key, ops in code.items():
         frames = () if relocatable else portable_tails.share(ops, sites)
+        prelude = ("" if split else include) + _bus_aliases(ops)
         sites.annotate(ops, frames)
+        origins = {}
+        if semantics is not None:
+            semantics = replace(
+                semantics, parameters=parameters.copy(), indexed={}, sinks={}, values={}
+            )
+            origins = portable_devices.recover(ops, semantics, tables, names)
+            portable_names.hints(ops, entries, semantics, mod=sites.mod)
         result = compile_module(_module(ops), body=True)
         suffix = key or "shared"
         if key and key.rstrip("_") in ("state", "shared"):
             suffix += "_"
         name = f"{stem}_{suffix}.c" if split else None
-        files[name] = result.source if split else include + result.source
-        maps[name] = {n + int(not split): loc for n, loc in result.source_map.items()}
+        files[name] = prelude + result.source
+        maps[name] = {n + prelude.count("\n"): loc for n, loc in result.source_map.items()}
+        if origins:
+            for line, labels in maps[name].items():
+                maps[name][line] = tuple(
+                    v for label in labels for v in origins.get(label, (label,))
+                )
         sites.record(name, maps[name])
         for owner, pieces in result.pieces.items():
             sites.pieces.setdefault(owner, []).extend(pieces)

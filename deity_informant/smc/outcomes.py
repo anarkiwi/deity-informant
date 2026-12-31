@@ -7,9 +7,10 @@ checked against its records; any other banked program's outcome is its cells' li
 
 from __future__ import annotations
 
+from deity_informant_6502.call_layout import unused_stack
 from deity_informant_evidence import trace
+
 from deity_informant import wholeprog
-from ..call_layout import unused_stack
 
 from .banked import lift_check
 from .expect import lift_reason
