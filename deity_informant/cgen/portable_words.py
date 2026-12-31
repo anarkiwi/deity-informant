@@ -57,10 +57,14 @@ def _incoming(f, pair, available, joins, dom):
                     break
                 block = dom[block]
         edges.append((term, i, j, word))
-    if any(not w for _, _, _, w in edges):
+    seeds = sum(not w for _, _, _, w in edges)
+    if seeds:
+        # Complete a mixed merge when edge packs replace more distinct downstream joins.
+        if seeds < len(edges) and seeds < len(joins.get(pair, ())):
+            return edges
         # Form the seed once on a dedicated entry edge to a natural loop.
         header = f.arg_block[low].name
-        if pair not in joins or sum(not w for _, _, _, w in edges) != 1:
+        if pair not in joins or seeds != 1:
             return []
         carried = False
         for term, _, _, word in edges:
@@ -87,6 +91,49 @@ def _forwarded(f, pair):
                 arguments = {term.args[i]: k for k, i in enumerate(indices)}
                 if low in arguments and high in arguments:
                     yield dest, arguments[low], arguments[high]
+
+
+def _cycles(f, pairs, blocks):
+    """A loop may carry a word through several mutually dependent block parameters."""
+    graph = nx.DiGraph()
+    nodes = set(pairs)
+    for pair in pairs:
+        for dest, i, j in _forwarded(f, pair):
+            args = blocks[dest].args
+            forwarded = args[i][0], args[j][0]
+            if forwarded in nodes:
+                graph.add_edge(pair, forwarded)
+    groups = {}
+    for group in nx.strongly_connected_components(graph):
+        if len(group) > 1:
+            groups.update(dict.fromkeys(group, sorted(group)))
+    return groups
+
+
+def _promotions(f, pending, blocks, available, joins, dom, fresh):
+    """Commit a component only when every edge supplies both lanes."""
+    groups = _cycles(f, pending, blocks)
+    used = set()
+    while pending:
+        pair = pending.popleft()
+        if not used.isdisjoint(pair):
+            continue
+        group = groups.get(pair, (pair,))
+        lanes = {v for member in group for v in member}
+        if len(lanes) != 2 * len(group) or not used.isdisjoint(lanes):
+            continue
+        available.update((key, fresh()) for key in group)
+        incoming = [_incoming(f, key, available, joins, dom) for key in group]
+        if not all(incoming):
+            for key in group:
+                del available[key]
+            continue
+        used.update(lanes)
+        for key, sources in zip(group, incoming, strict=True):
+            yield from sources
+            for dest, i, j in _forwarded(f, key):
+                args = blocks[dest].args
+                pending.append((args[i][0], args[j][0]))
 
 
 def _branch(term, changes):
@@ -167,31 +214,19 @@ def _rewrite(f, calls):
     dom[entry] = entry
     blocks = {b.name: b for b in f.blocks}
     fresh = (v for i in count() if (v := f"%diword{i}") not in f.types).__next__
-    available, used, edits = direct.copy(), set(), defaultdict(dict)
-    while pending:
-        pair = pending.popleft()
-        if not used.isdisjoint(pair):
-            continue
-        sources = _incoming(f, pair, available, joins, dom)
-        if not sources:
-            continue
-        available[pair] = fresh()
-        used.update(pair)
-        for term, i, j, source in sources:
-            if not source:
-                source = fresh()
-                seed = replace(
-                    calls[0],
-                    args=[term.args[i], term.args[j]],
-                    res=[source],
-                    parent=term.parent,
-                    where=term.where,
-                )
-                term.parent.ops.insert(-1, seed)
-            edits[term].update({i: source, j: None})
-        for dest, i, j in _forwarded(f, pair):
-            args = blocks[dest].args
-            pending.append((args[i][0], args[j][0]))
+    available, edits = direct.copy(), defaultdict(dict)
+    for term, i, j, source in _promotions(f, pending, blocks, available, joins, dom, fresh):
+        if not source:
+            source = fresh()
+            seed = replace(
+                calls[0],
+                args=[term.args[i], term.args[j]],
+                res=[source],
+                parent=term.parent,
+                where=term.where,
+            )
+            term.parent.ops.insert(-1, seed)
+        edits[term].update({i: source, j: None})
     if not available:
         return {}
     aliases = {}

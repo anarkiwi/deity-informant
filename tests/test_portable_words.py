@@ -246,3 +246,88 @@ def test_keep_shared_extraction(prefix):
     assert "pack(" not in result.source
     assert sum(op.name == "arith.trunci" for op in fn.walk()) == 1
     assert sum(op.name == "arith.shrui" for op in fn.walk()) == 1
+
+
+def test_conditional_word_update(prefix, tmp_path):
+    result, fn = _module(
+        prefix,
+        """
+    func.func @play(%lo:i8,%hi:i8,%n:i8)->i16 {
+        %bits = arith.constant 8:i16
+        %step = arith.constant 259:i16
+        %one = arith.constant 1:i8
+        %zero = arith.constant 0:i8
+        cf.br ^loop(%lo,%hi,%n:i8,i8,i8)
+    ^loop(%a:i8,%b:i8,%k:i8):
+        %skip = arith.cmpi eq,%k,%one:i8
+        cf.cond_br %skip,^tail(%a,%b:i8,i8),^add
+    ^add:
+        %w = func.call @pack(%a,%b):(i8,i8)->i16
+        %sum = arith.addi %w,%step:i16
+        %s = arith.shrui %sum,%bits:i16
+        %h = arith.trunci %s:i16 to i8
+        %l = arith.trunci %sum:i16 to i8
+        cf.br ^tail(%l,%h:i8,i8)
+    ^tail(%x:i8,%y:i8):
+        %j = arith.subi %k,%one:i8
+        %done = arith.cmpi eq,%j,%zero:i8
+        cf.cond_br %done,^exit,^loop(%x,%y,%j:i8,i8,i8)
+    ^exit:
+        %r = func.call @pack(%x,%y):(i8,i8)->i16
+        return %r:i16
+    }
+    """,
+    )
+    loop, tail = fn.blocks[1], fn.blocks[3]
+    assert [t for _, t in loop.args] == ["i16", "i8"]
+    assert [t for _, t in tail.args] == ["i16"]
+    assert not any(op.name == "arith.trunci" for op in fn.walk())
+    _execute(
+        tmp_path,
+        result,
+        """
+    int main(void) {
+        for(unsigned k=1;k<=256;++k)
+            assert(play(253,255,(uint8_t)k)==(uint16_t)(65533+259*(k-1)));
+    }
+    """,
+    )
+
+
+def test_mixed_merge_anchors_repeated_join(prefix, tmp_path):
+    result, fn = _module(
+        prefix,
+        """
+    func.func @play(%x:i16,%b:i1,%c:i1,%lo:i8,%hi:i8)->i16 {
+        %bits=arith.constant 8:i16
+        %s=arith.shrui %x,%bits:i16
+        %h=arith.trunci %s:i16 to i8
+        %l=arith.trunci %x:i16 to i8
+        cf.cond_br %b,^merge(%l,%h:i8,i8),^merge(%lo,%hi:i8,i8)
+    ^merge(%a:i8,%d:i8):
+        cf.cond_br %c,^one,^two
+    ^one:
+        %p=func.call @pack(%a,%d):(i8,i8)->i16
+        return %p:i16
+    ^two:
+        %q=func.call @pack(%a,%d):(i8,i8)->i16
+        %r=arith.addi %q,%x:i16
+        return %r:i16
+    }
+    """,
+    )
+    assert [typ for _, typ in fn.blocks[1].args] == ["i16"]
+    _execute(
+        tmp_path,
+        result,
+        """
+    int main(void) {
+        for(unsigned k=0;k<65536;++k) {
+            assert(play(k,true,true,97,2)==k);
+            assert(play(k,false,true,97,2)==609);
+            assert(play(k,true,false,97,2)==(uint16_t)(k+k));
+            assert(play(k,false,false,97,2)==(uint16_t)(k+609));
+        }
+    }
+    """,
+    )
