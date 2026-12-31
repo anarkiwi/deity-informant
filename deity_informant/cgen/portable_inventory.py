@@ -6,7 +6,7 @@ from deity_informant_6502.call_layout import PUSHES, STACK, STACK_OPS
 from deity_informant_6502.isa import addressing
 from deity_informant_analysis import masks
 
-from . import portable_records, portable_roles, portable_storage, regions
+from . import portable_operands, portable_records, portable_roles, portable_storage, regions
 from .emit import SCRATCH
 from .func import is_write
 
@@ -51,6 +51,15 @@ def _targets(f, op):
     mod = f.mod
     if (k := f.const_of(f.address(op))) is not None:
         return (k & 65535,)
+    if (
+        op.name == "memref.load"
+        and (obj := mod.storage.get(op))
+        and obj.lane
+        and mod.instruction_cells[obj.low]
+    ):
+        vector = f.kvec(f.address(op))
+        if vector is not None and obj.lane.projection(vector, obj.low) is not None:
+            return tuple(sorted(set(map(int, vector))))
     write = is_write(op)
     known = tuple(
         sorted(
@@ -451,6 +460,7 @@ def report(mod, program, info, *, sites=None):
         ),
         "movements": changes,
         "operand_sinks": operands,
+        "store_only_operands": portable_roles.store_only(mod, operands, accesses),
         "indexed_objects": list(_indexed(accesses, changes, evidence, signatures, roles)),
         "io": io,
         "region_uses": uses,
@@ -469,7 +479,7 @@ def _view_role(values, write):
     return None
 
 
-def _views(mod, accesses, layout=None):
+def _views(mod, accesses, layout, labels):
     """Role-qualified names for flat storage with exact fixed or byte-indexed bases."""
     roles, _, selectors, _ = portable_roles.classify(mod, accesses, label=_view_role)
     movements = defaultdict(set)
@@ -483,7 +493,12 @@ def _views(mod, accesses, layout=None):
     for fn, rows in accesses.items():
         for op, targets in rows:
             obj = mod.storage[op]
-            if obj.lane or obj.origins or not targets:
+            if obj.lane:
+                points = obj.lane.points or range(obj.low, obj.high + 1, obj.lane.step)
+                if all(mod.instruction_cells[a] for a in points):
+                    grouped[obj, obj.low].update(points)
+                continue
+            if obj.origins or not targets:
                 continue
             if obj.size == 1:
                 base = obj.low
@@ -498,7 +513,7 @@ def _views(mod, accesses, layout=None):
             if obj.name in layout.storage.values():
                 continue
             if name := layout.view(base, cells):
-                yield (obj.name, int(base - obj.low)), name
+                yield (obj.name, int(base - obj.low)), name, name, ()
                 continue
         changes = set.intersection(*(movements[a] for a in cells))
         if len(changes) > 1:
@@ -512,7 +527,15 @@ def _views(mod, accesses, layout=None):
             role = common.pop()
         else:
             role = ("global" if obj.size == 1 else "state") if obj.writable else "table"
-        yield (obj.name, int(base - obj.low)), f"{role}_{base:04x}"
+        key = obj.name, int(base - obj.low)
+        role = labels.get(key, role)
+        weak = role in ("global", "state", "table", "io_data")
+        points = ()
+        if obj.lane and (weak or role in ("parameter", "computed", "indexed", "latch", "flag")):
+            points = cells
+        elif weak and obj.size == 1 and mod.instruction_cells[base]:
+            points = (base,)
+        yield key, f"{role}_{base:04x}", None if weak or points else role, points
 
 
 def semantics(mod, program, layout=None):
@@ -533,15 +556,21 @@ def semantics(mod, program, layout=None):
             layout.taken.update(addresses.values())
         sources = portable_records.destinations(mod, program, _targets)
         labels, records = portable_records.recover(mod, accesses, sources, layout)
-        views = {
-            key: (
-                f"{labels[key]}_{name[-4:]}"
-                if key in labels and not (layout and name in layout.views)
-                else name
-            )
-            for key, name in _views(mod, accesses, layout)
-            if key[0] not in records
-        }
+        candidates, roles = {}, {}
+        for key, name, role, points in _views(mod, accesses, layout, labels):
+            if key[0] in records:
+                continue
+            views[key] = name
+            if points:
+                candidates[key] = points
+            elif role:
+                roles[key] = role
+        if layout:
+            roles.update({(name, 0): name for name in layout.storage.values()})
+        for key, role in portable_operands.recover(
+            mod, program, roles, candidates, _targets
+        ).items():
+            views[key] = f"{role}_{min(candidates[key]):04x}"
     flow = Flow()
     if addresses:
         flow.outputs["io_write", 0, 1] = {a: outputs[a] for a in addresses}

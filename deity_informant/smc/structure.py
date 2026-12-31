@@ -1,5 +1,6 @@
 """Structural and expression counters for a standalone generated C translation unit."""
 
+from bisect import bisect_left
 from collections import Counter, defaultdict
 import re
 
@@ -670,11 +671,11 @@ def _repeated(seen, kind, seq):
     return 0
 
 
-def scalar_global_names(root, storage):
-    """Resolve direct EmitC aliases for writable byte objects in one inventory layout."""
+def _direct_names(root, storage):
+    """Resolve whole-object aliases, retaining physical names for bare accesses."""
     objects = {}
     for name, row in storage.items():
-        if row["mutable"] and row["kind"] != "struct" and row["bytes"] == 1:
+        if row["kind"] != "struct":
             owner = row["backing"]
             target = name if owner == name else f"{owner}.{name}"
             objects[target.encode()] = name
@@ -690,6 +691,55 @@ def scalar_global_names(root, storage):
     return names
 
 
+def scalar_global_names(root, storage):
+    """Resolve direct EmitC aliases for writable byte objects in one inventory layout."""
+    return {
+        key: name
+        for key, name in _direct_names(root, storage).items()
+        if storage[key]["mutable"] and storage[key]["bytes"] == 1
+    }
+
+
+def smc_names(root, storage, fetches):
+    """Map each stored copy of a modified instruction byte to its visible object name."""
+    if not fetches:
+        return {}
+    targets = sorted(fetches)
+    copies = {}
+    for key, name in _direct_names(root, storage).items():
+        row = storage[key]
+        start = row["address"]
+        if start is None:
+            continue
+        if "addresses" in row:
+            points = set(row["addresses"]).intersection(fetches)
+        else:
+            runs = row.get("runs", ((start, start + row["bytes"]),))
+            points = (
+                a
+                for lo, stop in runs
+                for a in targets[bisect_left(targets, lo) : bisect_left(targets, stop)]
+            )
+        for a in points:
+            if "access_runs" in row and not any(lo <= a < stop for lo, stop in row["access_runs"]):
+                continue
+            if not any(lo <= a <= hi for lo, hi in row.get("padding", ())):
+                copies[key, a] = name
+    return copies
+
+
+def _smc_counts(copies, storage, fetches):
+    scalar = {k for k in copies if storage[k[0]]["bytes"] == 1}
+    unresolved = {k for k, name in copies.items() if _anonymous(name.encode())}
+    return {
+        "stored_smc_bytes": len(copies),
+        "scalar_smc_bytes": len(scalar),
+        "unresolved_smc_bytes": len(unresolved),
+        "unresolved_scalar_smc_bytes": len(unresolved & scalar),
+        "unrepresented_smc_bytes": len(set(fetches) - {a for _, a in copies}),
+    }
+
+
 def _global_counts(names):
     unresolved = [s for s in names.values() if _anonymous(s.encode())]
     return {
@@ -699,8 +749,8 @@ def _global_counts(names):
     }
 
 
-def analyze(source: str, *, storage=None) -> dict[str, int]:
-    """Count static structure and, with inventory storage, scalar global names."""
+def analyze(source: str, *, storage=None, fetches=None) -> dict[str, int]:
+    """Count C structure, inventory names and certificate-backed SMC storage."""
     root = _parse(source)
     addresses = {
         _field(node, "name").text
@@ -713,6 +763,8 @@ def analyze(source: str, *, storage=None) -> dict[str, int]:
     totals["source_bytes"] = root.end_byte
     if storage is not None:
         totals.update(_global_counts(scalar_global_names(root, storage)))
+        if fetches is not None:
+            totals.update(_smc_counts(smc_names(root, storage, fetches), storage, fetches))
     for macro in root.named_children:
         if macro.type == "preproc_def" and (value := _field(macro, "value")):
             if value.text.lstrip(b" (\t").startswith(b"mlir_state."):

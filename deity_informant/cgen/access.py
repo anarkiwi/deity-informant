@@ -1,6 +1,8 @@
 """Instruction-level memory facts shared by scratch, optimization and emission."""
 
-from deity_informant_6502.isa import addressing, pointer_pair
+from collections import defaultdict
+
+from deity_informant_6502.isa import addressing, length, mnemonic, pointer_pair
 
 
 class AccessFacts:
@@ -18,6 +20,29 @@ class AccessFacts:
 
     def codes(self, pc):
         return self.forms.get(pc) or (self.image[pc],)
+
+    def bindings(self, starts, cells):
+        """Instruction roles of mutable bytes, including variant and overlapping decodes."""
+        roles = defaultdict(set)
+        for pc in starts:
+            for code in self.codes(pc):
+                if pc in cells:
+                    roles[pc].add((mnemonic(code).lower(), "opcode"))
+                for offset in range(1, length(code)):
+                    address = (int(pc) + offset) & 0xFFFF
+                    if address not in cells:
+                        continue
+                    form = addressing(code)
+                    if form.immediate:
+                        role = "immediate"
+                    elif form.relative:
+                        role = "displacement"
+                    elif length(code) == 3:
+                        role = ("address_lo", "address_hi")[offset - 1]
+                    else:
+                        role = "pointer" if form.indirect else "address"
+                    roles[address].add((mnemonic(code).lower(), role))
+        return roles
 
     def layouts(self, pc):
         return tuple(addressing(op) for op in self.codes(pc))

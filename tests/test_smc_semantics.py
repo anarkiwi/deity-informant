@@ -1,10 +1,13 @@
 """Check semantic scorecard populations against executable decisions."""
 
+from types import SimpleNamespace
+
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from test_portable_arrays import SHARED
 from test_portable_inventory import fixture_audit  # noqa: F401  pylint: disable=unused-import
 from test_portable_storage import LANES
 
+from deity_informant.cgen import mlir, portable_roles
 from deity_informant.smc.exercise import exercise
 from deity_informant.smc.semantics import _storage, analyze
 from deity_informant.smc.variations import variants
@@ -92,3 +95,28 @@ def test_physical_byte_populations():
     assert counts["nonscratch_bytes"] == 2 and counts["classified_nonscratch_bytes"] == 1
     assert counts["immutable_bytes"] == 8 and counts["padding_bytes"] == 4
     assert counts["duplicate_immutable_bytes"] == 1
+
+
+def test_store_only_operand(audit):
+    _, report = audit(LANES)
+    write = mlir.Op("memref.store", [], ["%x", "%m", "%i"], "", [])
+    read = mlir.Op("memref.load", ["%v"], ["%m", "%j"], "", [])
+    shared = SimpleNamespace(name="patched")
+    mod = SimpleNamespace(
+        storage={write: shared, read: SimpleNamespace(name="other")},
+        scalar_accesses={},
+        scalars={"patched": 11, "other": 13},
+        fields={},
+    )
+    accesses = {"play": [(write, (11,)), (read, ())]}
+    operands = {11: [], 13: []}
+    report["operand_sinks"] = operands
+    report["store_only_operands"] = portable_roles.store_only(mod, operands, accesses)
+    assert report["store_only_operands"] == [11]
+    counts = analyze(report)
+    assert counts["smc_operands_without_sink"] == 2
+    assert counts["smc_store_only_operands"] == counts["smc_unexplained_operands"] == 1
+    mod.scalar_accesses[read] = (shared,)
+    assert not portable_roles.store_only(mod, operands, accesses)
+    del report["store_only_operands"]
+    assert "smc_unexplained_operands" not in analyze(report)

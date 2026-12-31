@@ -52,6 +52,8 @@ _COSTS = {
     "anonymous_local_fraction": ("c_anonymous_locals", "c_locals"),
     "anonymous_parameter_fraction": ("c_anonymous_parameters", "c_parameters"),
     "unresolved_scalar_global_fraction": ("c_unresolved_scalar_globals", "c_scalar_globals"),
+    "unresolved_smc_fraction": ("c_unresolved_smc_bytes", "c_stored_smc_bytes"),
+    "unresolved_scalar_smc_fraction": ("c_unresolved_scalar_smc_bytes", "c_scalar_smc_bytes"),
     "anonymous_view_fraction": ("c_anonymous_state_views", "c_state_views"),
     "generic_array_fraction": ("c_generic_array_accesses", "c_array_accesses"),
     "rejoin_fraction": ("c_word_rejoins", "c_word_joins"),
@@ -88,6 +90,7 @@ overruns unknown_access unclassified_computed_words indexed_accesses_without_sto
 excess_targets omitted_targets text_bytes block_visits mutable_bytes padding_bytes
 duplicate_immutable_bytes extra_instruction_copies extra_trap_paths
 c_anonymous_locals c_anonymous_parameters c_anonymous_state_views c_unresolved_scalar_globals
+c_unresolved_smc_bytes c_unresolved_scalar_smc_bytes smc_unexplained_operands
 c_redundant_casts c_redundant_masks c_redundant_flag_tests c_max_io_address_ops
 c_word_rejoins c_loop_word_rejoins c_generic_array_accesses c_io_data_accesses
 c_gotos c_irreducible_regions c_duplicate_functions c_duplicate_blocks c_max_nesting

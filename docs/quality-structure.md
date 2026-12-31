@@ -205,3 +205,25 @@ Semantic roles and source names are independent. A literal store can
 classify a field whose purpose remains unknown. A caller can also supply
 a name for a field with no recovered role. Array views and record members
 have separate counters.
+
+## Modified instruction bytes
+
+Pass the inventory storage and the certificate's modified fetch addresses to
+`structure.analyze(source, storage=storage, fetches=fetches)` to score
+the C names of operand and opcode bytes. The scorer uses the same placeholder
+rules as scalar globals. It includes immutable storage and every element of
+an indexed field with a matching address. Explicit lane points, access runs
+and padding determine which bytes belong to each physical object.
+
+* `c_stored_smc_bytes` counts stored copies of modified bytes.
+  `c_unresolved_smc_bytes` counts copies with placeholder names.
+  Their ratio is `unresolved_smc_fraction`.
+* `c_scalar_smc_bytes`, `c_unresolved_scalar_smc_bytes` and
+  `unresolved_scalar_smc_fraction` restrict that population to byte objects.
+* `c_unrepresented_smc_bytes` counts distinct fetch addresses with no
+  corresponding storage. An instruction can be folded away. The separate
+  `unlifted_smc_operands` measure tracks promotion failures.
+
+The ratios are absent for empty populations. A decoded operand name can
+identify the exact instruction input without establishing its higher-level
+purpose. These counters detect placeholders and cannot certify musical intent.

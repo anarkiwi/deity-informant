@@ -108,3 +108,23 @@ unchanged value to the same exit, the effective count is the original
 byte. The sign-tested variant instead executes one extra step up to
 and including an initial count of 128, and one step above it. The helper
 clamps to the original width and shifts a widened unsigned value.
+
+## Modified instruction names
+
+The naming pass preserves supplied layout names. For an otherwise unnamed
+modified scalar or indexed field it follows SSA payloads through block
+arguments, selections and arithmetic. Device outputs take precedence over
+copies into other state. A unique destination and operation can identify
+a counter source, an addend or bits combined into a register. A low or
+high nibble requires nonzero fetch evidence confined to that half of the
+byte and no independent data reads. Logical word names come from the
+device model.
+
+Ambiguous destinations fall back to the instruction provider's decoded
+bindings. For example, a modified immediate input to a load and a byte
+selecting among opcode variants have different names. An indexed field
+shares one name across its members. Instance projections identify operand
+loads even when there is no corresponding data bus read. The `smc_operands_without_sink` count includes
+`smc_store_only_operands`, where the lift writes the promoted object and
+no surviving load reads it through any alias. The remainder is reported
+as `smc_unexplained_operands`.

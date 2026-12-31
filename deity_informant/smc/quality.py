@@ -64,7 +64,9 @@ def measure(result, image, entries, calls, volatile, proof, *, sensitive=(), sta
         ),
         **report["address_projection"],
         **semantics.analyze(report),
-        **structure.analyze(result.c, storage=report["layouts"][0]["storage"]),
+        **structure.analyze(
+            result.c, storage=report["layouts"][0]["storage"], fetches=proof.fetches or {}
+        ),
         "traps": len(traps),
         "proven_traps": sum(t["proven"] for t in traps),
         "guards": len(guards),
