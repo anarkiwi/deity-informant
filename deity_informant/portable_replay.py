@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from deity_informant_emitc import emit
 
-from .portable import Result
+from .portable import Result, Unlifted
 from . import shared
 
 _READ = ct.CFUNCTYPE(ct.c_uint8, ct.c_uint16)
@@ -41,7 +41,9 @@ class _Native:
             raise ValueError("invalid execution boundary")
         if not 0 <= limit < 0xFFFFFFFE:
             raise ValueError("invalid instruction limit")
-        self.memory[:] = memory
+        if len(memory) != len(self.memory):
+            raise ValueError("wrong image size")
+        ct.memmove(self.memory, bytes(memory), len(memory))
         self.registers[:] = registers
         ports = []
         values = iter(inputs)
@@ -63,7 +65,7 @@ class _Native:
         if steps == 0xFFFFFFFF:
             raise TimeoutError("instruction limit")
         if steps == 0xFFFFFFFE:
-            raise ValueError("unlifted instruction")
+            raise Unlifted("unlifted instruction")
         if next(values, None) is not None:
             raise ValueError("unused port inputs")
         return Result(stop, bytes(self.registers), bytes(self.memory), tuple(ports), steps)

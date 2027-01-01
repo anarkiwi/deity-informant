@@ -16,6 +16,10 @@ pytest tests/ -n auto --dist=worksteal --cov=deity_informant --cov-fail-under=85
 `tools/doclinks.py` (`tests/test_doclinks.py`) resolves every `[text](target)` in `docs/` and
 `README.md`: the file, and the `#anchor` against the target's own headings.
 
+The AY music tests download the tunes pinned in `fixtures.toml` through
+[pyfixturecache](https://github.com/anarkiwi/pyfixturecache) to `.fixturecache/` and skip where
+they cannot. `--fixture-required`, which CI passes, fails them instead.
+
 ## Guards
 
 Every test runs under two guards, so a lift that runs away fails in seconds with its stacks

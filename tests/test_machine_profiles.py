@@ -69,6 +69,7 @@ def test_custom_profile(tmp_path):
         {"decode": [[1, 2, "A", None]]},
         {"decode": [[1, 0, "A", None], [255, 254, "B", None]]},
         {"registers": [[1, "bad-name"]]},
+        {"registers": [[1, "A"]], "latches": [["A", "B", ["C"]]]},
     ],
 )
 def test_invalid_profile(tmp_path, space):

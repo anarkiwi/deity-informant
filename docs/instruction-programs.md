@@ -72,6 +72,29 @@ and the ordered port transcript with the emulator. Independent host
 contracts check the output of each algorithm. The native test image runs
 these checks with the complete fixture cache.
 
+## Lift AY music
+
+`deity_informant.ay` reads AY/EMUL files, the ZX Spectrum counterpart of PSID. Each song has a
+load map, a stack, an init and a play address and a length in play calls. `tools/ay_lift.py`
+lifts a song to C and replays init and every play call of its length.
+
+```sh
+fixturecache fetch fixtures.toml
+python tools/ay_lift.py "$(fixturecache path fixtures.toml typhoon)" -o build/typhoon.c
+```
+
+The emulator first records each call's port accesses and the RAM and registers it leaves. The
+lift alternates between interpreting calls to collect encodings and replaying the compiled
+program from init. It ends when one program plays the whole song and every call agrees. The
+claim covers those calls only. Reaching code the program does not hold stops it. The output is
+the C and, beside it with the suffix `.ram`, the image to load into `ram`. The host supplies
+`port_read` and `port_write`, and pushes the return address of each call.
+
+`--song` selects a song by number from zero. `--calls` replaces the length, which some files
+leave open. The lift refuses a song without a play address, a routine that does not return, and
+executed instructions the Z80 provider does not support, such as DI and EI. Interrupt-driven and
+beeper tunes need timing and are outside this path. Port reads answer FFh.
+
 ## Provider contract
 
 * The image has exactly `2**address_bits` bytes, with 8 or 16 address bits.
@@ -106,7 +129,9 @@ its original site, operation and ordinal. Transfer events record the next
 PC. A snapshot contains observations only. Untaken branches and unobserved
 code variants remain possible.
 
-`program.mlir()` emits the current variants. The module defines public
+`program.mlir()` emits the current variants. Variants of an instruction that differ only in
+the value of an operand field become one, which reads the field from RAM, so the C also runs
+values of a patched operand that no run has shown. The provider's `origins` identify the field. The module defines public
 byte arrays `ram` and `regs` and calls `port_read` and `port_write`.
 `di_step(pc)` returns the next PC or 65536 for unknown code.
 `di_run(entry, stop, fuel)` returns the step count, UINT32_MAX on

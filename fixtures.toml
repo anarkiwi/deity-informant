@@ -1,0 +1,19 @@
+[fixtures.shadow-dancer]
+filename = "ShadowDancer.ay"
+sha256 = "2ada92f96a3fb64f172a9073b1400ab66722b6671660ff830f5129eec9c8e374"
+sources = ["https://raw.githubusercontent.com/chris-y/AY/93ae7418716010e43ec4af555dee0393c1b96cd5/music/ay/games/s/ShadowDancer.ay"]
+
+[fixtures.typhoon]
+filename = "Typhoon.ay"
+sha256 = "7b0fd91289e27f948ce4f7eba1370fd088c05e1fd369584d842205770ae6aa33"
+sources = ["https://raw.githubusercontent.com/chris-y/AY/93ae7418716010e43ec4af555dee0393c1b96cd5/music/ay/games/t/Typhoon.ay"]
+
+[fixtures.silkworm]
+filename = "Silkworm.ay"
+sha256 = "5ec396c3f0d267ed3f6a76421c67ec89ef5087d3c1d8b32592e497e6d767f7ff"
+sources = ["https://raw.githubusercontent.com/chris-y/AY/93ae7418716010e43ec4af555dee0393c1b96cd5/music/ay/games/s/Silkworm.ay"]
+
+[fixtures.autumn-rain]
+filename = "Autumn_Rain.ay"
+sha256 = "6da4559beb581c2f313d50754bce835bad1a327511a865a611c1d89ed67a2ba3"
+sources = ["https://raw.githubusercontent.com/chris-y/AY/93ae7418716010e43ec4af555dee0393c1b96cd5/music/ay/misc/Black_Fox/Autumn_Rain%5BTS%5D.ay"]
