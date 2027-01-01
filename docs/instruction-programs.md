@@ -92,8 +92,9 @@ the C and, beside it with the suffix `.ram`, the image to load into `ram`. The h
 
 `--song` selects a song by number from zero. `--calls` replaces the length, which some files
 leave open. The lift refuses a song without a play address, a routine that does not return, and
-executed instructions the Z80 provider does not support, such as DI and EI. Interrupt-driven and
-beeper tunes need timing and are outside this path. Port reads answer FFh.
+executed instructions the Z80 provider does not support, such as HALT. DI and EI only change the
+interrupt state: no interrupt arrives during a call. Interrupt-driven and beeper tunes need
+timing and are outside this path. Port reads answer FFh.
 
 ## Provider contract
 

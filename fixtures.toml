@@ -17,3 +17,8 @@ sources = ["https://raw.githubusercontent.com/chris-y/AY/93ae7418716010e43ec4af5
 filename = "Autumn_Rain.ay"
 sha256 = "6da4559beb581c2f313d50754bce835bad1a327511a865a611c1d89ed67a2ba3"
 sources = ["https://raw.githubusercontent.com/chris-y/AY/93ae7418716010e43ec4af555dee0393c1b96cd5/music/ay/misc/Black_Fox/Autumn_Rain%5BTS%5D.ay"]
+
+[fixtures.real-2]
+filename = "Real_2.ay"
+sha256 = "28bc802163a776003e1583d0ced4f70be08737381d46b040c3196ec6b24b0f0a"
+sources = ["https://raw.githubusercontent.com/chris-y/AY/93ae7418716010e43ec4af555dee0393c1b96cd5/music/ay/misc/KSA/Real_2.ay"]

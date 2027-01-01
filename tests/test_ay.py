@@ -118,7 +118,7 @@ def compiled_after(program, args):
 
 @needs_mlir
 @pytest.mark.timeout(120)
-@pytest.mark.parametrize("name", ["shadow-dancer", "typhoon", "silkworm", "autumn-rain"])
+@pytest.mark.parametrize("name", ["shadow-dancer", "typhoon", "silkworm", "autumn-rain", "real-2"])
 def test_song(fixture_cache, name):
     """Every play call leaves the emulator's RAM, registers and ordered port accesses."""
     lifter = tool()
