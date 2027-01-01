@@ -1,8 +1,8 @@
 """A synthetic device model for the device and cgen tests, at no real machine's addresses.
 
 A display block (latches, a line counter, a raster flag), a tone generator (three voices of
-seven write-only registers and a derived output) and a timer (an acknowledged status register), each mirrored, with
-register names.
+seven write-only registers and a derived output) and a timer (an acknowledged status register),
+each mirrored, with register names.
 """
 
 from retrochipmap.reads import (
