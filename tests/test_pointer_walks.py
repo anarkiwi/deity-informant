@@ -2,11 +2,13 @@
 their static lifts replay exactly."""
 
 import pytest
+from retrochipmap import Model
+from retrochipmap.reads import derived
 
 import wholeprog_progs as W
 from test_wholeprog import differential
 from deity_informant_evidence import provenance
-from deity_informant import NATIVE, devices, wholeprog
+from deity_informant import NATIVE, wholeprog
 
 ProcessPool = pytest.importorskip("pebble").ProcessPool
 
@@ -385,7 +387,7 @@ POKED = cursor_src(
 )
 
 #: A model answering the record cursor's step.
-STEP = devices.Model({0xC003: devices.derived(lambda st, at: [0, 1])})
+STEP = Model({0xC003: derived(lambda st, at: [0, 1])})
 
 
 def cursor_lift(src, entries=("play",), model=None):

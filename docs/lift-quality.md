@@ -22,8 +22,8 @@ Use `--input FILE.jsonl` to summarize existing rows without compiling.
 A nonzero exit signals a failed check, invalid input or unmatched cohort.
 Structural changes and timing differences are reported independently.
 
-The synthetic C64 cases use the [machine profile](machine-profiles.md) exported
-from Vagrant Moses for device windows, register names and repeated fields. `c_named_io_writes`
+The synthetic C64 cases use the [machine profile](machine-profiles.md)
+for device windows, register names and repeated fields. `c_named_io_writes`
 and `c_named_io_reads` count calls with a named constant in the address
 expression in the generated C body. Their denominators are `c_io_writes`
 and `c_io_reads`. These source counts exclude the replayed initializer in
@@ -32,10 +32,9 @@ the data header. The inventory tracks register recognition separately.
 
 ## Ordered device transfers
 
-The machine adapter can provide `Named.part` with a logical field name,
+The machine model can provide `Named.part` with a logical field name,
 width, shift and byte mask. Each byte contributes
-`(byte & mask) << shift`. The C64 adapter takes these values from
-Vagrant Moses `regnames.value_part`. A field name identifies one register
+`(byte & mask) << shift`. A field name identifies one register
 family within one bank. A group index or proven selector identifies the
 instance. Register spelling alone cannot authorize a combined transfer.
 

@@ -4,16 +4,14 @@ from importlib import import_module
 import shutil
 import struct
 
-import deity_informant_ir as ir
 import pytest
+from retrochipmap import machine
 
 from deity_informant import ay
 from deity_informant.portable import Program, Unlifted
 from deity_informant.portable_replay import compiled
-from deity_informant.profiles import builtin
 
 needs_mlir = pytest.mark.skipif(not shutil.which("mlir-opt"), reason="needs LLVM 22's mlir-opt")
-SELECT, DATA = 0xFFFD, 0xBFFD
 
 
 def tool():
@@ -68,22 +66,6 @@ def test_parse_rejects(data, message):
         ay.parse(data)
 
 
-def test_register_names():
-    profile, events = builtin("spectrum128"), []
-    observe = profile.observe(events.append)
-    write = ir.Access(0, 0, "write", "port", 1, ir.Value("r", 2, 2, ()))
-    for port, value in ((DATA, 1), (SELECT, 7), (DATA, 56), (DATA, 57), (SELECT, 254), (DATA, 2)):
-        observe(None, write, port, value)
-    assert [(e.name, e.value) for e in events if e.address == DATA] == [
-        ("AY_DATA", 1),
-        ("AY_MIXER", 56),
-        ("AY_MIXER", 57),
-        ("AY_DATA", 2),
-    ]
-    others = [profile.resolve("port", port, "write").name for port in (0xFE, 0x7FFD)]
-    assert others == ["ULA_BORDER_MIC_SPEAKER", "MEMORY_BANK"]
-
-
 @needs_mlir
 @pytest.mark.parametrize(
     "code,at,width",
@@ -133,7 +115,7 @@ def test_song(fixture_cache, name):
     program, calls = lifter.lift(song, song.length, progress=False)
     assert len(calls) == song.length + 1 > 1000
     events = []
-    observe = builtin("spectrum128").observe(events.append)
+    observe = machine("spectrum128").observe(events.append)
     state = lifter.start(song)
     flat_lift().replay(program.run, state, calls[:3], enter=lifter.enter, observe=observe)
     names = {e.name for e in events if e.space == "port"}

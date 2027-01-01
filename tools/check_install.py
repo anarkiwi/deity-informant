@@ -16,9 +16,6 @@ def main():
         raise SystemExit(f"Legacy providers installed: {installed}")
     if find_spec("vagrant_moses") is not None:
         raise SystemExit("Base installation pulled in Vagrant Moses")
-    profiles = import_module("deity_informant.profiles")
-    for name in ("c64", "spectrum48", "spectrum128", "vectrex", "atari2600", "atari7800"):
-        profiles.builtin(name)
     package = import_module("deity_informant")
     if package.NATIVE != (args.artifact == "wheel"):
         raise SystemExit(f"Unexpected native extension status for {args.artifact}")

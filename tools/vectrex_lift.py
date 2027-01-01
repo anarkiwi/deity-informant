@@ -11,11 +11,11 @@ from deity_informant_6809 import FETCH_BYTES, M6809, Registers
 from deity_informant_emitc import emit
 import flat_lift
 from flat_lift import LIMIT, Call, State
+import retrochipmap
 from tqdm import tqdm
 
 from deity_informant import shared
 from deity_informant.portable import Program
-from deity_informant.profiles import builtin
 
 HOST = Path(__file__).with_name("vectrex_host.c")
 SOURCES = ("e6809.c", "vecx.c", "vecx_psg.c")
@@ -101,7 +101,7 @@ def psg(ports):
 
 def program():
     """An empty program whose VIA accesses go to the host."""
-    volatile = builtin("vectrex").spaces["memory"].volatile
+    volatile = retrochipmap.machine("vectrex").spaces["memory"].volatile
     size = len(Registers().pack())
     return Program(M6809, register_bytes=size, fetch_bytes=FETCH_BYTES, volatile=volatile)
 

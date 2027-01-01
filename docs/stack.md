@@ -36,7 +36,8 @@ as the main example.
 | Term | Meaning | Owner |
 |---|---|---|
 | disassembly | Instructions, byte classes and labels of an image, rendered as text or as ACME source that reassembles to the same bytes | dejennings |
-| memory map | The machine's hardware address map: chip windows, CPU port, banking, vectors | vagrant-moses (`memmap`, `bus`) |
+| memory map | The machine's hardware address map: chip windows, registers and their bits, CPU port, banking, vectors | retrochipmap (`machine`) |
+| read model | What a device register may answer, given the writes so far | retrochipmap (`reads`) |
 | memory model | The program's memory objects: tables, extents, records, words, pointers, overrun entries, mirrors | deity-informant-memory |
 | record table | A table whose entries are records of fields | deity-informant-memory |
 | call records | A machine's per-call registers, I/O and RAM, which the lift is replayed against | deity-informant (`records`) |
@@ -55,6 +56,7 @@ Dependencies point one way. Each library depends only on the libraries above it 
 
 | Library | Job | Owns | Never |
 |---|---|---|---|
+| retrochipmap | Static machine facts | Chip windows and mirrors, register, bit and firmware names, banking, video timing and read models, for Python and Rust | Emulation, media, ROM images or analysis |
 | deity-informant-ir | Shared representation | Instruction and operand types, typed snapshots, access identities and the Rust and Python codecs | CPU semantics |
 | deity-informant-6502 | NMOS instruction semantics | Opcode tables, lengths, cycles, P-Code templates, ALU, reference VM and SLEIGH | Whole-program proofs |
 | deity-informant-z80 | Z80 CPU | Instruction effects, flat program inputs and emulator reference | Whole-program lifting or device models |
@@ -66,13 +68,13 @@ Dependencies point one way. Each library depends only on the libraries above it 
 | deity-informant-evidence | What running proves | `trace` (observation), `provenance` (init's runs, start states, byte provenance), `memo`, `orbit`, `runfacts`, `certificate`, `components`, `segments`, `compose`, `facts` (the facts types, their union over the song set, footprint, song data), `synth`, run taint, `coverage` (maps, the coverage.py plugin and sidecars; coverage listings are presentation and live in the consumer, jennings-handler) | Static analysis over code; memory objects; C; any one machine's hardware |
 | deity-informant-memory | Program memory objects | Extents, records, word and pointer layouts, overrun classification and declarations. DI's memory adapter supplies masks, facts and bank mappings. | Running code or choosing C storage |
 | deity-informant-emitc | Compile standard MLIR to C99 | Integer expressions, control flow, C declarations, source maps and diagnostics | Machine-specific facts, instruction decoding or memory discovery |
-| deity-informant | Lift machine code to executable MLIR and coordinate C generation | `wholeprog`, `crates/` and `cgen` handle the native lift, deopts, storage, MLIR lowering, state partitioning and replay. `devices`, `records`, `sleigh` and `smc` support devices, call records and SMC tests. | Producing certificates, choosing external table declarations or embedding a C printer |
+| deity-informant | Lift machine code to executable MLIR and coordinate C generation | `wholeprog`, `crates/` and `cgen` handle the native lift, deopts, storage, MLIR lowering, state partitioning and replay. `devices`, `records`, `sleigh` and `smc` support the native form of read models, call records and SMC tests. | Producing certificates, choosing external table declarations or embedding a C printer |
 
 Beside the layers:
 
 | Library | Job | Position |
 |---|---|---|
-| vagrant-moses | The C64 machine: memory map, bus, ROMs, chips, cycle-exact machine, volatile ranges; observing a program, snapshot or tune running free on it (`freerun`) | Platform. Its core depends on jennings only, and dejennings depends on that core. Only its `freerun` extra depends on deity-informant-evidence, whose `trace.Facts` it fills; deity-informant-evidence never depends on vagrant-moses. |
+| vagrant-moses | The emulated C64: bus, ROMs, chips, media, cycle-exact machine; observing a program, snapshot or tune running free on it (`freerun`) | Platform. Its core depends on jennings only, and dejennings depends on that core. Only its `freerun` extra depends on deity-informant-evidence, whose `trace.Facts` it fills; deity-informant-evidence never depends on vagrant-moses. |
 | consumer's C64 host | C64 host, oracle, call and frame checks, SMC scenarios | Integrates the platform and lifter for C64 replay. |
 | pypsid | SID files: PSID/RSID headers v1-v5, parse and write | Leaf library with no stack dependencies. Consumers read `.sid` through it. |
 | pysidtracker | Tracker formats and SID-specific tooling | Consumer of jennings, deity-informant-6502, deity-informant-analysis, vagrant-moses and pypsid |
@@ -85,6 +87,7 @@ Inputs and outputs that cross each boundary:
 
 | From | To | Data |
 |---|---|---|
+| retrochipmap | deity-informant, consumers | `Machine`: named registers, volatile ranges, regions and banking; `Model`: what device reads answer |
 | deity-informant-6502 | NMOS consumers | Opcode tables and P-Code templates |
 | deity-informant-analysis | NMOS consumers | `flow.semantics.Role`, bit rules, `flow.graph.Graph`, ranges and value sets, `frontier.Frontier`, unreachable sides `{(branch, target): why}` (`frontier.unreachable`) |
 | jennings | deity-informant-evidence | `NativeMPU`/`NativeMemory`, saved states, per-access records, device hooks |
@@ -100,16 +103,17 @@ Inputs and outputs that cross each boundary:
 | deity-informant-memory | deity-informant | `Layout`: objects, extents with proofs, overrun entries by kind, pointers and address tables, contradictions; `Cells`: scalar cells, record-family fields, mirrors `(store pc, bytes, object, always)` |
 | deity-informant | deity-informant-emitc | Executable MLIR with explicit initialized storage, ordinary host calls and opaque source locations |
 | deity-informant-emitc | deity-informant | C99 source, declarations, diagnostics and per-line locations |
-| vagrant-moses | consumers | memory map, volatile ranges, entries, the machine for replay; from `freerun`, observed `trace.Facts`, run states and stages |
-| consumer's C64 host | consumers | the C64 device model (a deity-informant `devices.Model`), machine description, oracle, call and frame checks |
+| vagrant-moses | consumers | entries, the machine for replay; from `freerun`, observed `trace.Facts`, run states and stages |
+| consumer's C64 host | consumers | the C64 device model (a `retrochipmap.Model`), machine description, oracle, call and frame checks |
 | deity-informant | consumers | `.c`, one `.h` per state of the song set, `info` (traps, allocations, source maps, emission counts and fold decisions) |
 
 ## Placing a capability
 
 Ask in order and stop at the first yes:
 
-1. Is it about one machine's hardware (address windows, chips, ROMs, banking, device behaviour),
-   or observing a program as it runs free on that machine? Then vagrant-moses. SID files go to pypsid and tracker formats to pysidtracker; loading a container is composed in the consumer, on vagrant-moses' media.
+1. Is it a static fact about a machine's hardware (address windows, register names, banking,
+   timing constants, what a read may answer)? Then retrochipmap. Does it emulate the C64 (chips,
+   ROMs, media), or observe a program as it runs free on that machine? Then vagrant-moses. SID files go to pypsid and tracker formats to pysidtracker; loading a container is composed in the consumer, on vagrant-moses' media.
 2. Does it say what an instruction is or does (tables, P-Code, ALU, bit rules), or interpret
    that semantics as a reference? Then the corresponding CPU provider.
 3. Does it decide something about plain 6502 code without running it (control flow, decode walks, value
@@ -285,7 +289,9 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 | Plain 6502 index ranges, value sets, static SMC and computed-jump targets, frontier, unreachable sides | `deity-informant-analysis` (`ranges`, `vsa`, `frontier`) |
 | Native execution, assembler | `jennings` |
 | Disassembly: linear sweep, recursive descent, byte classes, banking, labels, cross references, text, ACME source and its round trip, the disassembling CLI | `dejennings` |
-| C64 memory map, chips, machine, volatile ranges | `vagrant-moses` (`memmap`, `bus`, `machine`) |
+| Machine maps: chip windows, register names, banking, volatile ranges, video timing | `retrochipmap` (`machine`) |
+| Device-model type and read models | `retrochipmap` (`reads`) |
+| Emulated C64: bus, chips, machine | `vagrant-moses` (`bus`, `machine`) |
 | C64 device model, machine description, oracle, call and frame checks, SMC scenarios, the C64 layer of 6502 → C | the consumer's C64 host |
 | Observation (the observed facts type, host-driven runs, effective-address evidence) | `deity_informant_evidence.trace` |
 | Intervals and value sets over the lifted program | `deity-informant` (`di-lift::vsa`) |
@@ -300,6 +306,6 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 | Scalar cells, record-family fields, view reads, mirror decisions | `deity_informant_memory.cells` |
 | MLIR verification and C99 emission | `deity_informant_emitc` (`emit`) |
 | Native lift, storage, MLIR lowering, partitioning and replay | `deity_informant` (`wholeprog`, `crates/`, `cgen`) |
-| Device-model type, call records, SMC overlay and scenario corpus | `deity_informant` (`devices`, `records`, `sleigh`, `smc`) |
+| Read models for the native lifter, call records, SMC overlay and scenario corpus | `deity_informant` (`devices`, `records`, `sleigh`, `smc`) |
 | Song sets, variants, the table oracle, declared layouts, gates | SID applications |
 | Budgets | `virtuous-cycles`, configured by the consumer |

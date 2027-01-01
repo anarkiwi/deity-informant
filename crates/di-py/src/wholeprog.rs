@@ -1641,7 +1641,7 @@ impl LiftSession {
 /// the host's init stored that hold one value after it, the image's; ``hold=True`` holds
 /// besides the bytes of ``free`` of one value on every run no store may write, and both bytes
 /// of a pointer pair or neither (``Program.held``); ``devices`` what the
-/// volatile addresses answer (``deity_informant.devices.Model.lower``); ``holds``
+/// volatile addresses answer (``deity_informant.devices.lower``); ``holds``
 /// ``[(lo, hi)]`` runs past the program the host holds as data besides those the lift's stores
 /// write; ``checked=True`` that the host checks the entries' declared ``A``, ``X`` and ``Y``
 /// values before each call (no entry guard); ``known`` ``[(addr, values)]`` the values each

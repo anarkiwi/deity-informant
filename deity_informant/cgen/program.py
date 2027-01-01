@@ -125,7 +125,7 @@ class Program:  # pylint: disable=too-many-instance-attributes
     stores: dict | None = None
     #: The bytes init stores in some state it leaves, or a code state differs in.
     init_stored: np.ndarray | None = None
-    #: The register named at an address (``devices.Model.names``), or None: none named.
+    #: The register named at an address (``retrochipmap.Model.names``), or None: none named.
     names: Callable | None = None
     #: The ``[(lo, hi)]`` ranges (``hi`` exclusive) the caller reads between calls.
     live: tuple = ()

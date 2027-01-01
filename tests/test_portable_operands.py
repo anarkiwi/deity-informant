@@ -1,9 +1,11 @@
 """Instruction bindings and data-flow evidence for modified bytes."""
 
+from retrochipmap import Model, Named, machine
+
 from test_certified import lifted, plays, translated
 from test_cgen import fixture_prefix, pytestmark  # noqa: F401  pylint: disable=unused-import
 from test_portable_inventory import MODEL
-from deity_informant import cgen, devices, profiles
+from deity_informant import cgen
 from deity_informant.cgen import inventory
 from deity_informant.smc import structure
 from deity_informant.cgen import portable_operands as operands
@@ -104,16 +106,16 @@ end:
 
 def _register(addr):
     if addr == 0xC010:
-        return devices.Named(
+        return Named(
             "TEST_MODE", None, addr, fields=(("TEST_ROUTING", 15), ("TEST_RESONANCE", 240))
         )
     if addr == 0xC011:
-        return devices.Named("OTHER", None, addr)
+        return Named("OTHER", None, addr)
     return None
 
 
 def test_ram_packed_fields(prefix, tmp_path):
-    model = devices.Model({}, names=_register)
+    model = Model({}, names=_register)
     with inventory.collect():
         labels, image, *units = translated(prefix, PACKED, {"devices": model})
     code, _, info = units[0]
@@ -132,7 +134,7 @@ def test_ram_packed_fields(prefix, tmp_path):
 
 
 def test_ambiguous_fields(prefix):
-    model = devices.Model({}, names=_register)
+    model = Model({}, names=_register)
     for source in (
         PACKED.replace(".byte 3", ".byte 19"),
         PACKED.replace("STA $C010", "STA $C010\n        STA $C011"),
@@ -202,7 +204,7 @@ play:   LDA $01
         RTS
 end:
 """
-    model = profiles.builtin("c64").spaces["memory"].model
+    model = machine("c64").spaces["memory"].model
     program, _ = lifted(source, devices=model)
     text, _, _ = cgen.render(program, "t.h", prefix)
     assert "cpu_port_0001" in text

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.113.0"
+version = "0.114.0"
 description = "NMOS 6510 toolkit on the CPU provider's P-Code: whole-program lifting to native code and C, and a 6510 Ghidra/pypcode SLEIGH module with self-modifying-code constructors."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -29,6 +29,7 @@ dependencies = [
     "deity-informant-memory>=0.1.0,<0.2",
     "msgspec>=0.19",
     "numpy",
+    "retrochipmap>=0.2.0,<0.3",
     "networkx",
     "tqdm",
     "gateburner>=0.9,<0.10",
@@ -52,13 +53,12 @@ deity-informant = "deity_informant.cli:main"
 include = ["deity_informant*"]
 
 [tool.setuptools.package-data]
-deity_informant = ["data/*.json", "cgen/harness.c", "_llvm/mlir.Dockerfile", "_llvm/build-di-state.sh", "_llvm/di-state.cpp"]
+deity_informant = ["cgen/harness.c", "_llvm/mlir.Dockerfile", "_llvm/build-di-state.sh", "_llvm/di-state.cpp"]
 
 # Wheels carry the native IR as `deity_informant._native`: `maturin build --release` (CI) or
 # `maturin develop`. The sdist builds with setuptools above and installs pure Python only.
 [tool.maturin]
 include = [
-    "deity_informant/data/*.json",
     "deity_informant/_llvm/mlir.Dockerfile",
     "deity_informant/_llvm/di-state.cpp",
     "deity_informant/_llvm/build-di-state.sh",
