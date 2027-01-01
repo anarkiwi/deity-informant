@@ -16,7 +16,7 @@ pytest tests/ -n auto --dist=worksteal --cov=deity_informant --cov-fail-under=85
 `tools/doclinks.py` (`tests/test_doclinks.py`) resolves every `[text](target)` in `docs/` and
 `README.md`: the file, and the `#anchor` against the target's own headings.
 
-The AY music and Vectrex tests download the files pinned in `fixtures.toml` through
+The AY, SNDH and Vectrex tests download the files pinned in `fixtures.toml` through
 [pyfixturecache](https://github.com/anarkiwi/pyfixturecache) to `.fixturecache/` and skip where
 they cannot. `--fixture-required`, which CI passes, fails them instead.
 
@@ -44,8 +44,23 @@ apart: `HEAPWATCH=DIR pytest -p heapwatch` (with `tools/` on `PYTHONPATH`) recor
 worker's `VmData` after every test, and `python tools/heapwatch.py DIR` ranks the tests by the
 heap they leave behind; a flat profile points at the time guard, and `--durations` at the test.
 
-`python tools/testimages.py` builds and pulls the Docker images the tests use (CI runs it before
-the tests), so no test spends its timeout provisioning one.
+For local runs, `python tools/testimages.py` provisions Docker images before the test timeouts
+start.
+
+## Continuous integration
+
+CI builds one locked release wheel using the CPython stable ABI. Both Python versions
+install it outside the checkout in `docker/native.Dockerfile`. A local build of that
+Dockerfile builds its own wheel by default. To use a wheel already in `wheels/`, pass
+`--build-arg WHEELS=provided`.
+
+`docker/test-native.sh` runs two complementary selections on each interpreter. The
+`exhaustive` group covers decimal arithmetic, loop steps and C generation. The
+`other` group discovers the rest of the suite, including new files. Only the
+Frama-C slicing cases need a host Docker daemon. CI runs those separately with
+the same extension. The required `ci` job checks both coverage files from Python
+3.12 and combines their execution data before enforcing the coverage threshold.
+Use the durations in each test log when reviewing the split.
 
 ## Inner loop
 

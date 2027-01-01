@@ -14,8 +14,8 @@ from deity_informant.cgen import harness
 from deity_informant.cgen import cost, marks
 
 pytestmark = pytest.mark.skipif(
-    not NATIVE or not shutil.which("gcc") or not shutil.which("clang-format"),
-    reason="needs the native extension, gcc and clang-format",
+    not NATIVE or not shutil.which("gcc"),
+    reason="needs the native extension and gcc",
 )
 
 #: A cursor init leaves and the entry advances, read at three offsets of ``Y``.

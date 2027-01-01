@@ -11,8 +11,8 @@ from deity_informant.cgen import __main__ as cli
 from deity_informant.cgen import harness
 
 pytestmark = pytest.mark.skipif(
-    not NATIVE or not shutil.which("gcc") or not shutil.which("clang-format"),
-    reason="needs the native extension, gcc and clang-format",
+    not NATIVE or not shutil.which("gcc"),
+    reason="needs the native extension and gcc",
 )
 
 LEAF = """
