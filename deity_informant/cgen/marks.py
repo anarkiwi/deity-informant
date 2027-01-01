@@ -8,6 +8,13 @@ from collections import defaultdict
 FILES = ("6502", "check", "trap", "access", "copy", "frame", "runtime")
 
 
+def numbered(where, kind):
+    """The number ``N`` of the first name ``kind:N`` in location ``where``, None without one."""
+    _, _, rest = where.partition(f'"{kind}:')
+    digits, end, _ = rest.partition('"')
+    return int(digits) if end and digits.isdecimal() else None
+
+
 class Marks:
     """The records markers name: ``("pc", fn, block, visit, ops)`` a statement printing ``ops``
     in visit ``visit`` of block ``block`` of MLIR function ``fn``, ``("check", kind, op, fn,

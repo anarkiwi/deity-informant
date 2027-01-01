@@ -8,38 +8,40 @@ also compiles+loads the 6510 spec and asserts it decodes every illegal opcode
 (stock 6502 throws BadDataError on all of them).
 """
 
-import re
-
 import pytest
 from deity_informant_6502.isa import ILLEGAL_OPCODES
 
 from deity_informant.sleigh import LANGDIR, smc
+from deity_informant.words import words
 
 SINC = LANGDIR / "6510_illegal.sinc"
 
 
+def _fields(pattern, name):
+    """The values the constraints ``name=value`` of a SLEIGH ``pattern`` give field ``name``."""
+    parts = words(pattern)
+    pairs = zip(parts, parts[1:], parts[2:])
+    return [int(value, 0) for field, equals, value in pairs if (field, equals) == (name, "=")]
+
+
 def _sinc_opcodes():
     """Expand every opcode byte the illegal .sinc defines."""
-    text = SINC.read_text()
-    # OP3 RMW subtable: collect the bbb values it maps (bbb=N).
-    op3_rows = re.findall(r"^OP3:.*?is\s+bbb=(\d)", text, re.M)
-    op3_bbb = sorted(int(b) for b in op3_rows)
+    lines = [line.partition(" is ") for line in SINC.read_text().splitlines()]
+    op3 = [b for head, _, pat in lines if head.startswith("OP3:") for b in _fields(pat, "bbb")[:1]]
     ops = set()
-    for line in text.splitlines():
-        if not line.startswith(":"):
+    for head, _, pat in lines:
+        if not head.startswith(":"):
             continue
-        pat = line.split(" is ", 1)[1] if " is " in line else ""
-        pat = pat.split("{", 1)[0]
-        # explicit op=0xNN (possibly several OR'd)
-        for m in re.findall(r"op=0x([0-9A-Fa-f]{2})", pat):
-            ops.add(int(m, 16))
-        # RMW pattern: (cc=C & aaa=A) ... & OP3 -> expand over OP3's bbb set
-        cc = re.search(r"cc=(\d)", pat)
-        aaa = re.search(r"aaa=(\d)", pat)
-        if cc and aaa and "OP3" in pat:
-            c, a = int(cc.group(1)), int(aaa.group(1))
-            for b in op3_bbb:
-                ops.add((a << 5) | (b << 2) | c)
+        pat = pat.partition("{")[0]
+        ops.update(_fields(pat, "op"))
+        # An RMW row is one opcode for each addressing mode of the OP3 subtable.
+        if "OP3" in pat:
+            ops.update(
+                a << 5 | b << 2 | c
+                for a in _fields(pat, "aaa")
+                for c in _fields(pat, "cc")
+                for b in op3
+            )
     return ops
 
 

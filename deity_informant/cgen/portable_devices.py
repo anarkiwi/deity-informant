@@ -1,11 +1,11 @@
 """Recover indexed device addresses and ordered word writes in executable SSA."""
 
 from dataclasses import replace
-import re
 
 from llvm_irbridge.ir import Block
 
 from . import mlir, portable_fields, portable_selectors, portable_shifts, portable_words
+from .marks import numbered
 
 
 def offsets(mod, images, targets):
@@ -55,9 +55,9 @@ def _index(f, value):
 
 def _selector(f, value, tables, reg, names):
     load = f.defining(value, "memref.load")
-    if not load or not (tag := re.search(r'"tables:(\d+)"', load.where)):
+    if not load or (table := numbered(load.where, "tables")) is None:
         return None
-    row = tables.get(int(tag[1])) if tables else None
+    row = tables.get(table) if tables else None
     source = f.defining(load.args[0], "memref.get_global")
     if not row or not source or source.prop("name") != "@" + row[0]:
         return None

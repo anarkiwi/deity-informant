@@ -551,7 +551,11 @@ def joined_bytes(f, word):
 #: What :func:`hide` leaves of a word in memory: calls LLVM knows nothing of.
 JOIN_CALL, HIGH_CALL, LOW_CALL = "__word", "__high", "__low"
 #: Their types.
-CALLS = {JOIN_CALL: ("i8, i8", "i16"), HIGH_CALL: ("i16", "i8"), LOW_CALL: ("i16", "i8")}
+CALLS = {
+    JOIN_CALL: (["i8", "i8"], ["i16"]),
+    HIGH_CALL: (["i16"], ["i8"]),
+    LOW_CALL: (["i16"], ["i8"]),
+}
 
 
 def hide(f):

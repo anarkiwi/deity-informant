@@ -1,4 +1,5 @@
-# MLIR and LLVM tools (apt.llvm.org): mlir-opt, mlir-translate, opt and di-state.
+# MLIR and LLVM tools (apt.llvm.org): mlir-opt, mlir-translate, irbridge-read and di-state.
+# The build context irbridge is llvm_irbridge's native directory.
 # The install layer is isolated so source edits do not rebuild it.
 ARG LLVM_VERSION=22
 
@@ -13,14 +14,16 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends mlir-${LLVM_VERSION}-tools llvm-${LLVM_VERSION} \
     && ln -s /usr/lib/llvm-${LLVM_VERSION}/bin/mlir-opt /usr/local/bin/mlir-opt \
     && ln -s /usr/lib/llvm-${LLVM_VERSION}/bin/mlir-translate /usr/local/bin/mlir-translate \
-    && ln -s /usr/lib/llvm-${LLVM_VERSION}/bin/opt /usr/local/bin/opt \
     && rm -rf /var/lib/apt/lists/*
 
 FROM mlir AS analyzer
-RUN apt-get update && apt-get install -y --no-install-recommends g++ llvm-${LLVM_VERSION}-dev
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        g++ libmlir-${LLVM_VERSION}-dev llvm-${LLVM_VERSION}-dev
+COPY --from=irbridge . /native/
+RUN LLVM_CONFIG=llvm-config-${LLVM_VERSION} sh /native/build-reader.sh /irbridge-read
 COPY build-di-state.sh di-state.cpp /src/
 RUN LLVM_CONFIG=llvm-config-${LLVM_VERSION} sh /src/build-di-state.sh /di-state
 
 FROM mlir AS run
-COPY --from=analyzer /di-state /usr/local/bin/
+COPY --from=analyzer /di-state /irbridge-read /usr/local/bin/
 WORKDIR /work

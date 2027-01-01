@@ -1,10 +1,9 @@
 """Follow byte producers through SSA edges, calls and returns in executable modules."""
 
-import re
-
 from . import composition, mlir, portable_pairs, provenance
+from .marks import numbered
 
-_SITE = re.compile(r'^"(words|tables):(\d+)"')
+_VIEWS = ("words", "tables")
 _OPS = {
     "addi": "+",
     "subi": "-",
@@ -62,10 +61,9 @@ class Origins(provenance.Provenance):
                 self.private.add(name)
             self.index(name, op.regions[0])
             for inst in self.funcs[name].walk():
-                if inst.name in ("func.call", "memref.load", "memref.store") and (
-                    site := _SITE.match(inst.where)
-                ):
-                    self.views.append((site[1], int(site[2]), name, inst))
+                kind = inst.where[1:].partition(":")[0]
+                if inst.name in ("func.call", "memref.load", "memref.store") and kind in _VIEWS:
+                    self.views.append((kind, numbered(inst.where, kind), name, inst))
 
         self.tables = {
             op: self._table(name, op) for kind, _, name, op in self.views if kind == "tables"

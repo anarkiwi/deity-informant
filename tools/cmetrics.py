@@ -8,44 +8,44 @@ when there is one.
 """
 
 import argparse
-import re
 import sys
+from collections import Counter
 from pathlib import Path
 
+import ctree
 from deity_informant import batch
 
-GOTO = re.compile(r"\bgoto\s+(\w+)\s*;")
-LABEL = re.compile(r"^\s*(?!default\b)(\w+)\s*:(?!:)", re.M)
 COLUMNS = ("lines", "statements", "if", "goto", "switch", "loops", "int32_t variables")
 
 
 def metrics(text):
     """The metrics of C ``text`` by column."""
 
-    def count(pattern):
-        return len(re.findall(pattern, text, flags=re.M))
-
+    nodes = [*ctree.walk(ctree.parse(text))]
+    kinds = Counter(n.type for n in nodes)
     return {
         "lines": len(text.splitlines()),
-        "statements": count(r";\s*$"),
-        "if": count(r"\bif\s*\("),
-        "goto": count(r"\bgoto\b"),
-        "switch": count(r"\bswitch\s*\("),
-        "loops": count(r"\bfor\s*\(") + count(r"\bdo\s*\{") + count(r"^\s*while\s*\("),
-        "int32_t variables": count(r"\bint32_t\s+\w+\s*[;=]"),
+        "statements": sum(line.rstrip().endswith(";") for line in text.splitlines()),
+        "if": kinds["if_statement"],
+        "goto": kinds["goto_statement"],
+        "switch": kinds["switch_statement"],
+        "loops": sum(kinds[f"{loop}_statement"] for loop in ("for", "do", "while")),
+        "int32_t variables": sum(
+            n.type == "declaration" and ctree.text(n, "type") == "int32_t" for n in nodes
+        ),
     }
 
 
 def unlabeled(text):
-    """The ``goto`` targets of C ``text`` that the function holding the ``goto`` (the lines
-    up to a ``}`` in column 0) does not define as labels, sorted."""
-    out, gotos, labels = set(), set(), set()
-    for line in [*text.splitlines(), "}"]:
-        gotos.update(GOTO.findall(line))
-        labels.update(LABEL.findall(line))
-        if line.startswith("}"):
-            out |= gotos - labels
-            gotos, labels = set(), set()
+    """The ``goto`` targets of C ``text`` that the function holding the ``goto`` does not
+    define as labels, sorted."""
+    out = set()
+    for fn in ctree.functions(ctree.parse(text)).values():
+        named = {"goto_statement": set(), "labeled_statement": set()}
+        for node in ctree.walk(fn):
+            if node.type in named:
+                named[node.type].add(ctree.text(node, "label"))
+        out |= named["goto_statement"] - named["labeled_statement"]
     return sorted(out)
 
 

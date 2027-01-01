@@ -3,11 +3,11 @@
 from collections import defaultdict, deque
 from dataclasses import replace
 from itertools import count
-import re
 
 import networkx as nx
 
 from . import arithmetic, mlir, portable_masked
+from .marks import numbered
 
 
 def _join(fn):
@@ -192,6 +192,8 @@ def _lower(block, lanes, fresh):
 
     def extract(kind, args, typ, where, props=""):
         result = fresh()
+        while (table := numbered(where, "tables")) is not None:
+            where = where.replace(f'"tables:{table}"', '"lane"')
         body.append(
             mlir.Op(
                 kind,
@@ -201,7 +203,7 @@ def _lower(block, lanes, fresh):
                 [],
                 (["i16"] * len(args), [typ]),
                 parent=block,
-                where=re.sub(r'"tables:\d+"', '"lane"', where),
+                where=where,
             )
         )
         return result

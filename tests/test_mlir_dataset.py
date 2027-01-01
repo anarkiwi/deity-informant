@@ -55,6 +55,8 @@ def test_generic_stages_without_manifest(tmp_path):
         b'    %v = "func.call"(%i) <{callee = @__ld.M}> : (index) -> i8\r\n'
         b'    "func.return"(%v) : (i8) -> ()\r\n'
         b"  }) : () -> ()\r\n"
+        b'  "func.func"() <{function_type = (index) -> i8, sym_name = "__ld.M", '
+        b'sym_visibility = "private"}> ({}) : () -> ()\r\n'
         b"}) : () -> ()\r\n"
     )
     for name in ("a/10", "a/2", "b/0"):

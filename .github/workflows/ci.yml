@@ -79,9 +79,12 @@ jobs:
           echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-22 main" \
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends mlir-22-tools
+          sudo apt-get install -y --no-install-recommends g++ libmlir-22-dev llvm-22-dev mlir-22-tools
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
           pip install -e ".[dev,disasm]" -r docker/provider-requirements.txt
+          mkdir -p "$RUNNER_TEMP/bin"
+          sh "$(python -c 'from llvm_irbridge.reader import BUILD; print(BUILD)')" "$RUNNER_TEMP/bin/irbridge-read"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           unzip -j wheels/*.whl 'deity_informant/_native*' -d deity_informant
           python -c "import deity_informant as d; assert d.NATIVE"
       - name: Format
@@ -92,7 +95,7 @@ jobs:
         run: deity-informant emit-sleigh
       - name: Check Frama-C slicing with host Docker
         run: |
-          for tool in docker gcc mlir-opt mlir-translate; do command -v "$tool" || exit 1; done
+          for tool in docker gcc irbridge-read mlir-opt mlir-translate; do command -v "$tool" || exit 1; done
           docker pull -q "$(PYTHONPATH=tools python -c 'import cslice; print(cslice.IMAGE)')"
           pytest -q tests/test_pcode2mlir.py::test_slice_matches_reference_and_shrinks
       - uses: actions/cache@v6

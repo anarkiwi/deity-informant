@@ -1,7 +1,5 @@
 """Replay sensitive reads against independently drawn values in execution order."""
 
-import re
-
 import numpy as np
 import pytest
 from deity_informant.smc.asm import assemble
@@ -132,10 +130,11 @@ def test_info_names_the_reads_dropped(tmp_path):
 @pytest.mark.parametrize("name", WRONG)
 def test_edited_c_read_fails(tmp_path, name):
     img, labels, c, h, info = translated(ORDER, sensitive=False)
-    read = re.compile(r"io_read\(\w+\)")
     head, body = c[: (at := c.index("void entry"))], c[at:]
-    edited = iter(WRONG[name](read.findall(body)))
-    wrong = head + read.sub(lambda _: next(edited), body)
+    plain, *parts = body.split("io_read(")
+    reads, rest = zip(*(part.split(")", 1) for part in parts))
+    edited = WRONG[name]([f"io_read({address})" for address in reads])
+    wrong = head + plain + "".join(f"{read}{text}" for read, text in zip(edited, rest, strict=True))
     assert wrong != c
     with pytest.raises(AssertionError):
         replayed(tmp_path, (img, labels, wrong, h, info), info["reads"])

@@ -3,9 +3,9 @@ statements may start in any column and ``lo(v)``/``hi(v)`` are the bytes of ``v`
 
 from __future__ import annotations
 
-import re
-
 from jennings import dasm
+
+from ..words import words
 
 __all__ = ["assemble", "lo", "hi"]
 
@@ -22,7 +22,11 @@ def hi(v):
 
 def assemble(src, org=0x1000):
     """``src`` assembled at ``org``: a whole memory image and the label table."""
-    text = re.sub(r"\b(lo|hi)(?=\()", lambda m: _BYTES[m[1]], src.replace("\n", "\n "))
+    parts = words(src.replace("\n", "\n "))
+    for i, after in enumerate(parts[1:]):
+        if after.startswith("("):
+            parts[i] = _BYTES.get(parts[i], parts[i])
+    text = "".join(parts)
     program = dasm.assemble(" " + text, origin=org)
     img = bytearray(0x10000)
     img[program.origin : program.origin + len(program.code)] = program.code

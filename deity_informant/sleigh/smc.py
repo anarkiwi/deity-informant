@@ -7,12 +7,13 @@ more specific than the stock ones, reading their operand from ``inst_start+1``.
 
 from __future__ import annotations
 
-import re
 
 from deity_informant_6502 import isa
 from deity_informant_6502.call_layout import ENCODING, REGS
 from deity_informant_6502.sleigh import stock
 from deity_informant_analysis.flow import memory
+
+from ..words import rename
 
 PRE = "local smcp:2 = inst_start + 1; "
 BYTE = "*:1 smcp"
@@ -176,7 +177,7 @@ def _twin(block):
         PRE,
         size,
         expr,
-        re.sub(r"\b%s\b" % token, "smcop", body),
+        rename(body, {token: "smcop"}),
     )
 
 

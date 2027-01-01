@@ -1,7 +1,6 @@
 """RAM below memory-mapped devices (``docs/underlay.md``): which of the two an access reaches,
 from the bank port, each translation replayed against the synthetic banked machine."""
 
-import re
 from dataclasses import replace
 
 import pytest
@@ -222,14 +221,19 @@ def played(lib, img, labels, trap=None, sensitive=()):
     return harness.replay(lib, img, pcs, calls, [IO], sensitive, trap=trap, bank=bank)
 
 
+def statements(text, call):
+    """The statements of C ``text`` that start with ``call``."""
+    return sum(line[:1] == " " and line.lstrip().startswith(call) for line in text.splitlines())
+
+
 @pytest.mark.parametrize("src, writes", [(SHADOW, 2), (POINTER, 1)], ids=["shadow", "pointer"])
 def test_a_shadow_below_the_registers_is_memory(prefix, tmp_path, src, writes):
     """The accesses with the devices mapped out are of a state array at its true address, the
     others are the only device accesses."""
     c, h, info, img, labels = translated(prefix, src)
     body = c[: c.index("#ifndef CGEN_HOST")] if "#ifndef CGEN_HOST" in c else c
-    assert len(re.findall(r"^\s+io_write\(", body, re.M)) == writes
-    assert not re.search(r"^\s+.*= io_read\(", body, re.M)
+    assert statements(body, "io_write(") == writes
+    assert "= io_read(" not in body
     assert any(lo <= 0xC010 < lo + n for lo, n in info["regions"])
     assert not info["traps"]
     assert replay(tmp_path, c, h, img, labels) == CALLS
@@ -260,7 +264,7 @@ def test_flat_facts_do_not_prove_ram_below_a_device(prefix):
 def test_one_store_reaches_both_by_the_port(prefix, tmp_path):
     """It tests the port where it runs: one device access beside one of memory."""
     c, h, info, img, labels = translated(prefix, BOTH)
-    assert len(re.findall(r"^\s+io_write\(", c, re.M)) == 1
+    assert statements(c, "io_write(") == 1
     assert not info["traps"]
     assert replay(tmp_path, c, h, img, labels) == CALLS
 
@@ -271,7 +275,7 @@ def test_a_throw_away_read_reaches_what_the_port_maps(prefix, tmp_path):
     src = BOTH.replace("play:", "play: LDA #$05\n STA $C010\n")
     src = src.replace("put:    STA $C010", "put:    LDX #$00\n STA $C010,X")
     c, h, _, img, labels = translated(prefix, src, sensitive=(0xC010,))
-    assert len(re.findall(r"^ +io_bus_read\(", c, re.M)) >= 1
+    assert statements(c, "io_bus_read(") >= 1
     assert replay(tmp_path, c, h, img, labels, sensitive=(0xC010,)) == CALLS
 
 
@@ -284,7 +288,7 @@ def test_one_load_reaches_both_by_a_port_nothing_proves(prefix, tmp_path):
         image[start + 2 : start + CALLS] = bytes([1]) * (CALLS - 2)
 
     c, h, info, img, labels = translated(prefix, ANY_PORT, syn=True, edit=choose_other)
-    assert len(re.findall(r"= .*io_read\(", c)) == 1
+    assert sum("io_read(" in line.partition("= ")[2] for line in c.splitlines()) == 1
     assert not any(key[0] == "unmapped" for key in info["traps"].values())
     lib = T.compiled(tmp_path, c, h)
     assert {n & 7 for n in range(2, CALLS)} >= {IN, OUT}

@@ -5,7 +5,6 @@ EmitC conversions) and ``mlir-translate``, from ``PATH`` or else the ``di-mlir``
 (``docker/mlir.Dockerfile``, built when absent).
 """
 
-import re
 import sys
 from pathlib import Path
 
@@ -29,14 +28,19 @@ def structure(mlir, prefix):
     """C text for the ``cf`` MLIR ``mlir``: structured by ``lift-cf-to-scf`` and printed by
     EmitC. Undefined (``ub.poison``) values lifting introduces on untaken paths become zero."""
     scf = run(prefix, ["mlir-opt", *LIFT], mlir)
-    scf = re.sub(r"ub\.poison : (i\d+)", r"arith.constant 0 : \1", scf)
-    emitc = run(prefix, ["mlir-opt", *LOWER], scf)
-    cpp = run(prefix, ["mlir-translate", "--mlir-to-cpp"], emitc)
-    cpp = re.sub(r"^extern (.*\]) = \{0\};", r"\1;", cpp, flags=re.M)
-    protos = "".join(
-        f"void {name}(void);\n" for name in re.findall(r"^void (\w+)\(\) \{", cpp, re.M)
-    )
-    return HEADER + protos + cpp
+    top = cgen_mlir.parse(scf)
+    for op in top.walk():
+        if op.name == "ub.poison" and op.types[1][0] != "index":
+            op.name, op.props = "arith.constant", f"value = 0 : {op.types[1][0]}"
+    emitc = run(prefix, ["mlir-opt", *LOWER], cgen_mlir.generic(top))
+    protos, lines = [], []
+    for line in run(prefix, ["mlir-translate", "--mlir-to-cpp"], emitc).splitlines():
+        if line.startswith("extern ") and line.endswith("] = {0};"):
+            line = line.removeprefix("extern ").replace(" = {0};", ";")
+        elif line.startswith("void ") and line.endswith("() {"):
+            protos.append(line.replace("() {", "(void);"))
+        lines.append(line)
+    return HEADER + "\n".join(protos + lines) + "\n"
 
 
 def main(argv=None):

@@ -1,21 +1,20 @@
 """Record surviving MLIR operations and map C code lines to their execution sites."""
 
 from collections import defaultdict
-import re
 
 from . import cost, mlir, traps
-
-_TAG = re.compile(r'^"site:(\d+)"')
+from .marks import numbered
 
 
 def structure(files, classes):
     """Count definitions and transfers in standalone C and copies folded into indexed code."""
-    bodies = re.compile(r"^\w[^\n]*\) \{$", re.MULTILINE)
-    jumps = re.compile(r"^ *goto \w+;$", re.MULTILINE)
+    lines = [line for text in files.values() for line in text.splitlines()]
     return {
-        "functions": sum(len(bodies.findall(text)) for text in files.values()),
+        "functions": sum(
+            line.endswith(") {") and (line[0].isalnum() or line[0] == "_") for line in lines
+        ),
         "folded": sum(len(row["copies"]) - 1 for row in classes if row["folded"]),
-        "gotos": sum(len(jumps.findall(text)) for text in files.values()),
+        "gotos": sum(line.lstrip(" ").startswith("goto ") for line in lines),
     }
 
 
@@ -67,10 +66,10 @@ class Sites:
         for line, locations in mapping.items():
             plain = []
             for where in locations:
-                if not (match := _TAG.match(where)):
+                if not where.startswith('"site:'):
                     plain.append(where)
                     continue
-                name, op, origin, special = self.sites[int(match[1])]
+                name, op, origin, special = self.sites[numbered(where, "site")]
                 plain.append(origin)
                 if special and special[0] == "trap":
                     self.used.add(special[1])

@@ -6,7 +6,6 @@ const NAME`` and its entry as ``NAME_ENTRY`` (``cargo fmt`` lays them out);
 """
 
 import argparse
-import re
 import sys
 from pathlib import Path
 
@@ -41,22 +40,27 @@ def rust(name):
 
 
 PROGS_RS = Path(__file__).resolve().parents[1] / "crates/di-lift/tests/progs.rs"
-_CONST = re.compile(r"pub const ([A-Z0-9_]+): ([^=]+)=(.*?);", re.S)
-_RUN = re.compile(r"\(\s*(0x[0-9a-f]+),\s*&\[([^\]]*)\]", re.S)
 
 
 def parse(text):
     """``(programs, words)`` of a fixtures file: ``{NAME: [(addr, bytes)]}`` and its ``u16``
     consts ``{NAME: value}``."""
     progs, words = {}, {}
-    for name, kind, value in _CONST.findall(text):
+    for const in text.split("pub const ")[1:]:
+        name, _, rest = const.partition(": ")
+        kind, _, value = rest.partition("=")
+        value = value.partition(";")[0]
         if kind.strip() == "u16":
-            words[name] = int(value.strip(), 0)
-        else:
-            progs[name] = [
-                (int(a, 16), bytes(int(v) for v in b.replace(",", " ").split()))
-                for a, b in _RUN.findall(value)
-            ]
+            words[name] = int(value, 0)
+            continue
+        listed = (run.partition("&[") for run in value.split("(")[1:])
+        progs[name] = [
+            (
+                int(a.strip(" \n,"), 16),
+                bytes(map(int, b.partition("]")[0].replace(",", " ").split())),
+            )
+            for a, _, b in listed
+        ]
     return progs, words
 
 
@@ -64,10 +68,10 @@ def differs(text):
     """The fixtures of ``text`` whose bytes or labels differ from their program's assembly."""
     progs, words = parse(text)
     bad = []
-    for name, runs in progs.items():
+    for name, pieces in progs.items():
         img, labels = W.assemble(getattr(W, name))
         mine = bytearray(0x10000)
-        for a, b in runs:
+        for a, b in pieces:
             mine[a : a + len(b)] = b
         consts = {
             k[len(name) + 1 :].lower(): v for k, v in words.items() if k.startswith(name + "_")

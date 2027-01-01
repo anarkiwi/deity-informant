@@ -4,11 +4,14 @@
 and, per ``--match``, the inclusive share of samples whose stack has a matching frame."""
 
 import argparse
-import re
 import sys
 from collections import Counter
 
-_LINE = re.compile(r"^(.*) (\d+)$")
+
+def _frame(text):
+    """A frame without its line number."""
+    name, _, number = text.rpartition(":")
+    return f"{name})" if number.endswith(")") and number[:-1].isdecimal() else text
 
 
 def load(path):
@@ -16,10 +19,9 @@ def load(path):
     out = []
     with open(path, encoding="utf-8") as f:
         for line in f:
-            m = _LINE.match(line.rstrip("\n"))
-            if m:
-                frames = [re.sub(r":\d+\)$", ")", s) for s in m.group(1).split(";")]
-                out.append((frames, int(m.group(2))))
+            stack, _, samples = line.rstrip("\n").rpartition(" ")
+            if samples.isdecimal():
+                out.append((list(map(_frame, stack.split(";"))), int(samples)))
     return out
 
 

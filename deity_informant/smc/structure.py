@@ -2,7 +2,6 @@
 
 from bisect import bisect_left
 from collections import Counter, defaultdict
-import re
 
 import networkx as nx
 import tree_sitter_c
@@ -15,21 +14,71 @@ _HEADER_MACROS = Query(
 _IF = Query(_C, "(if_statement) @branch")
 _LOOPS = {"while_statement", "for_statement", "do_statement"}
 _CONTROL = _LOOPS | {"if_statement", "switch_statement"}
-_REGISTER = re.compile(rb"reg_[a-z][a-z0-9_]*_[0-9a-f]+(?:_[0-9]+)?")
-_ORDINAL = re.compile(rb"(?:mlir_+)?(?:arg|v|tmp|temp|var|value|param|local)_?[0-9]+")
-_PLACEHOLDER = re.compile(
-    rb"(?:(?:byte|field|memory)_?[0-9]+|"
-    rb"(?:data|state|literal|global|table|records|io_data)_[a-fA-F0-9]{4})(?:_[0-9]+)?"
-)
+_DIGITS, _LOWER = frozenset(b"0123456789"), frozenset(b"abcdefghijklmnopqrstuvwxyz")
+_HEX, _LOWER_HEX = _DIGITS.union(b"abcdefABCDEF"), _DIGITS.union(b"abcdef")
+_ORDINALS = {
+    name + tail
+    for name in (b"arg", b"v", b"tmp", b"temp", b"var", b"value", b"param", b"local")
+    for tail in (b"", b"_")
+}
+_BYTE_NAMES = {b"byte", b"byte_", b"field", b"field_", b"memory", b"memory_"}
+_ARRAYS = {b"data", b"state", b"table", b"io_data"}
+_PLACES = _ARRAYS | {b"literal", b"global", b"records"}
+
+
+def _numbered(name, stems):
+    """Whether ``name`` is one of ``stems`` and a decimal number."""
+    stem = name.rstrip(b"0123456789")
+    return stem != name and stem in stems
+
+
+def _addressed(name, stems):
+    """Whether ``name`` is one of ``stems`` and a 16-bit address, as ``data_d400``."""
+    stem, _, address = name.rpartition(b"_")
+    return stem in stems and len(address) == 4 and _HEX.issuperset(address)
+
+
+def _single(name):
+    """``name`` without the number a repeated one ends in."""
+    stem, _, number = name.rpartition(b"_")
+    return stem if number and _DIGITS.issuperset(number) else name
+
+
+def _placeholder(name):
+    return _numbered(name, _BYTE_NAMES) or _addressed(name, _PLACES)
 
 
 def _anonymous(name):
     bare = name.removeprefix(b"mlir_load_")
-    return bool(_ORDINAL.fullmatch(bare) or _PLACEHOLDER.fullmatch(bare))
+    ordinal = bare[4:].lstrip(b"_") if bare.startswith(b"mlir_") else bare
+    return _numbered(ordinal, _ORDINALS) or _placeholder(bare) or _placeholder(_single(bare))
 
 
-_RAW = re.compile(rb"(?:memory_[0-9]+|(?:data|state|table|io_data)_[\da-fA-F]{4})")
-_FIELD = re.compile(rb"(?:field_?[0-9]+|byte_[0-9]+|records_[a-fA-F0-9]{4})")
+def _register(name):
+    """Whether ``name`` is a register's at an instruction, as ``reg_a_1f20``."""
+    stem, _, pc = name.removeprefix(b"reg_").rpartition(b"_")
+    return bool(
+        name.startswith(b"reg_")
+        and pc
+        and _LOWER_HEX.issuperset(pc)
+        and _LOWER.issuperset(stem[:1] or b"_")
+        and (_LOWER | _DIGITS | {ord("_")}).issuperset(stem)
+    )
+
+
+def _raw(name):
+    return _numbered(name, {b"memory_"}) or _addressed(name, _ARRAYS)
+
+
+def _plain_field(name):
+    return _numbered(name, {b"field", b"field_", b"byte_"}) or _addressed(name, {b"records"})
+
+
+def _ordered(name):
+    """Whether ``name`` is a helper's writing the bytes of a word in one order."""
+    return name.startswith(b"write_") and _single(name)[6:].endswith((b"_hi_lo", b"_lo_hi"))
+
+
 _MASK = {b"uint8_t": 255, b"uint16_t": 65535, b"bool": 1}
 _IO = {b"io_read", b"io_write", b"io_bus_read", b"io_bus_write"}
 _COUNTERS = """
@@ -281,7 +330,7 @@ class _Uses:
                 self.counts["word_locals"] += self.types[decl] == b"uint16_t"
                 anonymous = _anonymous(decl.text)
                 self.counts["anonymous_locals"] += anonymous
-                self.counts["register_locals"] += bool(_REGISTER.fullmatch(decl.text))
+                self.counts["register_locals"] += _register(decl.text)
                 self.counts["named_loads"] += decl.text.startswith(b"mlir_load_") and not anonymous
                 self.temps[decl] = 0
             else:
@@ -462,12 +511,12 @@ def _expression(node, counts, addresses, uses, scope):
     elif node.type == "field_expression":
         name = _field(node, "field").text
         counts["field_accesses"] += 1
-        counts["named_field_accesses"] += not (_RAW.fullmatch(name) or _FIELD.fullmatch(name))
+        counts["named_field_accesses"] += not (_raw(name) or _plain_field(name))
     elif node.type == "subscript_expression":
         base = _unwrap(_field(node, "argument"))
         name = (_field(base, "field") or base).text
         counts["array_accesses"] += 1
-        counts["generic_array_accesses"] += bool(_RAW.fullmatch(name))
+        counts["generic_array_accesses"] += _raw(name)
         counts["io_data_accesses"] += name.startswith(b"io_data_")
         index = _unwrap(_field(node, "index"))
         if index.type == "cast_expression":
@@ -796,7 +845,7 @@ def analyze(source: str, *, storage=None, fetches=None) -> dict[str, int]:
         calls[name].total()
         for name in helpers
         if calls[b"io_write"][name] == 2
-        and re.fullmatch(rb"write_.*_(?:hi_lo|lo_hi)(?:_[0-9]+)?", name)
+        and _ordered(name)
         and any(
             _field(param, "type").text == b"uint16_t"
             for param in _field(_field(functions[name], "declarator"), "parameters").named_children

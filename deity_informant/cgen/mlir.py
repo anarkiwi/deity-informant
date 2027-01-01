@@ -1,13 +1,13 @@
 """Running ``mlir-opt`` and reading its generic-form output.
 
 The tools come from ``PATH``, else the ``di-mlir`` Docker image (``docker/mlir.Dockerfile``);
-:func:`parse` reads ``--mlir-print-op-generic`` text into :class:`Op` trees.
+:func:`parse` reads MLIR into :class:`Op` trees.
 """
 
 from __future__ import annotations
 
 import functools
-import re
+import os
 import shutil
 import subprocess
 from contextvars import ContextVar
@@ -15,24 +15,23 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from llvm_irbridge import MLIR, PRINT, Toolchain, invoke as run_tool, ir, stream
+from llvm_irbridge import MLIR, PRINT, Toolchain, invoke as run_tool, ir, reader, stream
 
 experiment = ContextVar("mlir_experiment", default=None)
-IMAGE = "di-mlir:llvm22-passes"
-TOOLS = ("mlir-opt", "mlir-translate", "opt", "di-state")
+IMAGE = "di-mlir:llvm22-reader"
+TOOLS = ("mlir-opt", "mlir-translate", "di-state")
 DOCKERFILE = (Path(__file__).resolve().parents[1] / "_llvm" / "mlir.Dockerfile").resolve()
 generic = ir.generic
 #: The optimization pipeline: promote cells, inline the callees not marked ``no_inline``, fold.
-GROUPS = {
-    "promote": MLIR.module("canonicalize", "mem2reg").flags(),
-    "inline": MLIR.module("inline", "symbol-dce").flags(),
-    "simplify": MLIR.module("canonicalize", "cse").flags(),
-    "propagate": MLIR.module("sccp", "canonicalize", "cse").flags(),
+_STEPS = {
+    "promote": ("canonicalize", "mem2reg"),
+    "inline": ("inline", "symbol-dce"),
+    "simplify": ("canonicalize", "cse"),
+    "propagate": ("sccp", "canonicalize", "cse"),
 }
-PIPELINE = tuple(flag for group in GROUPS.values() for flag in group) + PRINT
-#: An operation's discardable attributes, past its properties.
-ATTRS = re.compile(r"\s*\{([^{}]*)\}")
-_CALLEE = re.compile(r"callee = @(\w+)(, no_inline)?(?=[,}])")
+GROUPS = {name: MLIR.module(*steps).flags() for name, steps in _STEPS.items()}
+OPTIMIZE = MLIR.module(*(step for steps in _STEPS.values() for step in steps))
+PIPELINE = OPTIMIZE.flags() + PRINT
 
 
 def have_docker_image():
@@ -53,7 +52,8 @@ def runner(build=False, local=True, *, tools=TOOLS):
     if not have_docker_image():
         if not build or not DOCKERFILE.exists():
             return None
-        cmd = ["docker", "build", "-q", "-f", str(DOCKERFILE), "-t", IMAGE, str(DOCKERFILE.parent)]
+        cmd = ["docker", "build", "-q", "-f", str(DOCKERFILE), "-t", IMAGE]
+        cmd += ["--build-context", f"irbridge={reader.BUILD.parent}", str(DOCKERFILE.parent)]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     return ["docker", "run", "--rm", "-i", IMAGE]
 
@@ -90,23 +90,44 @@ def toolchain(prefix):
     return Toolchain.resolve(tools, prefix=prefix)
 
 
+def transform(prefix, pipeline, text, *allow):
+    """The module of ``text`` after a ``pipeline`` of MLIR's general passes, run by the reader,
+    or by ``mlir-opt``, with the flags ``allow``, where an experiment watches its stages."""
+    if experiment.get() is None:
+        return parse(text, module=True, pipeline=pipeline.render())
+    return parse(run(prefix, ["mlir-opt", *allow, *pipeline.flags(), *PRINT], text))
+
+
 def optimize(text, prefix, keep=frozenset()):
-    """The generic-form text of MLIR ``text`` after :data:`PIPELINE`, rerun while a callee
+    """The module of MLIR ``text`` after :data:`PIPELINE`, rerun while a callee
     marked ``no_inline`` is left with a single call site, which is then inlined, but those
     named in ``keep``."""
-    out = run(prefix, ["mlir-opt", *PIPELINE], text)
     while True:
-        sites = Counter(m.group(1) for m in _CALLEE.finditer(out))
-        single = {m.group(1) for m in _CALLEE.finditer(out) if m.group(2)} & {
-            n for n, k in sites.items() if k == 1
-        }
-        single -= set(keep)
+        top = transform(prefix, OPTIMIZE, text)
+        calls = [o for o in top.walk() if o.name == "func.call"]
+        sites = Counter(o.prop("callee") for o in calls)
+        single = [
+            o
+            for o in calls
+            if sites[o.prop("callee")] == 1
+            and o.prop("no_inline") is not None
+            and o.prop("callee")[1:] not in keep
+        ]
         if not single:
-            return out
-        out = _CALLEE.sub(
-            lambda m: f"callee = @{m.group(1)}" if m.group(1) in single else m.group(0), out
-        )
-        out = run(prefix, ["mlir-opt", *PIPELINE], out)
+            return top
+        for o in single:
+            o.props = ", ".join(x for x in ir.type_list(o.props) if x != "no_inline")
+        text = generic(top)
+
+
+def inherent(op):
+    """The properties of ``op`` without its discardable attributes."""
+    return "" if op.props == op.attrs else op.props.removesuffix(", " + op.attrs)
+
+
+def results(fn):
+    """The result types of the ``func.func`` ``fn``."""
+    return ir.type_list(fn.prop("function_type").split("->", 1)[1])
 
 
 @dataclass(eq=False)
@@ -132,8 +153,19 @@ class Values(ir.Values):
         return WIDTH[self.types[v]]
 
 
-_PC = re.compile(r'"(0x[0-9a-f]+)"')
-_NAMED = re.compile(r'"(0x[0-9a-f]+)"\("([^"]*)"\)')
+def _sites(loc):
+    """``(pc, node)`` of each instruction address location ``loc`` names, in order, ``node``
+    None for one that names no lift node."""
+    _, *rest = loc.split('"0x')
+    for part in rest:
+        pc, _, child = part.partition('"')
+        name, end, _ = child.removeprefix('("').partition('")')
+        yield int(pc, 16), name if end and child.startswith('("') else None
+
+
+def _instruction(loc):
+    """The instruction address of ``loc`` itself, not of a call it was inlined through."""
+    return next((pc for pc, _ in _sites(loc.partition(" at ")[0])), None)
 
 
 def _chain(loc):
@@ -153,12 +185,11 @@ def _chain(loc):
             if depth < 0 or not depth and loc[i] == ",":
                 return _chain(loc[start:i])
         return ()
-    if loc.startswith('"') and not _NAMED.match(loc):
-        child = re.fullmatch(r'"(?:[^"\\]|\\.)*"\((.*)\)', loc)
-        if child:
-            return _chain(child[1])
-    m = _NAMED.search(loc)
-    return ((int(m.group(1), 16), m.group(2)),) if m else ()
+    if loc.startswith('"') and not loc.startswith('"0x') and loc.endswith(")"):
+        end = ir.quoted(loc)
+        if loc[end] == "(":
+            return _chain(loc[end + 1 : -1])
+    return next((((pc, node),) for pc, node in _sites(loc) if node is not None), ())
 
 
 def strip_locs(s):
@@ -175,21 +206,28 @@ def strip_locs(s):
             if not depth:
                 break
         where = s[i + 5 : j - 1]
-        m = _PC.search(where.split(" at ", 1)[0])
-        pc = int(m.group(1), 16) if m else None
+        pc = _instruction(where)
         chain = _chain(where)
         at = j
     out.append(s[at:])
     return "".join(out), pc, chain, where
 
 
-def parse(text):
-    """Read generic assembly and decode the original instruction locations."""
-    top = ir.parse(text, op_type=Op)
+@functools.cache
+def _reading():
+    """The command prefix of the MLIR reader, empty where neither it nor an image is found."""
+    if os.environ.get("IRBRIDGE_READ"):
+        return ()
+    return tuple(runner(tools=(reader.READER,)) or ())
+
+
+def parse(text, **options):
+    """Read assembly and decode the original instruction locations; the options are
+    those of :func:`llvm_irbridge.reader.read`."""
+    top = ir.parse(text, op_type=Op, prefix=_reading(), **options)
     for op in top.walk():
         if op.where:
-            if match := _PC.search(op.where.split(" at ", 1)[0]):
-                op.pc = int(match[1], 16)
+            op.pc = _instruction(op.where)
             op.loc = _chain(op.where)
         # Block arguments are renamed and reordered by later rewrites.
         for region in op.regions:

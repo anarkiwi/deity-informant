@@ -2,7 +2,7 @@
 
 ## Running
 
-For C replay tests, install the [C toolchain](cgen.md) and make LLVM 22’s `mlir-opt` available on `PATH` to the standalone compiler.
+For C replay tests, install the [C toolchain](cgen.md) and make `irbridge-read` available on `PATH` to the standalone compiler.
 
 ```bash
 pip install -e ".[dev,disasm]"
