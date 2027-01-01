@@ -4,13 +4,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from deity_informant_evidence import provenance, runfacts
+import retrochipmap
 
 from ..cgen import Translation, harness, inventory
-from ..profiles import builtin
 from . import metrics
 from .asm import assemble
 
-C64 = builtin("c64")
+C64 = retrochipmap.machine("c64").with_labels("ram", "vectors")
 _MEMORY = C64.spaces["memory"]
 _BASE, _SIZE = _MEMORY.banks["SID"]
 _VOLATILE = ((_BASE, _BASE + _SIZE),)

@@ -13,10 +13,11 @@ from dataclasses import dataclass, fields, replace
 import numpy as np
 from deity_informant_6502.call_layout import REGS, unused_stack
 from deity_informant_evidence.trace import Facts
+from retrochipmap import Model
 from tqdm import tqdm
 
 from . import _native
-from .devices import Model
+from .devices import lower
 from .portable import Program as PortableProgram
 
 _observer = ContextVar("analysis_observer", default=None)
@@ -133,7 +134,7 @@ class Host:
             self,
             free=sorted((int(a), list(map(int, v))) for a, v in (self.free or {}).items()),
             held=sorted(set(self.held)),
-            devices=None if self.devices is None else self.devices.lower(volatile),
+            devices=None if self.devices is None else lower(self.devices, volatile),
             holds=sorted(_ranges(self.holds)),
             known=_values(self.known),
             driven=None if self.driven is None else _values(self.driven),
@@ -197,7 +198,7 @@ def lift(
     holds besides every byte of ``free`` of one value on every run that no store of the lift
     may write, and both bytes of a pointer pair or neither (``known`` and ``driven``, where
     given, its other bytes of one value; ``Program.held`` those it holds); ``devices`` a
-    :class:`deity_informant.devices.Model` of what the volatile addresses answer; ``holds``
+    :class:`retrochipmap.Model` of what the volatile addresses answer; ``holds``
     ``[(lo, hi)]`` runs past the program the host holds as data besides those the lift's
     stores write (another lift's stores: part of the data block); ``checked=True`` that the
     host checks the entries' declared ``A``, ``X`` and ``Y`` values before each call (the

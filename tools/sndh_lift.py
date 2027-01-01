@@ -9,6 +9,7 @@ from deity_informant_emitc import emit
 import flat_lift
 from flat_lift import Call, State
 from machine68k import CPUType, Machine, Register
+import retrochipmap
 from tqdm import tqdm
 
 from deity_informant import sndh
@@ -23,8 +24,8 @@ STOP, HANDLER, LOAD, STACK = 0x7F8, 0x7FA, 0x800, 0x1000
 VECTORS = 0x08, 0x400
 #: The opcode that returns to the host, numbered from the first.
 TRAP = 0xA000
-#: The ST's devices. What else lies past the RAM is not one.
-DEVICES = 0xFF8000
+#: The start of the ST's devices. What else lies past the RAM is not one.
+((DEVICES, _),) = retrochipmap.machine("atarist").spaces["memory"].volatile
 #: What a call may take, ten seconds of an 8 MHz processor.
 CYCLES = 80_000_000
 SELECT, DATA = 0xFF8800, 0xFF8802

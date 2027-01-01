@@ -4,6 +4,7 @@ from importlib import import_module
 import shutil
 
 import pytest
+from retrochipmap import machine
 
 from deity_informant import sndh
 
@@ -127,6 +128,16 @@ def test_tune(fixture_cache, name):
     # Every register of the three voices but the noise period, which not every tune uses.
     assert {(SELECT, register) for register in range(11) if register != 6} <= writes
     assert len({value for at, value in writes if at == DATA}) > 16
+    events, state = [], lifter.start(song, song.default)
+    import_module("flat_lift").replay(
+        lifter.program(state).run,
+        state,
+        calls[:3],
+        enter=lifter.enter,
+        discover=True,
+        observe=machine("atarist").observe(events.append),
+    )
+    assert {"YM_SELECT", "YM_MIXER", "YM_A_VOLUME"} <= {event.name for event in events}
 
 
 @needs_mlir

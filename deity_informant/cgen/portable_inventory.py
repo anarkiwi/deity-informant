@@ -22,14 +22,15 @@ def banks(model):
     """Device windows with a named register at their origin, narrowest first."""
     if model is None or not model.names:
         return ()
-    ranges = {(a, n) for primary, n, extra in model.extra_banks for a in (primary, extra)}
-    for low, stop, step in model.mirrors:
-        ranges.update(((low, step), (low, stop - low)))
+    ranges = {(a, a, n) for primary, n, extra in model.extra_banks for a in (primary, extra)}
+    for low, stop, step, *home in model.mirrors:
+        base = home[0] if home else low
+        ranges.update(((base, base, step), (low, base, stop - low)))
     found = []
-    for base, size in ranges:
+    for low, base, size in ranges:
         if (reg := model.names(base)) and reg.addr == base:
             name = reg.name.partition("_")[0]
-            found.append((size, base, name))
+            found.append((size, low, name))
     return tuple(sorted(found))
 
 

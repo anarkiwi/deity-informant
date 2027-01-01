@@ -1,79 +1,58 @@
 # Machine profiles
 
-A profile describes static address decoding. The synthetic replay suite uses
-the C64 profile. A flat program can use any profile as an access observer.
-The CPU provider determines the access direction, address, value and order.
-The observer adds register names and preserves the original bus address.
+[retrochipmap](https://github.com/anarkiwi/retrochipmap) describes machines: their registers and
+mirrors, volatile windows, regions, banking and what device reads answer. DI takes one to name
+the accesses of a lift or of a run. The CPU provider determines each access's direction, address,
+value and order. Names never replace the bus address.
+
+## Lifting
 
 ```python
-from deity_informant.profiles import builtin, load
+from retrochipmap import machine
 
-profile = builtin("c64").with_banks("SID", [0xd420, 0xde00])
-memory = profile.spaces["memory"]
+target = machine("c64").with_labels("ram", "vectors").with_banks("SID", [0xD420, 0xDE00])
+memory = target.spaces["memory"]
 devices, volatile = memory.model, memory.volatile
-part = profile.resolve("memory", 0xd423, "write").part
-assert (part.name, part.width, part.shift, part.mask) == ("SID2_V_PW", 12, 8, 15)
+```
 
+Pass `devices` to `cgen.Translation`, and the same `volatile` ranges to lifting and certification.
+
+- `memory.model` names registers only, so a device read may be any byte. `memory.devices` also
+  says what the reads answer. The lift then holds each read to its register's values, and keeps
+  the reads that change a chip ([Devices](wholeprog.md#static-proofs)).
+- `with_labels` also names memory the firmware uses. Leave it out where the program keeps data of
+  its own there.
+- `with_banks` adds chips at more addresses. They take priority over mirrors and are numbered in
+  order from 2.
+
+The [synthetic replay suite](lift-quality.md) uses the C64 with these labels. A host supplies the
+addresses of any extra chips.
+
+## Observing a flat program
+
+`Machine.observe` builds the observer that [`Program.run`](instruction-programs.md) takes. Each
+access to a register becomes an `Event` of its address space, address, direction, value, name and
+index.
+
+```python
 events = []
-observe = builtin("spectrum48").observe(events.append)
+observe = machine("spectrum48").observe(events.append)
 # program.run(memory_image, registers, entry, stop, limit=100, observe=observe)
 ```
 
-Pass `devices` to `cgen.Translation` and the same volatile ranges to lifting
-and certification. The host supplies any extra chip bases. An explicit extra bank takes priority over mirrors. The first
-bank retains its name and extras are numbered in declaration order.
-Machine callbacks, bank-switching logic and dynamic timing remain with
-the host. The static model has no read-side effects of its own.
+An observer keeps the selections of indexed registers such as the AY-3-8912's, so use one observer
+for consecutive calls.
 
-## Packaged profiles
+For memory-mapped devices, such as the Vectrex's VIA, also give `Program` the `volatile` ranges of
+the machine's `memory` space.
 
-| Key | Scope and source |
-|---|---|
-| `c64` | Canonical names, repeated registers, volatile windows, mirrors and SID field packing from [Vagrant Moses](https://github.com/anarkiwi/vagrant-moses/releases/tag/v0.72.0) |
-| `spectrum48` | [ZX Spectrum 48K](https://worldofspectrum.org/faq/reference/48kreference.htm) screen and attribute regions, even ULA ports with separate read and write names |
-| `spectrum128` | [ZX Spectrum 128K](https://worldofspectrum.org/faq/reference/128kreference.htm) regions, ULA, memory bank port and the AY-3-8912's registers by selection. The chip and bank ports are matched at odd addresses only, as an access that selects two devices has one name. |
-| `vectrex` | [Vectrex](http://www.playvectrex.com/designit/chrissalo/bios.asm) cartridge, RAM and system ROM regions and the memory-mapped VIA with its mirrors |
-| `atari2600` | [TIA, RIOT](https://www.atariage.com/2600/programming/2600_101/docs/stella.html) and principal RAM with partial address decoding |
-| `atari7800` | [Native 7800](https://7800.8bitdev.org/index.php/7800_Software_Guide) TIA, MARIA, RIOT and principal RAM windows, including the conventional INPTCTRL setup address |
+A flat program has flat memory and scripted input. Video timing, DMA, cartridge banking, the
+7800's mode latch and RAM aliases require a machine host.
 
-The fixtures use flat memory and scripted input. They exercise lifting,
-named access traces and compiled execution. Video timing, DMA, cartridge
-banking, the 7800 mode latch and RAM alias emulation require a machine host.
+## Machines and files
 
-## External files
-
-`load(path)` reads JSON. Version 1 requires a source string and one or
-both of the independent `memory` and `port` spaces. All numbers are
-unsigned. Ranges include their start and exclude their end. Names must
-be identifiers. See the [Spectrum example](https://github.com/anarkiwi/deity-informant/blob/main/deity_informant/data/spectrum48.json).
-
-| Optional entry | Row format |
-|---|---|
-| `volatile` | `[start, end]` |
-| `regions` | `[start, end, name]` for `space.region(address)` |
-| `registers` | `[address, name]` |
-| `fixed` | Names of hardware registers that retain their identity in scalar storage, such as a CPU bank port |
-| `groups` | `[base, stride, count, selector, field_names]` with consecutive byte fields per item |
-| `parts` | `[register_name, logical_name, width, shift, mask]`, contributing `(byte & mask) << shift` |
-| `fields` | `[register_name, field_name, mask]` for disjoint masks in bus bit positions |
-| `mirrors` | `[start, end, period]` mapping onto the first period |
-| `banks` | Object mapping a device key to `[primary, size]` |
-| `decode` | `[mask, match, read_name, write_name]` matches `address & mask == match`. A null name disables that direction. |
-| `latches` | `[select_name, data_name, names]` where the value last written to the select register picks the name of a data access. A value beyond the names leaves `data_name`. |
-
-Only `observe` applies latches, as a name then depends on earlier writes. An observer keeps its
-selections, so use one observer for consecutive calls. On a board with two AY chips, a write
-that switches chips leaves `data_name` until the next register selection, and both chips'
-registers have the same names.
-
-Use `profile.resolve(space, address, direction)` for direction-dependent
-rules. Named canonical registers have priority. The generic
-`devices.Model` contains only direction-independent register identities.
-Masked rules also contribute to the volatile ranges.
-
-## Refreshing the C64 data
-
-Run `uv run --script tools/export_c64.py` to regenerate the profile and
-`uv run --script tools/export_c64.py --check` to compare it byte for byte.
-The exporter pins the source package. Vagrant Moses is only needed for
-regeneration and the optional dejennings commands.
+The [packaged machines](https://github.com/anarkiwi/retrochipmap#readme), the
+[TOML files](https://github.com/anarkiwi/retrochipmap/blob/main/docs/files.md) that
+`retrochipmap.load` reads for other boards, and
+[what reads answer](https://github.com/anarkiwi/retrochipmap/blob/main/docs/reads.md) are
+documented there.

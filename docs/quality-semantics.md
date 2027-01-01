@@ -62,8 +62,7 @@ arguments and device writes. A byte may feed several kinds of consumer.
 ## Register and state provenance
 
 The machine model supplies each indexed register's name, index, base,
-stride and selector label through `devices.Named`. The C64 adapter uses
-Vagrant Moses for the register groups. A table lookup can become a direct
+stride and selector label through `retrochipmap.Named`. A table lookup can become a direct
 selector when every reachable offset equals its index times the group
 stride, the model identifies every resulting member, the table is stable
 across initial states and the certified program never writes its cells.

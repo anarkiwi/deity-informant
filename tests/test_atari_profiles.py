@@ -15,11 +15,11 @@ import shutil
 
 import pytest
 from deity_informant_6502.provider import Nmos
+from retrochipmap import machine
 
 from deity_informant import call_layout
 from deity_informant.portable import Program
 from deity_informant.portable_replay import compiled
-from deity_informant.profiles import builtin
 from deity_informant.smc.asm import assemble
 
 
@@ -36,7 +36,7 @@ def _run(console, source, inputs):
     events = []
     state = memory, call_layout.INITIAL, labels["entry"], labels["done"]
     result = program.run(
-        *state, limit=16, discover=True, observe=builtin(console).observe(events.append)
+        *state, limit=16, discover=True, observe=machine(console).observe(events.append)
     )
     if shutil.which("mlir-opt"):
         with compiled(program) as runner:
@@ -100,7 +100,7 @@ done:   NOP
 
 @pytest.mark.parametrize("console", ["atari2600", "atari7800"])
 def test_timer_selects_and_ram(console):
-    profile = builtin(console)
+    profile = machine(console)
     assert profile.resolve("memory", 0x03F6, "read").name == "INTIM"
     assert profile.resolve("memory", 0x03F6, "write").name == "TIM64T"
     assert profile.resolve("memory", 0x0285, "read").name == "INSTAT"
@@ -110,7 +110,7 @@ def test_timer_selects_and_ram(console):
 
 
 def test_console_specific_selects():
-    vcs, pro = builtin("atari2600"), builtin("atari7800")
+    vcs, pro = machine("atari2600"), machine("atari7800")
     assert vcs.resolve("memory", 0x24, "write").name == "HMBL"
     assert pro.resolve("memory", 0x24, "write").name == "WSYNC"
     assert vcs.resolve("memory", 0xE03C, "read").name == "INPT4"

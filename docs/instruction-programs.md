@@ -113,10 +113,10 @@ python tools/vectrex_lift.py "$(fixturecache path fixtures.toml spike)" --vecx b
   --system "$(fixturecache path fixtures.toml vectrex-system)" -o build/spike.c
 ```
 
-The Vectrex maps its 6522 VIA into memory. The program takes the `vectrex` profile's volatile
-range, so data accesses there are port accesses and the emulator's VIA answers script the reads.
-Vector drawing, timers, controls and the sound chip are all behind the VIA. `psg` recovers the
-sound chip's register writes from the port strobes.
+The Vectrex maps its 6522 VIA into memory. The program takes the volatile range of retrochipmap's
+`vectrex`, so data accesses there are port accesses and the emulator's VIA answers script the
+reads. Vector drawing, timers, controls and the sound chip are all behind the VIA. `psg` recovers
+the sound chip's register writes from the port strobes.
 
 `--frames` sets the frames after the boot. A frame ends at the system ROM's `Wait_Recal`, so the
 lift refuses a cartridge that stops calling it. Each half frame must leave vecx's RAM, registers
@@ -143,6 +143,10 @@ The RAM holds the exception vectors, the tune and a stack, in units of 64K. Acce
 port accesses by byte, in the 68000's order: most instructions write a long's low word first, and
 CLR, Scc and MOVE from SR read what they write. The host adds both to Musashi, which models
 neither. Device registers read as last written, and the YM2149's by selection.
+
+[retrochipmap's `atarist`](machine-profiles.md#observing-a-flat-program) names the accesses of a
+replay, such as `YM_MIXER` and `YM_A_VOLUME` for the sound register last selected. The odd byte of
+a word access to the YM2149 has no name.
 
 `--tune` selects a tune by number from one. `--calls` replaces the length, which some files leave
 open. The lift refuses a tune that takes an exception, such as an operating system call, turns on

@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from retrochipmap import Model, Named
 
 import test_cgen as cg
 from test_cell_reach import INPUT_RETURN
@@ -15,7 +16,7 @@ from test_portable_storage import LANES, WINDOW
 from test_unused import funcs_of, parsed
 from deity_informant.cgen.access import AccessFacts
 from deity_informant.smc.metrics import recovery
-from deity_informant import cgen, devices
+from deity_informant import cgen
 from deity_informant.cgen import inventory, portable, portable_inventory as inv
 from deity_informant.cgen import portable_records
 from deity_informant.cgen.layout import Layout, Table
@@ -24,13 +25,13 @@ from deity_informant.cgen.program import Program
 
 def _named(addr):
     if 0xC000 <= addr < 0xC010:
-        return devices.Named("TEST_DATA", (addr - 0xC000) // 2, addr & 0xC001, 2)
+        return Named("TEST_DATA", (addr - 0xC000) // 2, addr & 0xC001, 2)
     if addr == 0xC010:
-        return devices.Named("TEST_MODE", None, addr)
+        return Named("TEST_MODE", None, addr)
     return None
 
 
-MODEL = devices.Model({}, mirrors=((0xC000, 0xC080, 32),), names=_named)
+MODEL = Model({}, mirrors=((0xC000, 0xC080, 32),), names=_named)
 
 
 @pytest.fixture(name="audit")
@@ -418,3 +419,13 @@ def test_player_preserves_consumed_reads_without_bus_reads(prefix, tmp_path):
         ("io_write", "data"),
     ]
     cg.play(tmp_path, code, header, image, labels, cg.entry_calls([0, 255]), ())
+
+
+def test_relocated_mirror():
+    """A window onto a chip elsewhere is a bank of the chip's name, as its home is."""
+    model = Model({}, mirrors=((0x2000, 0x2080, 32, 0xC000),), names=_named)
+    program = SimpleNamespace(names=model.names, banks=inv.banks(model))
+    register = inv._register  # pylint: disable=protected-access
+    assert program.banks == ((32, 0xC000, "TEST"), (128, 0x2000, "TEST"))
+    assert register(program, [], (0x2010, 0x2011)) == ("bank", "TEST")
+    assert register(program, [], (0xC010, 0xC020)) == ("raw", None)

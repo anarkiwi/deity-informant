@@ -30,7 +30,8 @@ and follow the [toolchain setup](docs/cgen.md).
 
 ## Use
 
-[Machine profiles](docs/machine-profiles.md) cover C64, ZX Spectrum 48K and 128K, Atari 2600 and Atari 7800.
+[Machine profiles](docs/machine-profiles.md) from [retrochipmap](https://github.com/anarkiwi/retrochipmap)
+name device accesses.
 
 ```bash
 deity-informant disasm IMAGE --org 0x1000    # illegal-aware disassembly; see docs/lifter.md

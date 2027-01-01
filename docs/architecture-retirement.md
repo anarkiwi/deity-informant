@@ -17,7 +17,7 @@ The table records public consumers found in the owner's default-branch manifests
 | 2 | undefmon, undubcrt | Requirements pin cloudchaymber 0.21.0 and 0.19.0 respectively. | Freeze their actual pinned behavior before upgrading. Use their own regression inputs. |
 | 3 | jennings-handler 0.51.0 | All three at runtime plus optional DI reference integration | Migrate disassembly, evidence sources, peripheral and coverage reporting, layout and explanation APIs. Compare CLI output and explanation witnesses. |
 | 3 | levytayshun 0.3.2 | DI, awhbitahl and cloudchaymber. Its development pin is DI 0.95.3. | Port the device and frame host, trace and coverage adapters. Explicitly migrate from its pinned C API before updating trap expectations. |
-| 4 | gravity-inversion | Exact pins including DI 0.101.0, cloudchaymber 0.24.0, awhbitahl 0.20.1 and darc-cyty 0.13.2 | Update the complete compatible pin set at once. Exercise state gathering, certification, synthesis, table declarations, new C ABI, device replay and metadata. |
+| 4 | sidlifter | Exact pins including DI 0.101.0, cloudchaymber 0.24.0, awhbitahl 0.20.1 and darc-cyty 0.13.2 | Update the complete compatible pin set at once. Exercise state gathering, certification, synthesis, table declarations, new C ABI, device replay and metadata. |
 
 Apply the actual dependency order within a wave. Re-evaluate the graph after publishing each provider. A package that still needs a missing upstream feature stays on its previous working pins. Keep current clients of a retired API on tested release lines until their adapters pass.
 

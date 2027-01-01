@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from deity_informant_emitc import Flow, Options, Semantics, emit
+from retrochipmap import Named, ValuePart
 
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from test_portable_words import _execute
@@ -15,7 +16,6 @@ from deity_informant.cgen import (
     portable_units,
     portable_views,
 )
-from deity_informant.devices import Named, ValuePart
 
 
 def _name(address):

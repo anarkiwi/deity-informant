@@ -90,7 +90,7 @@ Inputs:
 | `loaded` | The `[lo, hi)` the program was loaded to: no table extends past it (*Table extents*). |
 | `free` | `{addr: [values]}`: the variables an init the host ran on `image` left, and their values over its runs (*Init*; a static lift). |
 | `once` | Each entry runs once, from `image` (an init): stores into code make cells only of what may run after them (*Init*). |
-| `devices` | A `devices.Model` of what the volatile addresses answer (*Devices*; default none: any byte). |
+| `devices` | A `retrochipmap.Model` of what the volatile addresses answer (*Devices*; default none: any byte). |
 | `holds` | `[(lo, hi)]`: bytes past the program the host holds as data besides those the lift's stores write (another lift's stores): part of the data block (*Certified accesses*). |
 | `guarded` | Store instructions with a possible [table overrun](https://github.com/anarkiwi/deity-informant-memory/blob/main/docs/extents.md#overruns). The lift keeps subsequent loads dependent on memory to prevent unconditional store forwarding. |
 
@@ -506,7 +506,7 @@ the facts, so a proof holds on every execution that stays in lifted code.
   that steers control (into an opcode or a jump's operand) takes the table bytes its register
   was loaded from when it holds one on every path, which are exact where the interval is a
   hull.
-- **Devices** (`dev.rs`, from `deity_informant.devices`). A read of a volatile address the
+- **Devices** (`dev.rs`, its rows from `deity_informant.devices.lower`). A read of a volatile address the
   model describes answers its register's set: the bits `latch` the value last written (to
   any of its mirrors), `ones` 1, `live` any; a derived or status register the set of the
   value bits `cmask` of its control register hold (time unknown). The values written to the

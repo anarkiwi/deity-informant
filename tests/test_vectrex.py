@@ -7,8 +7,6 @@ import shutil
 
 import pytest
 
-from deity_informant.profiles import builtin
-
 needs_mlir = pytest.mark.skipif(not shutil.which("mlir-opt"), reason="needs LLVM 22's mlir-opt")
 VECX = ("e6809.c", "e6809.h", "osint.h", "vecx.c", "vecx.h", "vecx_psg.c", "vecx_psg.h")
 FRAMES = 600
@@ -35,14 +33,6 @@ def vecx_sources(fixture_cache, tmp_path):
 @pytest.fixture(name="system")
 def system_rom(fixture_cache):
     return fixture_cache("vectrex-system")
-
-
-def test_profile():
-    memory = builtin("vectrex").spaces["memory"]
-    assert memory.volatile == ((0xD000, 0xE000),)
-    assert memory.resolve(0xD00D, "read").name == "VIA_INTERRUPT_FLAGS"
-    assert memory.resolve(0xD7F1, "write").name == "VIA_PORT_A"
-    assert memory.region(0xC880) == ("RAM", 0x80)
 
 
 def test_sound_writes():
@@ -72,6 +62,7 @@ def test_cartridge(fixture_cache, vecx, system, name):
     assert len({value for register, value in writes if register in (0, 2, 4)}) > 8
 
 
+@pytest.mark.timeout(120)
 @needs_mlir
 def test_command(fixture_cache, vecx, system, tmp_path, capsys):
     lifter, out = tool(), tmp_path / "spike.c"
