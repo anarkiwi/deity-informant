@@ -10,6 +10,7 @@ so different architectures can use the same graph and dataflow algorithms.
 | Z80 | [deity-informant-z80](https://github.com/anarkiwi/deity-informant-z80) | [Flat program lifting, replay and C99 generation](docs/instruction-programs.md), register aliases and ordered port I/O |
 | 6809 | [deity-informant-6809](https://github.com/anarkiwi/deity-informant-6809) | [Flat program lifting, replay and C99 generation](docs/instruction-programs.md), memory-mapped devices |
 | 68000 | [deity-informant-68000](https://github.com/anarkiwi/deity-informant-68000) | [Flat program lifting, replay and C99 generation](docs/instruction-programs.md), 24-bit addresses, memory-mapped devices |
+| Z-machine | [deity-informant-zcode](https://github.com/anarkiwi/deity-informant-zcode) | [Recovered MLIR and C99](docs/zcode.md) |
 
 The [flat program backend](docs/instruction-programs.md) consumes instruction
 effects from each provider. The native NMOS 6502/6510 backend also supports
