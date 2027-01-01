@@ -66,8 +66,12 @@ end:
 """
 
 
-def test_immutable_windows_share_code(prefix, tmp_path):
-    labels, image, *units = translated(prefix, WINDOW, {})
+@pytest.mark.parametrize("splat", [False, True])
+def test_immutable_windows_share_code(prefix, tmp_path, splat):
+    source = (
+        WINDOW.replace("1,2,3,4,5,6,7,8,9,10,11,12", "3,3,3,3,5,6,7,8,9,9,9,9") if splat else WINDOW
+    )
+    labels, image, *units = translated(prefix, source, {})
     code, _, info = units[0]
     start = labels["bytes"]
     assert {0: (start, start + 3), 1: (start + 8, start + 11)} in info["windows"].values()

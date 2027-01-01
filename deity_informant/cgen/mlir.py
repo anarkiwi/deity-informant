@@ -15,19 +15,19 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from llvm_irbridge import PRINT, Toolchain, execute, ir
+from llvm_irbridge import MLIR, PRINT, Toolchain, invoke as run_tool, ir, stream
 
 experiment = ContextVar("mlir_experiment", default=None)
-IMAGE = "di-mlir:llvm22-feedback"
+IMAGE = "di-mlir:llvm22-passes"
 TOOLS = ("mlir-opt", "mlir-translate", "opt", "di-state")
 DOCKERFILE = (Path(__file__).resolve().parents[1] / "_llvm" / "mlir.Dockerfile").resolve()
 generic = ir.generic
 #: The optimization pipeline: promote cells, inline the callees not marked ``no_inline``, fold.
 GROUPS = {
-    "promote": ("--canonicalize", "--mem2reg"),
-    "inline": ("--inline", "--symbol-dce"),
-    "simplify": ("--canonicalize", "--cse"),
-    "propagate": ("--sccp", "--canonicalize", "--cse"),
+    "promote": MLIR.module("canonicalize", "mem2reg").flags(),
+    "inline": MLIR.module("inline", "symbol-dce").flags(),
+    "simplify": MLIR.module("canonicalize", "cse").flags(),
+    "propagate": MLIR.module("sccp", "canonicalize", "cse").flags(),
 }
 PIPELINE = tuple(flag for group in GROUPS.values() for flag in group) + PRINT
 #: An operation's discardable attributes, past its properties.
@@ -68,15 +68,23 @@ def run(prefix, argv, text):
 def invoke(prefix, argv, text):
     """Invoke the tool directly, including from an experiment."""
     try:
-        return execute([*prefix, *argv], text, timeout=None).stdout
+        return run_tool(prefix, argv, text, timeout=None).stdout
     except subprocess.CalledProcessError as error:
         raise RuntimeError(f"{argv[0]}: {error.stderr[:4000]}") from error
+
+
+def lower(prefix, stages, text):
+    """Stream translation stages, splitting them when a recording is active."""
+    try:
+        return stream(prefix, stages, text, timeout=None)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"lowering: {error.stderr[:4000]}") from error
 
 
 @functools.cache
 def toolchain(prefix):
     """Validate the exact binaries used in the lowering pipeline once per runner."""
-    tools = TOOLS[:-1]
+    tools = TOOLS
     if not prefix:
         tools = {tool: shutil.which(tool) or tool for tool in tools}
     return Toolchain.resolve(tools, prefix=prefix)

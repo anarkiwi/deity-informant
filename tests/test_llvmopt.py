@@ -1,13 +1,16 @@
 """The LLVM InstCombine round trip (``cgen/llvmopt.py``): lowering, recovery and the printer's
 reading of the forms it returns."""
 
+import json
 import re
 
 import numpy as np
 import pytest
 from deity_informant_emitc.ir import Block
 
-from deity_informant.cgen import func, llvmopt, mlir
+from llvm_irbridge import LLVM, replay
+
+from deity_informant.cgen import experiment, func, llvmopt, mlir
 
 ORIG = """"builtin.module"() ({
   "memref.global"() <{sym_name = "M", sym_visibility = "private", type = memref<65536xi8>}> : () -> () loc("<stdin>":2:3)
@@ -719,7 +722,7 @@ j:
   ret i8 %z
 }
 """
-    stage = [*llvmopt.ENDLESS, f"-passes={llvmopt.PROMOTE}"]
+    stage = [*llvmopt.ENDLESS, llvmopt.PROMOTE.flag()]
     out = mlir.run(prefix, stage, llvmopt.expose(text))
     assert "= load i8" in out.split("call i8 @io_read.d(")[1]
 
@@ -944,7 +947,7 @@ end:
     text = text.replace("BRANCHES", branches)
     stores = {3: [4, 6], 4: [4]} if conditional else {3: [4], 4: [6]}
     wrapped = llvmopt._state(text, {}, stores, set(), prefix, entry="play")
-    flat = mlir.run(prefix, [*llvmopt.ENDLESS, f"-passes={llvmopt.FLATTEN}"], wrapped)
+    flat = mlir.run(prefix, [*llvmopt.ENDLESS, llvmopt.FLATTEN.flag()], wrapped)
     # A surviving location can only describe one of the original stores.
     fixed = {} if conditional else {0: 4, 3: 4, 4: 6}
     cells, _ = llvmopt._promote(flat, {}, stores, set(), prefix, fixed=fixed)
@@ -974,7 +977,7 @@ define i8 @play(ptr %p, i8 %a, i8 %b) {
   ret i8 %read
 }
 """
-    out = llvmopt._state(ir, {}, {}, (), prefix, memory="dse,early-cse<memssa>")
+    out = llvmopt._state(ir, {}, {}, (), prefix, memory=LLVM.module("dse", "early-cse<memssa>"))
     assert "store i8 %a" not in out and "store i8 %b" in out and "ret i8 %a" in out
 
 
@@ -1003,3 +1006,43 @@ out:
     out = llvmopt.headed(ENTWINED + multiway, prefix)
     assert llvmopt.entwined(out) == {"multi"}
     assert "poison" not in out[out.index("define i8 @multi") :]
+
+
+def test_record_lowering_and_memory_passes(prefix, tmp_path):
+    """Every recorded process replays independently, including native memory passes."""
+
+    plain = llvmopt.combined(SHIFTS, prefix, device=DEVICE, pure={})
+    with experiment.capture(tmp_path, native=True) as stages:
+        traced = llvmopt.combined(SHIFTS, prefix, device=DEVICE, pure={})
+    assert plain == traced and len(stages) == 1
+    manifest = json.loads((tmp_path / "toolchain.json").read_text())
+    assert set(manifest["tools"]) == set(mlir.TOOLS)
+    root = tmp_path / "compiler"
+    calls = sorted(root.iterdir(), key=lambda path: int(path.name))
+    names = [json.loads((path / "command.json").read_text())["argv"][0] for path in calls]
+    assert names[:3] == ["mlir-opt", "mlir-translate", "di-state"]
+    assert names[-2:] == ["mlir-translate", "mlir-opt"]
+    assert "opt" in names
+    report = (calls[2] / "stderr").read_text()
+    assert "IR Dump After" in report and "Pass execution timing report" in report
+    for stage in calls:
+        assert replay(stage).stdout == (stage / "stdout").read_text()
+
+
+def test_memory_pipeline_does_not_forward_across_a_join(prefix):
+    ir = """
+define i8 @choose(ptr %p, i1 %c, i8 %a, i8 %b) {
+  br i1 %c, label %left, label %right
+left:
+  store i8 %a, ptr %p
+  br label %join
+right:
+  store i8 %b, ptr %p
+  br label %join
+join:
+  %x = load i8, ptr %p
+  ret i8 %x
+}
+"""
+    out = llvmopt._state(ir, {}, {}, (), prefix, memory=llvmopt.MEMORY)
+    assert "load i8, ptr %p" in out and "phi i8" not in out

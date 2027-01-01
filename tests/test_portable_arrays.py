@@ -94,7 +94,8 @@ def test_folded_pointer_with_nested_displacement(prefix):
     fn.kparam = fn.blocks[0].args[0][0]
     fn.kvals = np.arange(3)
     locations = {'"tables:1"', '"tables:2"'}
-    sources = inventory._logical_pair(fn, word, {1, 2}, locations)
+    tables = {1: {"object": "lo"}, 2: {"object": "hi"}}
+    sources = inventory._logical_pair(fn, word, tables, locations)
     assert sources[0]["selector"] == fn.kparam
     row = {"object": "data", "write": False}
     inventory._table(
@@ -105,6 +106,8 @@ def test_folded_pointer_with_nested_displacement(prefix):
         {3: {"recovered": True, "sources": sources}},
     )
     assert row["kind"] == "table" and row["word_views"] == [3]
-    assert not inventory._logical_pair(fn, word, {1, 2}, {'"tables:1"'})
+    assert not inventory._logical_pair(fn, word, tables, {'"tables:1"'})
+    folded = {**tables, 2: {"kind": "folded", "value": 0}}
+    assert not inventory._logical_pair(fn, word, folded, locations)
     fn.kparam = None
-    assert not inventory._logical_pair(fn, word, {1, 2}, locations)
+    assert not inventory._logical_pair(fn, word, tables, locations)

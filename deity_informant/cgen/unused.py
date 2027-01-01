@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from itertools import count
 
+from llvm_irbridge import MLIR
+
 from . import mlir
 from .provenance import Provenance
 
@@ -17,8 +19,7 @@ AT, STAND, DECIDED = "cgen.at", "cgen.stand", "cgen.decided"
 PASS = (
     "mlir-opt",
     "--allow-unregistered-dialect",
-    "--remove-dead-values",
-    "--symbol-dce",
+    *MLIR.module("remove-dead-values", "symbol-dce").flags(),
     *mlir.PRINT,
 )
 _AT = re.compile(rf"{re.escape(AT)} = (\d+)")

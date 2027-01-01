@@ -39,15 +39,15 @@ def samples(rows, holdout):
     if not train or len(flags) != 1 or len(test) != len(holdout):
         raise ValueError("need one common pipeline, training cases and all named holdouts")
     train.sort(key=lambda r: (sum(r["input"]["ops"].values()), r["case_id"]))
-    if set(next(iter(flags))) - {*mlir.PIPELINE, experiment.ALLOW, "--remove-dead-values"}:
-        raise ValueError("unsupported optimizer flags")
-    return train, test, flags.pop()
+    captured = flags.pop()
+    experiment.pass_flags(captured)
+    return train, test, captured
 
 
 def corpus(rows, budget, holdout=()):
     """Bind the optimizer and immutable stage snapshots to the generic search."""
     train, test, flags = samples(rows, set(holdout))
-    passes = tuple(x for x in flags if x not in (*mlir.PRINT, experiment.ALLOW))
+    passes = tuple(experiment.pass_flags(flags))
     prefix = mlir.runner(tools=("mlir-opt",))
     if prefix is None:
         raise RuntimeError("mlir-opt unavailable")

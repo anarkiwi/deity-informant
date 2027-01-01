@@ -67,6 +67,10 @@ class Origins(provenance.Provenance):
                 ):
                     self.views.append((site[1], int(site[2]), name, inst))
 
+        self.tables = {
+            op: self._table(name, op) for kind, _, name, op in self.views if kind == "tables"
+        }
+
     def follow(self, name):
         return name in self.private
 
@@ -100,15 +104,35 @@ class Origins(provenance.Provenance):
                 row = {"composition": label, "low": low, "high": high}
                 row["sources"] = portable_pairs.sources(self, name, *op.args)
             else:
-                target, access = self.funcs[name], op
-                if op.name == "func.call":
-                    target = self.funcs[op.prop("callee")[1:]]
-                    (access,) = (
-                        o for o in target.walk() if o.name in ("memref.load", "memref.store")
-                    )
-                row = {
-                    "object": target.defs[access.args[-2]].prop("name")[1:],
-                    "write": access.name == "memref.store",
-                }
+                row = self.tables[op].copy()
             rows[kind][identity] = row
         return rows
+
+    def _table(self, name, op):
+        """Identify a physical access or a read replaced by a constant byte."""
+        target = self.funcs[name]
+        if op.name == "func.call":
+            callee = op.prop("callee")[1:]
+            target = self.funcs[callee]
+            body = list(target.walk())
+            if callee in self.private and len(target.blocks) == 1 and len(body) == 2:
+                value, ret = body
+                if (
+                    value.name == "arith.constant"
+                    and tuple(value.types[1]) == ("i8",)
+                    and ret.name == "func.return"
+                    and ret.args == value.res
+                ):
+                    return {
+                        "kind": "folded",
+                        "value": value.int_prop("value") & 255,
+                        "write": False,
+                    }
+            accesses = [o for o in body if o.name in ("memref.load", "memref.store")]
+            if len(accesses) != 1:
+                raise ValueError(f"expected one table access in {callee}, got {len(accesses)}")
+            op = accesses[0]
+        return {
+            "object": target.defs[op.args[-2]].prop("name")[1:],
+            "write": op.name == "memref.store",
+        }

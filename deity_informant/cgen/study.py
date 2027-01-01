@@ -5,6 +5,7 @@ import inspect
 import json
 from pathlib import Path
 
+from llvm_irbridge import MLIR, Toolchain
 from stoneburner import provenance
 from stoneburner_mlir import Rejected, Study, pipeline
 
@@ -58,7 +59,7 @@ def _checked(row, passes, replay):
 def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False):
     """Freeze production, search witnesses and the final proposal before evaluation."""
     train, test, flags = schedule.samples(rows, set(report["holdout"]))
-    production = [x for x in flags if x not in (*mlir.PRINT, experiment.ALLOW)]
+    production = experiment.pass_flags(flags)
     if production != list(report["production"]) or sorted(report["training"]) != sorted(
         row["case_id"] for row in train
     ):
@@ -89,7 +90,7 @@ def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False)
         names = sequence.split(",")
         if not all(name.replace("-", "").isalnum() and name[0].isalpha() for name in names):
             raise ValueError("expected comma-separated pass names")
-        arms[f"sequence-{index}"] = ["--" + name for name in names]
+        arms[f"sequence-{index}"] = list(MLIR.module(*names).flags())
     prefix = mlir.runner(tools=("mlir-opt",))
     if prefix is None:
         raise RuntimeError("mlir-opt unavailable")
@@ -114,7 +115,7 @@ def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False)
         "plays": {name: r["metrics"]["plays"] for name, r in units.items()} if replay else {},
         "flags": list(flags),
         "holdout": report["holdout"],
-        "optimizer": mlir.invoke(prefix, ["mlir-opt", "--version"], ""),
+        "optimizer": Toolchain.resolve(["mlir-opt"], prefix=prefix).manifest(),
         "sources": provenance(sorted(sources)),
         "snapshots": {
             name: [r[k]["sha256"] for k in ("input", "baseline")] for name, r in units.items()
@@ -133,7 +134,7 @@ def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False)
         passes = arms[arm]
         row = units[name]
         source, baseline = inputs[name], baselines[name]
-        args = ["--pass-pipeline=" + text] if arm.startswith("sequence-") else passes
+        args = [MLIR.module(*steps[arm]).flag()] if arm.startswith("sequence-") else passes
         try:
             if replay:
                 output, values = _checked(row, args, replay)
@@ -229,7 +230,7 @@ def main(argv=None):
             training=[r["case_id"] for r in train],
             holdout=[],
             counterexamples=[],
-            production=[x for x in flags if x not in (*mlir.PRINT, experiment.ALLOW)],
+            production=experiment.pass_flags(flags),
         )
     result = compare(
         rows,
