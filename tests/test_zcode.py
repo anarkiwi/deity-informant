@@ -8,8 +8,8 @@ import pytest
 from deity_informant.zcode import load
 
 
-@pytest.fixture
-def bundle(tmp_path):
+@pytest.fixture(name="bundle")
+def make_bundle(tmp_path):
     (tmp_path / "program.mlir").write_text(
         """module {
           func.func private @input()
@@ -21,13 +21,13 @@ def bundle(tmp_path):
         }""",
         encoding="utf8",
     )
-    meta = dict(
-        entry="@main",
-        functions={"main": {}},
-        runtime=["input"],
-        poison=1,
-        sha256=sha256(b"story").hexdigest(),
-    )
+    meta = {
+        "entry": "@main",
+        "functions": {"main": {}},
+        "runtime": ["input"],
+        "poison": 1,
+        "sha256": sha256(b"story").hexdigest(),
+    }
     (tmp_path / "program.json").write_text(json.dumps(meta), encoding="utf8")
     return tmp_path
 
