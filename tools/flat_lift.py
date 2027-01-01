@@ -20,12 +20,14 @@ class State(NamedTuple):
 
 
 class Call(NamedTuple):
-    """One reference call: its bounds, ordered device accesses and the state it leaves."""
+    """One reference call: its bounds, ordered device accesses and the state it leaves, and
+    whether the emulator saw it reach code that no earlier call did."""
 
     entry: int
     stop: int
     ports: tuple
     after: State
+    fresh: bool = False
 
 
 def _same(state):
@@ -62,6 +64,9 @@ def lift(program, state, calls, *, progress=True, **options):
     """
     states = [state, *(call.after for call in calls)]
     stops = {call.stop for call in calls}
+    for before, call in zip(states, calls):
+        if call.fresh:
+            replay(program.run, before, [call], discover=True, **options)
     done = 0
     with tqdm(total=len(calls), desc="Lift", unit="call", disable=not progress) as tally:
         while done < len(calls):

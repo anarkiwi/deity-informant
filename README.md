@@ -9,6 +9,7 @@ so different architectures can use the same graph and dataflow algorithms.
 | NMOS 6502 and 6510 | [deity-informant-6502](https://github.com/anarkiwi/deity-informant-6502) | Instruction effects, reference execution, whole-program lifting, replay and C99 generation |
 | Z80 | [deity-informant-z80](https://github.com/anarkiwi/deity-informant-z80) | [Flat program lifting, replay and C99 generation](docs/instruction-programs.md), register aliases and ordered port I/O |
 | 6809 | [deity-informant-6809](https://github.com/anarkiwi/deity-informant-6809) | [Flat program lifting, replay and C99 generation](docs/instruction-programs.md), memory-mapped devices |
+| 68000 | [deity-informant-68000](https://github.com/anarkiwi/deity-informant-68000) | [Flat program lifting, replay and C99 generation](docs/instruction-programs.md), 24-bit addresses, memory-mapped devices |
 
 The [flat program backend](docs/instruction-programs.md) consumes instruction
 effects from each provider. The native NMOS 6502/6510 backend also supports
@@ -60,6 +61,7 @@ c, h, info = cgen.translate(
 | `crates/`, `_native` | whole-program lifting and replay over deity-informant-6502's P-Code IR | [native](docs/native.md) |
 | `ay`, `tools/ay_lift.py` | ZX Spectrum AY music files, a song lifted to C and replayed over its length | [instruction programs](docs/instruction-programs.md#lift-ay-music) |
 | `tools/vectrex_lift.py` | Vectrex cartridges lifted to C with the system ROM and replayed by frame | [instruction programs](docs/instruction-programs.md#lift-a-vectrex-cartridge) |
+| `sndh`, `tools/sndh_lift.py` | Atari ST SNDH music files, a tune lifted to C and replayed over its length | [instruction programs](docs/instruction-programs.md#lift-sndh-music) |
 | `portable`, `portable_replay` | Flat instruction programs, IR observations, MLIR and C99 replay | [instruction programs](docs/instruction-programs.md) |
 | `wholeprog` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |

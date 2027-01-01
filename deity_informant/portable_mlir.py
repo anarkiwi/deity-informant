@@ -267,9 +267,9 @@ def address_type(program):
     return "i16" if program.modulus <= 1 << 16 else "i32"
 
 
-def _bus(program):
-    """Accesses whose address decides between RAM and a device."""
-    if not program.volatile:
+def _bus(program, code):
+    """The accesses ``code`` calls whose address decides between RAM and a device."""
+    if "@bus_" not in code:
         return ""
     memory, address = f"memref<{program.size}xi8>", address_type(program)
     wide, widen = "%address", []
@@ -296,7 +296,7 @@ def _bus(program):
     )
     at = f"""%ram = memref.get_global @ram : {memory}
     %at = arith.index_castui %address : {address} to index"""
-    return f"""func.func private @bus_read(%address: {address}) -> i8 {{
+    read = f"""func.func private @bus_read(%address: {address}) -> i8 {{
     {decode}
   ^device:
     %input = func.call @port_read(%address) : ({address}) -> i8
@@ -305,8 +305,8 @@ def _bus(program):
     {at}
     %byte = memref.load %ram[%at] : {memory}
     func.return %byte : i8
-  }}
-  func.func private @bus_write(%address: {address}, %value: i8) {{
+  }}"""
+    write = f"""func.func private @bus_write(%address: {address}, %value: i8) {{
     {decode}
   ^device:
     func.call @port_write(%address, %value) : ({address}, i8) -> ()
@@ -316,6 +316,8 @@ def _bus(program):
     memref.store %value, %ram[%at] : {memory}
     func.return
   }}"""
+    helpers = {"@bus_read(": read, "@bus_write(": write}
+    return "\n  ".join(text for name, text in helpers.items() if name in code)
 
 
 def emit(program):
@@ -333,7 +335,7 @@ def emit(program):
   memref.global @regs : {b.regs} = dense<0>
   func.func private @port_read({address}) -> i8
   func.func private @port_write({address}, i8)
-  {_bus(program)}
+  {_bus(program, code)}
   func.func @di_step(%pc: {address}) -> i32 {{
     %ram = memref.get_global @ram : {b.memory}
     %regs = memref.get_global @regs : {b.regs}
