@@ -13,7 +13,7 @@ Install DI and the pinned Z80 provider with its independent emulator.
 C replay uses GCC and LLVM 22's `mlir-opt` on PATH.
 
 ```sh
-pip install -e . -r docker/z80-requirements.txt
+pip install -e . -r docker/provider-requirements.txt
 python tools/portable_corpus.py --ir-only
 python tools/portable_corpus.py
 ```
@@ -96,6 +96,34 @@ executed instructions the Z80 provider does not support, such as HALT. DI and EI
 interrupt state: no interrupt arrives during a call. Interrupt-driven and beeper tunes need
 timing and are outside this path. Port reads answer FFh.
 
+## Lift a Vectrex cartridge
+
+`tools/vectrex_lift.py` lifts a Vectrex cartridge with the system ROM it calls to C, and
+replays the boot and every frame, music included. The reference is
+[vecx](https://github.com/libretro/libretro-vecx), built unmodified from its sources.
+
+```sh
+pip install -e . pyfixturecache -r docker/provider-requirements.txt
+fixturecache fetch fixtures.toml
+mkdir -p build/vecx
+for key in e6809-c e6809-h osint-h vecx-c vecx-h vecx-psg-c vecx-psg-h; do
+  cp "$(fixturecache path fixtures.toml $key)" build/vecx/
+done
+python tools/vectrex_lift.py "$(fixturecache path fixtures.toml spike)" --vecx build/vecx \
+  --system "$(fixturecache path fixtures.toml vectrex-system)" -o build/spike.c
+```
+
+The Vectrex maps its 6522 VIA into memory. The program takes the `vectrex` profile's volatile
+range, so data accesses there are port accesses and the emulator's VIA answers script the reads.
+Vector drawing, timers, controls and the sound chip are all behind the VIA. `psg` recovers the
+sound chip's register writes from the port strobes.
+
+`--frames` sets the frames after the boot. A frame ends at the system ROM's `Wait_Recal`, so the
+lift refuses a cartridge that stops calling it. Each half frame must leave vecx's RAM, registers
+and ordered VIA accesses. The half-carry flag is not compared, as the processor leaves it undefined
+after subtraction. No button is pressed. Bank-switched cartridges, the mirrors of RAM and
+instructions that wait for an interrupt, such as the CWAI in Bedlam, are outside this path.
+
 ## Provider contract
 
 * The image has exactly `2**address_bits` bytes, with 8 or 16 address bits.
@@ -106,7 +134,8 @@ timing and are outside this path. Port reads answer FFh.
   providers whose temporary identifiers are independent slots, including
   [Nmos](https://github.com/anarkiwi/deity-informant-6502).
   Each instruction starts with undefined temporaries.
-* RAM and ports have byte transfers. Port accesses carry the `port` role.
+* RAM and ports have byte transfers. Port accesses carry the `port` role. Data accesses in the
+  half-open `volatile` ranges given to `Program` are port accesses at their memory address.
   The script supplies one answer per input. A missing or unused answer
   fails replay. All port addresses retain both bytes.
 * A taken CBRANCH exits immediately. A false condition continues at the
@@ -142,5 +171,6 @@ and can be reused sequentially inside its context manager.
 
 This backend supports flat storage and synchronous I/O. It does not
 implement interrupts, timing, mapping changes or the native optimizer's
-proof-based specialization. The [Z80 provider](https://github.com/anarkiwi/deity-informant-z80/blob/main/docs/provider.md)
-defines the supported flags, instructions and register order.
+proof-based specialization. The [Z80](https://github.com/anarkiwi/deity-informant-z80/blob/main/docs/provider.md) and
+[6809](https://github.com/anarkiwi/deity-informant-6809/blob/main/docs/provider.md) providers
+define the supported flags, instructions and register order.

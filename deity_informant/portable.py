@@ -146,7 +146,8 @@ def _block(ins, data, register_bytes, modulus, stride):
 
 
 class _State:
-    def __init__(self, memory, registers, inputs, observe):
+    def __init__(self, program, memory, registers, inputs, observe):
+        self.program = program
         self.memory = bytearray(memory)
         self.reg = bytearray(registers)
         self.inputs = iter(inputs)
@@ -155,7 +156,7 @@ class _State:
         self.site = None
 
     def bus(self, access, addr, value=None):
-        if access.role == "port":
+        if access.role == "port" or self.program.device(addr):
             if value is None:
                 value = next(self.inputs, None)
                 if value is None:
@@ -230,6 +231,9 @@ class Program:
 
     An unknown encoding is decoded only when the caller permits discovery.
     Freeze the known variants for checked replay or MLIR emission.
+
+    Data accesses in the half-open ``volatile`` ranges, such as a machine profile's, go to the
+    port bus instead of RAM.
     """
 
     def __init__(
@@ -240,6 +244,7 @@ class Program:
         fetch_bytes: int,
         address_bits: int = 16,
         scalar_temporaries: bool = False,
+        volatile: tuple[tuple[int, int], ...] = (),
     ):
         self.provider = provider
         self.register_bytes = register_bytes
@@ -250,7 +255,14 @@ class Program:
         self.modulus = 1 << address_bits
         if register_bytes < 1 or not 1 <= fetch_bytes <= self.modulus:
             raise ValueError("invalid flat CPU layout")
+        if any(not 0 <= lo < hi <= self.modulus for lo, hi in volatile):
+            raise ValueError("invalid volatile range")
+        self.volatile = tuple(volatile)
         self.blocks = defaultdict(list)
+
+    def device(self, address):
+        """Whether a data access at ``address`` reaches a memory-mapped device."""
+        return any(lo <= address < hi for lo, hi in self.volatile)
 
     def _at(self, memory, pc, discover):
         variants = self.blocks.get(pc, ())
@@ -317,7 +329,7 @@ class Program:
             raise ValueError("invalid execution boundary")
         if not 0 <= limit < 0xFFFFFFFE:
             raise ValueError("invalid instruction limit")
-        state = _State(memory, registers, inputs, observe)
+        state = _State(self, memory, registers, inputs, observe)
         pc, steps = entry, 0
         while pc != stop:
             if steps >= limit:

@@ -48,6 +48,7 @@ def _merge(variants, modulus):
 
 class _Body:
     def __init__(self, program):
+        self.program = program
         self.lines = []
         self.memory = f"memref<{program.modulus}xi8>"
         self.regs = f"memref<{program.register_bytes}xi8>"
@@ -124,11 +125,17 @@ class _Body:
                 self.lines.append(f"memref.store {byte}, %regs[{at}] : {self.regs}")
 
     def bus(self, op, args, access):
-        addr = self.cast(args[0], op.inputs[0].width * 8, 16)
-        if access.role == "port":
+        where = op.inputs[0]
+        addr = self.cast(args[0], where.width * 8, 16)
+        target = "port" if access.role == "port" else None
+        if target is None and self.program.volatile:
+            fixed = where.space == "c" and where not in self.fields
+            device = self.program.device(where.offset) if fixed else None
+            target = {True: "port", False: None, None: "bus"}[device]
+        if target:
             if op.opcode == "LOAD":
-                return self.value(f"func.call @port_read({addr}) : (i16) -> i8")
-            self.lines.append(f"func.call @port_write({addr}, {args[1]}) : (i16, i8) -> ()")
+                return self.value(f"func.call @{target}_read({addr}) : (i16) -> i8")
+            self.lines.append(f"func.call @{target}_write({addr}, {args[1]}) : (i16, i8) -> ()")
         else:
             at = self.value(f"arith.index_castui {addr} : i16 to index")
             if op.opcode == "LOAD":
@@ -237,6 +244,54 @@ class _Body:
             self.body(block, operands)
 
 
+def _bus(program):
+    """Accesses whose address decides between RAM and a device."""
+    if not program.volatile:
+        return ""
+    memory = f"memref<{program.modulus}xi8>"
+    tests, found = [], None
+    for n, (lo, hi) in enumerate(program.volatile):
+        tests += [
+            f"%lo{n} = arith.constant {lo} : i32",
+            f"%hi{n} = arith.constant {hi} : i32",
+            f"%above{n} = arith.cmpi uge, %wide, %lo{n} : i32",
+            f"%below{n} = arith.cmpi ult, %wide, %hi{n} : i32",
+            f"%in{n} = arith.andi %above{n}, %below{n} : i1",
+        ]
+        if found:
+            tests.append(f"%any{n} = arith.ori {found}, %in{n} : i1")
+        found = f"%any{n}" if found else f"%in{n}"
+    decode = "\n    ".join(
+        [
+            "%wide = arith.extui %address : i16 to i32",
+            *tests,
+            f"cf.cond_br {found}, ^device, ^memory",
+        ]
+    )
+    at = f"""%ram = memref.get_global @ram : {memory}
+    %at = arith.index_castui %address : i16 to index"""
+    return f"""func.func private @bus_read(%address: i16) -> i8 {{
+    {decode}
+  ^device:
+    %input = func.call @port_read(%address) : (i16) -> i8
+    func.return %input : i8
+  ^memory:
+    {at}
+    %byte = memref.load %ram[%at] : {memory}
+    func.return %byte : i8
+  }}
+  func.func private @bus_write(%address: i16, %value: i8) {{
+    {decode}
+  ^device:
+    func.call @port_write(%address, %value) : (i16, i8) -> ()
+    func.return
+  ^memory:
+    {at}
+    memref.store %value, %ram[%at] : {memory}
+    func.return
+  }}"""
+
+
 def emit(program):
     """Return an MLIR module. The host supplies RAM, registers and port callbacks."""
     b = _Body(program)
@@ -249,6 +304,7 @@ def emit(program):
   memref.global @regs : {b.regs} = dense<0>
   func.func private @port_read(i16) -> i8
   func.func private @port_write(i16, i8)
+  {_bus(program)}
   func.func @di_step(%pc: i16) -> i32 {{
     %ram = memref.get_global @ram : {b.memory}
     %regs = memref.get_global @regs : {b.regs}

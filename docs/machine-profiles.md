@@ -33,6 +33,7 @@ the host. The static model has no read-side effects of its own.
 | `c64` | Canonical names, repeated registers, volatile windows, mirrors and SID field packing from [Vagrant Moses](https://github.com/anarkiwi/vagrant-moses/releases/tag/v0.72.0) |
 | `spectrum48` | [ZX Spectrum 48K](https://worldofspectrum.org/faq/reference/48kreference.htm) screen and attribute regions, even ULA ports with separate read and write names |
 | `spectrum128` | [ZX Spectrum 128K](https://worldofspectrum.org/faq/reference/128kreference.htm) regions, ULA, memory bank port and the AY-3-8912's registers by selection. The chip and bank ports are matched at odd addresses only, as an access that selects two devices has one name. |
+| `vectrex` | [Vectrex](http://www.playvectrex.com/designit/chrissalo/bios.asm) cartridge, RAM and system ROM regions and the memory-mapped VIA with its mirrors |
 | `atari2600` | [TIA, RIOT](https://www.atariage.com/2600/programming/2600_101/docs/stella.html) and principal RAM with partial address decoding |
 | `atari7800` | [Native 7800](https://7800.8bitdev.org/index.php/7800_Software_Guide) TIA, MARIA, RIOT and principal RAM windows, including the conventional INPTCTRL setup address |
 

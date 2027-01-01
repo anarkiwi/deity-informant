@@ -22,6 +22,10 @@ def tool():
     return import_module("ay_lift")
 
 
+def flat_lift():
+    return import_module("flat_lift")
+
+
 def container(code, *, origin=0x8000, init=0x8000, play=0x8000, length=3, pointer=None):
     """A one-song file: header, song table, song data, points, block table, strings, code."""
     table, data, points, blocks, text = 20, 24, 38, 44, 52
@@ -130,7 +134,8 @@ def test_song(fixture_cache, name):
     assert len(calls) == song.length + 1 > 1000
     events = []
     observe = builtin("spectrum128").observe(events.append)
-    lifter.replay(program.run, lifter.start(song), calls[:3], observe=observe)
+    state = lifter.start(song)
+    flat_lift().replay(program.run, state, calls[:3], enter=lifter.enter, observe=observe)
     names = {e.name for e in events if e.space == "port"}
     assert {"AY_SELECT", "AY_MIXER", "AY_A_VOLUME", "AY_C_PERIOD_LO"} <= names
     assert all(name.startswith("AY_") for name in names)
@@ -166,4 +171,4 @@ def test_refusals():
     wrong = call._replace(after=lifter.start(song))
     program = Program(lifter.Z80, register_bytes=len(call.after.registers), fetch_bytes=4)
     with pytest.raises(AssertionError, match="differs"):
-        lifter.replay(program.run, lifter.start(song), [wrong], discover=True)
+        flat_lift().replay(program.run, wrong.after, [wrong], enter=lifter.enter, discover=True)
