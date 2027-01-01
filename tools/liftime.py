@@ -1,12 +1,4 @@
-"""Where a gravity-inversion lift spends its time, per tune, table mode and phase.
-
-``python tools/liftime.py GI_TREE [TUNE...] [--modes detected,oracle,none] [--json PATH]
-[--workers N] [--window N]
-[--cprofile DIR] [--pyspy DIR] [--scope length|forever] [--calls N] [--hvsc ROOT]``
-in gravity-inversion's image, this checkout first on PYTHONPATH:
-each phase's (``PHASES``) inclusive seconds and calls, each certification's work in counts
-(deity_informant_evidence's cost records, ``COST``), a pstats or py-spy file per lift.
-"""
+"""Profile DI's certified C lift of flat PSIDs, by input, table mode and phase."""
 
 import argparse
 import cProfile
@@ -17,31 +9,28 @@ import pathlib
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
+from unittest.mock import patch
 
+import cgenplay
 import liftref
+from pypsid import SidFile
 from tqdm import tqdm
 
-from deity_informant import batch
+from deity_informant import batch, cgen
+from deity_informant.cgen import infojson
+from deity_informant.smc import scorecard
 
-#: The curated tunes' PSIDs, relative to a gravity-inversion checkout.
-TUNES = {
-    "automatas": "fixtures/Automatas.sid",
-    "commando": "tunes/commando/build/ref.sid",
-    "emomyst": "fixtures/Emomyst.sid",
-    "ghouls": "fixtures/Ghouls_n_Ghosts.sid",
-    "incoherent": "fixtures/Incoherent_Nightmare_tune_2.sid",
-}
 MODES = ("detected", "oracle", "none")
 #: ``(label, module, attribute)`` timed, inclusive; ``Class.method`` names a method.
 PHASES = (
-    ("states", "transliterate", "song_states"),
+    ("states", "deity_informant_evidence.provenance", "starts"),
     ("certify", "deity_informant_evidence.runfacts", "certify"),
     ("synth", "deity_informant_evidence.synth", "synth"),
     ("state.save", "jennings.devices.mpu6502", "MPU.save_state"),
     ("state.load", "jennings.devices.mpu6502", "MPU.load_state"),
     ("translate", "deity_informant.cgen", "translate"),
     ("lift", "deity_informant.cgen", "lift"),
-    ("lift.check", "deity_informant.cgen", "_given"),
     ("lift.tables", "deity_informant.memory_adapter.extents", "layout"),
     ("lift.declared", "deity_informant.memory_adapter.extents", "declared"),
     ("lift.wholeprog", "deity_informant.wholeprog", "lift"),
@@ -82,10 +71,12 @@ def plain(v):
     return v
 
 
-class Clock:
+class Clock(ExitStack):
     """Inclusive seconds and calls per phase label, of the functions it wraps."""
 
     def __init__(self):
+        super().__init__()
+        self.extents = None
         self.spent, self.calls, self.native, self.lifts, self.facts = {}, {}, [], [], []
         self.cost = []
 
@@ -115,22 +106,18 @@ class Clock:
                 if label == CERTIFY and got is not None:
                     self.facts.append(plain(vars(got)))
                     self.cost.append(cost_of(got))
+                if label in ("lift.tables", "lift.declared") and got is not None:
+                    self.extents = got.json()
                 if label == NATIVE:
                     self.native.append(native_phases())
                     self.lifts.append(None if got is None else liftref.snapshot(got))
 
         timed._liftime = True  # pylint: disable=protected-access
-        setattr(owner, name, timed)
+        self.enter_context(patch.object(owner, name, timed))
         if not path:
             for mod in list(sys.modules.values()):
-                if mod is not owner and getattr(mod, name, None) is inner:
-                    setattr(mod, name, timed)
-
-    def reset(self):
-        """Forget what was timed."""
-        self.spent, self.calls, self.native, self.lifts, self.facts = {}, {}, [], [], []
-        self.cost = []
-        native_phases()
+                if mod is not None and vars(mod).get(name) is inner:
+                    self.enter_context(patch.object(mod, name, timed))
 
     def changed(self):
         """The attributes in which each whole-program lift differs from the one before it."""
@@ -159,40 +146,82 @@ def native_phases():
     return out
 
 
-def psid_of(gi, tune):
-    """``(name, bytes)`` of ``tune``: a curated name or ``name=PSID``."""
-    name, _, path = tune.partition("=")
-    return name, (pathlib.Path(path) if path else gi / TUNES[name]).read_bytes()
+def psid_of(tune):
+    """Parse PATH or NAME=PATH without opening the input in the parent process."""
+    label, sep, path = tune.partition("=")
+    path = pathlib.Path(path if sep else tune)
+    name = label if sep else path.stem
+    if not name or name in (".", "..") or name != pathlib.Path(name).name:
+        raise ValueError(f"invalid output name {name!r}")
+    return name, path
 
 
-def tables_of(name, mode):
-    """``transliterate``'s ``tables`` of ``mode`` for tune ``name``."""
-    import tabletruth  # pylint: disable=import-outside-toplevel,import-error
-    import transliterate  # pylint: disable=import-outside-toplevel,import-error
+def translate(psid, tables, song, calls):
+    """Certify one song and lift the same init and play entries as the scorecard."""
+    sid = SidFile.parse(psid)
+    if song is None:
+        song = sid.header.start_song
+    image, init, play, loaded, profile = scorecard.psid_image(sid, song)
+    entries = [(init, "init"), (play, "play")]
+    states, proof = cgenplay.start(
+        image, entries, profile.volatile, [("init", song - 1)], "init", True, length=calls
+    )
+    return cgen.translate(
+        image,
+        [(play, "play")],
+        profile.volatile,
+        translation=cgen.Translation(
+            loaded=loaded,
+            states=states,
+            proof=proof,
+            tables=tables,
+            prologue="init",
+            devices=profile.model,
+            iterator=True,
+        ),
+        output=cgen.Output(header="gen.h"),
+    )
 
-    return tabletruth.export(name) if mode == "oracle" else transliterate.tables_arg(mode)
+
+@functools.lru_cache(maxsize=1)
+def _lengths(root):
+    from pysidtracker import songlength  # pylint: disable=import-outside-toplevel,import-error
+
+    return songlength.read_songlengths(root / songlength.SONGLENGTHS)
 
 
-def one(name, psid, mode, clock, cprofile=None, scope=None):
-    """``({"wall": seconds, phase: {"s", "n"}}, c, h, extents, facts)`` of one lift of ``psid``
-    with ``mode``'s tables over ``scope`` (gravity-inversion's ``runscope.Asked``), its header
-    ``gen.h``, its table extents and certified run facts as JSON, its pstats into ``cprofile``
-    where given."""
-    import transliterate  # pylint: disable=import-outside-toplevel,import-error
+def _calls(psid, args):
+    if args.calls is not None or args.scope != "length":
+        return args.calls
+    from pysidtracker import songlength  # pylint: disable=import-outside-toplevel,import-error
 
-    tables = tables_of(name, mode)
-    clock.reset()
-    prof = cProfile.Profile() if cprofile else None
+    song = args.song or SidFile.parse(psid).header.start_song
+    count = songlength.song_calls(psid, song, _lengths(args.hvsc))
+    if not count:
+        raise ValueError(f"no documented length for song {song}")
+    return count
+
+
+def one(name, psid, mode, args, clock):
+    """Collect a translation, phase costs and reproducible comparison files."""
+    tables = None
+    if mode == "oracle":
+        tables = json.loads((args.oracle / f"{name}.json").read_text(encoding="utf-8"))
+    elif mode == "none":
+        tables = "none"
+    calls = _calls(psid, args)
+    native_phases()
+    prof = cProfile.Profile() if args.cprofile else None
     t = time.perf_counter()
     if prof:
         prof.enable()
     try:
-        c, h, info = transliterate.transliterate(psid, "gen.h", tables=tables, scope=scope)
+        c, h, info = translate(psid, tables, args.song, calls)
     finally:
         if prof:
             prof.disable()
     if prof:
-        prof.dump_stats(str(pathlib.Path(cprofile) / f"{name}-{mode}.pstats"))
+        prof.dump_stats(str(args.cprofile / f"{name}-{mode}.pstats"))
     out = {"wall": round(time.perf_counter() - t, 3), **clock.report()}
     out["times"] = {k: round(v, 3) for k, v in info.get("times", {}).items()}
     for i, phases in enumerate(clock.native):
@@ -201,7 +230,12 @@ def one(name, psid, mode, clock, cprofile=None, scope=None):
         out[f"cost{i}"] = counts
     out["relift"] = clock.changed()
     folds = info.get("provenance", {}).get("classes")
-    return out, c, h, json.dumps(info.get("extents")), json.dumps(clock.facts), json.dumps(folds)
+    return (
+        out,
+        c,
+        h,
+        *(json.dumps(infojson.plain(value)) for value in (clock.extents, clock.facts, folds)),
+    )
 
 
 #: The files of a lift :func:`same` writes and compares.
@@ -248,21 +282,12 @@ def table(results):
     return "\n".join(lines)
 
 
-@functools.cache
-def _clock():
-    """Install the timing hooks once in each process."""
-    clock = Clock()
-    for label, module, attr in PHASES:
-        clock.wrap(label, module, attr)
-    return clock
-
-
-def _sample(args, tune, name, mode):
+def _sample(args, path, name, mode):
     out = args.pyspy / f"{name}-{mode}.txt"
     cmd = ["py-spy", "record", "--native", "--format", "raw", "--rate", str(args.rate)]
-    cmd += ["-o", str(out), "--", sys.executable, __file__, str(args.gi), tune]
+    cmd += ["-o", str(out), "--", sys.executable, __file__, f"{name}={path}"]
     cmd += ["--modes", mode, "--workers", "1"]
-    for key in ("scope", "calls", "hvsc"):
+    for key in ("song", "oracle", "scope", "calls", "hvsc"):
         if (value := getattr(args, key)) is not None:
             cmd += ["--" + key, str(value)]
     spy = subprocess.run(cmd, check=False, capture_output=True)
@@ -273,27 +298,23 @@ def _sample(args, tune, name, mode):
 
 def _measure(job, *, args):
     """Keep tune bytes, clock snapshots and generated files in the lifting process."""
-    import runscope  # pylint: disable=import-outside-toplevel,import-error
-
-    tune, mode = job
-    name, psid = psid_of(args.gi, tune)
-    scope = runscope.Asked(args.scope, args.calls, args.hvsc)
-    clock = _clock()
+    (name, path), mode = job
     run = f"{name}/{mode}"
     try:
-        got, *texts = one(name, psid, mode, clock, args.cprofile, scope)
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except BaseException as exc:  # pylint: disable=broad-exception-caught
+        psid = path.read_bytes()
+        with Clock() as clock:
+            for label, module, attr in PHASES:
+                clock.wrap(label, module, attr)
+            got, *texts = one(name, psid, mode, args, clock)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         return run, {"error": f"{type(exc).__name__}: {exc}"}, None
     where = [d / name / mode if d else None for d in (args.out, args.against)]
     got["identical"] = same(texts, *where)
-    return run, got, _sample(args, tune, name, mode) if args.pyspy else None
+    return run, got, _sample(args, path, name, mode) if args.pyspy else None
 
 
 def _destinations(args, jobs):
-    for tune, mode in jobs:
-        name = tune.partition("=")[0]
+    for (name, _), mode in jobs:
         if args.out:
             yield (args.out / name / mode).resolve()
         if args.cprofile:
@@ -305,8 +326,9 @@ def _destinations(args, jobs):
 def main(argv=None):
     """Time each tune's lift in each mode; print the table."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("gi", type=pathlib.Path, help="a gravity-inversion checkout")
-    ap.add_argument("tunes", nargs="*", default=list(TUNES))
+    ap.add_argument("tunes", nargs="+", type=psid_of, metavar="[NAME=]PATH")
+    ap.add_argument("--song", type=int, help="one-based song number (default: PSID start song)")
+    ap.add_argument("--oracle", type=pathlib.Path, help="directory of NAME.json table declarations")
     ap.add_argument("--modes", default="detected", help=f"comma-separated, of {MODES}")
     ap.add_argument("--json", type=pathlib.Path, help="write the results as JSON")
     ap.add_argument("--cprofile", type=pathlib.Path, help="a pstats file per lift into DIR")
@@ -316,12 +338,22 @@ def main(argv=None):
     ap.add_argument("--against", type=pathlib.Path, help="compare with DIR/<tune>/<mode>")
     ap.add_argument("--scope", choices=("length", "forever"), help="the calls the facts hold over")
     ap.add_argument("--calls", type=int, help="the calls played from each start state")
-    ap.add_argument("--hvsc", help="HVSC root, for the songs' documented lengths")
+    ap.add_argument(
+        "--hvsc", type=pathlib.Path, help="HVSC root, for the songs' documented lengths"
+    )
     batch.add_arguments(ap, default=1)
     args = ap.parse_args(argv)
-    args.gi = args.gi.resolve()
-    sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent), str(args.gi / "tools")]
     modes = args.modes.split(",")
+    if not set(modes).issubset(MODES):
+        ap.error(f"expected modes from {MODES}")
+    if "oracle" in modes and args.oracle is None:
+        ap.error("oracle mode requires --oracle DIR")
+    if args.scope == "length" and args.calls is None and args.hvsc is None:
+        ap.error("length scope requires --calls or --hvsc")
+    if args.calls is not None and args.calls < 1:
+        ap.error("--calls must be positive")
+    if args.song is not None and args.song < 1:
+        ap.error("--song must be positive")
     jobs = [(t, m) for t in args.tunes for m in modes]
     del args.tunes
     for d in (args.cprofile, args.pyspy):

@@ -78,6 +78,31 @@ worker and serializes jobs with overlapping output paths. Single-worker
 runs execute inline unless profiling is requested or the scorecard needs
 a separate worker for memory measurements.
 
+## Profile a PSID
+
+Run the profiler from the DI checkout with the [test dependencies](testing.md).
+Supply flat PSID files with explicit play addresses. A name before `=` sets
+the output directory name. Otherwise the tool uses the file stem.
+
+```sh
+python tools/liftime.py example=player.sid --calls 500 --modes detected,none \
+  --out build/reference --json build/timings.json
+python tools/liftime.py example=player.sid --calls 500 --modes detected,none \
+  --against build/reference --cprofile build/profiles
+```
+
+DI certifies the header's start song unless you select a one-based
+`--song`. The default covers every play call. Use `--calls N` for a
+fixed run. For documented lengths, install `pysidtracker` and supply
+`--scope length --hvsc ROOT`. Missing lengths are reported as errors.
+The profiler enables the playroutine iterator and records phase costs,
+C, headers, table extents, certified facts and fold classes. Use the
+scorecard for replay and sanitizer checks.
+
+For external table bounds, pass `--modes detected,oracle --oracle DIR`.
+Provide one deity-informant-memory declaration per input as
+`DIR/NAME.json`. The profiler reads these files as data.
+
 ## Inputs
 
 * `--suite FILE.json` reads the retained cases of a [schema 3

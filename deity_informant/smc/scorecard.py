@@ -265,31 +265,32 @@ def _psid(path, row):
     if hashlib.sha256(data).hexdigest() != row["sha256"]:
         raise ValueError("input digest changed")
     sid = SidFile.parse(data)
-    h = sid.header
-    row["songs"] = h.songs
-    start = sid.load_address
-    end = start + len(sid.image)
-    if (
-        h.magic != PSID_MAGIC
-        or not h.play_address
-        or end > 65536
-        or not 1 <= row["song"] <= h.songs
-    ):
-        raise ValueError("expected flat PSID with explicit play entry and valid song")
-    image = bytearray(65536)
-    image[start:end] = sid.image
-    profile = exercise.C64.with_banks("SID", h.sid_addresses[1:]).spaces["memory"]
+    row["songs"] = sid.header.songs
+    image, init, play, loaded, profile = psid_image(sid, row["song"])
     return exercise.program(
         image,
-        h.init_address or start,
-        h.play_address,
-        (start, end),
+        init,
+        play,
+        loaded,
         row["plays"],
         initial=row["song"] - 1,
         volatile=profile.volatile,
         devices=profile.model,
         score=True,
     )
+
+
+def psid_image(sid, song):
+    """Validate a one-based song and place its image and SID banks in the C64 address space."""
+    h = sid.header
+    start = sid.load_address
+    end = start + len(sid.image)
+    if h.magic != PSID_MAGIC or not h.play_address or end > 65536 or not 1 <= song <= h.songs:
+        raise ValueError("expected flat PSID with explicit play entry and valid song")
+    image = bytearray(65536)
+    image[start:end] = sid.image
+    profile = exercise.C64.with_banks("SID", h.sid_addresses[1:]).spaces["memory"]
+    return image, h.init_address or start, h.play_address, (start, end), profile
 
 
 def _run(job):
