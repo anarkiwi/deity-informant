@@ -3,7 +3,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from numbers import Integral
-import re
 
 
 @dataclass(frozen=True)
@@ -61,7 +60,8 @@ def _table(entry):
         and table.places[-1] <= 65535
     ):
         raise ValueError(f"invalid layout extent for {table.name!r}")
-    if not isinstance(table.name, str) or not re.fullmatch("[A-Za-z][A-Za-z0-9_]*", table.name):
+    name = table.name
+    if not isinstance(name, str) or not (name.isascii() and name.isidentifier()) or name[0] == "_":
         raise ValueError(f"invalid layout name {table.name!r}")
     return table
 

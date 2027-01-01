@@ -1,6 +1,5 @@
 """The 6510 SLEIGH module's ADC, SBC, ARR, RRA and ISC against Bruce Clark's reference."""
 
-import re
 from functools import partial
 from itertools import product
 
@@ -58,7 +57,9 @@ def test_install_brings_every_included_source_along(tmp_path):
     dst = tmp_path / "Processors" / "6510" / "data" / "languages"
     assert build.main(["--install", str(dst)]) == 0
     sources = [*dst.glob("*.slaspec"), *dst.glob("*.sinc")]
-    included = [n for f in sources for n in re.findall(r'@include "([^"]+)"', f.read_text())]
+    included = [
+        part.partition('"')[0] for f in sources for part in f.read_text().split('@include "')[1:]
+    ]
     assert "6510_alu.sinc" in included
     assert all((dst / name).is_file() for name in included)
     assert (dst.parents[1] / "Module.manifest").is_file()

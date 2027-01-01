@@ -233,8 +233,7 @@ def _prepare(p, prefix, timed):
     run = mlir.runner(build=True) if prefix is None else prefix
     if run is None:
         raise RuntimeError(f"needs {', '.join(mlir.TOOLS)} on PATH or Docker")
-    optimized = mlir.optimize(text, run, emit.procedures(funcs))
-    top = mlir.parse(optimized)
+    top = mlir.optimize(text, run, emit.procedures(funcs))
     timed("mlir")
     mod = _module(p, top, memory, symbols, regfile)
     mod.access = access

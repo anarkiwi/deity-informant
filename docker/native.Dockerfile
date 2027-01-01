@@ -51,11 +51,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-22 main" \
        > /etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends llvm-22 mlir-22-tools \
-    && ln -s /usr/lib/llvm-22/bin/mlir-opt /usr/lib/llvm-22/bin/mlir-translate /usr/lib/llvm-22/bin/opt /usr/local/bin/ \
+    && ln -s /usr/lib/llvm-22/bin/mlir-opt /usr/lib/llvm-22/bin/mlir-translate /usr/local/bin/ \
     && rm -rf /var/lib/apt/lists/*
 
+FROM pydeps AS readersrc
+RUN cp -r /opt/deps/lib/python*/site-packages/llvm_irbridge/native /native
+
 FROM mlir AS analyzer
-RUN apt-get update && apt-get install -y --no-install-recommends g++ llvm-22-dev
+RUN apt-get update && apt-get install -y --no-install-recommends g++ libmlir-22-dev llvm-22-dev
+COPY --from=readersrc /native /native
+RUN sh /native/build-reader.sh /irbridge-read
 COPY docker/build-di-state.sh docker/di-state.cpp /src/
 RUN sh /src/build-di-state.sh /di-state
 
@@ -64,7 +69,7 @@ WORKDIR /src
 COPY --from=pydeps /opt/deps/ /usr/local/
 COPY --from=corpus /corpus /corpus
 ENV Z80_CORPUS=/corpus
-COPY --from=analyzer /di-state /usr/local/bin/
+COPY --from=analyzer /di-state /irbridge-read /usr/local/bin/
 ENV OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
 COPY --from=installer /wheels /wheels
 RUN pip install --no-cache-dir --no-deps /wheels/*.whl \

@@ -8,11 +8,11 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-cranelift-codegen = "0.138"
-cranelift-frontend = "0.138"
-cranelift-jit = "0.138"
-cranelift-module = "0.138"
-cranelift-native = "0.138"
+cranelift-codegen = "0.139"
+cranelift-frontend = "0.139"
+cranelift-jit = "0.139"
+cranelift-module = "0.139"
+cranelift-native = "0.139"
 di-analysis.workspace = true
 di-pcode.workspace = true
 deity-informant-ir = { git = "https://github.com/anarkiwi/deity-informant-ir", tag = "v0.1.0" }

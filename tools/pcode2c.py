@@ -8,10 +8,11 @@ layout regions (``docs/layout.md``) name accesses.
 import argparse
 import json
 import pickle
-import re
 import sys
 from collections import Counter
 from pathlib import Path
+
+from deity_informant.words import words
 
 REG = {0: "A", 1: "X", 2: "Y", 3: "SP", 8: "C", 9: "Z", 10: "I", 11: "D", 13: "V", 14: "N"}
 BIN = {
@@ -122,9 +123,9 @@ class Fn:
         if v[0] == "c":
             return self.names.at(v[1], None) or f"v_{v[1]:04X}[0]"
         expr = self.vn(v, env)
-        m = re.fullmatch(r"(?:\(uint16_t\))?\(0x([0-9A-F]+) \+ (.+)\)", expr)
-        named = m and self.names.at(int(m.group(1), 16), m.group(2))
-        return named or f"M[(uint16_t){expr}]"
+        base, plus, index = expr.removeprefix("(uint16_t)")[1:-1].partition(" + ")
+        named = plus and base.startswith("0x") and base.isalnum() and index
+        return named and self.names.at(int(base, 16), index) or f"M[(uint16_t){expr}]"
 
     def value(self, op, env):
         """The value of a non-memory, non-control op."""
@@ -158,7 +159,7 @@ class Fn:
         (all of them when ``names`` is None)."""
         out = []
         for key in list(env):
-            if names is None or any(re.search(rf"\b{n}\b", env[key]) for n in names):
+            if names is None or not set(names).isdisjoint(words(env[key])):
                 out.append(f"{key} = {env.pop(key)};")
         return out
 
@@ -170,13 +171,9 @@ class Fn:
             for op in b["ops"]:
                 lines += self.op(op, env, i, targets)
             bodies.append(lines + self.spill(env, None))
-        text = "\n".join(sum(bodies, []))
+        used = set(words("\n".join(sum(bodies, []))))
         out = [f"void {self.label}(void) {{"]
-        out += [
-            f"  {ctype(s)} u{o}_{s};"
-            for o, s in sorted(self.temps)
-            if re.search(rf"\bu{o}_{s}\b", text)
-        ]
+        out += [f"  {ctype(s)} u{o}_{s};" for o, s in sorted(self.temps) if f"u{o}_{s}" in used]
         for i, lines in enumerate(bodies):
             if i in targets:
                 out.append(f"b{i}:")
@@ -266,8 +263,9 @@ def emit(funcs, entry, regions=(), trace=False):
         for f, label in zip(funcs, labels)
         for line in Fn(f, names, label, labels, trace).emit() + [""]
     ]
-    scalars = sorted(set(re.findall(r"\bv_[0-9A-F]{4}\b", "\n".join(bodies))))
-    regs = sorted(set(REG.values()) | set(re.findall(r"\bs\d+_[0-9A-F]{4}\b", "\n".join(bodies))))
+    used = set(words("\n".join(bodies)))
+    scalars = sorted(w for w in used if w.startswith("v_"))
+    regs = sorted({*REG.values(), *(w for w in used if w[0] == "s" and w[1:2].isdecimal())})
     head = [
         "#include <stdint.h>",
         "extern uint8_t M[65536];",

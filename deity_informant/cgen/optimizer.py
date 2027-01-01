@@ -14,7 +14,6 @@ from . import (
     flags,
     llvmopt,
     marks,
-    mlir,
     records,
     regions,
     unused,
@@ -187,7 +186,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             flags.settle(f)
         self.optimize()
 
-    def optimize(self, **kw):
+    def optimize(self, pure=None):
         """Replace the functions by LLVM's of them (:func:`llvmopt.combined`), the intervals of
         loads of opcode cells (:meth:`Func.code_iv`) and the loads of what no store reaches
         stated."""
@@ -209,12 +208,8 @@ class Module:  # pylint: disable=too-many-instance-attributes
             else:
                 apart = bounded or self.mem.vol[lo : hi + 1].any()
             tag = ".d" if apart else ".s" if fixed else ""
-            targets, single = (
-                self.loop_targets(f, o, lo, hi, bounded) if kw.get("view") else ((), None)
-            )
-            device[f.name].append((tag, lo, hi, targets, single))
-        text = mlir.generic(self.top)
-        self.load(mlir.parse(llvmopt.combined(text, self.prefix, ivs, device, **kw)))
+            device[f.name].append(tag)
+        self.load(llvmopt.combined(self.top, self.prefix, ivs, device, pure))
 
     @staticmethod
     def is_access(o):
@@ -222,26 +217,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         return o.name in ("memref.load", "memref.store") or (
             o.name == "func.call" and o.prop("callee") in ("@io_read", "@io_write")
         )
-
-    def loop_targets(self, f, o, lo, hi, bounded):
-        """Exact store targets and a single unconditional RAM address over all copies."""
-        if self.paths is None or o.pc is None:
-            return (), None
-        store = is_write(o)
-        pcs = self.copies_of(f.name, o.pc)
-        # An indirect load can fetch its pointer and its data under the same PC.
-        if not store and (
-            o.name == "func.call"
-            or any(not form.direct for q in pcs for form in self.access.layouts(q))
-        ):
-            return (), None
-        targets = set().union(*(self.path_accesses.get((q, store), ()) for q in pcs))
-        single = None
-        if len(targets) == 1 and not bounded and o.name != "func.call":
-            a = next(iter(targets))
-            if lo <= a <= hi and not self.mem.vol[a]:
-                single = a
-        return sorted(targets) if store else (), single
 
     def copies_of(self, name, pc):
         """The instruction PCs of every copy of instruction ``pc`` of function ``name``."""

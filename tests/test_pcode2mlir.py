@@ -2,7 +2,6 @@
 as structured C, compiled and played against the reference interpreter."""
 
 import ctypes
-import re
 import shutil
 import subprocess
 
@@ -18,6 +17,7 @@ import wholeprog_progs as W
 from _common import locked
 from deity_informant_evidence import trace
 from deity_informant import NATIVE, wholeprog
+from deity_informant.words import words
 
 pytestmark = pytest.mark.skipif(
     not NATIVE or not shutil.which("gcc"), reason="needs the native extension and gcc"
@@ -118,7 +118,9 @@ def test_replay_detects_a_mutation(tmp_path):
     """A constant changed in the first ``io_write`` of the C fails its replay."""
     img, pc, inputs, funcs = lifted("jumptab")
     text = pcode2c.emit(funcs, pc)
-    wrong = re.sub(r"^(\s+io_write\(\w+, )", r"\1 1 ^ ", text, count=1, flags=re.M)
+    before, call, after = text.partition("\n  io_write(")
+    address, comma, value = after.partition(", ")
+    wrong = f"{before}{call}{address}{comma}1 ^ {value}"
     assert wrong != text
     with pytest.raises(AssertionError):
         play(tmp_path, wrong, img, pc, inputs)
@@ -130,7 +132,7 @@ def test_structured_c_matches_reference(name, mlir, tmp_path):
     text = structure.structure(pcode2mlir.emit(funcs, pc), mlir)
     assert "goto" not in text and "cf." not in text
     if name in LOOPS:
-        assert re.search(r"\b(while|for)\b", text)
+        assert {"while", "for"} & set(words(text))
     play(tmp_path, text, img, pc, inputs)
 
 

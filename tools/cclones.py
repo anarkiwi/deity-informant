@@ -7,22 +7,27 @@ near-identical functions (``difflib`` ratio).
 
 import argparse
 import difflib
-import re
 import sys
 from collections import defaultdict
 from functools import partial
 from pathlib import Path
 
+import ctree
 from deity_informant import batch
+from deity_informant.words import words
 
-_NAME = re.compile(r"\b[vf]\d+\b")
-_NUM = re.compile(r"\b0x[0-9A-Fa-f]+u?\b|\b\d+u?\b")
-_FUNC = re.compile(r"^(?:static |void )[^\n]*?\b(\w+)\(.*?^\}", re.S | re.M)
+
+def _shape(word):
+    """``word``, its name or number replaced: ``vN`` and ``fN`` by ``V``, a number by ``K``."""
+    digits = word.removesuffix("u")
+    if digits.isdecimal() or digits.startswith("0x"):
+        return "K"
+    return "V" if word[0] in "vf" and word[1:].isdecimal() else word
 
 
 def normalize(line):
     """``line`` with names and numbers replaced and indentation dropped."""
-    return _NUM.sub("K", _NAME.sub("V", line)).strip()
+    return "".join(map(_shape, words(line))).strip()
 
 
 def cloned(text, k=4):
@@ -43,7 +48,7 @@ def cloned(text, k=4):
 
 def pairs(text, least=0.8):
     """``[(ratio, name, bytes, name, bytes)]`` of functions at least ``least`` alike."""
-    funcs = {m.group(1): m.group(0) for m in _FUNC.finditer(text)}
+    funcs = {n: ctree.text(f) for n, f in ctree.functions(ctree.parse(text)).items()}
     norm = {n: [normalize(x) for x in body.splitlines()] for n, body in funcs.items()}
     out = []
     names = sorted(funcs, key=lambda n: -len(funcs[n]))

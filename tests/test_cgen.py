@@ -2,7 +2,6 @@
 
 import _ctypes
 import ctypes
-import re
 import shutil
 
 import pytest
@@ -14,13 +13,22 @@ from _common import locked
 from deity_informant_evidence import provenance, trace
 from deity_informant import NATIVE, cgen, wholeprog
 from deity_informant.cgen import harness, mlir
+from deity_informant.words import words
 
 pytestmark = pytest.mark.skipif(
     not NATIVE or not shutil.which("gcc"), reason="requires native lift and gcc"
 )
 
-NOARG = re.compile(r"^void (\w+)\(void\)", re.M)
-STATUS = re.compile(r"^void (\w+)\(uint8_t(?: \w+)?, uint8_t(?: \w+)?\)", re.M)
+
+def entry_points(text, *types):
+    """The functions of C ``text`` returning nothing and taking parameters of ``types``."""
+    out = set()
+    for line in text.splitlines():
+        name, called, rest = line.removeprefix("void ").partition("(")
+        given = [p.split()[0] for p in rest.partition(")")[0].split(", ") if p]
+        if called and line.startswith("void ") and given == list(types):
+            out.add(name)
+    return out
 
 
 @pytest.fixture(name="prefix", scope="session")
@@ -69,11 +77,11 @@ def play(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     if isinstance(h, dict):
         n, a = calls[0]
         h = h[a]
-        assert n in NOARG.findall(h)
-    noarg = set(NOARG.findall(h)) | set(NOARG.findall(c))
+        assert n in entry_points(h, "void")
+    noarg = entry_points(h, "void") | entry_points(c, "void")
     lib = compiled(tmp_path, c, h)
     pcs = {n: labels[n] for n, _ in calls}
-    status = set(STATUS.findall(c))
+    status = entry_points(c, "uint8_t", "uint8_t")
     try:
         return harness.replay(
             lib,
@@ -2685,7 +2693,7 @@ def test_jump_facts_keep_computed_transfers_only():
 
 
 def test_parse_rejects_unknown_syntax():
-    with pytest.raises(ValueError, match="unsupported MLIR syntax"):
+    with pytest.raises(ValueError, match="custom op 'this' is unknown"):
         mlir.parse('"builtin.module"() ({\n  this is not mlir\n}) : () -> ()\n')
 
 
@@ -3020,7 +3028,8 @@ def test_relocation_invariance(prefix, tmp_path):
             play(tmp_path, c, h, img, labels, calls)
         outs.append((c, h))
     assert outs[0][0] == outs[1][0] and outs[0][1] != outs[1][1]
-    assert not re.search(r"0x1[0-9A-F]{3}\b|0x23[0-9A-F]{2}\b", outs[0][0])
+    numbers = {int(w.rstrip("u"), 16) for w in words(outs[0][0]) if w.startswith("0x")}
+    assert not numbers.intersection([*range(0x1000, 0x2000), *range(0x2300, 0x2400)])
 
 
 def test_split_units_replay_each_state(prefix, tmp_path):

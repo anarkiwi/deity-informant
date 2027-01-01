@@ -4,7 +4,6 @@ what its operations may touch, and the copy index carried through it."""
 from __future__ import annotations
 
 import operator
-import re
 from collections import Counter
 
 import networkx as nx
@@ -213,15 +212,16 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         for o in self.walk():
             if o.name == "func.return":
                 o.args, o.types = [], ((), ())
-        self.op.props = re.sub(
-            r"(function_type = \(.*?\) -> )(\(.*?\)|[^,]+)", r"\1()", self.op.props
+        key = "function_type = "
+        self.op.props = ", ".join(
+            f"{item.partition(' -> ')[0]} -> ()" if item.startswith(key) else item
+            for item in type_list(self.op.props)
         )
         self.reindex()
 
     def results(self):
         """The result types of the function."""
-        ft = self.op.prop("function_type")
-        return type_list(ft.split("->", 1)[1])
+        return mlir.results(self.op)
 
     def index(self):
         super().index()

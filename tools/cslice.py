@@ -6,13 +6,14 @@ analysis needs are dropped again and the ``_slice_N`` renames undone.
 """
 
 import io
-import re
 import subprocess
 import sys
 import tarfile
 from pathlib import Path
 
+import ctree
 from pcode2c import text_cli
+from deity_informant.words import words
 
 IMAGE = "framac/frama-c:29.0"
 STUB = """#include <stdint.h>
@@ -29,24 +30,40 @@ COMMAND = (
 )
 
 
+def _memory(declarations):
+    """The element type of ``M``."""
+    return ctree.text(next(n for n in declarations if ctree.declared(n) == "M"), "type")
+
+
+def _declarations(src):
+    return [n for n in ctree.walk(ctree.parse(src)) if n.type == "declaration"]
+
+
 def stub(src):
     """The stub source matching the types ``src`` declares for ``M`` and the bus functions."""
-    m = re.search(r"(\w+) M\[65536\]", src).group(1)
-    r, a = re.search(r"(\w+) io_read\((\w+)", src).groups()
-    return STUB.format(m=m, r=r, a=a)
+    declarations = _declarations(src)
+    read = next(n for n in declarations if ctree.declared(n) == "io_read")
+    address = next(n for n in ctree.walk(read) if n.type == "parameter_declaration")
+    return STUB.format(
+        m=_memory(declarations), r=ctree.text(read, "type"), a=ctree.text(address, "type")
+    )
 
 
 def tidy(raw, src):
     """The slice ``raw`` without the stub bodies and renames; globals the harness reads kept."""
-    out = re.split(r"^\w+ volatile sid_bus;", raw, flags=re.M)[0]
-    out = re.sub(r"_slice_\d+", "", out)
-    out = re.sub(r"^(\w+ M\[65536\];)", r"extern \1", out, flags=re.M)
-    m = re.search(r"(\w+) M\[65536\]", src).group(1)
-    arr = "[1]" if re.search(r"\bA\[1\]", src) else ""
-    for reg in ("A", "SP"):
-        if not re.search(rf"^[^\n(]*\b{reg}\b[^\n(]*;", out, flags=re.M):
-            out += f"{m} {reg}{arr};\n"
-    return out
+    lines, names = [], set()
+    for line in raw.splitlines():
+        if line.endswith(" volatile sid_bus;"):
+            break
+        parts = [w.partition("_slice_")[0] for w in words(line)]
+        line = "".join(parts)
+        if not line.startswith(" ") and "(" not in line.partition(";")[0]:
+            names.update(parts)
+        lines.append(f"extern {line}" if line.endswith(" M[65536];") else line)
+    declarations = _declarations(src)
+    arr = "[1]" if any(ctree.text(n, "declarator") == "A[1]" for n in declarations) else ""
+    lines += [f"{_memory(declarations)} {r}{arr};" for r in ("A", "SP") if r not in names]
+    return "\n".join(lines) + "\n"
 
 
 def slice_c(src):

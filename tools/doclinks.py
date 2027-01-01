@@ -11,29 +11,50 @@ a file extension is pseudocode in a document, not a link.
 """
 
 import argparse
-import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LINK = re.compile(r"\[[^\]^]*?\]\(([^)\s]+)\)")
-HEAD = re.compile(r"^#{1,6}\s+(.*?)\s*$", re.M)
-SKIP = re.compile(r"^(https?:|mailto:)")
-PATH = re.compile(r"/|\.(md|json|py|yml|yaml|sh|txt|toml)$")
+SKIP = ("http:", "https:", "mailto:")
+SUFFIXES = {".md", ".json", ".py", ".yml", ".yaml", ".sh", ".txt", ".toml"}
+
+
+def links(text):
+    """``(label, target)`` of each ``[label](target)`` in ``text``."""
+    parts = text.split("](")
+    for before, after in zip(parts, parts[1:]):
+        _, opened, label = before.rpartition("[")
+        target, closed, _ = after.partition(")")
+        plain = not {"]", "^"} & set(label) and target.split() == [target]
+        if opened and closed and plain:
+            yield label, target
+
+
+def names_file(target):
+    """Whether ``target`` has a path separator or a document's extension."""
+    return "/" in target or Path(target).suffix in SUFFIXES
 
 
 def slug(text):
     """A heading's GitHub anchor: its text, lowered, punctuation out, spaces in."""
-    text = re.sub(r"[`*_]", "", text)
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)  # a link in a heading
-    text = re.sub(r"[^\w\s-]", "", text.lower())
-    return re.sub(r"\s+", "-", text.strip())
+    for label, target in list(links(text)):
+        text = text.replace(f"[{label}]({target})", label)
+    kept = (c for c in text.lower() if c.isalnum() or c == "-" or c.isspace())
+    return "-".join("".join(kept).split())
+
+
+def headings(text):
+    """The text of each Markdown heading."""
+    for line in text.splitlines():
+        title = line.lstrip("#")
+        if 0 < len(line) - len(title) < 7 and title[:1].isspace():
+            yield title.strip()
 
 
 def anchors(path):
     """Every anchor a file offers, duplicates numbered as GitHub numbers them."""
     seen, out = {}, set()
-    for head in HEAD.findall(path.read_text()):
+    for head in headings(path.read_text()):
         s = slug(head)
         n = seen.get(s, 0)
         seen[s] = n + 1
@@ -41,15 +62,15 @@ def anchors(path):
     return out
 
 
-def check(files):
+def check(documents):
     """One line per broken link: the file, the link and what is missing."""
     bad = []
-    for src in files:
-        for target in LINK.findall(src.read_text()):
-            if SKIP.match(target):
+    for src in documents:
+        for _, target in links(src.read_text()):
+            if target.startswith(SKIP):
                 continue
             name, _, anchor = target.partition("#")
-            if name and not PATH.search(name):
+            if name and not names_file(name):
                 continue  # `tick0cmd[newfx](A=newparam[X])` is a program, not a link
             dest = (src.parent / name).resolve() if name else src
             if not dest.is_file():

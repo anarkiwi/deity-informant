@@ -4,17 +4,11 @@ A link a reader cannot follow is a link the tree does not have, and a document
 trim is exactly when one breaks.  Hermetic: it reads the tree's own markdown.
 """
 
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
-
-import doclinks  # noqa: E402
+import doclinks
 
 
 def test_every_internal_link_resolves():
-    assert doclinks.check(doclinks.files()) == []
+    assert not doclinks.check(doclinks.files())
 
 
 def test_an_anchor_is_the_headings_own_slug():
@@ -28,6 +22,6 @@ def test_an_anchor_is_the_headings_own_slug():
 
 def test_a_target_that_is_pseudocode_is_not_a_link():
     """``tick0cmd[newfx](A=newparam[X])`` names no file: no separator, no extension."""
-    assert doclinks.PATH.search("docs/overview.md")
-    assert doclinks.PATH.search("certificates/x.json")
-    assert not doclinks.PATH.search("A=newparam[X]")
+    assert doclinks.names_file("docs/overview.md")
+    assert doclinks.names_file("x.json")
+    assert not doclinks.names_file("A=newparam[X]")

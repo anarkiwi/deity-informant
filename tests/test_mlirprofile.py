@@ -35,7 +35,7 @@ GENERIC = """"builtin.module"() ({
 
 
 def test_optimizer(prefix):
-    source = mlir.optimize(SOURCE, prefix)
+    source = mlir.generic(mlir.optimize(SOURCE, prefix))
     record = mlirprofile.capture(source, mlir.parse(source)).plain()
     assert record["module"] == source
     assert record["sha256"] == hashlib.sha256(source.encode()).hexdigest()
@@ -68,7 +68,7 @@ def test_structural_ids_and_opaque_locations():
         '"module"',
         '"signature"',
         '"0x1234"("source")',
-        "",
+        '"<stdin>":5:5',
         'fused["opaque", "@M"]',
     ]
     mlirprofile.verify(saved)
@@ -81,11 +81,18 @@ def test_dialect_and_lowered_helpers():
       "func.call"() <{callee = @__st.G}> : () -> ()
       "func.call"() <{callee = @M2}> : () -> ()
     }) {di.target = "6502"} : () -> ()"""
+    names = ("__ld.M.r2_5.s", "__st.G", "M2")
+    declared = "".join(
+        f'"func.func"() <{{function_type = () -> (), sym_name = "{name}", '
+        'sym_visibility = "private"}> ({}) : () -> ()\n'
+        for name in names
+    )
+    src = src.replace("({\n", "({\n" + declared, 1)
     assert mlirprofile.capture(src).plain()["residues"] == {
         "di.op": 1,
         "cgen.swapped": 1,
-        "@__ld.M.r2_5.s": 1,
-        "@__st.G": 1,
+        "@__ld.M.r2_5.s": 2,
+        "@__st.G": 2,
         "di.target": 1,
     }
 
@@ -143,10 +150,12 @@ def test_region_metadata_survives_round_trip():
 
 def test_rewritten_branch_uses_current_segments():
     branch = mlir.parse(
-        '"cf.cond_br"(%c, %v)[^yes, ^no] <{operandSegmentSizes = array<i32: 1, 1, 0>}>'
-        ' : (i1, i8) -> () loc("0x1234"("test"))'
+        "func.func @f(%c: i1, %v: i8) {\n"
+        '  cf.cond_br %c, ^yes(%v : i8), ^no loc("0x1234"("test"))\n'
+        "^yes(%x: i8):\n  return\n^no:\n  return\n}"
     )
-    assert branch.edges() == [("yes", [1], True), ("no", [], False)]
+    branch = branch.regions[0][0].ops[0]
+    assert branch.edges() == [("bb1", [1], True), ("bb2", [], False)]
     branch.props = "operandSegmentSizes = array<i32: 1, 0, 1>"
-    assert branch.edges() == [("yes", [], True), ("no", [1], False)]
+    assert branch.edges() == [("bb1", [], True), ("bb2", [1], False)]
     assert branch.loc == ((0x1234, "test"),)

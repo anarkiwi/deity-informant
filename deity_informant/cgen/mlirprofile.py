@@ -1,15 +1,27 @@
 """Offline evidence for a generic-form MLIR module before C representation choices."""
 
 import hashlib
-import re
 from collections import Counter
 from dataclasses import dataclass
 
 from . import mlir
 
-_SYMBOL = re.compile(
-    r"@(?:M|G|io_(?:read|write)(?:\.d)?|trap|codechk|__(?:ld|st)\.[MG](?:\.r\d+_\d+)?(?:\.s)?)"
-)
+_SYMBOLS = {
+    f"@{name}"
+    for name in ("M", "G", "trap", "codechk", "io_read", "io_write", "io_read.d", "io_write.d")
+}
+
+
+def _conventional(symbol):
+    """Whether ``symbol`` is one of the lift's, or its access of an array ``@__ld.M.r0_9.s``."""
+    if symbol in _SYMBOLS:
+        return True
+    access, _, rest = symbol.partition(".")
+    array, *bounds = rest.removesuffix(".s").split(".")
+    if access not in ("@__ld", "@__st") or array not in ("M", "G") or len(bounds) > 1:
+        return False
+    low, _, high = bounds[0][1:].partition("_") if bounds else ("0", "", "0")
+    return low.isdecimal() and high.isdecimal() and all(b[0] == "r" for b in bounds)
 
 
 def _walk(op, path):
@@ -54,7 +66,7 @@ def _residues(op):
         if symbol := op.prop(key):
             if key == "sym_name":
                 symbol = "@" + symbol
-            if _SYMBOL.fullmatch(symbol):
+            if _conventional(symbol):
                 yield symbol
     for name in op.properties:
         name = name.strip('"')

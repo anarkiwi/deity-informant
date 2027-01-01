@@ -5,7 +5,7 @@ synthetic routine in a fresh directory. A capture runs the checked routine once.
 The numbered directories hold the input, production output and arguments for
 each direct invocation of `mlir-opt` through the lift’s MLIR runner.
 The separate `compiler/` directory stores every DI compiler process in execution
-order, including both sides of the lowering pipe, `opt` and `di-state`. The
+order, including both sides of the lowering pipe and `di-state`. The
 standalone EmitC verification process has its own entry point.
 
 ```sh
@@ -62,7 +62,7 @@ Use `--reduce` for a faster first experiment. It preserves order and removes
 one invocation at a time until every remaining invocation has a training
 counterexample for its removal. The result can depend on deletion order.
 
-The development dependency `stoneburner-mlir==0.3.0` freezes the arms, snapshot digests, optimizer version and adapter
+The development dependency `stoneburner-mlir==0.3.2` freezes the arms, snapshot digests, optimizer version and adapter
 sources in a development plan before rerunning comparisons. Each program
 protects exact printed output and pass count independently. The batch includes
 rejected proposals and uses single omissions if search exhausted its budget.

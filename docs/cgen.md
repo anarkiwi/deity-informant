@@ -9,26 +9,28 @@ traps and the division into compilation units.
 ## LLVM tools
 
 Install the [native extension](native.md) and put LLVM 22's `mlir-opt` on
-`PATH` for emission. The lift also uses `mlir-translate`, `opt` and `di-state`.
-Its Docker fallback covers the LLVM optimization pipeline only.
+`PATH` for emission. MLIR is read through `irbridge-read`. The lift also uses
+`mlir-translate` and `di-state`. The Docker fallback covers all four except for
+emission, which needs `irbridge-read` on `PATH`.
 [llvm-irbridge](https://github.com/anarkiwi/llvm-irbridge) checks the compiler versions
-and supplies the shared MLIR reader, SSA index and branch operations. DI decodes
+and supplies the MLIR reader, SSA index and branch operations. DI decodes
 instruction provenance on import and applies machine-specific memory rules.
 
 For a local installation with the [LLVM apt repository](https://apt.llvm.org/) enabled,
 run these commands in the Python environment where you installed deity-informant.
 
 ```bash
-sudo apt-get install g++ llvm-22-dev llvm-22 mlir-22-tools
+sudo apt-get install g++ libmlir-22-dev llvm-22-dev mlir-22-tools
 mkdir -p "$HOME/.local/bin"
 src=$(python -c 'from importlib.resources import files; print(files("deity_informant") / "_llvm")')
 sh "$src/build-di-state.sh" "$HOME/.local/bin/di-state"
+sh "$(python -c 'from llvm_irbridge.reader import BUILD; print(BUILD)')" "$HOME/.local/bin/irbridge-read"
 export PATH="$HOME/.local/bin:/usr/lib/llvm-22/bin:$PATH"
 ```
 
-Rebuild the executable after upgrading deity-informant. Check the installation with
-`irbridge resolve --tool mlir-opt --tool mlir-translate --tool opt --tool di-state`.
-All four executables must report the same LLVM major version. From a checkout the same script
+Rebuild both executables after upgrading deity-informant. Check the installation with
+`irbridge resolve --tool mlir-opt --tool mlir-translate --tool di-state`.
+They must all report the same LLVM major version. From a checkout the same script
 is `docker/build-di-state.sh`. Set `LLVM_CONFIG` and `CXX` to override `llvm-config-22` and
 `g++`.
 

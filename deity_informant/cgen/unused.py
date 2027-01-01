@@ -7,27 +7,26 @@ the attribute :data:`AT`, their places in the register file.
 
 from __future__ import annotations
 
-import re
 from itertools import count
 
 from llvm_irbridge import MLIR
+from llvm_irbridge.ir import type_list
 
 from . import mlir
 from .provenance import Provenance
 
 AT, STAND, DECIDED = "cgen.at", "cgen.stand", "cgen.decided"
-PASS = (
-    "mlir-opt",
-    "--allow-unregistered-dialect",
-    *MLIR.module("remove-dead-values", "symbol-dce").flags(),
-    *mlir.PRINT,
-)
-_AT = re.compile(rf"{re.escape(AT)} = (\d+)")
-_TAGS = re.compile(r"(?:, )?(?:arg|res)_attrs = \[[^\]]*\]")
+PASSES = MLIR.module("remove-dead-values", "symbol-dce")
+TAGS = ("arg_attrs", "res_attrs")
 #: The branches by how many operands they take before those of their successors.
 BRANCHES = {"cf.br": 0, "cf.cond_br": 1, "cf.switch": 1}
 #: The mark of a copy, not of an operation :func:`_stand` keeps.
 COPY = -1
+
+
+def _marked(attrs):
+    """The places :data:`AT` gives in the attribute array ``attrs``, in order."""
+    return [int(x.partition(" : ")[0]) for x in attrs.split(f"{AT} = ")[1:]]
 
 
 def drop(funcs, top, prefix, discarded):
@@ -56,13 +55,15 @@ def drop(funcs, top, prefix, discarded):
                     ops += _copies(f, o, BRANCHES[o.name], fresh)
                 ops.append(o)
             block.ops = ops
-    top = mlir.parse(mlir.run(prefix, list(PASS), mlir.generic(top)))
+    top = mlir.transform(prefix, PASSES, mlir.generic(top), "--allow-unregistered-dialect")
     out = {}
     for op in top.regions[0][0].ops:
         if op.name == "func.func" and op.regions[0] and op.regions[0][0].ops:
-            at = [_AT.findall(op.prop(k) or "") for k in ("arg_attrs", "res_attrs")]
-            op.props = _TAGS.sub("", op.props).strip(", ")
-            out[op.prop("sym_name")] = (*(list(map(int, x)) for x in at), _restore(op, kept))
+            at = [_marked(op.prop(k) or "") for k in TAGS]
+            op.props = ", ".join(
+                item for item in type_list(op.props) if item.partition(" = ")[0] not in TAGS
+            )
+            out[op.prop("sym_name")] = (*at, _restore(op, kept))
     return top, out
 
 

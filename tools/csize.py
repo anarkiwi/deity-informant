@@ -7,7 +7,6 @@ bytes by origin (trap, dispatch, cell, arith16, other) from the ELF line table (
 
 import argparse
 import json
-import re
 from collections import Counter
 from pathlib import Path
 
@@ -15,12 +14,26 @@ import numpy as np
 from deity_informant_analysis.flow.graph import instruction_bytes
 from elftools.elf.elffile import ELFFile
 
+import ctree
+
 ORIGINS = ("trap", "dispatch", "cell", "arith16", "other")
-RUNTIME = re.compile(r"(?:rd|wr|oob_rd|oob_wr|codechk|rdC\d+)$")
-DISPATCH = re.compile(r"\b(?:rd|wr|oob_rd|oob_wr|codechk|rdC\d+)\(")
-ELEMENT = re.compile(r"\b(R\d+|C\d+)\[(0x[0-9A-F]+|\d+)\]\s*[!=]=\s*(?:0x)?[0-9A-F]+\b")
-ORG = re.compile(r"#define (R\d+|C\d+)_ORG 0x([0-9A-F]+)")
-HEAD = re.compile(r"^(?:static )?(?:__attribute__\(\(\w+\)\) )?\w[\w ]*?\b(\w+)\(.*\{$")
+RUNTIME = {"rd", "wr", "oob_rd", "oob_wr", "codechk"}
+
+
+def _runtime(name):
+    """Whether ``name`` is a runtime access: a dispatch's or a code array's ``rdCN``."""
+    return name in RUNTIME or name.startswith("rdC") and name[3:].isdecimal()
+
+
+def _element(node):
+    """``(array, offset)`` of a comparison of a code or data array's element with a number."""
+    left, right = (node.child_by_field_name(k) for k in ("left", "right"))
+    if ctree.text(node, "operator") not in ("==", "!=") or left.type != "subscript_expression":
+        return None
+    array, index = ctree.text(left, "argument"), left.child_by_field_name("index")
+    if right.type != "number_literal" or index.type != "number_literal":
+        return None
+    return (array, int(index.text, 0)) if array[:1] in ("R", "C") else None
 
 
 def line_rows(elf, source):
@@ -76,27 +89,40 @@ def owners(elf_path, unit):
 def line_origins(text, cells, origins):
     """``({line: origin}, {line: C function})`` of C ``text`` (1-based lines); ``cells`` the
     code cells' addresses, ``origins`` the arrays' origins by name."""
-    lines = text.splitlines()
+    root, lines = ctree.parse(text), text.splitlines()
+    heads = {ctree.line(f): name for name, f in ctree.functions(root).items()}
+    dispatch, cell, traps = set(), set(), {}
+    for node in ctree.walk(root):
+        n = ctree.line(node)
+        if node.type == "call_expression":
+            name = ctree.text(node, "function")
+            if _runtime(name):
+                dispatch.add(n)
+            elif name == "trap":
+                guard = node
+                while guard and guard.type != "if_statement":
+                    guard = guard.parent
+                traps.update(dict.fromkeys(range(ctree.line(guard or node), n + 1), "trap"))
+        elif node.type == "binary_expression" and (element := _element(node)):
+            if origins.get(element[0], -0x10000) + element[1] in cells:
+                cell.add(n)
     out, func, owner = {}, None, {}
     for n, line in enumerate(lines, 1):
-        m = HEAD.match(line)
-        func = m.group(1) if m else func
-        owner[n] = func
-        if RUNTIME.match(func or "") or DISPATCH.search(line):
+        owner[n] = func = heads.get(n, func)
+        if _runtime(func or "") or n in dispatch:
             out[n] = "dispatch"
-        elif any(origins.get(a, -0x10000) + int(o, 0) in cells for a, o in ELEMENT.findall(line)):
+        elif n in cell:
             out[n] = "cell"
-        elif "uint16_t" in line or "<< 8" in line:
-            out[n] = "arith16"
         else:
-            out[n] = "other"
-    for n, line in enumerate(lines, 1):
-        if re.match(r"\s*trap\(", line):
-            k = n - 1
-            while k > 1 and not re.match(r"\s*(?:\} else )?if \(", lines[k - 1]):
-                k -= 1
-            out.update({j: "trap" for j in range(k, n + 1)})
-    return out, owner
+            out[n] = "arith16" if "uint16_t" in line or "<< 8" in line else "other"
+    return out | traps, owner
+
+
+def array_origins(header):
+    """``{array: address}`` of the ``NAME_ORG`` macros of C ``header``."""
+    macros = (n for n in ctree.walk(ctree.parse(header)) if n.type == "preproc_def")
+    names = {ctree.text(n, "name"): ctree.text(n, "value").strip() for n in macros}
+    return {n.removesuffix("_ORG"): int(a, 0) for n, a in names.items() if n.endswith("_ORG")}
 
 
 def original_bytes(image, org, pcs):
@@ -119,7 +145,7 @@ def attribute(c_path, elf_path, info, image, org, header=None):
     came from); bytes of other files are left out."""
     text = Path(c_path).read_text(encoding="utf-8")
     h = Path(header).read_text(encoding="utf-8") if header else ""
-    origins = {n: int(a, 16) for n, a in ORG.findall(h)}
+    origins = array_origins(h)
     prov = info["provenance"]
     kinds, owner = line_origins(text, set(prov.get("cells", ())), origins)
     with open(elf_path, "rb") as f:

@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 from functools import lru_cache
-import re
 
 from . import mlir
 
@@ -121,10 +120,10 @@ def _sentinels(modules):
             for op in mlir.parse(unit["module"]).regions[0][0].ops:
                 if op.name != "memref.global" or op.prop("constant") is None:
                     continue
-                if literal := re.fullmatch(
-                    r"dense<(-?\d+)> : tensor<1xi8>", op.prop("initial_value") or ""
-                ):
-                    by_name["@" + op.prop("sym_name")].append(int(literal[1]) & 255)
+                value = op.prop("initial_value") or ""
+                if value.startswith("dense<") and value.endswith("> : tensor<1xi8>"):
+                    (literal,) = op.ints("initial_value")
+                    by_name["@" + op.prop("sym_name")].append(literal & 255)
         return {k: v[0] for k, v in by_name.items() if len(v) == len(modules) and len(set(v)) == 1}
 
     return values

@@ -2,21 +2,18 @@
 
 :func:`lower` makes memory accesses opaque calls, numbers every location and states the
 intervals of loads as LLVM ``range`` attributes, LLVM's tools lower, optimize and import the
-module (its memory passes over real loads and stores, :func:`expose` to :func:`hide`), and
-:func:`recover` rebuilds the dialects :func:`mlir.parse` reads with the original
-locations and attributes. :func:`endless` shows a copy as the body of an endless loop.
+module (its memory passes over real loads and stores, which ``di-state`` makes of the calls),
+and :func:`recover` rebuilds the original dialects, locations and attributes.
 """
 
 from __future__ import annotations
 
 import json
-import re
 from collections import deque
 from dataclasses import dataclass, field, replace
 
-import networkx as nx
 from llvm_irbridge import GVN, LLVM, MLIR, Pass
-from llvm_irbridge.ir import BLOCK_HEAD, parse_head, type_list
+from llvm_irbridge.ir import Block, type_list
 
 from . import mlir
 
@@ -28,9 +25,9 @@ COMBINE = Pass("instcombine", verify_fixpoint=False)
 PASSES = LLVM.module(
     COMBINE, "early-cse", "correlated-propagation", "sink", "constraint-elimination", COMBINE
 )
-#: One head for each cycle entered at several blocks (:func:`entwined`), its critical edges
-#: split first: FixIrreducible fails on a switch into such a cycle, and leaves the phis of a
-#: head one block enters twice an entry short.
+#: One head for each cycle entered at two blocks, its critical edges split first: FixIrreducible
+#: fails on a switch into such a cycle, and leaves the phis of a head one block enters twice an
+#: entry short.
 HEADS = LLVM.module("break-crit-edges", "fix-irreducible")
 
 
@@ -64,40 +61,8 @@ LOWER = (
 )
 #: What of :data:`MEMORY` words take, their loads each read once already.
 OVERWRITTEN = LLVM.module(Pass("early-cse", memssa=True), "dse")
-SCALAR = ("opt", PASSES.flag(), "-S")
 RAISE = ("mlir-translate", "--import-llvm", *mlir.PRINT)
-TIDY = ("mlir-opt", *MLIR.module("canonicalize", "cse").flags(), *mlir.PRINT)
-#: What runs forever in :func:`endless`, alone in its module.
-MAIN = "cgen.main"
-#: The threshold is the instructions a loop LLVM unrolls may come to; bytes and words are native
-#: integers, or InstCombine splits a word a loop carries into its bytes.
-ENDLESS = (
-    "opt",
-    "-S",
-    "-force-attribute=alwaysinline",
-    f"-internalize-public-api-list={MAIN}",
-    "-unroll-threshold=100000",
-    # Speculating a conditional store discards its certified alias scopes.
-    "-simplifycfg-hoist-cond-stores=false",
-    "-data-layout=n8:16:32:64",
-)
-#: Inline every call and unroll the loops over state, as many turns as a byte index counts, no
-#: call peeled off the endless one.
-UNROLL = LLVM.function(
-    COMBINE,
-    "loop-simplify",
-    LLVM.nest("loop", "loop-rotate", "indvars"),
-    "loop-unroll<no-peeling;full-unroll-max=256;O3>",
-    COMBINE,
-    "simplifycfg",
-)
-FLATTEN = LLVM.module("forceattrs", "internalize", "always-inline", "globaldce", UNROLL)
-#: Make the state bytes values of the loop.
-PROMOTE = LLVM.function("sroa", COMBINE, "gvn", "simplifycfg", COMBINE, "loop-simplify")
-#: Fold what one value of a state byte decides.
-ENTERED = LLVM.function("sccp", COMBINE, "simplifycfg", "gvn", "sccp", "simplifycfg")
-#: A promoted byte uses its address as a suffix. A word uses both addresses, low first.
-CELL = "cell."
+TIDY = MLIR.module("canonicalize", "cse")
 #: The lowering of ``index``: the lift has no 64-bit integers of its own.
 INDEX = "i64"
 BINARY = {
@@ -118,71 +83,14 @@ BINARY = {
 #: The operations an ``llvm`` operation with a flag computes alike: recovered as the one its
 #: location's operation was.
 ALIKE = {("or", "isDisjoint"): ("arith.addi", "arith.xori")}
-TERMINATORS = {"cf.br", "cf.cond_br", "cf.switch", "func.return"}
 COMMUTATIVE = {"add", "mul", "and", "or", "xor"}
 CASTS = {"zext": "arith.extui", "sext": "arith.extsi", "trunc": "arith.trunci"}
-#: The ``arith`` and ``cf`` names of the ``llvm`` operations that compute alike.
-ALIAS = {f"llvm.{k}": f"arith.{v}" for k, v in BINARY.items()} | {
-    **{f"llvm.{k}": v for k, v in CASTS.items()},
-    **{f"llvm.{k}": f"cf.{k}" for k in ("br", "cond_br", "switch")},
-    "llvm.icmp": "arith.cmpi",
-    "llvm.select": "arith.select",
-    "llvm.mlir.constant": "arith.constant",
-}
-#: A call of a minimum, a maximum or a saturating sum or difference: its result, name, type,
-#: operands and location.
-_CHOSEN = re.compile(
-    r"(?m)^  %(\S+) = (?:tail )?call (?:range\(.*?\) )?i\d+ "
-    r"@llvm\.([su](?:min|max)|u(?:add|sub)\.sat)\.(i\d+)"
-    r"\(i\d+ (?:noundef )?([^ ,]+), i\d+ (?:noundef )?([^ )]+)\)(?: #\d+)?(.*)\n"
-)
 MINMAX = {"smax": "maxsi", "smin": "minsi", "umax": "maxui", "umin": "minui"}
 #: Operations recovered as the value they pass on, or as nothing.
 TRANSPARENT = {"llvm.freeze", "llvm.intr.expect"}
 DROPPED = {"llvm.insertvalue", "llvm.extractvalue", "llvm.intr.assume", *TRANSPARENT}
 #: ``arith.cmpi`` predicates, which ``llvm.icmp`` numbers alike.
 EQ, NE, SLT, SLE, SGT, SGE, ULT, ULE, UGT, UGE = range(10)
-
-#: A function's value, its operation and the rest of the line; a phi's values; the integers a
-#: cast or choice is of, past a condition; a masked word; and what is left of a word's bytes.
-_VALUE = re.compile(r"^  (%\S+) = (?:tail )?(\w+) (.*)$", re.M)
-_WAYS = re.compile(r"\[ (\S+), %\S+ \]")
-_OF = re.compile(r"\bi(?:8|16|32|64) ([^\s,]+)")
-_MASKED = re.compile(r"i\d+ (\S+), (-?\d+)")
-_LEFT = re.compile(r"^  (?:tail )?call void @next\(i8 (?:\w+ )*(\S+)\)", re.M)
-_LOC = re.compile(r'"o":(\d+):1(?!\d)')
-_DBG = re.compile(r", !dbg !\d+")
-_FUSED = re.compile(r"fused<#llvm\.di_subprogram<.*?>>\[(.*?)\]")
-_MEM = re.compile(r'"memref\.(load|store)"\(([^)]*)\) : \(([^)]*)\) -> (\S+)')
-_GET = re.compile(r'^(%[\w$.-]+) = "memref\.get_global"\(\) <\{name = @(\w+)\}>')
-_GLOBAL = re.compile(r'"memref\.global"\(\) <\{sym_name = "(\w+)".*type = (memref<\d+x(\w+)>)')
-_SYM = re.compile(r'sym_name = "([\w.$-]+)"')
-_IOCALL = re.compile(r"(callee = @io_(?:read|write))\b(.*) : \((.*?)\) -> (\S+)")
-_FTYPE = re.compile(r"function_type = \((.*?)\) -> (\(.*?\)|[^,}]+)")
-#: The LLVM IR of accesses, as calls and as loads and stores.
-_LD = re.compile(
-    r"^  (%\S+) = call i8 @__ld\.(\w+?)(?:\.r(\d+)_(\d+))?(\.s)?\(i64 (\S+)\)(.*)$", re.M
-)
-_ST = re.compile(r"^  call void @__st\.(\w+)\(i8 (\S+), i64 (\S+)\)(.*)$", re.M)
-_PTR = r"(%\S+|@\w+|getelementptr [\w ]*\(i8, ptr @\w+, i64 -?\d+\))"
-_LOAD = re.compile(rf"^  (%\S+) = load i8, ptr {_PTR}, align 1(.*)$", re.M)
-#: A load on paths LLVM shows compute no address: its value is poison.
-_NOWHERE = re.compile(r"^  (%\S+) = load i8, ptr (?:poison|undef), align 1(.*)$", re.M)
-_STORE = re.compile(rf"^  store i8 (\S+), ptr {_PTR}, align 1(.*)$", re.M)
-_GEP = re.compile(r"^  (%\S+) = getelementptr [\w ]*?i8, ptr @(\w+), i64 (\S+?)(?:, .*)?\n", re.M)
-_AT = re.compile(r"@(\w+)(?:, i64 (-?\d+))?")
-_RANGE = re.compile(r", !range (!\d+)")
-_FIXED = re.compile(r", !invariant\.load !\d+")
-_BOUNDS = re.compile(r"^(!\d+) = !\{i8 (-?\d+), i8 (-?\d+)\}$", re.M)
-_DECLARE = re.compile(r"^declare .*@(?:(__ld|__st|io_read|io_write)\.(\S+)|(\w+))\(.*$", re.M)
-#: What a call that may reach a device does to memory, by what it is of. One may trap, so none is
-#: said to return.
-EFFECTS = {
-    "__ld": "read, inaccessiblemem: readwrite",
-    "__st": "write, inaccessiblemem: readwrite",
-    "io_read": "inaccessiblemem: readwrite",
-    "io_write": "inaccessiblemem: readwrite",
-}
 
 
 def _range(t, r):
@@ -194,164 +102,132 @@ def _range(t, r):
 
 
 @dataclass
-class Table:  # pylint: disable=too-many-instance-attributes
-    """What :func:`lower` leaves out: by location number ``N`` (from 1) the location's text,
-    operation name, properties and discardable attributes; each function's first and last
-    lines, the globals, each function's ``get_global`` locations, each ``cf.cond_br``'s
-    successors by the numbers of their terminators, each operation's operands by the numbers
-    of their definitions, each access's address interval and the module's last line."""
+class Table:
+    """What :func:`lower` leaves out: the module ``top``, the operation of each location number
+    ``N`` (from 1), the functions and globals by name, each function's ``get_global`` locations,
+    each ``cf.cond_br``'s successors by the numbers of their terminators and each operation's
+    operands by the numbers of their definitions, 0 for an argument."""
 
-    locs: list = field(default_factory=list)
-    pcs: dict = field(default_factory=dict)
-    names: list = field(default_factory=list)
-    props: list = field(default_factory=list)
-    attrs: list = field(default_factory=list)
+    top: mlir.Op
+    ops: list = field(default_factory=list)
     funcs: dict = field(default_factory=dict)
     globals: dict = field(default_factory=dict)
     gets: dict = field(default_factory=dict)
     branches: dict = field(default_factory=dict)
     operands: dict = field(default_factory=dict)
-    reach: dict = field(default_factory=dict)
-    stores: dict = field(default_factory=dict)
-    fixed: dict = field(default_factory=dict)
-    close: str = "}) : () -> ()"
 
-    def number(self, where, name="", props="", attrs=""):
-        """The number of a new location ``where``, of operation ``name``."""
-        self.locs.append(where or "unknown")
-        self.names.append(name)
-        self.props.append(props)
-        self.attrs.append(attrs)
-        return len(self.locs)
+    def number(self, op):
+        """The number of the location of ``op``."""
+        self.ops.append(op)
+        return len(self.ops)
+
+    def where(self, n):
+        """The text of location ``n``."""
+        return self.ops[n - 1].where or "unknown"
 
 
-def _mem_call(kind, args, types, res, gets, r=None, tag=""):  # pylint: disable=too-many-arguments
-    """The ``func.call`` text replacing a ``memref.load`` (of interval ``r``, called as
-    ``@__ld.G.rLO_HI``) or ``memref.store``, ``tag`` after its name."""
-    args, types = [a.strip() for a in args.split(",")], type_list(types)
-    if kind == "load":
-        g = gets[args[0]] + (f".r{r[0]}_{r[1]}" if _range(res, r) else "") + tag
-        return f'"func.call"({args[1]}) <{{callee = @__ld.{g}}}> : (index) -> {res}'
-    g = gets[args[1]] + tag
-    return f'"func.call"({args[0]}, {args[2]}) <{{callee = @__st.{g}}}> : ({types[0]}, index) -> ()'
-
-
-def _declare(name, ins, out, res_attrs=""):
+def _declare(name, ins, outs, res_attrs=""):
     """A private ``func.func`` declaration."""
     attrs = f"res_attrs = [{{{res_attrs}}}], " if res_attrs else ""
-    return (
-        f'"func.func"() <{{function_type = ({ins}) -> {out}, {attrs}sym_name = "{name}", '
-        'sym_visibility = "private"}> ({\n}) : () -> ()'
+    props = (
+        f"function_type = ({', '.join(ins)}) -> ({', '.join(outs)}), {attrs}"
+        f'sym_name = "{name}", sym_visibility = "private"'
     )
+    return mlir.Op("func.func", [], [], props, [[]])
 
 
-#: A block's label, the blocks a terminator goes to, and a definition up to what follows its
-#: attributes.
-_LABEL = re.compile(r"([\w.$-]+):")
-_TARGET = re.compile(r"label %([\w.$-]+)")
-_DEFINED = re.compile(r"(?m)^define [^@\n]*@([\w.$-]+)\(.*?((?: !dbg !\d+)? \{)$")
+class _Lower:
+    """The lowering of one module's functions (:func:`lower`)."""
+
+    def __init__(self, table):
+        self.table, self.declared = table, {}
+
+    def function(self, fn, ranges, tags):
+        """``fn`` with calls for its accesses, its loads' intervals ``ranges``."""
+        gets, made, terms, branches, blocks = {}, {}, {}, {}, []
+        places = self.table.gets.setdefault(fn.prop("sym_name"), {})
+        for block in fn.regions[0]:
+            low = Block(block.name, block.args)
+            blocks.append(low)
+            for op in block.ops:
+                if op.name == "memref.get_global":
+                    gets[op.res[0]] = name = op.prop("name")[1:]
+                    places.setdefault(name, op.where or "unknown")
+                    continue
+                n = self.table.number(op)
+                self.table.operands[n] = tuple(made.get(a, 0) for a in op.args)
+                made.update(dict.fromkeys(op.res, n))
+                call = replace(op, props=mlir.inherent(op), attrs="", where=f'"o":{n}:1')
+                call.parent = low
+                if op.name == "memref.load":
+                    self.access(call, gets, next(ranges, None), next(tags, ""))
+                elif op.name == "memref.store":
+                    self.access(call, gets, None, next(tags, ""))
+                elif op.name == "func.call" and op.prop("callee") in ("@io_read", "@io_write"):
+                    self.device(call, next(tags, ""))
+                low.ops.append(call)
+            if block.ops:
+                terms[block.name] = len(self.table.ops)
+                if block.ops[-1].name == "cf.cond_br":
+                    branches[terms[block.name]] = block.ops[-1].succs
+        for n, succs in branches.items():
+            self.table.branches[n] = tuple(terms.get(s) for s in succs)
+        return replace(fn, regions=[blocks], where=f'"o":{self.table.number(fn)}:1')
+
+    def access(self, op, gets, r, tag):
+        """Make memory access ``op`` a call of its global's ``@__ld`` or ``@__st``."""
+        at = op.args.index(next(a for a in op.args if a in gets))
+        kind, bounds = "__ld" if op.name == "memref.load" else "__st", ""
+        ins, outs = [t for i, t in enumerate(op.types[0]) if i != at], op.types[1]
+        if outs and (bounds := _range(outs[0], r) or ""):
+            tag = f".r{r[0]}_{r[1]}{tag}"
+        name = f"{kind}.{gets[op.args[at]]}{tag}"
+        if bounds:
+            self.declared[name] = _declare(name, ins, outs, bounds)
+        op.name, op.props = "func.call", f"callee = @{name}"
+        op.args, op.types = [a for i, a in enumerate(op.args) if i != at], (ins, outs)
+
+    def device(self, op, tag):
+        """Name I/O call ``op`` apart where it reaches a device alone."""
+        if tag:
+            callee = op.prop("callee")
+            op.props = op.props.replace(callee, f"{callee}.d", 1)
+            self.declared[f"{callee[1:]}.d"] = _declare(f"{callee[1:]}.d", *op.types)
 
 
-def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,too-many-statements
-    """``(text, table)``: generic-form ``text`` with each ``memref`` access a call of
-    ``@__ld.G`` or ``@__st.G``, each location ``loc("o":N:1)`` and the discardable attributes
-    kept in the :class:`Table`; ``ranges``: per
-    function name the intervals ``(lo, hi)`` (or None) of its loads in order, each the
-    ``llvm.range`` of its call's result; ``device``: per function name, of each of its
-    accesses and I/O calls in order, what its callee is named apart by and its address's
-    interval: ``.d`` no plain one of memory (an access that may reach a device or not be made,
-    a call that reaches a device alone), ``.s`` a load of what no store reaches. The interval
-    can be followed by the certified store targets and a single unconditional RAM address."""
-    table, out, stack, gets = Table(), [], [], {}
-    label, terms, conds, made = "", {}, [], {}
-    ranges, ranged, mine, nload = ranges or {}, set(), (), 0
-    device, apart, tags, plain = device or {}, {}, iter(()), ("", 0, 0xFFFF)
-    for raw in text.splitlines():
-        s, pc, _, where = mlir.strip_locs(raw.strip())
-        if s.startswith("^"):
-            label = BLOCK_HEAD.match(s).group(1)
-        if not s or s.startswith("//") or s.startswith("^"):
-            out.append(s)
+def lower(top, ranges=None, device=None):
+    """``(module, table)``: module ``top`` with each ``memref`` access a call of ``@__ld.G`` or
+    ``@__st.G``, each location ``loc("o":N:1)`` and the discardable attributes kept in the
+    :class:`Table`; ``ranges``: per function name the intervals ``(lo, hi)`` (or None) of its
+    loads in order, each the ``llvm.range`` of its call's result, ``@__ld.G.rLO_HI``;
+    ``device``: per function name, of each of its accesses and I/O calls in order, what its
+    callee is named apart by: ``.d`` no plain one of memory (an access that may reach a device
+    or not be made, a call that reaches a device alone), ``.s`` a load of what no store
+    reaches."""
+    table, ranges, device = Table(top), ranges or {}, device or {}
+    lowering, funcs = _Lower(table), []
+    for op in top.regions[0][0].ops:
+        name = op.prop("sym_name")
+        if op.name == "memref.global":
+            table.globals[name] = op
             continue
-        if s.startswith("})"):
-            head = stack.pop()
-            if head is None:
-                table.close = raw.strip()
-            else:
-                table.funcs[head][1] = raw.strip()
-                table.branches.update((n, tuple(terms.get(x) for x in xs)) for n, xs in conds)
-                label, terms, conds, made = "", {}, [], {}
-                mine = ()
-            out.append(f'{s} loc("o":{table.number(where)}:1)')
-            continue
-        if m := _GLOBAL.search(s):
-            table.globals[m.group(1)] = (raw.strip(), m.group(2), m.group(3))
-            continue
-        if m := _GET.match(s):
-            gets[m.group(1)] = m.group(2)
-            table.gets.setdefault(stack[-1], {}).setdefault(m.group(2), where or "unknown")
-            continue
-        op = parse_head(s)
-        name, props, rest = op.name, op.props, op.rest
-        attrs, reach = "", None
-        if a := mlir.ATTRS.match(rest):
-            attrs, s = a.group(0).strip(), s[: -len(rest)] + rest[a.end() :].lstrip()
-        if mm := _IOCALL.search(s):
-            tag, *reach = next(tags, plain)
-            if tag:
-                apart[mm.group(1)[10:] + ".d"] = mm.group(3), mm.group(4)
-                s = s[: mm.end(1)] + ".d" + s[mm.end(1) :]
-        elif mm := _MEM.search(s):
-            r, (tag, *reach) = None, next(tags, plain)
-            if mm.group(1) == "load":
-                r = mine[nload] if nload < len(mine) else None
-                nload += 1
-                if _range(mm.group(4), r):
-                    ranged.add((gets[mm.group(2).split(",")[0].strip()], mm.group(4), r, tag))
-            s = s[: mm.start()] + _mem_call(*mm.groups(), gets, r, tag)
-        if s.endswith("({"):
-            sym = _SYM.search(s) if name == "func.func" else None
-            stack.append(sym and sym.group(1))
-            if sym:
-                table.funcs[sym.group(1)] = [raw.strip(), None]
-                mine, nload = ranges.get(sym.group(1), ()), 0
-                tags = iter(device.get(sym.group(1), ()))
-            out.append(s)
-            continue
-        n = table.number(where, name, props, attrs)
-        if pc is not None:
-            table.pcs[n] = pc
-        if reach:
-            lo, hi, *proof = reach
-            table.reach[n] = lo, hi
-            if proof:
-                targets, single = proof
-                if targets:
-                    table.stores[n] = targets
-                if single is not None:
-                    table.fixed[n] = single
-        made.update(dict.fromkeys(op.res, n))
-        table.operands[n] = tuple(made.get(a, 0) for a in op.args)
-        if name in TERMINATORS:
-            terms[label] = n
-        if name == "cf.cond_br":
-            conds.append((n, op.succs))
-        out.append(f'{s} loc("o":{n}:1)')
-    decls = [
-        x
-        for g, (_, _, e) in table.globals.items()
-        for d in ("", ".d", ".s")
-        for x in (
-            _declare(f"__ld.{g}{d}", "index", e),
-            _declare(f"__st.{g}{d}", f"{e}, index", "()"),
-        )
+        table.funcs[name] = op
+        funcs.append(lowering.function(op, iter(ranges.get(name, ())), iter(device.get(name, ()))))
+    accesses = [
+        _declare(f"{kind}.{name}{tag}", *types)
+        for name, op in table.globals.items()
+        for tag in ("", ".d", ".s")
+        for e in (_element(op.prop("type")),)
+        for kind, types in (("__ld", (["index"], [e])), ("__st", ([e, "index"], [])))
     ]
-    decls += [
-        _declare(f"__ld.{g}.r{r[0]}_{r[1]}{d}", "index", t, _range(t, r))
-        for g, t, r, d in sorted(ranged)
-    ]
-    decls += [_declare(name, *types) for name, types in sorted(apart.items())]
-    return "\n".join(out[:1] + decls + out[1:]) + "\n", table
+    accesses += [op for _, op in sorted(lowering.declared.items())]
+    block = Block(ops=accesses + funcs)
+    return replace(top, regions=[[block]], where=f'"o":{table.number(top)}:1'), table
+
+
+def _element(t):
+    """The element type of ``memref`` type ``t``."""
+    return t.removesuffix(">").rpartition("x")[2]
 
 
 def _ty(t):
@@ -370,30 +246,14 @@ def _struct(t):
     return [_ty(x) for x in type_list(t[len("!llvm.struct<") : -1])]
 
 
-def result_names(head):
-    """The result types of the ``func.func`` whose first line is ``head``."""
-    m = _FTYPE.search(head)
-    return type_list(m.group(2)) if m else []
-
-
 def number(o):
     """The location number of LLVM operation ``o``, 0 where unknown or merged: one
     LLVM made without a location takes its position in the IR text, a column past the first."""
-    m = _LOC.search(o.where)
-    return int(m.group(1)) if m else 0
-
-
-def _line(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    res, name, args, ins, outs, props="", attrs="", succs="", where="unknown"
-):
-    """A generic-form operation."""
-    head = f"{res} = " if res else ""
-    p = f" <{{{props}}}>" if props else ""
-    a = f" {attrs}" if attrs else ""
-    t = (outs[0] if len(outs) == 1 else f"({', '.join(outs)})") if outs else "()"
-    return (
-        f'{head}"{name}"({", ".join(args)}){succs}{p}{a} : ({", ".join(ins)}) -> {t} loc({where})'
-    )
+    for place in o.where.split('"o":')[1:]:
+        line, _, column = place.partition(":")
+        if column[:1] == "1" and not column[1:2].isdigit():
+            return int(line)
+    return 0
 
 
 class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
@@ -403,7 +263,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         self.fn, self.table, self.name = fn, table, name
         super().__init__(fn.regions[0])
         self.types = {v: _ty(t) for v, t in self.types.items()}
-        self.fields_of, self.prelude, self.lines, self.fresh = {}, {}, [], 0
+        self.fields_of, self.prelude, self.ops, self.fresh = {}, {}, [], 0
         self.terms = {b.name: number(b.ops[-1]) for b in fn.regions[0] if b.ops}
 
     def new(self):
@@ -451,9 +311,9 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         key = (name, props, t)
         if key not in self.prelude:
             res = f"%e{len(self.prelude)}"
-            self.prelude[key] = (res, _line(res, name, [], [], [t], props, where=where))
+            self.prelude[key] = mlir.Op(name, [res], [], props, [], ([], [t]), where=where)
             self.types[res] = t
-        return self.prelude[key][0]
+        return self.prelude[key].res[0]
 
     def swapped(self, o):
         """Whether ``llvm.cond_br`` ``o`` has its original successors swapped (as
@@ -477,7 +337,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         seen, todo = {id(o)}, deque([o])
         while todo:
             x = todo.popleft()
-            if (n := number(x)) and self.table.locs[n - 1] != "unknown":
+            if (n := number(x)) and self.table.where(n) != "unknown":
                 return n
             if not x.args and x.name != "llvm.call":
                 continue
@@ -490,26 +350,29 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         return 0
 
     def emit(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-        self, res, name, args, outs, props="", succs="", src=None
+        self, res, name, args, outs, props="", succs=(), src=None
     ):
         """Add ``res = name(args)`` typed ``outs`` at the location of llvm operation ``src``,
         with its original attributes when ``name`` is its original operation's."""
         n = self.origin(src) if src is not None else 0
         where, attrs = "unknown", ""
         if n:
-            where = self.table.locs[n - 1]
-            if self.table.names[n - 1] == name:
-                attrs = self.table.attrs[n - 1]
-                orig = self.table.props[n - 1]
-                if name == "func.call" and orig.startswith(f"{props},"):
-                    props = orig
-        ins = [self.types[a] for a in args]
-        self.lines.append(_line(res, name, args, ins, outs, props, attrs, succs, where))
-        if res and len(outs) > 1:
-            for i, t in enumerate(outs):
-                self.types[f"{res.split(':')[0]}#{i}"] = t
-        elif res:
-            self.types[res] = outs[0]
+            orig, where = self.table.ops[n - 1], self.table.where(n)
+            if orig.name == name:
+                attrs, own = orig.attrs, mlir.inherent(orig)
+                if name == "func.call" and own.startswith(f"{props},"):
+                    props = own
+        names = [res] if res else []
+        if len(outs) > 1:
+            names = [f"{res}#{i}" for i in range(len(outs))]
+        self.types.update(zip(names, outs))
+        types = [self.types[a] for a in args], outs
+        props = ", ".join(x for x in (props, attrs) if x)
+        self.ops.append(
+            mlir.Op(
+                name, names, args, props, [], types, succs=list(succs), where=where, attrs=attrs
+            )
+        )
         return res
 
     def op(self, name, args, t, props="", src=None):
@@ -529,25 +392,18 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         return self.emit(res or self.new(), "arith.select", [c, a, b], [self.types[a]], src=src)
 
     def recover(self):
-        """The ``func.func`` lines of the function."""
-        head, close = self.table.funcs[self.name]
-        body = []
+        """The ``func.func`` of the function."""
+        blocks = []
         for b in self.fn.regions[0]:
-            self.lines, args = [], []
+            args = []
             for n, t in b.args:
-                kinds = _struct(t) or [self.types[n]]
-                args += [f"{x}: {y}" for x, y in zip(self.flat(n), kinds)]
+                args += zip(self.flat(n), _struct(t) or [self.types[n]])
+            self.ops = []
             for o in b.ops:
                 self.convert(o)
-            label = f"^{b.name or 'bb0'}"
-            body.append((f"{label}({', '.join(args)}):" if args else f"{label}:", self.lines))
-        out = [head]
-        for k, (label, lines) in enumerate(body):
-            out.append(label)
-            out += [line for _, line in self.prelude.values()] if k == 0 else []
-            out += lines
-        out.append(close)
-        return out
+            blocks.append(Block(b.name, args, self.ops))
+        blocks[0].ops[:0] = self.prelude.values()
+        return replace(self.table.funcs[self.name], regions=[blocks])
 
     def convert(self, o):  # pylint: disable=too-many-return-statements,too-many-branches
         """Emit the recovery of llvm operation ``o``."""
@@ -567,11 +423,11 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
             if kind in COMMUTATIVE and self.reordered(o):
                 args = args[::-1]
             name, n = f"arith.{BINARY[kind]}", self.origin(o)
+            was = self.table.ops[n - 1].name if n else None
             alike = [
                 x for (k, flag), xs in ALIKE.items() if k == kind and flag in o.props for x in xs
             ]
-            name = self.table.names[n - 1] if n and self.table.names[n - 1] in alike else name
-            return self.emit(res, name, args, [t], src=o)
+            return self.emit(res, was if was in alike else name, args, [t], src=o)
         if kind == "icmp":
             pred = f"predicate = {o.int_prop('predicate')} : i64"
             return self.emit(res, "arith.cmpi", args, ["i1"], pred, src=o)
@@ -595,7 +451,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
             if kind == "unreachable":
                 outs = [
                     self.prelude_op("ub.poison", "value = #ub.poison", x)
-                    for x in result_names(self.table.funcs[self.name][0])
+                    for x in mlir.results(self.table.funcs[self.name])
                 ]
             return self.emit(None, "func.return", outs, [], src=o)
         if kind.startswith("intr."):
@@ -609,21 +465,15 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         mem, _, g = callee.partition(".")
         g = g.partition(".")[0]
         if mem in ("__ld", "__st") and g in self.table.globals:
-            _, t, _ = self.table.globals[g]
-            m = self.prelude_op(
-                "memref.get_global",
-                f"name = @{g}",
-                t,
-                self.table.gets.get(self.name, {}).get(g, "unknown"),
-            )
+            t, where = self.table.globals[g].prop("type"), self.table.gets[self.name].get(g)
+            m = self.prelude_op("memref.get_global", f"name = @{g}", t, where or "unknown")
             if mem == "__ld":
                 return self.emit(
                     o.res[0], "memref.load", [m, args[0]], [self.types[o.res[0]]], src=o
                 )
             return self.emit(None, "memref.store", [args[0], m, args[1]], [], src=o)
-        outs = result_names(self.table.funcs[callee][0])
+        outs = mlir.results(self.table.funcs[callee])
         res = (o.res[0] if o.res else self.new()) if outs else None
-        res = f"{res}:{len(outs)}" if len(outs) > 1 else res
         return self.emit(res, "func.call", args, outs, f"callee = @{callee}", src=o)
 
     def branch(self, o):
@@ -637,7 +487,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
             flat = [x for i in ix for x in self.flat(o.args[i])]
             segs.append(len(flat))
             args += flat
-        succs = "[" + ", ".join(f"^{s}" for s, _, _ in edges) + "]"
+        succs = [s for s, _, _ in edges]
         props = ""
         if o.name == "llvm.cond_br":
             props = f"operandSegmentSizes = array<i32: 1, {segs[0]}, {segs[1]}>"
@@ -736,295 +586,44 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         return self.cmp(SLT, both, self.const(0, t, o), o)
 
 
-def _imported(text):
-    """The functions of imported ``text``, each location LLVM fused with its scope that
-    location alone."""
-    return mlir.parse(_FUSED.sub(r"\1", text)).regions[0][0].ops
-
-
-def _spelled(m):
-    """The lines of LLVM IR that choose by a comparison what call ``m`` of :data:`_CHOSEN` does."""
-    x, name, t, a, b, rest = m.groups()
-    made, less, ways = "", f"{a}, {b}", (a, b)
-    when = f"{name[0]}{'gt' if name.endswith('max') else 'lt'}"
-    if name.endswith(".sat"):
-        new, when = f"%made.{x}", "uge"
-        made = f"  {new} = {name[1:4]} {t} {less}{rest}\n"
-        less, ways = (less, (new, 0)) if name == "usub.sat" else (f"{new}, {a}", (new, -1))
-    return (
-        f"{made}  %when.{x} = icmp {when} {t} {less}{rest}\n"
-        f"  %{x} = select i1 %when.{x}, {t} {ways[0]}, {t} {ways[1]}{rest}\n"
-    )
-
-
-def endless(text, entry, reach, prefix, stores=None, *, fixed=None):
-    """LLVM IR of a loop calling ``entry`` of LLVM IR ``text``, None where a call is left.
-
-    A state byte starts as the result of
-    ``@cell.<address>``, two a word is made of or split into as that of
-    ``@cell.<low>.<high>``; one a store at no constant address may ``reach`` stays in memory,
-    and stores visible to indirect loads are mirrored in memory."""
-
-    def opt(passes, text):
-        return mlir.run(prefix, [*ENDLESS, passes.flag()], text)
-
-    wrapped = _state(text, reach, stores, set(), prefix, entry=entry)
-    text, done = opt(FLATTEN, wrapped), set()
-    # A byte made a value may be the index another loop unrolls by.
-    while True:
-        cells, text = _promote(text, reach, stores, done, prefix, fixed=fixed)
-        if cells is None:
-            return None
-        if not cells:
-            break
-        done.update(cells)
-        text = opt(LLVM.module(PROMOTE, UNROLL), text)
-    return opt(LLVM.module("globaldce", PROMOTE), text)
-
-
-def loops(text, prefix):
-    """``{name: blocks}`` of the functions of LLVM IR ``text`` that are :data:`MAIN` or copies
-    of it, the operations with their :data:`ALIAS`."""
-    out = {}
-    for f in _imported(mlir.run(prefix, RAISE, _CHOSEN.sub(_spelled, text))):
-        if (name := f.prop("sym_name") or "").startswith(MAIN) and f.regions[0]:
-            out[name] = f.regions[0]
-            for o in (o for b in out[name] for o in b.ops):
-                o.name = "arith.addi" if "isDisjoint" in o.props else ALIAS.get(o.name, o.name)
-    return out
-
-
-def entered(text, values, prefix):
-    """LLVM IR of the loop ``text`` (:func:`endless`) once for each ``(address, value)`` of
-    ``values``, each a text: the byte at the address has the value whenever a call starts, and
-    what the call leaves in it is the argument of ``@next``; and what they share."""
-    whole = re.search(rf"(?ms)^define void @{re.escape(MAIN)}\(.*?^\}}\n", text)[0]
-    body, copies = _DBG.sub("", whole), []
-    for n, (a, k) in enumerate(values):
-        head = re.search(rf"(?m)^  %\S+ = phi i8 (?=.*%init\.{a},)(.*)$", body)
-        ways = re.findall(r"\[ (\S+), %(\S+) \]", head[1])
-        after, latch = next(w for w in ways if w[0] != f"%init.{a}")
-        fixed = ", ".join(f"[ {k}, %{block} ]" for _, block in ways)
-        copy = f"{body[:head.start(1)]}{fixed}{body[head.end(1):]}"
-        end = re.search(rf"(?ms)^{re.escape(latch)}:.*?(?=^  br )", copy).end()
-        copy = f"{copy[:end]}  call void @next(i8 {after})\n{copy[end:]}"
-        copies.append(copy.replace(f"@{MAIN}(", f"@{MAIN}.{n}(", 1))
-    text = text.replace(whole, "".join(copies)) + "declare void @next(i8)\n"
-    text = mlir.run(prefix, ["opt", "-S", "-strip-debug", ENTERED.flag()], text)
-    made = re.compile(rf"(?ms)^define void @{re.escape(MAIN)}\.(\d+)\(.*?^\}}\n")
-    found = {int(m[1]): m[0] for m in made.finditer(text)}
-    return [found[n] for n in range(len(values))], made.sub("", text)
-
-
-def left(copy):
-    """The constants the argument of ``@next`` in ``copy`` (:func:`entered`) may be, with None
-    where it may be anything else, by the choices, casts and masks it is made with alone; None
-    where a word it is a byte of is joined or shifted."""
-    defs = {m[1]: m for m in _VALUE.finditer(copy)}
-    out, seen, todo = set(), set(), _LEFT.findall(copy)
-    while todo:
-        if (v := todo.pop()) in seen:
-            continue
-        seen.add(v)
-        if re.fullmatch(r"-?\d+", v):
-            out.add(int(v) & 255)
-            continue
-        op, rest = defs[v].groups()[1:] if v in defs else ("", "")
-        if op in ("lshr", "or", "add") and not re.search(r"\bi8 ", rest):
-            return None
-        ways = []
-        if op == "phi":
-            ways = _WAYS.findall(rest)
-            if any(x in defs and f"@{CELL}" in defs[x][3] for x in ways):
-                ways = []
-        elif op in ("select", "freeze", "trunc", "zext"):
-            ways = _OF.findall(rest.split(" to ")[0])
-        elif op == "and" and (m := _MASKED.match(rest)) and int(m[2]) & 255 == 255:
-            ways = [m[1]]
-        if not ways:
-            return {None}
-        todo += ways
-    return out
-
-
-def _state(text, reach, stores, done, prefix, **extra):
-    """Supply the LLVM helper with address facts indexed by source location."""
-    facts = {
-        "reach": reach,
-        "stores": stores or {},
-        "done": sorted(done),
-        **extra,
-    }
-    options = ()
-    if "memory" in facts:
-        major = mlir.toolchain(tuple(prefix)).major
-        facts["memory"], options = facts["memory"].compile(major)
-    return mlir.run(prefix, ["di-state", *options], json.dumps(facts, default=int) + "\n" + text)
-
-
-def _promote(text, reach, stores, done, prefix, *, fixed=None):
-    """Promote fixed accesses, returning None for the set if inlining was incomplete."""
-    out = _state(text, reach, stores, done, prefix, fixed=fixed or {})
-    header, _, body = out.partition("\n")
-    cells = json.loads(header)
-    return (None if cells is None else set(cells)), body
-
-
-def recover(text, table):
-    """The ``func``/``cf``/``arith``/``memref`` generic-form module of the imported ``llvm``
-    dialect ``text`` of the module :func:`lower` gave ``table``."""
-    out = ['"builtin.module"() ({', *(g[0] for g in table.globals.values())]
-    for fn in _imported(text):
-        name = fn.prop("sym_name") if fn.name == "llvm.func" else None
-        if name not in table.funcs:
-            continue
-        if any(b.ops for b in fn.regions[0]):
-            out += _Func(fn, table, name).recover()
-        else:
-            out += table.funcs[name]
-    out.append(table.close)
-    return "\n".join(out) + "\n"
-
-
-def expose(text, pure=()):
-    """LLVM IR ``text`` with each access that reaches memory alone a load or store of its
-    global, and what every other does to memory declared (:data:`EFFECTS`), and that the
-    functions named in ``pure`` do nothing to it."""
-    count = iter(range(len(text)))
-
-    def pointer(g, at):
-        p = f"%p.{next(count)}"
-        return p, f"  {p} = getelementptr i8, ptr @{g}, i64 {at}\n"
-
-    def load(m):
-        res, g, lo, hi, fixed, at, rest = m.groups()
-        p, line = pointer(g, at)
-        bounds = f", !range !{{i8 {lo}, i8 {(int(hi) + 1) & 255}}}" if lo else ""
-        bounds += ", !invariant.load !{}" if fixed else ""
-        return f"{line}  {res} = load i8, ptr {p}, align 1{bounds}{rest}"
-
-    def store(m):
-        g, v, at, rest = m.groups()
-        p, line = pointer(g, at)
-        return f"{line}  store i8 {v}, ptr {p}, align 1{rest}"
-
-    def declare(m):
-        if m.group(3) in pure:
-            return f"{m.group(0)} nounwind willreturn memory(none)"
-        if not (m.group(2) or "").endswith("d"):
-            return m.group(0)
-        return f"{m.group(0)} nounwind memory({EFFECTS[m.group(1)]})"
-
-    names = sorted(set(re.findall(r"@__(?:ld|st)\.(\w+)", text)))
-    text = _DECLARE.sub(declare, _ST.sub(store, _LD.sub(load, text)))
-    return text + "".join(f"@{g} = external global [0 x i8]\n" for g in names)
-
-
-def hide(text):
-    """LLVM IR ``text`` with the loads and stores :func:`expose` made calls again."""
-    bounds = {n: (int(lo) & 255, (int(hi) - 1) & 255) for n, lo, hi in _BOUNDS.findall(text)}
-    out, ranged = [], {}
-
-    def nowhere(m):
-        return f"  {m[1]} = add i8 poison, 0{_RANGE.sub('', _FIXED.sub('', m[2]))}"
-
-    for fn in re.split(r"(?m)^(?=define )", text):
-        at = {p: (g, i) for p, g, i in _GEP.findall(fn)}
-
-        def place(p, at=at):
-            return at[p] if p in at else _AT.search(p).groups("0")
-
-        def load(m, place=place):
-            res, p, rest = m.groups()
-            rest = _FIXED.sub("", rest)
-            (g, i), r = place(p), _RANGE.search(rest)
-            if r:
-                rest, r = _RANGE.sub("", rest), bounds[r.group(1)]
-                g = f"{g}.r{r[0]}_{r[1]}"
-                ranged[g] = r
-            return f"  {res} = call i8 @__ld.{g}(i64 {i}){rest}"
-
-        def store(m, place=place):
-            v, p, rest = m.groups()
-            g, i = place(p)
-            return f"  call void @__st.{g}(i8 {v}, i64 {i}){rest}"
-
-        fn = _NOWHERE.sub(nowhere, _GEP.sub("", fn))
-        out.append(_STORE.sub(store, _LOAD.sub(load, fn)))
-    text = re.sub(r"(?m)^@\w+ = external global \[0 x i8\].*\n", "", "".join(out))
-    text = re.sub(r"(call .*@io_(?:read|write))\.d\(", r"\1(", text)
-    text = re.sub(r"(?m)^declare .*@__ld\.\w+\.r\d+_\d+\(.*\n", "", text)
-    decls = (
-        f"declare range(i8 {lo}, {(hi + 1) & 255}) i8 @__ld.{g}(i64)\n"
-        for g, (lo, hi) in sorted(ranged.items())
-    )
-    return text + "".join(decls)
-
-
-def _entries(graph, entry):
-    """Entry counts of irreducible components, including those nested inside loops."""
-    todo = [(graph, {entry})]
-    while todo:
-        g, outer = todo.pop()
-        for part in nx.strongly_connected_components(g):
-            if len(part) == 1:
-                continue
-            heads = {b for b in part if b in outer or any(a not in part for a in g.pred[b])}
-            if len(heads) > 1:
-                yield len(heads)
-            inner = part - heads
-            todo.append((g.subgraph(inner), {b for a in heads for b in g.succ[a]} & inner))
-
-
-def entwined(text, *, binary=False):
-    """The functions of LLVM IR ``text`` with a cycle entered at several blocks."""
-    out = set()
-    for fn in re.split(r"(?m)^(?=define )", text)[1:]:
-        graph, at = nx.DiGraph(), ""
-        graph.add_node(at)
-        for line in fn[: fn.index("\n}")].splitlines()[1:]:
-            if label := _LABEL.match(line):
-                at = label[1]
-            graph.add_edges_from((at, b) for b in _TARGET.findall(line))
-        entries = set(_entries(graph, ""))
-        if entries and (not binary or entries == {2}):
-            out.add(_DEFINED.match(fn)[1])
-    return out
-
-
-def headed(text, prefix):
-    """Give cycles a single head when one predicate can select the entry.
-
-    A multiway hub forwards every entry's phis through a chain of guards, filling
-    inactive columns with poison. Keep the direct edges for the C structurer instead.
-    """
-    names = entwined(text, binary=True)
-    if not names:
-        return text
-
-    def skip(m):
-        return m[0] if m[1] in names else f"{m[0][: m.start(2) - m.start()]} noinline optnone{m[2]}"
-
-    return mlir.run(prefix, ["opt", HEADS.flag(), "-S"], _DEFINED.sub(skip, text))
-
-
-def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
-    """Generic-form MLIR ``text`` after LLVM's :data:`MEMORY`, or with ``pure`` after
-    :data:`OVERWRITTEN` and :data:`PASSES`, given the loads' ``ranges`` and what may reach a
-    ``device`` (:func:`lower`), in the same dialects with the same locations and attributes;
-    the tools run under ``prefix`` (:func:`mlir.runner`). ``view`` is called with the LLVM IR
-    after the memory passes and the :class:`Table`. ``pure``:
-    the types ``(ins, out)`` by name of functions of their arguments alone it calls and does
-    not declare."""
-    head, rest = text.split("\n", 1)
-    text = "\n".join([head, *(_declare(n, *t) for n, t in (pure or {}).items()), rest])
-    passes = MEMORY if pure is None else OVERWRITTEN
-    low, table = lower(text, ranges, device)
-    low = expose(mlir.lower(prefix, LOWER, low), pure or ())
-    low = _state(low, {}, {}, (), prefix, memory=passes)
-    if view:
-        view(low, table)
-    low = hide(low)
+def native(text, prefix, memory, pure=None):
+    """LLVM IR ``text`` after the ``memory`` passes over its accesses as loads and stores and,
+    given the names of its functions that do nothing but compute, ``pure``, after
+    :data:`PASSES` and :data:`HEADS`."""
+    stages = {"memory": memory}
     if pure is not None:
-        low = headed(mlir.run(prefix, list(SCALAR), low), prefix)
-    return mlir.run(prefix, list(TIDY), recover(mlir.run(prefix, list(RAISE), low), table))
+        stages |= {"scalar": PASSES, "heads": HEADS}
+    major, request, options = mlir.toolchain(tuple(prefix)).major, {"pure": list(pure or ())}, []
+    for stage, passes in stages.items():
+        request[stage], flags = passes.compile(major)
+        options += flags
+    return mlir.run(prefix, ["di-state", *options], json.dumps(request) + "\n" + text)
+
+
+def recover(top, table):
+    """The ``func``/``cf``/``arith``/``memref`` module of the imported ``llvm`` dialect module
+    ``top`` of the one :func:`lower` gave ``table``."""
+    block = Block(ops=list(table.globals.values()))
+    for fn in top.regions[0][0].ops:
+        name = fn.prop("sym_name") if fn.name == "llvm.func" else None
+        if name in table.funcs:
+            defined = any(b.ops for b in fn.regions[0])
+            block.ops.append(_Func(fn, table, name).recover() if defined else table.funcs[name])
+    return replace(table.top, regions=[[block]])
+
+
+def combined(top, prefix, ranges=None, device=None, pure=None):
+    """Module ``top`` after LLVM's :data:`MEMORY`, or with ``pure`` after :data:`OVERWRITTEN`
+    and :data:`PASSES`, given the loads' ``ranges`` and what may reach a ``device``
+    (:func:`lower`), in the same dialects with the same locations and attributes; the tools run
+    under ``prefix`` (:func:`mlir.runner`). ``pure``: the types ``(ins, outs)`` by name of
+    functions of their arguments alone it calls and does not declare."""
+    if pure:
+        block = top.regions[0][0]
+        ops = [_declare(name, *types) for name, types in pure.items()] + block.ops
+        top = replace(top, regions=[[replace(block, ops=ops)]])
+    low, table = lower(top, ranges, device)
+    low = mlir.lower(prefix, LOWER, mlir.generic(low))
+    low = native(low, prefix, MEMORY if pure is None else OVERWRITTEN, pure)
+    top = recover(mlir.parse(mlir.run(prefix, list(RAISE), low)), table)
+    return mlir.transform(prefix, TIDY, mlir.generic(top))

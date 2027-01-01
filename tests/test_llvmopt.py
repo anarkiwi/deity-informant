@@ -2,7 +2,6 @@
 reading of the forms it returns."""
 
 import json
-import re
 
 import numpy as np
 import pytest
@@ -43,12 +42,12 @@ ORIG = """"builtin.module"() ({
 @pytest.fixture(name="lowered", scope="module")
 def fixture_lowered():
     """``(text, table)`` of :data:`ORIG` lowered."""
-    return llvmopt.lower(ORIG)
+    return llvmopt.lower(mlir.parse(ORIG))
 
 
 def number(table, where):
     """The location number of location text ``where``."""
-    return table.locs.index(where) + 1
+    return [o.where for o in table.ops].index(where) + 1
 
 
 def test_provenance_only_attaches_to_imported_operations():
@@ -74,33 +73,36 @@ def test_fused_location_chain_is_its_first_part():
 
 
 def test_lowering_makes_memory_calls_and_numbers_locations(lowered):
-    text, table = lowered
-    assert "memref" not in text.replace("memref.global", "")
-    assert '"func.call"(%1) <{callee = @__ld.M}> : (index) -> i8' in text
-    assert '"func.call"(%4#0, %1) <{callee = @__st.M}> : (i8, index) -> ()' in text
-    assert 'sym_name = "__ld.M"' in text and 'sym_name = "__st.M"' in text
-    assert "{site" not in text and re.findall(r"loc\((.*?)\)", text) == [
-        f'"o":{n}:1' for n in range(1, len(table.locs) + 1)
-    ]
-    call = number(table, 'callsite("0x1006"("1:4") at "0x2000"("2:1"))')
-    assert table.names[call - 1] == "func.call"
-    assert table.props[call - 1] == "callee = @g, no_inline"
-    assert table.attrs[call - 1] == "{site = 5 : i32}"
-    assert table.names[number(table, '"0x1002"("1:2")') - 1] == "memref.load"
-    assert table.gets == {"f": {"M": '"<stdin>":9:9'}}
-    assert table.close == '}) : () -> () loc("<stdin>":1:1)'
-    assert table.funcs["f"][1] == '}) : () -> () loc("<stdin>":8:3)'
+    top, table = lowered
+    fns = {o.prop("sym_name"): o for o in top.regions[0][0].ops}
+    body = ops(fns["f"])
+    assert not [o for o in top.walk() if o.name.startswith("memref")]
+    load, store = (next(o for o in body if o.prop("callee") == f"@__{k}.M") for k in ("ld", "st"))
+    index, added = (next(o for o in body if o.name == f"arith.{k}") for k in ("constant", "addi"))
+    assert load.args == index.res and load.types == (["index"], ["i8"])
+    call = next(o for o in body if o.prop("callee") == "@g")
+    assert store.args == [call.res[0], *index.res] and store.types == (["i8", "index"], [])
+    assert {"__ld.M", "__st.M"} <= fns.keys() and not call.attrs and call.prop("site") is None
+    numbers = [llvmopt.number(o) for f in ("trap", "g", "f") for o in [*ops(fns[f]), fns[f]]]
+    assert [*numbers, llvmopt.number(top)] == list(range(1, len(table.ops) + 1))
+    was = table.ops[number(table, call_where := 'callsite("0x1006"("1:4") at "0x2000"("2:1"))') - 1]
+    assert llvmopt.number(call) == number(table, call_where)
+    assert was.props == "callee = @g, no_inline, site = 5 : i32" and was.attrs == "site = 5 : i32"
+    assert table.ops[number(table, '"0x1002"("1:2")') - 1].name == "memref.load"
+    assert table.gets["f"] == {"M": '"<stdin>":9:9'}
+    assert table.operands[llvmopt.number(added)] == (llvmopt.number(load), 0)
     branch = number(table, '"0x100c"("1:7")')
-    assert table.branches[branch] == (
-        number(table, '"0x100e"("1:8")'),
-        number(table, '"0x1010"("1:9")'),
-    )
+    assert table.branches == {
+        branch: (number(table, '"0x100e"("1:8")'), number(table, '"0x1010"("1:9")'))
+    }
 
 
 def llvm_func(table, name, body, args="%a: i8, %b: i8", ftype="i8 (i8, i8)"):
     """An imported ``llvm`` module holding function ``name`` of ``body`` (with ``{N:where}``
     standing for the location number of location text ``where``)."""
-    body = re.sub(r"\{N:(.*?)\}", lambda m: f'loc("o":{number(table, m.group(1))}:1)', body)
+    head, *rest = body.split("{N:")
+    parts = (part.partition("}") for part in rest)
+    body = head + "".join(f'loc("o":{number(table, n)}:1){tail}' for n, _, tail in parts)
     return f""""builtin.module"() ({{
   "llvm.func"() <{{function_type = !llvm.func<{ftype}>, sym_name = "{name}"}}> ({{
   ^bb0({args}):
@@ -111,9 +113,10 @@ def llvm_func(table, name, body, args="%a: i8, %b: i8", ftype="i8 (i8, i8)"):
 
 
 def recovered(table, body, name="f", **kw):
-    """The parsed recovered function of :func:`llvm_func`."""
-    out = llvmopt.recover(llvm_func(table, name, body, **kw), table)
-    top = mlir.parse(out)
+    """The recovered function of :func:`llvm_func`, and its module's text."""
+    low = mlir.parse(llvm_func(table, name, body, **kw), verify=False)
+    out = mlir.generic(llvmopt.recover(low, table))
+    top = mlir.parse(out, verify=False)
     return next(o for o in top.regions[0][0].ops if o.prop("sym_name") == name), out
 
 
@@ -145,21 +148,23 @@ def test_recovery_restores_dialects_locations_and_attributes(lowered):
     "llvm.return"(%a) : (i8) -> () {N:"0x1010"("1:9")}"""
     fn, out = recovered(table, body)
     by = {o.name: o for o in ops(fn)}
-    assert by["memref.load"].loc == ((0x1002, "1:2"),) and by["memref.load"].args[1] == "%c"
+    (index,) = next(o.res for o in ops(fn) if o.prop("value") == "4096 : index")
+    assert by["memref.load"].loc == ((0x1002, "1:2"),) and by["memref.load"].args[1] == index
     assert by["memref.get_global"].where == '"<stdin>":9:9'
     assert by["arith.addi"].loc == ((0x1004, "1:3"),)
     call = by["func.call"]
-    assert call.res == ["%2#0", "%2#1"] and call.loc == ((0x1006, "1:4"), (0x2000, "2:1"))
+    assert call.loc == ((0x1006, "1:4"), (0x2000, "2:1"))
     assert "no_inline" in call.props and call.int_prop("site") == 5
     store = by["memref.store"]
-    assert store.args[::2] == ["%2#0", "%c"] and store.args[1] == by["memref.get_global"].res[0]
+    assert (
+        store.args[::2] == [call.res[0], index] and store.args[1] == by["memref.get_global"].res[0]
+    )
     assert by["arith.cmpi"].int_prop("predicate") == 9
     assert by["arith.xori"].loc == ((0x100A, "1:6"),)
     assert by["arith.extsi"].loc == ((0x100C, "1:7"),)
     casts = [o.types for o in ops(fn) if o.name == "arith.index_castui"]
     assert casts == [(["i8"], ["index"]), (["index"], ["i16"])]
-    assert by["arith.constant"].types[1] in (["index"], ["i1"])
-    assert '"func.func"() <{function_type = (i8, i8) -> i8, sym_name = "f"}>' in out
+    assert fn.prop("function_type") == "(i8, i8) -> i8"
     assert "__ld" not in out and "memref.global" in out and "llvm." not in out
     assert out.rstrip().endswith('}) : () -> () loc("<stdin>":1:1)')
 
@@ -260,7 +265,7 @@ def evaluated(table, body, a, b, ftype="i8 (i8, i8)"):
     fn, _ = recovered(table, body, ftype=ftype)
     f = func.Func(fn, None)
     ret = fn.regions[0][-1].ops[-1]
-    return f.evaluate(ret.args[0], {"%a": a, "%b": b}, {})
+    return f.evaluate(ret.args[0], {"%arg0": a, "%arg1": b}, {})
 
 
 @pytest.mark.parametrize("name", sorted(INTRINSICS))
@@ -337,7 +342,7 @@ def test_branch_successors_restored(lowered):
     assert br.ints("operandSegmentSizes") == [1, 1, 0]
     f = func.Func(fn, None)
     a, b = np.meshgrid(np.arange(256), np.arange(256))
-    assert (f.evaluate(br.args[0], {"%a": a, "%b": b}, {}) == (a >= b)).all()
+    assert (f.evaluate(br.args[0], {"%arg0": a, "%arg1": b}, {}) == (a >= b)).all()
 
 
 def test_printer_reads_signed_and_min_max_forms():
@@ -356,11 +361,11 @@ def test_printer_reads_signed_and_min_max_forms():
   }) : () -> ()
 }) : () -> ()
 """
-    f = func.Func(mlir.parse(text).regions[0][0].ops[0], None)
-    assert f.iv("%0") == (0, 3) and f.iv("%1") == (3, 3) and f.iv("%2") == (0, 2)
-    assert f.iv("%3") == (12, 12) and f.iv("%4") == (3, 3) and f.iv("%5") == (0, 255)
-    for name in ("%2", "%3"):
-        assert f.evaluate(name, {}, {}) == {"%2": 1, "%3": 12}[name]
+    fn = mlir.parse(text).regions[0][0].ops[0]
+    f, made = func.Func(fn, None), [o.res[0] for o in ops(fn) if o.res][2:]
+    ranges = [(0, 3), (3, 3), (0, 2), (12, 12), (3, 3), (0, 255)]
+    assert [f.iv(v) for v in made] == ranges
+    assert [f.evaluate(v, {}, {}) for v in made[2:4]] == [1, 12]
 
 
 def test_signed_intervals_bound_branches():
@@ -403,8 +408,13 @@ SHIFTS = """"builtin.module"() ({
 """
 
 
+def combined(text, prefix, *args, **kw):
+    """:func:`llvmopt.combined` of the module of ``text``."""
+    return llvmopt.combined(mlir.parse(text), prefix, *args, **kw)
+
+
 #: Each access of ``f`` may reach a device.
-DEVICE = {"f": [(".d", 0, 0xFFFF)] * 3}
+DEVICE = {"f": [".d"] * 3}
 
 
 def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
@@ -416,8 +426,8 @@ def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
         '    "func.return"(%4, %5)',
     )
     kept = {}
-    for device in (None, {"f": [(".d", 0, 0xFFFF)] * 4}):
-        body = ops(mlir.parse(llvmopt.combined(again, prefix, device=device)).regions[0][0].ops[1])
+    for device in (None, {"f": [".d"] * 4}):
+        body = ops(combined(again, prefix, device=device).regions[0][0].ops[1])
         kept[bool(device)] = [
             (o.name[7:], o.pc) for o in body if o.name.startswith("memref.") and o.pc
         ]
@@ -428,8 +438,7 @@ def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
 
 
 def test_shift_chain_folds_end_to_end(prefix):
-    out = llvmopt.combined(SHIFTS, prefix, device=DEVICE, pure={})
-    top = mlir.parse(out)
+    top = combined(SHIFTS, prefix, device=DEVICE, pure={})
     f, main = top.regions[0][0].ops[1:3]
     body = ops(f)
     shifts = [o for o in body if o.name == "arith.shrui"]
@@ -439,7 +448,7 @@ def test_shift_chain_folds_end_to_end(prefix):
     mem = [(o.name, o.pc) for o in body if o.name.startswith("memref.") and o.pc]
     assert mem == [("memref.load", 0x1004), ("memref.store", 0x1006), ("memref.load", 0x1008)]
     call = ops(main)[0]
-    assert call.res == ["%0#0", "%0#1"] and "no_inline" in call.props
+    assert len(call.res) == 2 and "no_inline" in call.props
     assert body[-1].name == "func.return" and len(body[-1].args) == 2
 
 
@@ -505,24 +514,31 @@ out:
 """
 
 
+def bodies(text):
+    """``{name: lines}`` of the functions of LLVM IR ``text``, without its comments."""
+    out, lines = {}, []
+    for line in text.splitlines():
+        if line.startswith("define "):
+            lines = out[line.partition("@")[2].partition("(")[0]] = []
+        elif line != "}":
+            lines.append(line.partition(";")[0].rstrip())
+    return out
+
+
+def headed(text, prefix):
+    """The functions of LLVM IR ``text`` before and after :func:`llvmopt.native` alone gives
+    their cycles one head."""
+    nothing = LLVM.function("verify")
+    old = bodies(llvmopt.native(text, prefix, nothing))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(llvmopt, "PASSES", nothing)
+        return old, bodies(llvmopt.native(text, prefix, nothing, ()))
+
+
 def test_cycles_entered_at_several_blocks_get_one_head(prefix):
     """They do whatever their terminators, and the other functions stay as they are."""
-
-    def bodies(text):
-        text = re.sub(r" *; preds = .*", "", text)
-        return dict(re.findall(r"(?ms)^define [^\n]*@(\w+)\([^\n]*\n(.*?)^\}", text))
-
-    assert llvmopt.entwined(ENTWINED) == {"twice", "inside"}
-    out = llvmopt.headed(ENTWINED, prefix)
-    assert not llvmopt.entwined(out)
-    was, now = bodies(mlir.run(prefix, ["opt", "-S", "-passes=verify"], ENTWINED)), bodies(out)
-    assert {f for f in was if was[f] != now[f]} == {"twice", "inside"}
-
-
-def test_a_module_of_one_headed_cycles_runs_no_tool():
-    """Its text is given back."""
-    text = ENTWINED[ENTWINED.index("define i8 @once") : ENTWINED.index("define void @inside")]
-    assert llvmopt.headed(text, ["no-such-tool"]) is text
+    was, now = headed(ENTWINED, prefix)
+    assert {f for f, body in was.items() if body != now[f]} == {"twice", "inside"}
 
 
 def test_operations_are_equal_to_themselves_alone():
@@ -550,14 +566,17 @@ RANGED = SHIFTS.replace(
 def test_load_ranges_fold_end_to_end(prefix):
     """A load's interval is its call's ``range``: a compare it decides folds, and the call
     comes back as the load of its global, dead once nothing reads it."""
-    low, _ = llvmopt.lower(RANGED, {"f": [(0, 9), None]})
-    assert "@__ld.M.r0_9" in low and "#llvm.constant_range<i8, 0, 10>" in low
-    assert llvmopt.lower(RANGED, {"f": [(0, 0xFF), None]})[0].count("constant_range") == 0
-    f = (
-        mlir.parse(llvmopt.combined(RANGED, prefix, {"f": [(0, 9), None]}, DEVICE))
-        .regions[0][0]
-        .ops[1]
-    )
+
+    def declared(interval):
+        top, _ = llvmopt.lower(mlir.parse(RANGED), {"f": [interval, None]})
+        fns = {o.prop("sym_name"): o for o in top.regions[0][0].ops}
+        return fns, [o.prop("res_attrs") for o in fns.values() if o.prop("res_attrs")]
+
+    fns, ranges = declared((0, 9))
+    assert "__ld.M.r0_9" in fns
+    assert ranges == ["[{llvm.range = #llvm.constant_range<i8, 0, 10>}]"]
+    assert not declared((0, 0xFF))[1]
+    f = combined(RANGED, prefix, {"f": [(0, 9), None]}, DEVICE).regions[0][0].ops[1]
     body = ops(f)
     assert not [o for o in body if o.name == "arith.cmpi"]
     ret = body[-1]
@@ -565,80 +584,19 @@ def test_load_ranges_fold_end_to_end(prefix):
     assert one.name == "arith.constant" and one.int_prop("value") == 1
     loads = [o for o in body if o.name == "memref.load"]
     assert [o.pc for o in loads] == [0x1008]
-    unfolded = ops(mlir.parse(llvmopt.combined(RANGED, prefix, None, DEVICE)).regions[0][0].ops[1])
+    unfolded = ops(combined(RANGED, prefix, None, DEVICE).regions[0][0].ops[1])
     assert [o for o in unfolded if o.name == "arith.cmpi"]
     assert [o.pc for o in unfolded if o.name == "memref.load"] == [0x1004, 0x1008]
 
 
-ENDLESS = """
-@M = external global [0 x i8]
-declare i16 @__word(i8, i8)
-define void @play(i8 %a) {
-  %x = load i8, ptr getelementptr (i8, ptr @M, i64 4096), align 1
-  %y = call i8 @step(i8 %x) #0
-  store i8 %y, ptr getelementptr (i8, ptr @M, i64 4096), align 1
-  store i8 7, ptr getelementptr (i8, ptr @M, i64 8192), align 1
-  %address = call i16 @__word(i8 %y, i8 %x)
-  %n = zext i16 %address to i64
-  %p = getelementptr i8, ptr @M, i64 %n
-  store i8 1, ptr %p, align 1
-  ret void
-}
-define i8 @step(i8 %v) {
-  %r = CALL
-  ret i8 %r
-}
-attributes #0 = { noinline }
-"""
-
-
-def test_a_loop_takes_the_bytes_no_other_store_reaches(prefix):
-    """The byte stepped is a value the loop's head takes and passes back; one the indexed
-    store may reach stays in memory, and with no bound known both do."""
-    play = ENDLESS.replace("CALL", "add i8 %v, 3")
-
-    def loop_of(reach):
-        text = llvmopt.endless(play, "play", reach, prefix)
-        return mlir.Values(llvmopt.loops(text, prefix)[llvmopt.MAIN])
-
-    loop = loop_of({0: (0x2000, 0x20FF)})
-    (start,) = (o.prop("callee") for o in loop.walk() if o.name == "llvm.call")
-    assert start.strip('@"') == "cell.4096"
-    ((head, ways),) = ((a, w) for a, w in loop.arg_src.items() if loop.types[a] == "i8")
-    passed = [o.args[i] for o, i, _ in ways]
-    step = next(d for v in passed if (d := loop.defining(v, "arith.addi")))
-    assert step.args[0] == head and loop.const_of(step.args[1]) == 3
-    kept = loop_of({})
-    assert not any(o.name == "llvm.call" for o in kept.walk())
-
-
-def test_a_store_that_may_reach_a_device_keeps_bytes_in_memory(prefix):
-    """One left a call takes the bytes it may reach from the loop's values as a plain one does."""
-    call = "call void @__st.M.d(i8 1, i64 %n)"
-    play = ENDLESS.replace("CALL", "add i8 %v, 3").replace("store i8 1, ptr %p, align 1", call)
-    play += "declare void @__st.M.d(i8, i64)\n"
-    assert f"@{llvmopt.CELL}" not in llvmopt.endless(play, "play", {}, prefix)
-
-
-def test_no_loop_where_a_call_is_left(prefix):
-    """A function that calls itself cannot be inlined."""
-    assert (
-        llvmopt.endless(ENDLESS.replace("CALL", "call i8 @step(i8 %v)"), "play", {}, prefix) is None
-    )
-
-
 def test_generic_text_round_trips():
     """:func:`mlir.generic` prints what :func:`mlir.parse` read, discardable attributes after
-    the properties, multi-result names and block labels as they were."""
+    the properties."""
     src = SHIFTS.replace(
         '"func.return"(%0#1) : (i8) -> ()', '"func.return"(%0#1) {tag = 1 : i8} : (i8) -> ()'
     )
-    top = mlir.parse(src)
-    text = mlir.generic(top)
+    text = mlir.generic(mlir.parse(src))
     assert mlir.generic(mlir.parse(text)) == text
-    assert '%0:2 = "func.call"(%a) <{callee = @f, no_inline}>' in text
-    assert '"func.return"(%0#1) {tag = 1 : i8} : (i8) -> ()' in text
-    assert "^bb0(%a: i8):" in text
     ret = mlir.parse(text).regions[0][0].ops[2].regions[0][0].ops[-1]
     assert ret.attrs == "tag = 1 : i8" and ret.prop("tag") == "1 : i8"
 
@@ -675,12 +633,12 @@ func.func @dispatch(%x: i8) -> i8 {{
   return %one : i8
 }}
 """
-    top = mlir.parse(mlir.optimize(src, prefix))
+    top = mlir.optimize(src, prefix)
     switch = next(op for op in ops(top.regions[0][0].ops[0]) if op.name == "cf.switch")
     assert [v & 255 for _, _, v in switch.edges()[1:]] == cases
 
 
-def test_only_a_function_that_cannot_trap_is_said_to_return():
+def test_only_a_function_that_cannot_trap_is_said_to_return(prefix):
     """An access that may reach a device may trap instead: only pure functions return."""
     text = "".join(
         f"declare {t} @{n}({a})\n"
@@ -692,67 +650,42 @@ def test_only_a_function_that_cannot_trap_is_said_to_return():
             ("i16", "__word", "i8, i8"),
         )
     )
+    lines = llvmopt.native(text, prefix, LLVM.function("verify"), ("__word",)).splitlines()
+    groups = {
+        line.split()[1]: line.partition("{")[2] for line in lines if line.startswith("attributes")
+    }
     got = {
-        x.split("@")[1].split("(")[0]: x
-        for x in llvmopt.expose(text, ("__word",)).splitlines()
+        x.partition("@")[2].partition("(")[0]: groups.get(x.split()[-1], "")
+        for x in lines
         if x.startswith("declare")
     }
-    assert len(got) == 5 and all("memory(" in x for x in got.values())
+    assert {n for n, x in got.items() if "memory(" in x} == {
+        "__ld.M.d",
+        "__st.M.d",
+        "__word",
+        "io_read.d",
+        "io_write.d",
+    }
     assert {n for n, x in got.items() if "willreturn" in x} == {"__word"}
 
 
 def test_no_pass_moves_a_load_ahead_of_an_access_that_may_trap(prefix):
-    """The play loop reads a byte after an access that may trap where the program does."""
-    text = """@M = external global [65536 x i8]
+    """A byte is read again after an access that may trap where the program does."""
+    text = """declare i8 @io_read(i16)
 declare i8 @io_read.d(i16)
-declare void @use(i8)
-define i8 @f(i1 %c, i64 %i) {
-  %p = getelementptr i8, ptr @M, i64 %i
-  br i1 %c, label %a, label %b
-a:
-  %x = load i8, ptr %p, align 1
-  call void @use(i8 %x) memory(none)
-  br label %j
-b:
-  br label %j
-j:
+declare i8 @__ld.M(i64)
+declare void @__st.M.d(i8, i64)
+define i8 @f(i64 %i) {
+  %x = call i8 @__ld.M(i64 %i)
+  call void @__st.M.d(i8 %x, i64 %i)
   %d = call i8 @io_read.d(i16 54299)
-  %y = load i8, ptr %p, align 1
+  %y = call i8 @__ld.M(i64 %i)
   %z = add i8 %d, %y
   ret i8 %z
 }
 """
-    stage = [*llvmopt.ENDLESS, llvmopt.PROMOTE.flag()]
-    out = mlir.run(prefix, stage, llvmopt.expose(text))
-    assert "= load i8" in out.split("call i8 @io_read.d(")[1]
-
-
-WORD = """
-@M = external global [65536 x i8]
-declare i16 @__word(i8, i8)
-declare i8 @__high(i16)
-declare i8 @__low(i16)
-define void @cgen.main() {
-  %lo = load i8, ptr getelementptr (i8, ptr @M, i64 4), align 1
-  %hi = load i8, ptr getelementptr (i8, ptr @M, i64 5), align 1, !range !0
-  %word = call i16 @__word(i8 %hi, i8 %lo)
-  %next = add i16 %word, 1
-  %l = call i8 @__low(i16 %next)
-  %h = call i8 @__high(i16 %next)
-  store i8 %l, ptr getelementptr (i8, ptr @M, i64 4), align 1
-  store i8 %h, ptr getelementptr (i8, ptr @M, i64 5), align 1
-  ret void
-}
-!0 = !{i8 0, i8 4}
-"""
-
-
-def test_a_word_read_for_its_byte_has_no_range_of_the_bytes(prefix):
-    """Both halves share one initial word and its widened loads carry no byte range."""
-    cells, out = llvmopt._promote(WORD, {}, {}, set(), prefix)
-    assert cells == {4, 5}
-    assert "call i16 @cell.4.5()" in out and "!range" not in out
-    mlir.run(prefix, ["opt", "-passes=verify", "-disable-output"], out)
+    out = llvmopt.native(text, prefix, llvmopt.MEMORY, ())
+    assert "call i8 @__ld.M(" in out.split("call i8 @io_read(")[1]
 
 
 def test_a_load_of_no_address_is_poison(prefix, lowered):
@@ -765,206 +698,11 @@ def test_a_load_of_no_address_is_poison(prefix, lowered):
 !0 = !{i8 0, i8 4}
 !1 = !{}
 """
-    hidden = llvmopt.hide(text)
+    hidden = llvmopt.native(text, prefix, LLVM.function("verify"))
     assert "load i8" not in hidden and "!range" not in hidden
-    raised = mlir.run(prefix, list(llvmopt.RAISE), hidden)
-    out = llvmopt.recover(raised, lowered[1])
-    assert '"ub.poison"()' in out and '"llvm.' not in out
-
-
-INDEXED = """
-@M = external global [65536 x i8]
-define void @cgen.main(i64 %index) {
-  %i = and i64 %index, 7
-  %base = getelementptr i8, ptr @M, i64 %i
-  %p = getelementptr i8, ptr %base, i64 4100
-  store i8 2, ptr getelementptr (i8, ptr @M, i64 4099), align 1
-  store i8 3, ptr getelementptr (i8, ptr @M, i64 4100), align 1
-  store i8 4, ptr getelementptr (i8, ptr @M, i64 4103), align 1
-  store i8 5, ptr getelementptr (i8, ptr @M, i64 4107), align 1
-  store i8 6, ptr getelementptr (i8, ptr @M, i64 4108), align 1
-  store i8 1, ptr %p, align 1
-  ret void
-}
-"""
-
-
-def test_lost_store_locations_keep_masked_index_bounds(prefix):
-    """A masked index excludes both neighbours of the interval it reaches."""
-    cells, _ = llvmopt._promote(INDEXED, {}, {}, set(), prefix)
-    assert cells == {4099, 4108}
-
-
-@pytest.mark.parametrize(
-    "store",
-    ["store i8 1, ptr %alias", "store i16 1, ptr %p", "%v = atomicrmw add ptr %p, i8 1 monotonic"],
-)
-def test_unknown_or_wide_store_blocks_promotion(prefix, store):
-    """Even fixed bytes accessed before the unsupported store must stay in memory."""
-    text = INDEXED.replace("i64 %index)", "i64 %index, ptr %alias)")
-    text = text.replace("store i8 1, ptr %p", store)
-    assert llvmopt._promote(text, {}, {}, set(), prefix)[0] == set()
-
-
-STORE_DEBUG = """
-!llvm.dbg.cu = !{!0}
-!llvm.module.flags = !{!1}
-!0 = distinct !DICompileUnit(language: DW_LANG_C, file: !2, emissionKind: FullDebug)
-!1 = !{i32 2, !"Debug Info Version", i32 3}
-!2 = !DIFile(filename: "o", directory: ".")
-!3 = !DISubroutineType(types: !{})
-!4 = distinct !DISubprogram(name: "cgen.main", scope: !2, file: !2, line: 1, type: !3,
-                           spFlags: DISPFlagDefinition, unit: !0)
-!5 = !DILocation(line: 3, column: 1, scope: !4)
-"""
-
-
-def test_certified_store_targets_preserve_holes(prefix):
-    """An exact set of store targets leaves the interior free for promotion."""
-    text = INDEXED.replace("%index) {", "%index) !dbg !4 {")
-    text = text.replace("ptr %p, align 1", "ptr %p, align 1, !dbg !5")
-    text += STORE_DEBUG
-    reach = {3: (4100, 4107)}
-    cells, _ = llvmopt._promote(text, reach, {3: [4100, 4107]}, {4108}, prefix)
-    assert cells == {4099, 4103}
-
-
-def test_indexed_load_sees_mirrored_stores(prefix):
-    """Stores to promoted bytes visible to the indexed read also update memory."""
-    text = INDEXED.replace("store i8 1, ptr %p", "%read = load i8, ptr %p")
-    text = text.replace("define void", "define i8").replace("ret void", "ret i8 %read")
-    cells, out = llvmopt._promote(text, {0: (4100, 4107)}, {}, set(), prefix)
-    assert cells == {4099, 4100, 4103, 4107, 4108}
-    assert {int(a) for a in re.findall(r"store i8 .*?ptr @M, i64 (\d+)", out)} == {4100, 4103, 4107}
-
-
-def test_certified_ram_access_through_helpers(prefix):
-    """A single unconditional RAM target allows a helper pair to use one slot."""
-    text = """
-@M = external global [0 x i8]
-declare void @__st.M.d(i8, i64)
-declare i8 @__ld.M.d(i64)
-define i8 @cgen.main(i64 %p) {
-  %v = call i8 @__ld.M.d(i64 %p)
-  %next = add i8 %v, 1
-  call void @__st.M.d(i8 %next, i64 %p)
-  ret i8 %v
-}
-"""
-    assert llvmopt._promote(text, {}, {0: [42]}, set(), prefix)[0] == set()
-    cells, out = llvmopt._promote(text, {}, {0: [42]}, set(), prefix, fixed={0: 42})
-    assert cells == {42} and "call i8 @cell.42()" in out
-    assert "call i8 @__ld.M.d" not in out and "call void @__st.M.d" not in out
-    mlir.run(prefix, ["opt", "-passes=verify", "-disable-output"], out)
-
-
-@pytest.mark.parametrize("effects", ["", "memory(inaccessiblemem: write)"])
-def test_call_effects_on_lifted_memory(prefix, effects):
-    """Only a call that may modify ordinary RAM prevents promotion."""
-    text = INDEXED.replace("store i8 1, ptr %p, align 1", "call void @other()")
-    text += f"declare void @other() {effects}\n"
-    cells, _ = llvmopt._promote(text, {}, {}, set(), prefix)
-    assert cells == ({4099, 4100, 4103, 4107, 4108} if effects else set())
-
-
-def test_wrapped_i16_byte_offset(prefix):
-    """A negative i16 constant denotes an offset near the top of memory after zext."""
-    text = """
-@M = external global [0 x i8]
-define void @cgen.main(i8 %x) {
-  %i = zext i8 %x to i16
-  %sum = add i16 %i, -512
-  %offset = zext i16 %sum to i64
-  %p = getelementptr i8, ptr @M, i64 %offset
-  store i8 1, ptr %p
-  store i8 2, ptr getelementptr (i8, ptr @M, i64 65023)
-  store i8 3, ptr getelementptr (i8, ptr @M, i64 65279)
-  store i8 4, ptr getelementptr (i8, ptr @M, i64 65280)
-  ret void
-}
-"""
-    cells, _ = llvmopt._promote(text, {}, {}, set(), prefix)
-    assert cells == {65023, 65280}
-
-
-def test_a_load_selecting_two_ram_bytes_reads_the_promoted_slots(prefix):
-    """A selection of two addresses still reads each byte's loop-carried value."""
-    text = """
-@M = external global [0 x i8]
-define i8 @cgen.main(i1 %flag) {
-  %p = select i1 %flag, ptr getelementptr (i8, ptr @M, i64 9), ptr @M
-  %x = load i8, ptr %p
-  store i8 %x, ptr @M
-  store i8 7, ptr getelementptr (i8, ptr @M, i64 9)
-  ret i8 %x
-}
-"""
-    cells, out = llvmopt._promote(text, {}, {}, set(), prefix)
-    assert cells == {0, 9}
-    assert "load i8, ptr %p" not in out
-    assert "load i8, ptr %of.9" in out and "load i8, ptr %of.0" in out
-    mlir.run(prefix, ["opt", "-passes=verify", "-disable-output"], out)
-
-
-@pytest.mark.parametrize("conditional", [False, True], ids=["merged", "conditional"])
-def test_branch_stores_retain_their_certified_targets(prefix, conditional):
-    """Merging or speculating stores must preserve the gap between possible targets."""
-    branches = (
-        """
-  store i8 7, ptr %p, !dbg !5
-  br i1 %cond, label %update, label %end
-"""
-        if conditional
-        else """
-  br i1 %cond, label %first, label %update
-first:
-  store i8 7, ptr %p, !dbg !5
-  br label %end
-"""
-    )
-    text = """
-@M = external global [0 x i8]
-declare i64 @index() memory(none)
-define void @play() !dbg !4 {
-  %i = call i64 @index(), !dbg !5
-  %p = getelementptr i8, ptr @M, i64 %i
-  store i8 1, ptr getelementptr (i8, ptr @M, i64 4)
-  store i8 2, ptr getelementptr (i8, ptr @M, i64 5)
-  store i8 3, ptr getelementptr (i8, ptr @M, i64 6)
-  %cond = icmp eq i64 %i, 4
-BRANCHES
-update:
-  store i8 8, ptr %p, !dbg !6
-  br label %end
-end:
-  ret void
-}
-"""
-    text += (
-        STORE_DEBUG.replace("cgen.main", "play")
-        + "!6 = !DILocation(line: 4, column: 1, scope: !4)\n"
-    )
-    text = text.replace("BRANCHES", branches)
-    stores = {3: [4, 6], 4: [4]} if conditional else {3: [4], 4: [6]}
-    wrapped = llvmopt._state(text, {}, stores, set(), prefix, entry="play")
-    flat = mlir.run(prefix, [*llvmopt.ENDLESS, llvmopt.FLATTEN.flag()], wrapped)
-    # A surviving location can only describe one of the original stores.
-    fixed = {} if conditional else {0: 4, 3: 4, 4: 6}
-    cells, _ = llvmopt._promote(flat, {}, stores, set(), prefix, fixed=fixed)
-    assert cells == {5}
-
-
-@pytest.mark.parametrize("read", ["load i8, ptr %p", "call i8 @read()"])
-def test_broad_reads_observe_fixed_stores(prefix, read):
-    """A pointer spanning multiple pages or a readonly call can read promoted RAM."""
-    text = INDEXED.replace("and i64 %index, 7", "and i64 %index, 511")
-    text = text.replace("store i8 1, ptr %p, align 1", f"%x = {read}")
-    text = text.replace("define void", "define i8").replace("ret void", "ret i8 %x")
-    text += "declare i8 @read() memory(read)\n"
-    cells, out = llvmopt._promote(text, {}, {}, set(), prefix)
-    assert 4103 in cells
-    assert "store i8 4, ptr getelementptr (i8, ptr @M, i64 4103)" in out
-    mlir.run(prefix, ["opt", "-passes=verify", "-disable-output"], out)
+    raised = mlir.parse(mlir.run(prefix, list(llvmopt.RAISE), hidden))
+    names = {o.name for o in llvmopt.recover(raised, lowered[1]).walk()}
+    assert "ub.poison" in names and not any(name.startswith("llvm.") for name in names)
 
 
 def test_forwarding_reopens_dead_store_elimination(prefix):
@@ -977,7 +715,7 @@ define i8 @play(ptr %p, i8 %a, i8 %b) {
   ret i8 %read
 }
 """
-    out = llvmopt._state(ir, {}, {}, (), prefix, memory=LLVM.module("dse", "early-cse<memssa>"))
+    out = llvmopt.native(ir, prefix, LLVM.module("dse", "early-cse<memssa>"))
     assert "store i8 %a" not in out and "store i8 %b" in out and "ret i8 %a" in out
 
 
@@ -1002,27 +740,23 @@ out:
   ret i8 %r
 }
 """
-    assert llvmopt.headed(multiway, ["no-such-tool"]) is multiway
-    out = llvmopt.headed(ENTWINED + multiway, prefix)
-    assert llvmopt.entwined(out) == {"multi"}
-    assert "poison" not in out[out.index("define i8 @multi") :]
+    was, now = headed(ENTWINED + multiway, prefix)
+    assert was["multi"] == now["multi"] and was["twice"] != now["twice"]
 
 
 def test_record_lowering_and_memory_passes(prefix, tmp_path):
     """Every recorded process replays independently, including native memory passes."""
 
-    plain = llvmopt.combined(SHIFTS, prefix, device=DEVICE, pure={})
+    plain = combined(SHIFTS, prefix, device=DEVICE, pure={})
     with experiment.capture(tmp_path, native=True) as stages:
-        traced = llvmopt.combined(SHIFTS, prefix, device=DEVICE, pure={})
-    assert plain == traced and len(stages) == 1
+        traced = combined(SHIFTS, prefix, device=DEVICE, pure={})
+    assert mlir.generic(plain) == mlir.generic(traced) and len(stages) == 1
     manifest = json.loads((tmp_path / "toolchain.json").read_text())
     assert set(manifest["tools"]) == set(mlir.TOOLS)
     root = tmp_path / "compiler"
     calls = sorted(root.iterdir(), key=lambda path: int(path.name))
     names = [json.loads((path / "command.json").read_text())["argv"][0] for path in calls]
-    assert names[:3] == ["mlir-opt", "mlir-translate", "di-state"]
-    assert names[-2:] == ["mlir-translate", "mlir-opt"]
-    assert "opt" in names
+    assert names == ["mlir-opt", "mlir-translate", "di-state", "mlir-translate", "mlir-opt"]
     report = (calls[2] / "stderr").read_text()
     assert "IR Dump After" in report and "Pass execution timing report" in report
     for stage in calls:
@@ -1044,5 +778,5 @@ join:
   ret i8 %x
 }
 """
-    out = llvmopt._state(ir, {}, {}, (), prefix, memory=llvmopt.MEMORY)
+    out = llvmopt.native(ir, prefix, llvmopt.MEMORY)
     assert "load i8, ptr %p" in out and "phi i8" not in out
