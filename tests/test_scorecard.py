@@ -8,7 +8,6 @@ from dataclasses import asdict
 from types import SimpleNamespace
 
 from deity_informant_evidence.facts import Facts
-from pypsid import write_psid
 import pytest
 
 from deity_informant import wholeprog
@@ -191,18 +190,26 @@ def test_smc_score_includes_instruction_and_immediate():
     assert data["c_unrepresented_smc_bytes"] == 0
 
 
+def _assembly(path, row):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != row["sha256"]:
+        raise ValueError("input digest changed")
+    sources = json.loads(data)
+    row["songs"] = len(sources)
+    case = Case(path.stem, sources[row["song"] - 1], (), row["plays"])
+    return exercise.exercise(case, score=True)
+
+
+@pytest.mark.parametrize("flag", ["--manifest", "--root"])
+def test_manifest_flags_need_adapter(tmp_path, flag):
+    with pytest.raises(SystemExit) as error:
+        scorecard.main([flag, str(tmp_path), "--out", str(tmp_path)])
+    assert error.value.code == 2
+
+
 def test_score_manifest(tmp_path):
-    path = tmp_path / "case.sid"
-    image, labels = assemble("init: STA $20\nRTS\nplay: INC $20\nLDA $20\nSTA $D400\nRTS\nend:\n")
-    path.write_bytes(
-        write_psid(
-            load=4096,
-            init=4096,
-            play=labels["play"],
-            songs=2,
-            image=bytes(image[4096 : labels["end"]]),
-        )
-    )
+    path = tmp_path / "cases.json"
+    path.write_text(json.dumps(["", "init: STA $20\nRTS\nplay: INC $20\nRTS\nend:\n"]))
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     manifest = tmp_path / "set.csv"
     with manifest.open("w") as stream:
@@ -210,18 +217,18 @@ def test_score_manifest(tmp_path):
         writer.writerow(["path", "sha256", "song", "plays", "player"])
         writer.writerow([path.name, digest, 2, 4, "test"])
     dest = tmp_path / "report"
-    assert (
-        scorecard.main(["--manifest", str(manifest), "--root", str(tmp_path), "--out", str(dest)])
-        == 0
-    )
+    args = ["--manifest", str(manifest), "--root", str(tmp_path), "--out"]
+    assert scorecard.main([*args, str(dest)], manifest=_assembly) == 0
     report = json.loads((dest / "summary.json").read_text())
     assert report["states_available"] == 2 and report["states_checked"] == 1
     assert report["metrics"]["checked_calls"]["total"] == 5
-    assert report["metrics"]["c_named_io_writes"]["total"] == 1
     row = json.loads((dest / "measurements.jsonl").read_text())
-    assert "digest" in scorecard._run((path, dict(row, sha256="bad")))["error"]
-    with pytest.raises(ValueError, match="valid song"):
-        scorecard._psid(path, dict(row, song=3))
+    assert row["player"] == "test" and row["song"] == 2
+    assert scorecard.values(row)["checked_calls"] == 5
+    path.write_text("[]")
+    assert scorecard.main([*args, str(tmp_path)], manifest=_assembly) == 1
+    failed = json.loads((tmp_path / "measurements.jsonl").read_text())
+    assert "input digest changed" in failed["error"] and not scorecard.values(failed)
 
 
 def test_schema(tmp_path):
@@ -297,11 +304,11 @@ def test_coverage_excludes_headers(tmp_path):
 def test_batch_failure_and_resummary(tmp_path):
     manifest = tmp_path / "inputs.csv"
     manifest.write_text(
-        "path,sha256,song,plays\nmissing.sid,a,1,2\nmissing.sid,b,1,2\nmissing.sid,c,1,2\n"
+        "path,sha256,song,plays\nmissing.json,a,1,2\nmissing.json,b,1,2\nmissing.json,c,1,2\n"
     )
     dest = tmp_path / "batch"
     command = ["--manifest", str(manifest), "--root", str(tmp_path), "--out", str(dest)]
-    assert scorecard.main([*command, "--workers", "2", "--window", "2"]) == 1
+    assert scorecard.main([*command, "--workers", "2", "--window", "2"], manifest=_assembly) == 1
     rows = dest / "measurements.jsonl"
     assert {json.loads(line)["sha256"] for line in rows.read_text().splitlines()} == set("abc")
     summary = json.loads((dest / "summary.json").read_text())
@@ -314,7 +321,7 @@ def test_batch_failure_and_resummary(tmp_path):
     )
     assert not profile.exists() and json.loads((replay / "summary.json").read_text()) == summary
     with pytest.raises(FileExistsError):
-        scorecard.main(command)
+        scorecard.main(command, manifest=_assembly)
 
 
 def test_c64_registers():
@@ -374,34 +381,6 @@ def test_bus_site_attribution():
     assert result["io_data_read_sites"] == 1
     assert result["io_unknown_read_sites"] == 5
     assert result["io_data_write_sites"] == 1
-
-
-def test_header_selects_extra_banks(tmp_path):
-    image, labels = assemble("""
-init:   RTS
-play:   LDA #1
-        STA $D400
-        STA $D427
-        STA $DE03
-        RTS
-end:
-""")
-    path = tmp_path / "banks.sid"
-    path.write_bytes(
-        write_psid(
-            load=4096,
-            init=4096,
-            play=labels["play"],
-            version=4,
-            second_sid=0x42,
-            third_sid=0xE0,
-            image=bytes(image[4096 : labels["end"]]),
-        )
-    )
-    row = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "song": 1, "plays": 4}
-    metrics = scorecard._psid(path, row)["metrics"]
-    assert metrics["io_writes_checked"] == 12
-    assert metrics["c_named_io_writes"] == 3
 
 
 def test_scalar_global_names_are_scored_only_with_evidence():

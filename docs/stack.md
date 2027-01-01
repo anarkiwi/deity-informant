@@ -73,12 +73,12 @@ Beside the layers:
 | Library | Job | Position |
 |---|---|---|
 | vagrant-moses | The C64 machine: memory map, bus, ROMs, chips, cycle-exact machine, volatile ranges; observing a program, snapshot or tune running free on it (`freerun`) | Platform. Its core depends on jennings only, and dejennings depends on that core. Only its `freerun` extra depends on deity-informant-evidence, whose `trace.Facts` it fills; deity-informant-evidence never depends on vagrant-moses. |
-| gravity-inversion tools/c64host | C64 host, oracle, call and frame checks, SMC scenarios | Integrates the platform and lifter for C64 replay. |
+| consumer's C64 host | C64 host, oracle, call and frame checks, SMC scenarios | Integrates the platform and lifter for C64 replay. |
 | pypsid | SID files: PSID/RSID headers v1-v5, parse and write | Leaf library with no stack dependencies. Consumers read `.sid` through it. |
 | pysidtracker | Tracker formats and SID-specific tooling | Consumer of jennings, deity-informant-6502, deity-informant-analysis, vagrant-moses and pypsid |
 | jennings-handler | The C64 reverse-engineering app: loads any C64 file (PRG, VICE snapshot, `.sid`, disk and tape images, archives), runs it for facts and disassembles it | Consumer that composes dejennings, pypsid, vagrant-moses, deity-informant-evidence and deity-informant-memory, and only composes library calls |
 | stairclymer | 6502 superoptimiser | Uses deity-informant-6502 for semantics and deity-informant-analysis for roles |
-| gravity-inversion | SID playroutines lifted: song sets, variants, the table oracle, external assertions, gates | Consumer of all of the above |
+| sidlifter | SID playroutines lifted: song sets, variants, the table oracle, external assertions, gates | Consumer of all of the above |
 | virtuous-cycles | Metric budgets that can only tighten | Generic tool with no stack knowledge. Consumers configure it. |
 
 Inputs and outputs that cross each boundary:
@@ -101,7 +101,7 @@ Inputs and outputs that cross each boundary:
 | deity-informant | deity-informant-emitc | Executable MLIR with explicit initialized storage, ordinary host calls and opaque source locations |
 | deity-informant-emitc | deity-informant | C99 source, declarations, diagnostics and per-line locations |
 | vagrant-moses | consumers | memory map, volatile ranges, entries, the machine for replay; from `freerun`, observed `trace.Facts`, run states and stages |
-| gravity-inversion tools/c64host | consumers | the C64 device model (a deity-informant `devices.Model`), machine description, oracle, call and frame checks |
+| consumer's C64 host | consumers | the C64 device model (a deity-informant `devices.Model`), machine description, oracle, call and frame checks |
 | deity-informant | consumers | `.c`, one `.h` per state of the song set, `info` (traps, allocations, source maps, emission counts and fold decisions) |
 
 ## Placing a capability
@@ -286,7 +286,7 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 | Native execution, assembler | `jennings` |
 | Disassembly: linear sweep, recursive descent, byte classes, banking, labels, cross references, text, ACME source and its round trip, the disassembling CLI | `dejennings` |
 | C64 memory map, chips, machine, volatile ranges | `vagrant-moses` (`memmap`, `bus`, `machine`) |
-| C64 device model, machine description, oracle, call and frame checks, SMC scenarios, the C64 layer of 6502 → C | `gravity-inversion tools/c64host` |
+| C64 device model, machine description, oracle, call and frame checks, SMC scenarios, the C64 layer of 6502 → C | the consumer's C64 host |
 | Observation (the observed facts type, host-driven runs, effective-address evidence) | `deity_informant_evidence.trace` |
 | Intervals and value sets over the lifted program | `deity-informant` (`di-lift::vsa`) |
 | Free-running C64 observation: run states, stages, value search, last writers, copies, inputs, drives | `vagrant-moses` (`freerun`, `peripherals`, `copies`, `cuts`; the `freerun` extra) |
@@ -301,5 +301,5 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 | MLIR verification and C99 emission | `deity_informant_emitc` (`emit`) |
 | Native lift, storage, MLIR lowering, partitioning and replay | `deity_informant` (`wholeprog`, `crates/`, `cgen`) |
 | Device-model type, call records, SMC overlay and scenario corpus | `deity_informant` (`devices`, `records`, `sleigh`, `smc`) |
-| Song sets, variants, the table oracle, declared layouts, gates | the consumer (gravity-inversion) |
+| Song sets, variants, the table oracle, declared layouts, gates | SID applications |
 | Budgets | `virtuous-cycles`, configured by the consumer |

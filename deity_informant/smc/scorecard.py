@@ -6,10 +6,10 @@ import hashlib
 import json
 import subprocess
 from collections import Counter, defaultdict
+from functools import partial
 from pathlib import Path
 
 import numpy as np
-from pypsid import PSID_MAGIC, SidFile
 
 from .. import batch
 from ..cgen.infojson import plain
@@ -112,7 +112,8 @@ def _index(rows):
     return result
 
 
-def _values(row):
+def values(row):
+    """Validate replay coverage and derive metrics for a completed workload."""
     if row.get("error") or row.get("stage", "done") != "done":
         return {}
     raw = row["metrics"]
@@ -131,19 +132,19 @@ def _values(row):
         or raw.get("sanitized_calls", expected) != expected
     ):
         raise ValueError(f"incomplete live state or sanitizer replay for {_key(row)}")
-    values = {**raw, "plays": plays}
+    metrics = {**raw, "plays": plays}
     for key in ("unbounded", "unknown_access", "overruns", "unmirrored", "traps"):
         if key in row:
-            values[key] = row[key]
+            metrics[key] = row[key]
     for key in ("named", "field", "group", "bank", "volatile_window"):
         if "io" in row:
-            values[f"io_{key}_sites"] = row["io"].get(key, 0)
+            metrics[f"io_{key}_sites"] = row["io"].get(key, 0)
     if "code" in row:
-        values["c_gotos"] = row["code"]["goto"]
+        metrics["c_gotos"] = row["code"]["goto"]
     for name, (num, den) in {**_RATES, **_COSTS}.items():
-        if num in raw and values.get(den):
-            values[name] = raw[num] / values[den]
-    return values
+        if num in raw and metrics.get(den):
+            metrics[name] = raw[num] / metrics[den]
+    return metrics
 
 
 def _distribution(column, players, lower):
@@ -180,7 +181,7 @@ def summarize(rows, baseline=None):
     prior = _index(baseline) if baseline is not None else None
     if prior is not None and current.keys() != prior.keys():
         raise ValueError("baseline workload mismatch")
-    previous = {key: _values(row) for key, row in (prior or {}).items()}
+    previous = {key: values(row) for key, row in (prior or {}).items()}
     columns = defaultdict(dict)
     players, songs = {}, {}
     failed = []
@@ -190,10 +191,10 @@ def summarize(rows, baseline=None):
             players[key] = row["player"]
         if "songs" in row:
             songs[key[0]] = row["songs"]
-        values = _values(row)
-        if not values:
+        metrics = values(row)
+        if not metrics:
             failed.append(key)
-        for name, value in values.items():
+        for name, value in metrics.items():
             columns[name][key] = value
     if len(players) != len(current):
         players.clear()
@@ -248,7 +249,7 @@ def regressions(rows, baseline):
     before = _index(baseline)
     for row in rows:
         key = _key(row)
-        left, right = _values(before[key]), _values(row)
+        left, right = values(before[key]), values(row)
         if not left:
             continue
         if not right:
@@ -260,50 +261,16 @@ def regressions(rows, baseline):
                 yield (*key, metric, a, b)
 
 
-def _psid(path, row):
-    data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != row["sha256"]:
-        raise ValueError("input digest changed")
-    sid = SidFile.parse(data)
-    h = sid.header
-    row["songs"] = h.songs
-    start = sid.load_address
-    end = start + len(sid.image)
-    if (
-        h.magic != PSID_MAGIC
-        or not h.play_address
-        or end > 65536
-        or not 1 <= row["song"] <= h.songs
-    ):
-        raise ValueError("expected flat PSID with explicit play entry and valid song")
-    image = bytearray(65536)
-    image[start:end] = sid.image
-    profile = exercise.C64.with_banks("SID", h.sid_addresses[1:]).spaces["memory"]
-    return exercise.program(
-        image,
-        h.init_address or start,
-        h.play_address,
-        (start, end),
-        row["plays"],
-        initial=row["song"] - 1,
-        volatile=profile.volatile,
-        devices=profile.model,
-        score=True,
-    )
-
-
-def _run(job):
+def _run(job, *, manifest=None):
     source, row = job
     try:
         report = (
-            exercise.exercise(source, score=True)
-            if isinstance(source, Case)
-            else _psid(source, row)
+            exercise.exercise(source, score=True) if manifest is None else manifest(source, row)
         )
         row["metrics"] = report["metrics"]
         if missing := report.get("unmapped_live_addresses"):
             row.update(failure="unmapped_live", unmapped_live_addresses=missing)
-        _values(row)
+        values(row)
     except subprocess.CalledProcessError as exc:
         row.update(failure="tool", error=str(exc))
     except Exception as exc:  # pylint: disable=broad-exception-caught
@@ -345,15 +312,22 @@ def _read(path):
         return [json.loads(line) for line in stream]
 
 
-def main(argv=None):
+def main(argv=None, *, manifest=None):
+    """Optionally enable CSV workloads with a worker-local manifest(path, row) adapter.
+
+    The adapter verifies the input digest, may set row["songs"] to the state count,
+    and returns the scored report from exercise.program.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--suite", type=Path, help="replay retained cases from a schema 3 corpus")
-    group.add_argument(
-        "--manifest", type=Path, help="CSV with path,sha256,song,plays and optional player"
-    )
     group.add_argument("--input", type=Path, help="summarize measured JSONL rows without replay")
-    parser.add_argument("--root", type=Path, default=Path("."))
+    parser.set_defaults(manifest=None)
+    if manifest is not None:
+        group.add_argument(
+            "--manifest", type=Path, help="CSV with path,sha256,song,plays and optional player"
+        )
+        parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--baseline", type=Path, help="paired JSONL rows")
     parser.add_argument("--out", type=Path, required=True, help="output directory")
     batch.add_arguments(parser)
@@ -368,7 +342,7 @@ def main(argv=None):
         rows = []
         with (args.out / "measurements.jsonl").open("x", encoding="utf-8") as stream:
             for row in batch.run(
-                _run,
+                partial(_run, manifest=manifest) if args.manifest else _run,
                 jobs,
                 args=args,
                 unit="lift",

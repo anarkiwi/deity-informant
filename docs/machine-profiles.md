@@ -1,7 +1,7 @@
 # Machine profiles
 
-A profile describes static address decoding. DI uses the C64 profile for
-the PSID scorecard. A flat program can use any profile as an access observer.
+A profile describes static address decoding. The synthetic replay suite uses
+the C64 profile. A flat program can use any profile as an access observer.
 The CPU provider determines the access direction, address, value and order.
 The observer adds register names and preserves the original bus address.
 
@@ -20,8 +20,7 @@ observe = builtin("spectrum48").observe(events.append)
 ```
 
 Pass `devices` to `cgen.Translation` and the same volatile ranges to lifting
-and certification. The PSID scorecard uses the chip bases supplied by
-`pypsid`. An explicit extra bank takes priority over mirrors. The first
+and certification. The host supplies any extra chip bases. An explicit extra bank takes priority over mirrors. The first
 bank retains its name and extras are numbered in declaration order.
 Machine callbacks, bank-switching logic and dynamic timing remain with
 the host. The static model has no read-side effects of its own.

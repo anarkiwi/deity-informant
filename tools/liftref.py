@@ -16,11 +16,10 @@ import sys
 from tqdm import tqdm
 
 from cgenref import canonical, diff, digest
+from deity_informant import profiling
 
 DUMP = "LIFTREF_DUMP"
 HERE = pathlib.Path(__file__).resolve().parent
-# Run state, not the lift: set or counted by calls after it.
-SKIP = {"backend", "deopts", "guard_evals"}
 USAGE = """
   liftref.py gen out/ref tests/test_wholeprog.py   # on the reference build
   liftref.py gen out/new tests/test_wholeprog.py   # on the changed build
@@ -29,18 +28,8 @@ USAGE = """
 
 
 def snapshot(prog):
-    """``prog``'s public, non-callable attributes by name, JSON-ready."""
-    out = {}
-    for name in dir(prog):
-        if name.startswith("_") or name in SKIP:
-            continue
-        try:
-            v = getattr(prog, name)
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            v = f"raised {type(e).__name__}"
-        if not callable(v):
-            out[name] = canonical(v)
-    return out
+    """The native lift's public attributes in the reference file format."""
+    return profiling.snapshot(prog, canonical)
 
 
 def write(out, args, progs):

@@ -38,8 +38,8 @@ from the supplied states.
 ## Consumers
 
 Group the songs and declared variants of one player into a song set.
-Lift each player separately with its own set of facts. See the
-[consumer’s player guide](https://github.com/anarkiwi/gravity-inversion/blob/main/docs/players.md).
+Lift each player separately with its own set of facts. For timing and
+replay, see [Profile a program](lift-quality.md#profile-a-program).
 
 Use the union of the certified runs over all start states of one program.
 The generator verifies a common executable body and emits initialized data
