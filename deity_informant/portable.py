@@ -62,11 +62,14 @@ class Block:
             yield "fall", self.fall
 
 
-def _window(memory, pc, size):
-    end = pc + size
-    if end <= len(memory):
-        return bytes(memory[pc:end])
-    return bytes(memory[pc:]) + bytes(memory[: end - len(memory)])
+def _window(memory, pc, size, modulus):
+    """Code bytes from ``pc``, which wrap at the end of the address space and not of the RAM."""
+    return bytes(memory[pc : pc + size]) + bytes(memory[: max(pc + size - modulus, 0)])
+
+
+def address_bytes(modulus):
+    """The width of the value that holds an address."""
+    return {1 << 8: 1, 1 << 16: 2, 1 << 24: 4}[modulus]
 
 
 def _block(ins, data, register_bytes, modulus, stride):
@@ -97,7 +100,7 @@ def _block(ins, data, register_bytes, modulus, stride):
     for idx, op in enumerate(ins.operations):
         if op.opcode in _DIRECT and (op.aux is None or not 0 <= op.aux < modulus):
             raise ValueError("missing or invalid transfer destination")
-        if op.opcode in _INDIRECT and op.inputs[0].width > (modulus.bit_length() - 1) // 8:
+        if op.opcode in _INDIRECT and op.inputs[0].width > address_bytes(modulus):
             raise ValueError("indirect transfer exceeds address width")
         if op.opcode == "INT_CARRY" and op.inputs[0].width != op.inputs[1].width:
             raise ValueError("carry requires equal widths")
@@ -111,12 +114,12 @@ def _block(ins, data, register_bytes, modulus, stride):
             if access is None or access.direction != direction:
                 raise ValueError("missing or inconsistent bus access")
             value = op.output if op.opcode == "LOAD" else op.inputs[1]
-            bound = 65536 if access.role == "port" else modulus
+            widest = 2 if access.role == "port" else address_bytes(modulus)
             if (
                 access.width != 1
                 or access.address != op.inputs[0]
                 or (value is not None and value.width != 1)
-                or (1 << (8 * access.address.width)) > bound
+                or access.address.width > widest
             ):
                 raise NotImplementedError("expected a byte bus operation")
         for v in op.inputs:
@@ -156,6 +159,8 @@ class _State:
         self.site = None
 
     def bus(self, access, addr, value=None):
+        if access.role != "port":
+            addr %= self.program.modulus
         if access.role == "port" or self.program.device(addr):
             if value is None:
                 value = next(self.inputs, None)
@@ -193,7 +198,7 @@ class _State:
             if kind in ("CALL", "BRANCH"):
                 return op.aux
             if kind in _INDIRECT:
-                return args[0]
+                return args[0] % self.program.modulus
             if kind == "CBRANCH":
                 if args[0]:
                     return op.aux
@@ -232,8 +237,9 @@ class Program:
     An unknown encoding is decoded only when the caller permits discovery.
     Freeze the known variants for checked replay or MLIR emission.
 
-    Data accesses in the half-open ``volatile`` ranges, such as a machine profile's, go to the
-    port bus instead of RAM.
+    The RAM is the first ``memory_bytes`` of the address space, by default all of it. Data
+    accesses past it and in the half-open ``volatile`` ranges, such as a machine profile's, go to
+    the port bus.
     """
 
     def __init__(
@@ -243,6 +249,7 @@ class Program:
         register_bytes: int,
         fetch_bytes: int,
         address_bits: int = 16,
+        memory_bytes: int | None = None,
         scalar_temporaries: bool = False,
         volatile: tuple[tuple[int, int], ...] = (),
     ):
@@ -250,14 +257,16 @@ class Program:
         self.register_bytes = register_bytes
         self.fetch_bytes = fetch_bytes
         self.stride = 8 if scalar_temporaries else 1
-        if address_bits not in (8, 16):
+        if address_bits not in (8, 16, 24):
             raise ValueError("invalid address width")
         self.modulus = 1 << address_bits
-        if register_bytes < 1 or not 1 <= fetch_bytes <= self.modulus:
+        self.size = self.modulus if memory_bytes is None else memory_bytes
+        if register_bytes < 1 or not 1 <= fetch_bytes <= self.size <= self.modulus:
             raise ValueError("invalid flat CPU layout")
         if any(not 0 <= lo < hi <= self.modulus for lo, hi in volatile):
             raise ValueError("invalid volatile range")
-        self.volatile = tuple(volatile)
+        past = ((self.size, self.modulus),) if self.size < self.modulus else ()
+        self.volatile = (*volatile, *past)
         self.blocks = defaultdict(list)
 
     def device(self, address):
@@ -267,12 +276,14 @@ class Program:
     def _at(self, memory, pc, discover):
         variants = self.blocks.get(pc, ())
         for block in variants:
-            if _window(memory, pc, len(block.code)) == block.code:
+            if _window(memory, pc, len(block.code), self.modulus) == block.code:
                 return block
         if not discover:
             raise Unlifted(f"unlifted instruction at {pc:#x}")
+        if pc >= self.size:
+            raise ValueError(f"execution outside the RAM at {pc:#x}")
         site = ir.Site(ir.Address("m", pc), "flat", len(variants))
-        data = _window(memory, pc, self.fetch_bytes)
+        data = _window(memory, pc, self.fetch_bytes, self.modulus)
         ins = self.provider.effects(site, data)
         if ins.site != site:
             raise ValueError("provider changed instruction site")
@@ -283,7 +294,7 @@ class Program:
     def discover(self, memory, entries, *, stops=()):
         """Follow direct edges, including call continuations, stopping at caller boundaries."""
         pending, seen = deque(entries), set(stops)
-        if len(memory) != self.modulus:
+        if len(memory) != self.size:
             raise ValueError("wrong image size")
         while pending:
             pc = pending.popleft()
@@ -292,6 +303,8 @@ class Program:
             if not 0 <= pc < self.modulus:
                 raise ValueError("entry outside address space")
             seen.add(pc)
+            if pc >= self.size:
+                continue
             block = self._at(memory, pc, True)
             pending.extend(t for _, t in block.transfers() if t is not None)
         return self.graph()
@@ -323,9 +336,9 @@ class Program:
         self, memory, registers, entry, stop, *, limit, inputs=b"", discover=False, observe=None
     ):
         """Execute on private state with an exact port input stream and instruction bound."""
-        if len(memory) != self.modulus or len(registers) != self.register_bytes:
+        if len(memory) != self.size or len(registers) != self.register_bytes:
             raise ValueError("wrong image or register size")
-        if not 0 <= entry < self.modulus or not 0 <= stop < self.modulus:
+        if not 0 <= entry < self.size or not 0 <= stop < self.size:
             raise ValueError("invalid execution boundary")
         if not 0 <= limit < 0xFFFFFFFE:
             raise ValueError("invalid instruction limit")

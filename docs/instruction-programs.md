@@ -127,9 +127,12 @@ with CWAI and Spike in its speech.
 
 ## Provider contract
 
-* The image has exactly `2**address_bits` bytes, with 8 or 16 address bits.
+* There are 8, 16 or 24 address bits. The image is the RAM, which has `memory_bytes` from address
+  zero, by default the whole address space. Data accesses past it are port accesses. Execution
+  past it fails.
   Supply a fetch window large enough to include the longest instruction
-  in the image, including repeated prefixes. Fetch wraps at the image end.
+  in the image, including repeated prefixes. Fetch wraps at the end of the address space.
+* An address of 24 bits is in a 32-bit value, whose upper byte is ignored.
 * Registers and temporaries are little-endian byte ranges. Partial writes
   preserve neighboring bytes. Select `scalar_temporaries=True` for
   providers whose temporary identifiers are independent slots, including
@@ -138,7 +141,7 @@ with CWAI and Spike in its speech.
 * RAM and ports have byte transfers. Port accesses carry the `port` role. Data accesses in the
   half-open `volatile` ranges given to `Program` are port accesses at their memory address.
   The script supplies one answer per input. A missing or unused answer
-  fails replay. All port addresses retain both bytes.
+  fails replay. Addresses of the `port` role have 16 bits.
 * A taken CBRANCH exits immediately. A false condition continues at the
   next operation or falls through at the end of the instruction. This
   lets conditional calls and returns skip the complete stack operation.
@@ -164,7 +167,7 @@ code variants remain possible.
 the value of an operand field become one, which reads the field from RAM, so the C also runs
 values of a patched operand that no run has shown. The provider's `origins` identify the field. The module defines public
 byte arrays `ram` and `regs` and calls `port_read` and `port_write`.
-`di_step(pc)` returns the next PC or 65536 for unknown code.
+`di_step(pc)` returns the next PC, or for unknown code 65536, with 24 address bits `1 << 24`.
 `di_run(entry, stop, fuel)` returns the step count, UINT32_MAX on
 exhaustion, or UINT32_MAX minus one for unknown code. Reserve both status
 values when choosing the bound. A compiled runner owns one set of arrays
@@ -172,6 +175,7 @@ and can be reused sequentially inside its context manager.
 
 This backend supports flat storage and synchronous I/O. It does not
 implement interrupts, timing, mapping changes or the native optimizer's
-proof-based specialization. The [Z80](https://github.com/anarkiwi/deity-informant-z80/blob/main/docs/provider.md) and
-[6809](https://github.com/anarkiwi/deity-informant-6809/blob/main/docs/provider.md) providers
+proof-based specialization. The [Z80](https://github.com/anarkiwi/deity-informant-z80/blob/main/docs/provider.md),
+[6809](https://github.com/anarkiwi/deity-informant-6809/blob/main/docs/provider.md) and
+[68000](https://github.com/anarkiwi/deity-informant-68000/blob/main/docs/provider.md) providers
 define the supported flags, instructions and register order.

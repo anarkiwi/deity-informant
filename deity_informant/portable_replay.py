@@ -8,30 +8,33 @@ from tempfile import TemporaryDirectory
 from deity_informant_emitc import emit
 
 from .portable import Result, Unlifted
+from .portable_mlir import address_type
 from . import shared
 
-_READ = ct.CFUNCTYPE(ct.c_uint8, ct.c_uint16)
-_WRITE = ct.CFUNCTYPE(None, ct.c_uint16, ct.c_uint8)
+_ADDRESSES = {"i16": ct.c_uint16, "i32": ct.c_uint32}
 _BRIDGE = """
-static uint8_t (*read_cb)(uint16_t);
-static void (*write_cb)(uint16_t, uint8_t);
-void bind_ports(uint8_t (*rd)(uint16_t), void (*wr)(uint16_t, uint8_t)) {
+static uint8_t (*read_cb)(ADDRESS);
+static void (*write_cb)(ADDRESS, uint8_t);
+void bind_ports(uint8_t (*rd)(ADDRESS), void (*wr)(ADDRESS, uint8_t)) {
     read_cb = rd;
     write_cb = wr;
 }
-uint8_t port_read(uint16_t port) { return read_cb(port); }
-void port_write(uint16_t port, uint8_t value) { write_cb(port, value); }
+uint8_t port_read(ADDRESS port) { return read_cb(port); }
+void port_write(ADDRESS port, uint8_t value) { write_cb(port, value); }
 """
 
 
 class _Native:
     def __init__(self, program, lib):
         self.lib = lib
-        self.memory = (ct.c_uint8 * program.modulus).in_dll(lib, "ram")
+        self.memory = (ct.c_uint8 * program.size).in_dll(lib, "ram")
         self.registers = (ct.c_uint8 * program.register_bytes).in_dll(lib, "regs")
-        lib.di_run.argtypes = ct.c_uint16, ct.c_uint16, ct.c_uint32
+        address = _ADDRESSES[address_type(program)]
+        self.read = ct.CFUNCTYPE(ct.c_uint8, address)
+        self.write = ct.CFUNCTYPE(None, address, ct.c_uint8)
+        lib.di_run.argtypes = address, address, ct.c_uint32
         lib.di_run.restype = ct.c_uint32
-        lib.bind_ports.argtypes = _READ, _WRITE
+        lib.bind_ports.argtypes = self.read, self.write
         lib.bind_ports.restype = None
 
     def run(self, memory, registers, entry, stop, *, limit, inputs=b""):
@@ -48,13 +51,13 @@ class _Native:
         ports = []
         values = iter(inputs)
 
-        @_READ
+        @self.read
         def read(port):
             value = next(values, None)
             ports.append(("in", port, value))
             return value or 0
 
-        @_WRITE
+        @self.write
         def write(port, value):
             ports.append(("out", port, value))
 
@@ -77,7 +80,8 @@ def compiled(program):
     with TemporaryDirectory() as directory:
         source = Path(directory) / "program.c"
         library = source.with_suffix(".so")
-        source.write_text(emit(program.mlir()).source + _BRIDGE)
+        bridge = _BRIDGE.replace("ADDRESS", f"uint{address_type(program)[1:]}_t")
+        source.write_text(emit(program.mlir()).source + bridge)
         with shared.library(source, library) as lib:
             runner = _Native(program, lib)
             try:
