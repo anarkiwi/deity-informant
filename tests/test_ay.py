@@ -25,7 +25,10 @@ def tool():
 def container(code, *, origin=0x8000, init=0x8000, play=0x8000, length=3, pointer=None):
     """A one-song file: header, song table, song data, points, block table, strings, code."""
     table, data, points, blocks, text = 20, 24, 38, 44, 52
-    relative = lambda at, target: struct.pack(">h", target - at)
+
+    def relative(at, target):
+        return struct.pack(">h", target - at)
+
     song = bytes(4) + struct.pack(">HHH", length, 0, 0x1234)
     song += relative(data + 10, points) + relative(data + 12, blocks)
     body = b"ZXAYEMUL" + bytes(10) + relative(18, table)
@@ -73,8 +76,8 @@ def test_register_names():
         ("AY_MIXER", 57),
         ("AY_DATA", 2),
     ]
-    resolve = lambda port: profile.resolve("port", port, "write").name
-    assert [resolve(p) for p in (0xFE, 0x7FFD)] == ["ULA_BORDER_MIC_SPEAKER", "MEMORY_BANK"]
+    others = [profile.resolve("port", port, "write").name for port in (0xFE, 0x7FFD)]
+    assert others == ["ULA_BORDER_MIC_SPEAKER", "MEMORY_BANK"]
 
 
 @needs_mlir
