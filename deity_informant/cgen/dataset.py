@@ -6,7 +6,7 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import experiment, mlir
+from . import mlir
 from .. import batch
 
 
@@ -14,7 +14,7 @@ def _module(text):
     """Parse generic MLIR, asking mlir-opt to print custom syntax without running passes."""
     try:
         return mlir.parse(text)
-    except (AssertionError, ValueError):
+    except ValueError:
         prefix = mlir.runner(tools=("mlir-opt",))
         if prefix is None:
             raise RuntimeError("mlir-opt required to normalize custom MLIR syntax") from None
@@ -27,12 +27,12 @@ def profile(path):
     their basic blocks and successor edges. Group memory accesses by instruction PC.
     """
     data = Path(path).read_bytes()
-    top = _module(data.decode("utf-8"))
-    if top is None:
+    if not data.strip():
         raise ValueError(f"empty MLIR capture: {path}")
+    top = _module(data.decode("utf-8"))
     ops, sites = Counter(), defaultdict(Counter)
     functions = blocks = edges = 0
-    for op in experiment.walk(top):
+    for op in top.walk():
         name = op.name
         if name in ("func.func", "llvm.func"):
             count = sum(bool(b.ops) for region in op.regions for b in region)

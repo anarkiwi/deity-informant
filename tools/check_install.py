@@ -2,6 +2,7 @@
 
 import argparse
 from importlib import import_module
+from importlib.resources import files
 from importlib.util import find_spec
 
 
@@ -21,6 +22,8 @@ def main():
     package = import_module("deity_informant")
     if package.NATIVE != (args.artifact == "wheel"):
         raise SystemExit(f"Unexpected native extension status for {args.artifact}")
+    if not files(package).joinpath("cgen/harness.c").is_file():
+        raise SystemExit("Missing C replay harness")
     if package.NATIVE:
         import_module("deity_informant.cgen")
     for module in ("memory_adapter.extents", "wholeprog", "sleigh"):

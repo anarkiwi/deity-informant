@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 from collections import deque
 from dataclasses import dataclass, field, replace
 
 import networkx as nx
-from deity_informant_emitc.ir import type_list
+from llvm_irbridge import gvn, pipeline
+from llvm_irbridge.ir import BLOCK_HEAD, parse_head, type_list
 
 from . import mlir
 
@@ -38,13 +38,19 @@ PASSES = ",".join(
 #: split first: FixIrreducible fails on a switch into such a cycle, and leaves the phis of a
 #: head one block enters twice an entry short.
 HEADS = "break-crit-edges,fix-irreducible"
+
+
 #: LLVM's memory passes: the no-wrap flags that tell two offsets of an index apart (SCCP's from
 #: each value's range, CVP's from the branches it is under), loads of what a dominating access
 #: loaded or stored, what an equality decides, and stores nothing reads. They drop accesses and
 #: keep every other one as it is, so each still has the location of its instruction, and make no
 #: value a join must carry (GVN forwards no load: ``no-memdep``).
-MEMORY = "sccp,correlated-propagation,early-cse<memssa>,gvn<no-pre;no-load-pre;no-memdep>,dse"
-#: To LLVM IR; :data:`MEMORY`; :data:`PASSES` and back.
+def memory_passes(major):
+    numbering = gvn(major, scalar_pre=False, load_pre=False, memdep=False)
+    return f"sccp,correlated-propagation,early-cse<memssa>,{numbering},dse"
+
+
+#: To LLVM IR; :func:`memory_passes`; :data:`PASSES` and back.
 LOWER = (
     (
         "mlir-opt",
@@ -58,7 +64,7 @@ LOWER = (
     ),
     ("mlir-translate", "--mlir-to-llvmir"),
 )
-#: What of :data:`MEMORY` words take, their loads each read once already.
+#: What of :func:`memory_passes` words take, their loads each read once already.
 OVERWRITTEN = "early-cse<memssa>,dse"
 SCALAR = ("opt", f"-passes={PASSES}", "-S")
 RAISE = ("mlir-translate", "--import-llvm", *mlir.PRINT)
@@ -266,7 +272,7 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
     for raw in text.splitlines():
         s, pc, _, where = mlir.strip_locs(raw.strip())
         if s.startswith("^"):
-            label = mlir.BLOCK_HEAD.match(s).group(1)
+            label = BLOCK_HEAD.match(s).group(1)
         if not s or s.startswith("//") or s.startswith("^"):
             out.append(s)
             continue
@@ -288,12 +294,11 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
             gets[m.group(1)] = m.group(2)
             table.gets.setdefault(stack[-1], {}).setdefault(m.group(2), where or "unknown")
             continue
-        m = mlir.OP_HEAD.match(s)
-        assert m, s
-        name, props, rest = m.group(3), (m.group(6) or "<{}>")[2:-2], m.group(7)
+        op = parse_head(s)
+        name, props, rest = op.name, op.props, op.rest
         attrs, reach = "", None
         if a := mlir.ATTRS.match(rest):
-            attrs, s = a.group(0).strip(), s[: m.start(7)] + rest[a.end() :].lstrip()
+            attrs, s = a.group(0).strip(), s[: -len(rest)] + rest[a.end() :].lstrip()
         if mm := _IOCALL.search(s):
             tag, *reach = next(tags, plain)
             if tag:
@@ -328,12 +333,12 @@ def lower(text, ranges=None, device=None):  # pylint: disable=too-many-locals,to
                     table.stores[n] = targets
                 if single is not None:
                     table.fixed[n] = single
-        made.update(dict.fromkeys(mlir.result_names(m.group(1), m.group(2)), n))
-        table.operands[n] = tuple(made.get(a.strip(), 0) for a in m.group(4).split(","))
+        made.update(dict.fromkeys(op.res, n))
+        table.operands[n] = tuple(made.get(a, 0) for a in op.args)
         if name in TERMINATORS:
             terms[label] = n
         if name == "cf.cond_br":
-            conds.append((n, [x.strip()[1:] for x in m.group(5).split(",")]))
+            conds.append((n, op.succs))
         out.append(f'{s} loc("o":{n}:1)')
     decls = [
         x
@@ -1002,14 +1007,8 @@ def headed(text, prefix):
     return mlir.run(prefix, ["opt", f"-passes={HEADS}", "-S"], _DEFINED.sub(skip, text))
 
 
-def _run(prefix, stages, text):
-    """``text`` through the tools ``stages`` under ``prefix``."""
-    script = " | ".join(shlex.join(s) for s in stages)
-    return mlir.run(prefix, ["bash", "-o", "pipefail", "-c", script], text)
-
-
 def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
-    """Generic-form MLIR ``text`` after LLVM's :data:`MEMORY`, or with ``pure`` after
+    """Generic-form MLIR ``text`` after LLVM's :func:`memory_passes`, or with ``pure`` after
     :data:`OVERWRITTEN` and :data:`PASSES`, given the loads' ``ranges`` and what may reach a
     ``device`` (:func:`lower`), in the same dialects with the same locations and attributes;
     the tools run under ``prefix`` (:func:`mlir.runner`). ``view`` is called with the LLVM IR
@@ -1018,9 +1017,10 @@ def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
     not declare."""
     head, rest = text.split("\n", 1)
     text = "\n".join([head, *(_declare(n, *t) for n, t in (pure or {}).items()), rest])
+    passes = memory_passes(mlir.toolchain(tuple(prefix)).major) if pure is None else OVERWRITTEN
     low, table = lower(text, ranges, device)
-    low = expose(_run(prefix, LOWER, low), pure or ())
-    low = _state(low, {}, {}, (), prefix, memory=MEMORY if pure is None else OVERWRITTEN)
+    low = expose(mlir.run(prefix, pipeline(LOWER), low), pure or ())
+    low = _state(low, {}, {}, (), prefix, memory=passes)
     if view:
         view(low, table)
     low = hide(low)

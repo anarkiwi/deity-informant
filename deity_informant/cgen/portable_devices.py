@@ -3,7 +3,7 @@
 from dataclasses import replace
 import re
 
-from deity_informant_emitc.ir import Block
+from llvm_irbridge.ir import Block
 
 from . import mlir, portable_fields, portable_selectors, portable_shifts, portable_words
 

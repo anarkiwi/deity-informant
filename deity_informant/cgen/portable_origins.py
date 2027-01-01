@@ -55,7 +55,7 @@ class Origins(provenance.Provenance):
         self.views = []
         self.private = set()
         for op in mlir.parse(module).regions[0][0].ops:
-            if op.name != "func.func" or not op.regions[0][0].ops:
+            if op.name != "func.func" or not op.regions[0] or not op.regions[0][0].ops:
                 continue
             name = op.prop("sym_name")
             if op.prop("sym_visibility") == "private":

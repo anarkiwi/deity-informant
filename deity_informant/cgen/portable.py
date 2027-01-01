@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from itertools import count, groupby
 
 from deity_informant_analysis import masks
-from deity_informant_emitc.ir import type_list
+from llvm_irbridge.ir import type_list
 
 from ..underlay import Unmapped
 from .func import held_runs, is_write

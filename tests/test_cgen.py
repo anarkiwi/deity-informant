@@ -2685,7 +2685,7 @@ def test_jump_facts_keep_computed_transfers_only():
 
 
 def test_parse_rejects_unknown_syntax():
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError, match="unsupported MLIR syntax"):
         mlir.parse('"builtin.module"() ({\n  this is not mlir\n}) : () -> ()\n')
 
 

@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 import numpy as np
-from deity_informant_emitc.ir import type_list
+from llvm_irbridge.ir import type_list
 
 from . import arithmetic, portable_arrays, portable_cursors, portable_inventory, portable_origins
 from .func import is_write

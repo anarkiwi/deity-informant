@@ -48,6 +48,14 @@ def number(table, where):
     return table.locs.index(where) + 1
 
 
+def test_provenance_only_attaches_to_imported_operations():
+    fn = mlir.parse(ORIG).regions[0][0].ops[-1]
+    loaded = next(op for op in fn.walk() if op.name == "memref.load")
+    assert loaded.pc == 0x1002 and loaded.loc == ((0x1002, "1:2"),)
+    generated = mlir.Op("arith.trunci", ["%lo"], ["%word"], "", [], where=loaded.where)
+    assert generated.pc is None and not generated.loc
+
+
 def test_fused_location_chain_is_its_first_part():
     """A location LLVM fused from several reads as its first part's chain, the call sites an
     inlined operation came through included."""
