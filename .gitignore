@@ -14,6 +14,7 @@ dist/
 *.pdf
 nomoresecrets.pdf
 .romcache/
+.fixturecache/
 
 # local artifacts
 .venv/

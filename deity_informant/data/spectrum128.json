@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "source": "https://worldofspectrum.org/faq/reference/128kreference.htm",
+  "spaces": {
+    "memory": {
+      "regions": [
+        [0, 16384, "ROM"],
+        [16384, 22528, "SCREEN_BITMAP"],
+        [22528, 23296, "SCREEN_ATTRIBUTES"],
+        [23296, 49152, "RAM"],
+        [49152, 65536, "RAM_BANK"]
+      ]
+    },
+    "port": {
+      "decode": [
+        [1, 0, "ULA_KEYBOARD_EAR", "ULA_BORDER_MIC_SPEAKER"],
+        [32771, 1, null, "MEMORY_BANK"],
+        [49155, 49153, "AY_DATA", "AY_SELECT"],
+        [49155, 32769, null, "AY_DATA"]
+      ],
+      "latches": [
+        ["AY_SELECT", "AY_DATA", [
+          "AY_A_PERIOD_LO", "AY_A_PERIOD_HI",
+          "AY_B_PERIOD_LO", "AY_B_PERIOD_HI",
+          "AY_C_PERIOD_LO", "AY_C_PERIOD_HI",
+          "AY_NOISE_PERIOD", "AY_MIXER",
+          "AY_A_VOLUME", "AY_B_VOLUME", "AY_C_VOLUME",
+          "AY_ENVELOPE_PERIOD_LO", "AY_ENVELOPE_PERIOD_HI", "AY_ENVELOPE_SHAPE",
+          "AY_IO_A", "AY_IO_B"
+        ]]
+      ]
+    }
+  }
+}

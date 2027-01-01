@@ -28,6 +28,7 @@ class _Space(msgspec.Struct, forbid_unknown_fields=True):
     fixed: frozenset[_Name] = frozenset()
     banks: dict[_Name, tuple[_Address, _End]] = {}
     decode: tuple[tuple[_Address, _Address, _Name | None, _Name | None], ...] = ()
+    latches: tuple[tuple[_Name, _Name, tuple[_Name, ...]], ...] = ()
 
 
 class _Document(msgspec.Struct, forbid_unknown_fields=True):
@@ -110,12 +111,16 @@ def _compile(spec):
             if any(not ((match ^ v) & mask & m) for m, v, _ in rules[direction]):
                 raise ValueError("ambiguous address decode")
             rules[direction].append((mask, match, Named(name, None, match)))
+    known = {r.name for r in names.values()} | {r.name for rs in rules.values() for *_, r in rs}
+    if any(not {select, data} <= known for select, data, _ in spec.latches):
+        raise ValueError("unknown latch register")
     return Space(
         Model({}, mirrors=spec.mirrors, names=names.get),
         spec.volatile,
         spec.regions,
         spec.banks,
         rules,
+        spec.latches,
     )
 
 
@@ -128,6 +133,7 @@ class Space:
     regions: tuple
     banks: dict
     rules: dict
+    latches: tuple = ()
 
     @cached_property
     def volatile(self):
@@ -189,14 +195,29 @@ class Profile:
         return None
 
     def observe(self, record):
-        """Build a Program.run observer for accesses to named registers."""
+        """Build a Program.run observer for accesses to named registers.
+
+        An access through a latched register takes the name its last selection gives it. The
+        selection lasts as long as the observer, so one observer can follow several calls.
+        """
+        selects, windows, selected = {}, {}, {}
+        for space, spec in self.spaces.items():
+            for select, data, names in spec.latches:
+                selects[space, select] = space, data
+                windows[space, data] = names
 
         def visit(_site, access, address, value):
             if access is None or access.direction == "fetch":
                 return
             space = "port" if access.role == "port" else "memory"
             if reg := self.resolve(space, address, access.direction):
-                record(Event(space, address, access.direction, value, reg.name, reg.index))
+                key = space, reg.name
+                name, latch = reg.name, selected.get(key)
+                if latch is not None and latch < len(windows[key]):
+                    name = windows[key][latch]
+                elif key in selects and access.direction == "write":
+                    selected[selects[key]] = value
+                record(Event(space, address, access.direction, value, name, reg.index))
 
         return visit
 

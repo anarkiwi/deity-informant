@@ -28,7 +28,7 @@ and follow the [toolchain setup](docs/cgen.md).
 
 ## Use
 
-[Machine profiles](docs/machine-profiles.md) cover C64, ZX Spectrum 48K, Atari 2600 and Atari 7800.
+[Machine profiles](docs/machine-profiles.md) cover C64, ZX Spectrum 48K and 128K, Atari 2600 and Atari 7800.
 
 ```bash
 deity-informant disasm IMAGE --org 0x1000    # illegal-aware disassembly; see docs/lifter.md
@@ -57,6 +57,7 @@ c, h, info = cgen.translate(
 |---|---|---|
 | `cli`, `sleigh/` | console script and SLEIGH overlay over deity-informant-6502's instruction lifter (`deity_informant_6502.isa`), VM and SLEIGH module | [lifter](docs/lifter.md) |
 | `crates/`, `_native` | whole-program lifting and replay over deity-informant-6502's P-Code IR | [native](docs/native.md) |
+| `ay`, `tools/ay_lift.py` | ZX Spectrum AY music files, a song lifted to C and replayed over its length | [instruction programs](docs/instruction-programs.md#lift-ay-music) |
 | `portable`, `portable_replay` | Flat instruction programs, IR observations, MLIR and C99 replay | [instruction programs](docs/instruction-programs.md) |
 | `wholeprog` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |

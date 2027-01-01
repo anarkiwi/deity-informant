@@ -1,1 +1,1 @@
-deity-informant-z80[reference] @ https://codeload.github.com/anarkiwi/deity-informant-z80/tar.gz/c8f456fd61a59412c64d0031ec12b11629e3f35b#sha256=9f114e2f2ae7a6b6e6900eb0e892e346f78de913d6183fa870181475bfa3fe5e
+deity-informant-z80[reference]==0.2.0

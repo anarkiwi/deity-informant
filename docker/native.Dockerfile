@@ -62,9 +62,9 @@ RUN pip install --no-cache-dir --no-deps /wheels/*.whl \
     && python -c "from deity_informant import NATIVE; from deity_informant.cgen import mlir; assert NATIVE and mlir.runner() == [] and mlir.DOCKERFILE.is_file()" \
     && deity-informant emit-sleigh
 # Only tests, tools and docs are copied so imports resolve to the installed wheel.
-COPY README.md pyproject.toml ./
+COPY README.md pyproject.toml fixtures.toml ./
 COPY docs docs
 COPY tests tests
 COPY tools tools
 COPY crates/di-lift/tests/progs.rs crates/di-lift/tests/progs.rs
-CMD ["pytest", "tests", "-n", "auto", "--dist=worksteal", "-q"]
+CMD ["pytest", "tests", "-n", "auto", "--dist=worksteal", "--fixture-required", "-q"]

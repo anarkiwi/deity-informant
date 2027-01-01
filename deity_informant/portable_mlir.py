@@ -3,6 +3,49 @@
 from .integer_ops import BIN, CMP, SHIFT
 
 
+def _operands(block, modulus):
+    """Constants that are whole operand fields of the code bytes, as ``{value: (first byte,
+    offset from the field)}``. A byte any other constant derives from is not a field's."""
+    pc, fields, derived = block.instruction.site.pc.offset, {}, set()
+    for op in block.instruction.operations:
+        for v in op.inputs:
+            if v.space != "c" or not v.origins:
+                continue
+            at = [(a.offset - pc) % modulus for a in v.origins]
+            if len(at) == v.width and at == list(range(at[0], at[0] + v.width)):
+                field = int.from_bytes(block.code[at[0] : at[0] + v.width], "little")
+                fields[v] = at[0], (v.offset - field) % (1 << (8 * v.width))
+            else:
+                derived.update(at)
+    return {
+        v: (at, delta)
+        for v, (at, delta) in fields.items()
+        if derived.isdisjoint(range(at, at + v.width))
+    }
+
+
+def _merge(variants, modulus):
+    """Group the variants of an instruction that differ only in the values of operand fields,
+    as ``(block, {value: field})``, the fields empty for an encoding seen once."""
+    groups = {}
+    for block in variants:
+        operands = _operands(block, modulus)
+        free = {at + i for v, (at, _) in operands.items() for i in range(v.width)}
+        code = tuple(None if i in free else b for i, b in enumerate(block.code))
+        ops = tuple(
+            (
+                op.opcode,
+                op.aux,
+                op.output,
+                tuple((operands.get(v, v), v.width) for v in op.inputs),
+                block.accesses[i].role if i in block.accesses else None,
+            )
+            for i, op in enumerate(block.instruction.operations)
+        )
+        groups.setdefault((code, ops), []).append((block, operands))
+    return [(g[0][0], g[0][1] if len(g) > 1 else {}) for g in groups.values()]
+
+
 class _Body:
     def __init__(self, program):
         self.lines = []
@@ -11,6 +54,7 @@ class _Body:
         self.modulus = program.modulus
         self.bytes = {}
         self.block = None
+        self.fields = {}
 
     def value(self, text):
         name = f"%v{len(self.lines)}"
@@ -29,8 +73,27 @@ class _Body:
     def literal(self, number, bits):
         return self.value(f"arith.constant {number} : i{bits}")
 
+    def code(self, pc, i):
+        at = self.index((pc + i) % self.modulus)
+        return self.value(f"memref.load %ram[{at}] : {self.memory}")
+
+    def field(self, pc, v, at, delta):
+        """Load an operand from the code. Its instruction can overwrite it, so loads come
+        before the body."""
+        bits = 8 * v.width
+        word = self.cast(self.code(pc, at), 8, bits)
+        for i in range(1, v.width):
+            part, shift = self.cast(self.code(pc, at + i), 8, bits), self.literal(8 * i, bits)
+            part = self.value(f"arith.shli {part}, {shift} : i{bits}")
+            word = self.value(f"arith.ori {word}, {part} : i{bits}")
+        if delta:
+            word = self.value(f"arith.addi {word}, {self.literal(delta, bits)} : i{bits}")
+        return word
+
     def read(self, v):
         bits = 8 * v.width
+        if v in self.fields:
+            return self.fields[v]
         if v.space == "c":
             return self.literal(v.offset, bits)
         word = None
@@ -112,9 +175,11 @@ class _Body:
         target = self.literal(pc, 32)
         self.lines.append(f"func.return {target} : i32")
 
-    def body(self, block):
+    def body(self, block, operands):
         self.block = block
         self.bytes.clear()
+        pc = block.instruction.site.pc.offset
+        self.fields = {v: self.field(pc, v, *where) for v, where in operands.items()}
         for i, op in enumerate(block.instruction.operations):
             args = [self.read(v) for v in op.inputs]
             kind = op.opcode
@@ -152,21 +217,24 @@ class _Body:
         self.direct(block.fall)
 
     def guarded(self, pc, variants):
-        for n, block in enumerate(variants):
+        merged = _merge(variants, self.modulus)
+        for n, (block, operands) in enumerate(merged):
+            free = {at + i for v, (at, _) in operands.items() for i in range(v.width)}
             label = f"v{pc}_{n}"
             self.lines.append(f"^{label}:")
             matches = None
             for i, expected in enumerate(block.code):
-                at = self.index((pc + i) % self.modulus)
-                byte = self.value(f"memref.load %ram[{at}] : {self.memory}")
+                if i in free:
+                    continue
+                byte = self.code(pc, i)
                 constant = self.literal(expected, 8)
                 equal = self.value(f"arith.cmpi eq, {byte}, {constant} : i8")
                 matches = (
                     equal if matches is None else self.value(f"arith.andi {matches}, {equal} : i1")
                 )
-            miss = f"v{pc}_{n+1}" if n + 1 < len(variants) else "unknown"
+            miss = f"v{pc}_{n+1}" if n + 1 < len(merged) else "unknown"
             self.lines.extend([f"cf.cond_br {matches}, ^body{label}, ^{miss}", f"^body{label}:"])
-            self.body(block)
+            self.body(block, operands)
 
 
 def emit(program):

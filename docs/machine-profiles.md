@@ -32,6 +32,7 @@ the host. The static model has no read-side effects of its own.
 |---|---|
 | `c64` | Canonical names, repeated registers, volatile windows, mirrors and SID field packing from [Vagrant Moses](https://github.com/anarkiwi/vagrant-moses/releases/tag/v0.72.0) |
 | `spectrum48` | [ZX Spectrum 48K](https://worldofspectrum.org/faq/reference/48kreference.htm) screen and attribute regions, even ULA ports with separate read and write names |
+| `spectrum128` | [ZX Spectrum 128K](https://worldofspectrum.org/faq/reference/128kreference.htm) regions, ULA, memory bank port and the AY-3-8912's registers by selection. The chip and bank ports are matched at odd addresses only, as an access that selects two devices has one name. |
 | `atari2600` | [TIA, RIOT](https://www.atariage.com/2600/programming/2600_101/docs/stella.html) and principal RAM with partial address decoding |
 | `atari7800` | [Native 7800](https://7800.8bitdev.org/index.php/7800_Software_Guide) TIA, MARIA, RIOT and principal RAM windows, including the conventional INPTCTRL setup address |
 
@@ -58,6 +59,12 @@ be identifiers. See the [Spectrum example](https://github.com/anarkiwi/deity-inf
 | `mirrors` | `[start, end, period]` mapping onto the first period |
 | `banks` | Object mapping a device key to `[primary, size]` |
 | `decode` | `[mask, match, read_name, write_name]` matches `address & mask == match`. A null name disables that direction. |
+| `latches` | `[select_name, data_name, names]` where the value last written to the select register picks the name of a data access. A value beyond the names leaves `data_name`. |
+
+Only `observe` applies latches, as a name then depends on earlier writes. An observer keeps its
+selections, so use one observer for consecutive calls. On a board with two AY chips, a write
+that switches chips leaves `data_name` until the next register selection, and both chips'
+registers have the same names.
 
 Use `profile.resolve(space, address, direction)` for direction-dependent
 rules. Named canonical registers have priority. The generic

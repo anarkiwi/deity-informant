@@ -221,6 +221,10 @@ class _State:
         return block.fall
 
 
+class Unlifted(ValueError):
+    """Execution reached an instruction encoding the program does not hold."""
+
+
 class Program:
     """A cache of lifted instructions keyed by PC and exact fetched bytes.
 
@@ -254,7 +258,7 @@ class Program:
             if _window(memory, pc, len(block.code)) == block.code:
                 return block
         if not discover:
-            raise ValueError(f"unlifted instruction at {pc:#x}")
+            raise Unlifted(f"unlifted instruction at {pc:#x}")
         site = ir.Site(ir.Address("m", pc), "flat", len(variants))
         data = _window(memory, pc, self.fetch_bytes)
         ins = self.provider.effects(site, data)
