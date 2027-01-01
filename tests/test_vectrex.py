@@ -87,10 +87,15 @@ def test_refusals(vecx, system):
         with pytest.raises(ValueError, match="8K system ROM"):
             with lifter.machine(vecx, *roms):
                 pass
-    stuck = bytearray(rom)
-    stuck[0x1000:0x1002] = b"\x20\xfe"
-    with lifter.machine(vecx, bytes(stuck), b"\0") as lib:
-        steps = lifter.reference(lib, lifter.image(bytes(stuck), b"\0"), 1)
-        next(steps)
-        with pytest.raises(ValueError, match="does not reach 0xf192 from 0xf000"):
+    stuck = b"\x20\xfe"  # BRA to itself
+    # Time out timer 1 with its interrupt enabled and allowed: LDA #$C0, STA $D00E,
+    # STA $D005, ANDCC #$EF, BRA to itself.
+    interrupt = bytes.fromhex("86 c0 b7 d0 0e b7 d0 05 1c ef 20 fe")
+    for code, message in ((stuck, "does not reach 0xf192 from 0xf000"), (interrupt, "interrupt")):
+        changed = bytearray(rom)
+        changed[0x1000 : 0x1000 + len(code)] = code
+        with lifter.machine(vecx, bytes(changed), b"\0") as lib:
+            steps = lifter.reference(lib, lifter.image(bytes(changed), b"\0"), 1)
             next(steps)
+            with pytest.raises(ValueError, match=message):
+                next(steps)

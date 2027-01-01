@@ -67,12 +67,19 @@ int host_reset(void) {
   return 0;
 }
 
-/* Run to the stop address. Return the number of accesses, or -1 past a limit.
- */
+/* Whether the VIA requests an interrupt that the I flag allows. */
+static int interrupted(void) {
+  return !(registers.cc & 0x10) && (bus_read(0xd00d) & 0x80);
+}
+
+/* Run to the stop address. Return the number of accesses, -1 past a limit or
+ * -2 at an interrupt. */
 int host_run(unsigned stop, unsigned limit) {
   count = 0;
   do {
     unsigned char opcode = bus_read(registers.pc);
+    if (interrupted())
+      return -2;
     clearing = opcode == 0x0f || opcode == 0x6f || opcode == 0x7f;
     vecx_emu(1);
     snapshot();

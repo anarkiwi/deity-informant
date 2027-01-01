@@ -122,7 +122,8 @@ sound chip's register writes from the port strobes.
 lift refuses a cartridge that stops calling it. Each half frame must leave vecx's RAM, registers
 and ordered VIA accesses. The half-carry flag is not compared, as the processor leaves it undefined
 after subtraction. No button is pressed. Bank-switched cartridges, the mirrors of RAM and
-instructions that wait for an interrupt, such as the CWAI in Bedlam, are outside this path.
+interrupts are outside this path. The lift refuses a run that takes an interrupt, as Bedlam does
+with CWAI and Spike in its speech.
 
 ## Provider contract
 

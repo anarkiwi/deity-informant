@@ -24,6 +24,8 @@ CART, RAM, SYSTEM = 0x0000, 0xC800, 0xE000
 #: frame is a call from each to the other, as a call cannot end where it starts.
 FRAME, POLL = 0xF192, 0xF19E
 WRITE = 0x100
+#: What the host returns where the program would take an interrupt.
+INTERRUPT = -2
 #: H is undefined after a subtraction, where vecx and the lift differ. Only DAA reads it.
 DEFINED = Registers(*[0xFFFF] * 5, 0xFF, 0xDF).pack()
 
@@ -62,6 +64,8 @@ def reference(lib, memory, frames):
     yield state
     for stop in (FRAME, *(POLL, FRAME) * frames):
         count = lib.host_run(stop, LIMIT)
+        if count == INTERRUPT:
+            raise ValueError("the program takes an interrupt, which a lift does not model")
         if count < 0:
             raise ValueError(f"the program does not reach {stop:#x} from {entry:#x}")
         ports = tuple(
