@@ -1,41 +1,24 @@
 """Lift a song of an AY/EMUL file to C and replay its whole length against a Z80 emulator."""
 
 import argparse
-from contextlib import suppress
 from pathlib import Path
-from typing import NamedTuple
 
 from deity_informant_emitc import emit
 from deity_informant_z80 import Z80
 from deity_informant_z80.corpus import REGISTERS, STATE
 from deity_informant_z80.provider import PAIRS
 from deity_informant_z80.reference import Machine
+import flat_lift
+from flat_lift import LIMIT, Call, State
 from tqdm import tqdm
 
 from deity_informant import ay
-from deity_informant.portable import Program, Unlifted
-from deity_informant.portable_replay import compiled
+from deity_informant.portable import Program
 
 #: The return address of every call, inside the area the format fills with RET.
 STOP = 4
-LIMIT = 1_000_000
 #: The I register the format's player sets.
 INTERRUPT_PAGE = 3
-#: Calls interpreted to collect encodings each time the compiled program lacks one.
-WINDOW = 16
-
-
-class State(NamedTuple):
-    memory: bytes
-    registers: bytes
-
-
-class Call(NamedTuple):
-    """One reference call: its entry, ordered port accesses and the state it leaves."""
-
-    entry: int
-    ports: tuple
-    after: State
 
 
 def start(song):
@@ -74,22 +57,8 @@ def reference(song, count):
             if cpu.halted or not cpu.ticks_to_stop:
                 raise ValueError(f"call of {entry:#x} does not return")
         state = State(bytes(cpu.memory), cpu.registers)
-        yield Call(entry, tuple(ports), state)
+        yield Call(entry, STOP, tuple(ports), state)
         ports.clear()
-
-
-def replay(run, state, calls, **options):
-    """Check ``calls`` in order from ``state``. Return how many ran before an unlifted one."""
-    for n, call in enumerate(calls):
-        inputs = bytes(value for kind, _, value in call.ports if kind == "in")
-        try:
-            got = run(*enter(state), call.entry, STOP, limit=LIMIT, inputs=inputs, **options)
-        except Unlifted:
-            return n
-        if (got.ports, got.memory, got.registers) != (call.ports, *call.after):
-            raise AssertionError(f"lift differs from the emulator in call {n} of {call.entry:#x}")
-        state = call.after
-    return len(calls)
 
 
 def lift(song, count, *, progress=True):
@@ -99,19 +68,8 @@ def lift(song, count, *, progress=True):
     calls = list(
         tqdm(reference(song, count), "Emulate", count + 1, unit="call", disable=not progress)
     )
-    states = [start(song), *(call.after for call in calls)]
     program = Program(Z80, register_bytes=REGISTERS.size, fetch_bytes=4)
-    done = 0
-    with tqdm(total=len(calls), desc="Lift", unit="call", disable=not progress) as tally:
-        while done < len(calls):
-            replay(program.run, states[done], calls[done : done + WINDOW], discover=True)
-            # Code no call has run is a convenience: where it cannot be lifted it stays a trap.
-            with suppress(NotImplementedError):
-                program.discover(states[done].memory, tuple(program.blocks), stops=[STOP])
-            with compiled(program) as runner:
-                done = replay(runner.run, states[0], calls)
-            tally.update(done - tally.n)
-    return program, calls
+    return flat_lift.lift(program, start(song), calls, enter=enter, progress=progress), calls
 
 
 def main(argv=None):

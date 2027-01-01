@@ -1,1 +1,2 @@
 deity-informant-z80[reference]==0.2.0
+deity-informant-6809==0.1.0

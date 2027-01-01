@@ -18,10 +18,12 @@ layout, addressing rules and control transfers.
   block operations, alternate and indexed registers, and separate port accesses.
   Its [corpus](https://github.com/anarkiwi/deity-informant-z80/blob/main/docs/corpus.md)
   includes synthetic routines, compiler-generated code and ZX0 decoders.
+- The [6809 provider](https://github.com/anarkiwi/deity-informant-6809/blob/main/docs/provider.md)
+  uses `M6809.effects`. It covers every documented encoding that needs no interrupt model.
 
-The [flat backend](instruction-programs.md) takes either provider through
+The [flat backend](instruction-programs.md) takes any of these providers through
 direct discovery, checked execution, observation snapshots and executable
-MLIR to C99. It handles dynamic code variants and flat RAM. Interrupts,
+MLIR to C99. It handles dynamic code variants, flat RAM and memory-mapped devices. Interrupts,
 timing and machine-specific mappings are outside its scope.
 
 The rest of this guide follows the NMOS pipeline, using C64 SID playroutines
@@ -54,6 +56,7 @@ Dependencies point one way. Each library depends only on the libraries above it 
 | deity-informant-ir | Shared representation | Instruction and operand types, typed snapshots, access identities and the Rust and Python codecs | CPU semantics |
 | deity-informant-6502 | NMOS instruction semantics | Opcode tables, lengths, cycles, P-Code templates, ALU, reference VM and SLEIGH | Whole-program proofs |
 | deity-informant-z80 | Z80 CPU | Instruction effects, flat program inputs and emulator reference | Whole-program lifting or device models |
+| deity-informant-6809 | 6809 CPU | Instruction effects and flat program inputs | Interrupts, whole-program lifting or device models |
 | deity-informant-analysis | Static analysis | Graphs, lattice operations, masks and worklists. The NMOS extra adds flow, ranges, VSA, frontier and the native solver. | Collecting run evidence |
 | jennings | Executing code natively, deciding nothing | the native NMOS 6510 core, bus, banked `NativeMemory`, the device C ABI (`machine`), assembler, ACME, the py65 surface | ISA tables of its own; analysis; disassembly; machine-specific knowledge |
 | dejennings | Presenting code without running it | linear sweep, the recursive-descent driver (over deity-informant-analysis's successors, resolution and unreachable sides), byte classes, CPU-port banking and hardware names (from vagrant-moses' memory map), labels and symbol files, cross references, text, ACME source and its round trip through jennings' assembler, the py65-compatible instruction text, loaders of PRG, VICE snapshot, dump and raw images, the disassembling CLI | Deciding successors, computed targets or unreachable sides itself; importing deity-informant-evidence or deity-informant-memory (run facts and extents enter as plain data); C |

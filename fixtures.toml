@@ -22,3 +22,63 @@ sources = ["https://raw.githubusercontent.com/chris-y/AY/93ae7418716010e43ec4af5
 filename = "Real_2.ay"
 sha256 = "28bc802163a776003e1583d0ced4f70be08737381d46b040c3196ec6b24b0f0a"
 sources = ["https://raw.githubusercontent.com/chris-y/AY/93ae7418716010e43ec4af555dee0393c1b96cd5/music/ay/misc/KSA/Real_2.ay"]
+
+[fixtures.e6809-c]
+filename = "e6809.c"
+sha256 = "630bfd4d75cfad892dd46bc6ca88ea2b7bd4e2a9ae2550c46fb1a77a80d32e98"
+sources = ["https://raw.githubusercontent.com/libretro/libretro-vecx/12140f798801cff7e4d132b4eb6f0483538ed243/e6809.c"]
+
+[fixtures.e6809-h]
+filename = "e6809.h"
+sha256 = "fdaf445eebaee5c9ce394f850961688a5902b7f5614a3a00d55dbdb47e6b4f2e"
+sources = ["https://raw.githubusercontent.com/libretro/libretro-vecx/12140f798801cff7e4d132b4eb6f0483538ed243/e6809.h"]
+
+[fixtures.osint-h]
+filename = "osint.h"
+sha256 = "82ad6104919a5716143080d9547cdc0f88be3caf5660ce9be93acf9b30b1791d"
+sources = ["https://raw.githubusercontent.com/libretro/libretro-vecx/12140f798801cff7e4d132b4eb6f0483538ed243/osint.h"]
+
+[fixtures.vecx-c]
+filename = "vecx.c"
+sha256 = "3c47b9e650f1cf96c06d22a3703e6e7eac08c5980c766b6e2684a24c8cf8ceea"
+sources = ["https://raw.githubusercontent.com/libretro/libretro-vecx/12140f798801cff7e4d132b4eb6f0483538ed243/vecx.c"]
+
+[fixtures.vecx-h]
+filename = "vecx.h"
+sha256 = "d950ac93ec67c55b8bb136fb621da9d4906d86bae0c9e573508f4db18cd45f1f"
+sources = ["https://raw.githubusercontent.com/libretro/libretro-vecx/12140f798801cff7e4d132b4eb6f0483538ed243/vecx.h"]
+
+[fixtures.vecx-psg-c]
+filename = "vecx_psg.c"
+sha256 = "4cfb0c7a10092b6271b197acf32cce6f90ab5073ac3695fdd48d08740f7d975c"
+sources = ["https://raw.githubusercontent.com/libretro/libretro-vecx/12140f798801cff7e4d132b4eb6f0483538ed243/vecx_psg.c"]
+
+[fixtures.vecx-psg-h]
+filename = "vecx_psg.h"
+sha256 = "8868628bbcf8c2f3ab003764e5691e5220ebad0702e0c2bcad03ce2ce7b878f3"
+sources = ["https://raw.githubusercontent.com/libretro/libretro-vecx/12140f798801cff7e4d132b4eb6f0483538ed243/vecx_psg.h"]
+
+[fixtures.vectrex-system]
+filename = "system.bin"
+sha256 = "320ccdcc1b5632ebde310b6416c26f49e2faa02c6b485a5e142a22dc616d0d14"
+sources = ["https://raw.githubusercontent.com/libretro/libretro-vecx/12140f798801cff7e4d132b4eb6f0483538ed243/bios/system.bin"]
+
+[fixtures.spike]
+filename = "Spike-1983.vec"
+sha256 = "fb181fbd73f853b29e465a99dfdb2a0c50e1c135c10838eae4f4d719e3f9a7d0"
+sources = ["https://archive.org/download/vectrex-spike/Spike-1983.vec"]
+
+[fixtures.berzerk]
+filename = "Berzerk-1982.vec"
+sha256 = "4a6e422e0ddcdad1a37671681664cccbce976db11ae3f6ac360db4498d17c5e2"
+sources = ["https://archive.org/download/vectrex-berzerk/Berzerk-1982.vec"]
+
+[fixtures.rip-off]
+filename = "Rip-Off-1982.vec"
+sha256 = "028fbe617dd8a6f861008ae97ba6a52ca133f5a1e3ea717ac9f85e17ac1fa359"
+sources = ["https://archive.org/download/vectrex-ripoff/Rip-Off-1982.vec"]
+
+[fixtures.scramble]
+filename = "Scramble-1982.vec"
+sha256 = "c28338139608ff202ad69210db049f5dd9d2fe9298c19ca53af79e2c61ff29ff"
+sources = ["https://archive.org/download/vectrex-scramble/Scramble-1982.vec"]

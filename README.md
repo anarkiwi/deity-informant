@@ -8,9 +8,10 @@ so different architectures can use the same graph and dataflow algorithms.
 |---|---|---|
 | NMOS 6502 and 6510 | [deity-informant-6502](https://github.com/anarkiwi/deity-informant-6502) | Instruction effects, reference execution, whole-program lifting, replay and C99 generation |
 | Z80 | [deity-informant-z80](https://github.com/anarkiwi/deity-informant-z80) | [Flat program lifting, replay and C99 generation](docs/instruction-programs.md), register aliases and ordered port I/O |
+| 6809 | [deity-informant-6809](https://github.com/anarkiwi/deity-informant-6809) | [Flat program lifting, replay and C99 generation](docs/instruction-programs.md), memory-mapped devices |
 
 The [flat program backend](docs/instruction-programs.md) consumes instruction
-effects from either provider. The native NMOS 6502/6510 backend also supports
+effects from each provider. The native NMOS 6502/6510 backend also supports
 whole-program optimization and certified run facts. Both use
 [EmitC](https://github.com/anarkiwi/deity-informant-emitc) for C99 output.
 See the [stack guide](docs/stack.md#cpu-support) for provider limits.
@@ -58,6 +59,7 @@ c, h, info = cgen.translate(
 | `cli`, `sleigh/` | console script and SLEIGH overlay over deity-informant-6502's instruction lifter (`deity_informant_6502.isa`), VM and SLEIGH module | [lifter](docs/lifter.md) |
 | `crates/`, `_native` | whole-program lifting and replay over deity-informant-6502's P-Code IR | [native](docs/native.md) |
 | `ay`, `tools/ay_lift.py` | ZX Spectrum AY music files, a song lifted to C and replayed over its length | [instruction programs](docs/instruction-programs.md#lift-ay-music) |
+| `tools/vectrex_lift.py` | Vectrex cartridges lifted to C with the system ROM and replayed by frame | [instruction programs](docs/instruction-programs.md#lift-a-vectrex-cartridge) |
 | `portable`, `portable_replay` | Flat instruction programs, IR observations, MLIR and C99 replay | [instruction programs](docs/instruction-programs.md) |
 | `wholeprog` | whole-program lifting to native code | [wholeprog](docs/wholeprog.md) |
 | `records` | machine call records a lift is checked against | [records](docs/records.md) |

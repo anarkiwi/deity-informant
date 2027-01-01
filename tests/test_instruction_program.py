@@ -165,3 +165,48 @@ def test_reject_invalid_effects(opcode, space, offset, width, error):
     program = _tiny((ir.Op(opcode, (ir.Value(space, offset, width, ()),)),))
     with pytest.raises(ValueError, match=error):
         program.discover(bytes(256), [0])
+
+
+def test_volatile_ranges():
+    """Fixed and computed data addresses reach the device or the RAM by the same ranges."""
+    _native()
+    memory, labels = assemble(
+        """
+entry: LDX #2
+loop:  LDA $D0FE,X
+       STA $2FFE,X
+       INX
+       CPX #4
+       BNE loop
+       LDA $3010
+       STA $2000
+       STA $3011
+done:  NOP
+""",
+        0x1000,
+    )
+    image = bytearray(memory)
+    image[0xD0FE:0xD102] = bytes.fromhex("aa bb cc dd")
+    program = wholeprog.PortableProgram(
+        Nmos,
+        register_bytes=len(call_layout.INITIAL),
+        fetch_bytes=call_layout.MAX_INSTRUCTION,
+        scalar_temporaries=True,
+        volatile=((0x3000, 0x3002), (0x3010, 0x3012), (0xD101, 0xE000)),
+    )
+    args = bytes(image), call_layout.INITIAL, labels["entry"], labels["done"]
+    options = {"limit": 99, "inputs": b"\x11\x22"}
+    result = program.run(*args, discover=True, **options)
+    data = [p for p in result.ports if p[0] == "out" or p[1] in (0xD101, 0x3010)]
+    assert data == [
+        ("out", 0x3000, 0xCC),
+        ("in", 0xD101, 0x11),
+        ("out", 0x3001, 0x11),
+        ("in", 0x3010, 0x22),
+        ("out", 0x3011, 0x22),
+    ]
+    assert result.memory[0x2000] == 0x22 and result.memory[0x3000:0x3012] == bytes(18)
+    with compiled(program) as runner:
+        assert runner.run(*args, **options) == result
+    with pytest.raises(ValueError, match="volatile range"):
+        Program(Nmos, register_bytes=8, fetch_bytes=3, volatile=((5, 5),))
