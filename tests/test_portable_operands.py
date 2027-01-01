@@ -208,3 +208,23 @@ end:
     assert "cpu_port_0001" in text
     custom, _, _ = cgen.render(program, "t.h", prefix, layout=[Table(1, 1, "bank_switch")])
     assert "bank_switch" in custom and "cpu_port_0001" not in custom
+
+
+def test_redundant_writeback_preserves_operand_fetch(prefix):
+    source = """
+init:   RTS
+play:   LDA #2
+        STA $C000
+        STA play+1
+        RTS
+end:
+"""
+    p, labels = lifted(source)
+    addr = labels["play"] + 1
+    assert p.proof.fetches[addr] == (2,)
+    with inventory.collect():
+        text, header, info = cgen.render(p, "t.h", prefix)
+    (key,) = [k for k, a in info["state"]["vars"].items() if a == addr]
+    assert f"const uint8_t {key} = 2;" in header
+    assert info["inventory"]["operand_sinks"][addr] == ["io_data"]
+    assert f"io_write(49152u, lda_immediate_{addr:04x});" in text

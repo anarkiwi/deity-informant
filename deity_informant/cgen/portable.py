@@ -848,9 +848,20 @@ def materialize(mod, states, prologue, *, stable=False, layout=None, preserve_lo
         )
     # A constant global can fold into an instruction even when its initializer varies.
     readonly = set()
-    if preserve_loads or mod.proof is None or len(states) > 1:
+    defer = preserve_loads or mod.proof is None or len(states) > 1
+    if defer:
         readonly.update(obj.name for obj in objects if not obj.writable)
         readonly.update(obj.origin for obj in objects if obj.origin)
+    else:
+        # Keep the promoted operand itself as evidence of a certified instruction fetch.
+        readonly.update(
+            obj.name
+            for obj in objects
+            if not obj.writable
+            and obj.name in mod.scalars
+            and mod.operand_cells[obj.low]
+            and obj.low in (mod.proof.fetches or {})
+        )
     passes = MLIR.module("canonicalize", "cse", "symbol-dce").flags()
     modules = []
     for state, (label, image, rows) in enumerate(states):
@@ -864,7 +875,7 @@ def materialize(mod, states, prologue, *, stable=False, layout=None, preserve_lo
                 state,
                 mod.padding.get(obj.name, ()),
                 public=mod.proof is not None and (obj.writable or obj in mod.carried),
-                defer_constants=bool(readonly),
+                defer_constants=defer or obj.name in readonly,
             )
         )
         lines.extend(body)
