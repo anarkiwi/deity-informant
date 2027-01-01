@@ -191,7 +191,7 @@ from the orchestrator.
 5. Preserve `_unproven`, `_only_run`, `_fields` over all candidate bytes and
    overrun store guards. Re-lift when paths, guards, fields or state adjustments
    require it. Check `cgen.__init__`, `cgen.__main__`, `smc/{banked,exercise,outcomes}`
-   and callers in `tools/{wplift,cgenplay,liftime}.py` for legacy type checks,
+   and callers in `tools/{wplift,cgenplay}.py` for legacy type checks,
    module strings, serialized inputs and imports.
 
 ## Acceptance and dependency removal

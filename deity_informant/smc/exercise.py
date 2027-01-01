@@ -26,8 +26,29 @@ def exercise(case, *, timed=False, score=False):
         labels["play"],
         (labels["init"], labels["end"]),
         case.plays,
+        volatile=_VOLATILE,
+        devices=_C64,
         timed=timed,
         score=score,
+    )
+
+
+def prepare(
+    image, init, play, loaded, plays=None, *, initial=0, volatile=(), devices=None, tables=None
+):
+    """Certify a prepared image from init through a fixed count or every play call."""
+    if (plays is not None and plays < 1) or not 0 <= initial <= 255:
+        raise ValueError("expected positive play count and byte init argument")
+    states = provenance.starts(bytes(image), init, volatile, [initial])
+    proof = runfacts.certify([s.memory for s in states], play, volatile, calls=plays)
+    return Translation(
+        loaded=loaded,
+        states=states,
+        proof=proof,
+        prologue="init",
+        iterator=True,
+        devices=devices,
+        tables=tables,
     )
 
 
@@ -39,7 +60,7 @@ def program(
     plays,
     *,
     initial=0,
-    volatile=_VOLATILE,
+    volatile=(),
     devices=None,
     timed=False,
     score=False,
@@ -47,11 +68,11 @@ def program(
     """Certify and replay a single init argument with a fixed number of play calls."""
     if score and not __debug__:
         raise RuntimeError("checked replay requires Python assertions")
-    if plays < 1 or not 0 <= initial <= 255:
-        raise ValueError("expected positive play count and byte init argument")
+    inputs = prepare(
+        image, init, play, loaded, plays, initial=initial, volatile=volatile, devices=devices
+    )
+    proof, states = inputs.proof, inputs.states
     sensitive = [a for lo, hi in volatile for a in range(lo, hi)] if score else ()
-    states = provenance.starts(bytes(image), init, volatile, [initial])
-    proof = runfacts.certify([s.memory for s in states], play, volatile, calls=plays)
     entries = [(init, "init"), (play, "play")]
     calls = [("init", initial)] + [("play", 0)] * plays
     with TemporaryDirectory() as tmp, inventory.collect():
@@ -61,14 +82,7 @@ def program(
             volatile,
             calls,
             Path(tmp) / "lift",
-            translation=Translation(
-                loaded=loaded,
-                states=states,
-                proof=proof,
-                prologue="init",
-                iterator=True,
-                devices=devices or _C64,
-            ),
+            translation=inputs,
             sensitive=sensitive,
             progress=False,
         )

@@ -78,7 +78,7 @@ Beside the layers:
 | pysidtracker | Tracker formats and SID-specific tooling | Consumer of jennings, deity-informant-6502, deity-informant-analysis, vagrant-moses and pypsid |
 | jennings-handler | The C64 reverse-engineering app: loads any C64 file (PRG, VICE snapshot, `.sid`, disk and tape images, archives), runs it for facts and disassembles it | Consumer that composes dejennings, pypsid, vagrant-moses, deity-informant-evidence and deity-informant-memory, and only composes library calls |
 | stairclymer | 6502 superoptimiser | Uses deity-informant-6502 for semantics and deity-informant-analysis for roles |
-| SID applications | SID playroutines lifted: song sets, variants, the table oracle, external assertions, gates | Consumer of all of the above |
+| sidlifter | SID playroutines lifted: song sets, variants, the table oracle, external assertions, gates | Consumer of all of the above |
 | virtuous-cycles | Metric budgets that can only tighten | Generic tool with no stack knowledge. Consumers configure it. |
 
 Inputs and outputs that cross each boundary:

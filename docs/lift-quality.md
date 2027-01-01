@@ -22,7 +22,7 @@ Use `--input FILE.jsonl` to summarize existing rows without compiling.
 A nonzero exit signals a failed check, invalid input or unmatched cohort.
 Structural changes and timing differences are reported independently.
 
-The C64 scorecard uses the [machine profile](machine-profiles.md) exported
+The synthetic C64 cases use the [machine profile](machine-profiles.md) exported
 from Vagrant Moses for device windows, register names and repeated fields. `c_named_io_writes`
 and `c_named_io_reads` count calls with a named constant in the address
 expression in the generated C body. Their denominators are `c_io_writes`
@@ -72,36 +72,32 @@ python -m deity_informant.smc.scorecard --manifest workloads.csv --root /data \
 The same `deity_informant.batch` runner handles
 `deity_informant.smc.corpus`, `deity_informant.cgen.dataset` and the tools
 `analysis_snapshot.py capture`, `smcgen.py`, `fuzzsweep.py`, `cmetrics.py`,
-`cclones.py` and `liftime.py`. Ordered reports retain input order. Fuzz sweeps
-sort failures by seed. For timing comparisons `liftime.py` defaults to one
-worker and serializes jobs with overlapping output paths. Single-worker
-runs execute inline unless profiling is requested or the scorecard needs
-a separate worker for memory measurements.
+and `cclones.py`. Ordered reports retain input order. Fuzz sweeps
+sort failures by seed. Single-worker runs execute inline unless profiling
+is requested or the scorecard needs a separate worker for memory measurements.
 
-## Profile a PSID
+## Profile a program
 
-Run the profiler from the DI checkout with the [test dependencies](testing.md).
-Supply flat PSID files with explicit play addresses. A name before `=` sets
-the output directory name. Otherwise the tool uses the file stem.
+Wrap certification and translation in `profiling.measure()` to collect
+inclusive seconds, call counts, native phases, table extents and facts.
+The profiler temporarily instruments Python functions. Run concurrent
+measurements in separate worker processes.
 
-```sh
-python tools/liftime.py example=player.sid --calls 500 --modes detected,none \
-  --out build/reference --json build/timings.json
-python tools/liftime.py example=player.sid --calls 500 --modes detected,none \
-  --against build/reference --cprofile build/profiles
+```python
+from deity_informant import profiling
+from deity_informant.smc import exercise
+from deity_informant.smc.playroutine import cases
+
+with profiling.measure() as clock:
+    report = exercise.exercise(next(iter(cases())))
+print(clock.report(), clock.native, clock.cost)
 ```
 
-DI certifies the header's start song unless you select a one-based
-`--song`. The default covers every play call. Use `--calls N` for a
-fixed run. For documented lengths, install `pysidtracker` and supply
-`--scope length --hvsc ROOT`. Missing lengths are reported as errors.
-The profiler enables the playroutine iterator and records phase costs,
-C, headers, table extents, certified facts and fold classes. Use the
-scorecard for replay and sanitizer checks.
-
-For external table bounds, pass `--modes detected,oracle --oracle DIR`.
-Provide one deity-informant-memory declaration per input as
-`DIR/NAME.json`. The profiler reads these files as data.
+For a prepared image, `exercise.prepare` returns a certified
+`cgen.Translation` for the play entry. Pass the initial accumulator, loaded
+range, volatile ranges, device model and any declared tables explicitly.
+Omit the call count to certify every call. Use `exercise.program` with a
+positive count and `score=True` for a checked replay.
 
 ## Inputs
 
@@ -109,19 +105,17 @@ Provide one deity-informant-memory declaration per input as
   corpus](smc-scenarios.md#checking-regressions). The source and origin
   identify the program. Use the corpus replay command separately to
   check signature stability.
-* `--manifest FILE.csv --root DIRECTORY` reads local flat PSIDs using
-  pypsid. Supply columns `path,sha256,song,plays` and optionally `player`.
-  Each row selects a one-based subtune and a positive number of play
-  calls. Repeat a digest with different songs to measure alternate states.
-  `states_checked` counts distinct passing (digest, song) pairs.
-  `states_available` sums header subtune counts once per file digest when
-  all are known. Keep input files and generated code private.
-* The PSID runner requires an explicit play address and a payload fitting
-  in 64 KiB. It uses flat RAM, the volatile interval $D000 through $DFFF,
-  and the synthetic runner's SID names. It does not simulate a banked C64,
-  interrupt scheduling or a host-specific device model. For other models
-  call `smc.exercise.program` with `devices`, `volatile` and `score=True`.
-  For a single synthetic case use `smc.exercise.exercise(case, score=True)`.
+* `--input FILE.jsonl` reads measurements from any compatible producer.
+  The workload key is the input digest, initial state and call count.
+  The existing JSON and CSV fields `song` and `songs` identify the state
+  and the number of available states.
+* A file-format adapter can call `scorecard.main(argv, manifest=loader)`.
+  This enables `--manifest FILE.csv --root DIRECTORY`. The worker calls
+  `loader(path, row)` to verify the digest, prepare an image and return
+  the report from `exercise.program`. The adapter owns file parsing and
+  hardware selection. For PSID workloads use the
+  [sidlifter](https://github.com/anarkiwi/sidlifter) commands
+  `sidlifter-scorecard` and `sidlifter-liftime`.
 
 ## Correctness and coverage
 
