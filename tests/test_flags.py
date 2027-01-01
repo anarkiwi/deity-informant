@@ -26,9 +26,9 @@ def settled(prefix, body, args="%a: i8, %b: i8"):
 
 
 def lifted(top):
-    ops = [o for o in top.regions[0][0].ops if o.regions and o.regions[0][0].ops]
+    (fn,) = (o for o in top.regions[0][0].ops if o.prop("sym_name") == "f")
     mod = SimpleNamespace(found=func.Found(), forget=lambda *_: None)
-    return func.Func(ops[0], mod)
+    return func.Func(fn, mod)
 
 
 def written(f):
