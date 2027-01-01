@@ -62,6 +62,7 @@ def test_cartridge(fixture_cache, vecx, system, name):
     assert len({value for register, value in writes if register in (0, 2, 4)}) > 8
 
 
+@pytest.mark.timeout(120)
 @needs_mlir
 def test_command(fixture_cache, vecx, system, tmp_path, capsys):
     lifter, out = tool(), tmp_path / "spike.c"
