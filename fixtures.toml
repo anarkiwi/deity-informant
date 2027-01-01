@@ -82,3 +82,28 @@ sources = ["https://archive.org/download/vectrex-ripoff/Rip-Off-1982.vec"]
 filename = "Scramble-1982.vec"
 sha256 = "c28338139608ff202ad69210db049f5dd9d2fe9298c19ca53af79e2c61ff29ff"
 sources = ["https://archive.org/download/vectrex-scramble/Scramble-1982.vec"]
+
+[fixtures.chips-challenge]
+filename = "Chips_Challenge.sndh"
+sha256 = "789468804e73ee7af17feb137569f812e665b185275ab195f1e448e80c961ef5"
+sources = ["https://archive.org/download/sndh.atari.org-2026/sndh2026_lf.zip/sndh_lf%2FWhittaker_David%2FChips_Challenge.sndh"]
+
+[fixtures.toki]
+filename = "Toki.sndh"
+sha256 = "55623b9065b579c8b298ddb2b87f7c45408638b8d8c4f2c90eea3fe60eefd52b"
+sources = ["https://archive.org/download/sndh.atari.org-2026/sndh2026_lf.zip/sndh_lf%2FLoriaux_Pierre-Eric%2FToki.sndh"]
+
+[fixtures.darkman]
+filename = "Darkman.sndh"
+sha256 = "c9a937bc8832ca904eed0166c91cff3fabc991f6a8b952f4b6f364a6485b3658"
+sources = ["https://archive.org/download/sndh.atari.org-2026/sndh2026_lf.zip/sndh_lf%2FDunn_Jonathan%2FDarkman.sndh"]
+
+[fixtures.dckolors]
+filename = "DCKolors.sndh"
+sha256 = "52e14b03016150627ec0b2d4e6c92cac14ca229174ca237c4bac1821f59aaa65"
+sources = ["https://archive.org/download/sndh.atari.org-2026/sndh2026_lf.zip/sndh_lf%2FTomchi%2FDCKolors.sndh"]
+
+[fixtures.indiana-jones]
+filename = "Indiana_Jones_and_the_Last_Crusade.sndh"
+sha256 = "70296d39fb3a85222ecd4e7a171dcfd935766398ab7904d01b1ad3232c015fc1"
+sources = ["https://archive.org/download/sndh.atari.org-2026/sndh2026_lf.zip/sndh_lf%2FWarhol_David%2FIndiana_Jones_and_the_Last_Crusade.sndh"]

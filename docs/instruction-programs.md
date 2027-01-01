@@ -125,6 +125,30 @@ after subtraction. No button is pressed. Bank-switched cartridges, the mirrors o
 interrupts are outside this path. The lift refuses a run that takes an interrupt, as Bedlam does
 with CWAI and Spike in its speech.
 
+## Lift SNDH music
+
+`deity_informant.sndh` reads unpacked SNDH files, the Atari ST counterpart of PSID. Each has init
+and play routines, a play rate, and its tunes' lengths in play calls. `tools/sndh_lift.py` lifts a
+tune to C and replays init and every play call of its length. The reference is
+[Musashi](https://github.com/kstenerud/Musashi), from the
+[machine68k](https://github.com/cnvogelg/machine68k) package.
+
+```sh
+pip install -e . pyfixturecache -r docker/provider-requirements.txt
+fixturecache fetch fixtures.toml
+python tools/sndh_lift.py "$(fixturecache path fixtures.toml toki)" -o build/toki.c
+```
+
+The RAM holds the exception vectors, the tune and a stack, in units of 64K. Accesses past it are
+port accesses by byte, in the 68000's order: most instructions write a long's low word first, and
+CLR, Scc and MOVE from SR read what they write. The host adds both to Musashi, which models
+neither. Device registers read as last written, and the YM2149's by selection.
+
+`--tune` selects a tune by number from one. `--calls` replaces the length, which some files leave
+open. The lift refuses a tune that takes an exception, such as an operating system call, turns on
+an MFP timer's interrupt, uses memory that is neither RAM nor a device, or does not return. Timer
+effects and samples are outside this path, as is the STE's DMA sound, which plays from RAM.
+
 ## Provider contract
 
 * There are 8, 16 or 24 address bits. The image is the RAM, which has `memory_bytes` from address

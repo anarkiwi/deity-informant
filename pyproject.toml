@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.111.0"
+version = "0.112.0"
 description = "NMOS 6510 toolkit on the CPU provider's P-Code: whole-program lifting to native code and C, and a 6510 Ghidra/pypcode SLEIGH module with self-modifying-code constructors."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -84,7 +84,7 @@ line-length = 100
 [tool.pylint.main]
 jobs = 0
 init-hook = "import sys; sys.path.insert(0, 'tools')"
-extension-pkg-allow-list = ["deity_informant._native", "deity_informant_6502._native"]
+extension-pkg-allow-list = ["deity_informant._native", "deity_informant_6502._native", "machine68k"]
 
 [tool.pylint.format]
 max-line-length = 100
