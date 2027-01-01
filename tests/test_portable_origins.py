@@ -1,9 +1,13 @@
 """Producer and storage proofs at the executable MLIR boundary."""
 
+from types import SimpleNamespace
+
+import pytest
+
 import test_certified as certified
 import test_cgen as cg
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant.cgen import mlir, planner, portable_origins
+from deity_informant.cgen import inventory, mlir, planner, portable_cursors, portable_origins
 
 pytestmark = cg.pytestmark
 
@@ -236,3 +240,57 @@ def test_packed_lanes_pair_only_at_the_same_rank(prefix):
     assert not paired(body.replace("%x, %hbase", "%y, %hbase"))
     assert not paired(body.replace("%ht, %one", "%ht, %zero"))
     assert not paired(body.replace("get_global @hi", "get_global @lo"))
+
+
+FOLDED = """
+  func.func private @lookup(%base:i16,%offset:i16) -> i8 {
+    %v=arith.constant -2 : i8
+    return %v : i8
+  }
+  func.func @play(%i:i16,%j:i16) -> i8 {
+    %v=func.call @lookup(%i,%j) : (i16,i16) -> i8 loc("tables:3")
+    return %v : i8
+  }
+"""
+
+
+def test_folded_read_is_not_a_runtime_access(prefix):
+    origins = _origins(prefix, FOLDED)
+    load = mlir.Op("memref.load", ["%value"], ["%bytes", "%i"], "", [], pc=37, view_id=3)
+    source = SimpleNamespace(name="play", walk=lambda: [load])
+    obj = SimpleNamespace(name="array", writable=False)
+    mod = SimpleNamespace(
+        funcs=[source], proof=None, storage={load: obj}, copies_of=lambda _, pc: [pc]
+    )
+    locations = {'"tables:3"'}
+    report = inventory._semantic(mod, origins, locations)
+    assert not report["tables"]
+    (row,) = report["folded_table_reads"]
+    assert row["value"] == 254 and row["object"] == "array" and row["pcs"] == [37]
+    assert row["recovered"] and not row["write"]
+    assert not portable_cursors.report(mod, origins, locations)["position_reads"]
+    obj.writable = True
+    with pytest.raises(ValueError, match="immutable table read"):
+        inventory._semantic(mod, origins, locations)
+
+
+def test_nonconstant_helper_without_access_is_invalid(prefix):
+    body = FOLDED.replace("arith.constant -2 : i8", "arith.trunci %base : i16 to i8")
+    with pytest.raises(ValueError, match="expected one table access in lookup"):
+        _origins(prefix, body).report()
+
+
+def test_constant_pair_has_no_runtime_selector(prefix):
+    body = FOLDED.partition("func.func @play")[0] + """
+      func.func @play(%base:i16) -> i16 {
+        %k=arith.constant 1 : i16
+        %n=arith.constant 2 : i16
+        %x=func.call @lookup(%base,%k) : (i16,i16) -> i8 loc("tables:3")
+        %y=func.call @lookup(%base,%n) : (i16,i16) -> i8 loc("tables:4")
+        %word=func.call @join(%x,%y) : (i8,i8) -> i16 loc("words:5")
+        return %word : i16
+      }
+    """
+    word = _origins(prefix, body).report()["words"][5]
+    assert not word["sources"]
+    assert word["low"] == word["high"] == [{"kind": "constant", "value": 254}]

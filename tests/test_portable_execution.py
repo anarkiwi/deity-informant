@@ -7,6 +7,7 @@ import pytest
 
 from deity_informant_analysis import masks
 import test_cgen as cg
+from test_certified import proof
 from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen
 from deity_informant.cgen import (
@@ -309,7 +310,8 @@ def test_direct_word_offset_uses_same_view_as_indexed(prefix):
     assert _writes(prefix, text, ["play"]) == [(256, 37), (256, 89)]
 
 
-def test_read_instrumentation(prefix):
+@pytest.mark.parametrize("certified", [False, True])
+def test_read_instrumentation(prefix, certified):
     """Observe the storage access before the device write consumes it."""
     image, labels, loaded = cg.assemble("""
 play:   LDA count
@@ -318,13 +320,19 @@ play:   LDA count
 count:  .byte 7
 end:
 """)
-    source, _, _ = cgen.translate(
-        image,
-        [(labels["play"], "play")],
-        [cg.W.IO],
-        translation=cgen.Translation(loaded=loaded),
-        output=cgen.Output(prefix=prefix, preserve_loads=True),
-    )
-    load = next(line for line in source.splitlines() if " = memory_" in line)
+    facts = proof(image, labels, ("play",)) if certified else None
+    with planner.capture() as records:
+        source, _, _ = cgen.translate(
+            image,
+            [(labels["play"], "play")],
+            [cg.W.IO],
+            translation=cgen.Translation(loaded=loaded, proof=facts),
+            output=cgen.Output(prefix=prefix, preserve_loads=True),
+        )
+    ops = mlir.parse(records[0][0]["module"]).regions[0][0].ops
+    (storage,) = [op for op in ops if op.name == "memref.global"]
+    assert storage.prop("constant") is not None and storage.ints("initial_value") == [7]
+    symbol = f"io_data_{labels['count']:04x}" if certified else "memory_"
+    load = next(line for line in source.splitlines() if f" = {symbol}" in line)
     value = load.split()[1]
     assert source.index(load) < source.index(f"io_write(49152u, {value});")

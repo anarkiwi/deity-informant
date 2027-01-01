@@ -250,13 +250,14 @@ def _prepare(p, prefix, timed):
     return _Prepared(mod, states, funcs, traps, whys)
 
 
-def _materialize(p, mod, states, *, stable=False, layout=None):
+def _materialize(p, mod, states, *, stable=False, layout=None, preserve_loads=False):
     modules = portable.materialize(
         mod,
         ((key, _held(p, image), rows) for key, (_, image, rows) in states.items()),
         prologue_name(p),
         stable=stable,
         layout=layout,
+        preserve_loads=preserve_loads,
     )
 
     planner.record(modules)
@@ -328,7 +329,9 @@ def render(
     prepared = _prepare(p, prefix, timed)
     mod = prepared.mod
     layout = Layout(layout) if layout is not None else None
-    modules = _materialize(p, mod, prepared.states, stable=True, layout=layout)
+    modules = _materialize(
+        p, mod, prepared.states, stable=True, layout=layout, preserve_loads=preserve_loads
+    )
     timed("lower")
     sites = portable_cost.Sites(mod)
     files, headers, maps = portable_units.compile_units(

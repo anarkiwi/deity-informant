@@ -3,8 +3,10 @@
 Install the development dependencies and the C lift toolchain. Record each
 synthetic routine in a fresh directory. A capture runs the checked routine once.
 The numbered directories hold the input, production output and arguments for
-each direct invocation of `mlir-opt` through the lift’s MLIR runner. LLVM, shell pipelines
-and the standalone compiler’s own verification run outside this instrumentation.
+each direct invocation of `mlir-opt` through the lift’s MLIR runner.
+The separate `compiler/` directory stores every DI compiler process in execution
+order, including both sides of the lowering pipe, `opt` and `di-state`. The
+standalone EmitC verification process has its own entry point.
 
 ```sh
 for case in timer opcode_dispatch pointer; do
@@ -32,6 +34,18 @@ For a real program wrap its existing checked translation in
 `with experiment.substitute(directory / "0", passes):` with a list of optimizer
 flags. Substitution verifies both input and arguments at that stage.
 Keep source material and captures local.
+
+## Native pass diagnostics
+
+Run `python -m deity_informant.cgen.experiment capture timer build/native --native`
+to add pass timing and IR dumps to each optimizer’s `stderr`. The first direct
+MLIR stage records the compiler manifest in `toolchain.json`. Recording materializes
+the lowering pipe. Normal compilation streams it. Each `compiler/N` directory
+contains the command, input, output, diagnostics and elapsed time. Replay one
+trusted stage in the original compiler environment with
+`llvm_irbridge.replay("build/native/compiler/0")`. Replay runs the recorded command
+without the diagnostic flags. Rebuild `di-state` from the installed package to
+enable native tracing and version checks.
 
 ## Search and validation
 

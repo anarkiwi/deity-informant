@@ -129,6 +129,8 @@ def sources(index, name, low, high):
         x, y = fn.defs.get(a), fn.defs.get(b)
         if not x or not y:
             return []
+        if any(index.tables.get(op, {}).get("kind") == "folded" for op in (x, y)):
+            return []
         selector = _loads(fn, x, y)
         if selector is None:
             upper = arithmetic.word_part(fn, b)

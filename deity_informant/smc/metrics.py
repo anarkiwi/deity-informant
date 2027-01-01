@@ -72,7 +72,7 @@ def recovery(report):
     ]
     rejected = Counter(u.get("rejection", "unmarked") for u in report["region_uses"] if u["raw"])
     decisions = report["semantic"]
-    coverage = {}
+    coverage = {"folded_table_reads": len(decisions.get("folded_table_reads", ()))}
     for kind, remaining in (
         ("words", "fragmented_words"),
         ("cursors", "unresolved_cursors"),

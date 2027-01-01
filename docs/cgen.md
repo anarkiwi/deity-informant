@@ -26,7 +26,9 @@ sh "$src/build-di-state.sh" "$HOME/.local/bin/di-state"
 export PATH="$HOME/.local/bin:/usr/lib/llvm-22/bin:$PATH"
 ```
 
-Rebuild the executable after upgrading deity-informant. From a checkout the same script
+Rebuild the executable after upgrading deity-informant. Check the installation with
+`irbridge resolve --tool mlir-opt --tool mlir-translate --tool opt --tool di-state`.
+All four executables must report the same LLVM major version. From a checkout the same script
 is `docker/build-di-state.sh`. Set `LLVM_CONFIG` and `CXX` to override `llvm-config-22` and
 `g++`.
 

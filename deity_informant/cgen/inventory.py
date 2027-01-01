@@ -78,7 +78,12 @@ def _logical_pair(fn, op, tables, locations):
     sources = []
     for value in (low, high):
         read = fn.defining(value, "memref.load")
-        if not read or read.view_id not in tables or f'"tables:{read.view_id}"' not in locations:
+        if (
+            not read
+            or read.view_id not in tables
+            or tables[read.view_id].get("kind") == "folded"
+            or f'"tables:{read.view_id}"' not in locations
+        ):
             return []
         address = fn.address(read)
         sources.append((read.view_id, address))
@@ -131,6 +136,13 @@ def _semantic(mod, origins, locations):
                 row["computed"] = not row["sources"]
                 if not row["computed"]:
                     row["composition"] = "paired"
+            elif row.get("kind") == "folded":
+                obj = mod.storage.get(op)
+                if op.name != "memref.load" or not obj or obj.writable:
+                    raise ValueError(f"expected immutable table read at view {identity}")
+                row["object"] = obj.name
+                decisions.setdefault("folded_table_reads", []).append(row)
+                continue
             else:
                 _table(fn, op, mod.storage.get(op), row, evidence["words"])
             decisions[kind].append(row)

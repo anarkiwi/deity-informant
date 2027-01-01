@@ -15,7 +15,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 
 import networkx as nx
-from llvm_irbridge import gvn, pipeline
+from llvm_irbridge import GVN, LLVM, MLIR, Pass
 from llvm_irbridge.ir import BLOCK_HEAD, parse_head, type_list
 
 from . import mlir
@@ -24,51 +24,49 @@ from . import mlir
 #: facts of dominating conditions and value ranges (EarlyCSE, CVP, constraint elimination
 #: after sinking each value to its one use) and InstCombine over what they leave. None of them
 #: duplicates, merges or reorders the lift's blocks.
-PASSES = ",".join(
-    (
-        "instcombine<no-verify-fixpoint>",
-        "early-cse",
-        "correlated-propagation",
-        "sink",
-        "constraint-elimination",
-        "instcombine<no-verify-fixpoint>",
-    )
+COMBINE = Pass("instcombine", verify_fixpoint=False)
+PASSES = LLVM.module(
+    COMBINE, "early-cse", "correlated-propagation", "sink", "constraint-elimination", COMBINE
 )
 #: One head for each cycle entered at several blocks (:func:`entwined`), its critical edges
 #: split first: FixIrreducible fails on a switch into such a cycle, and leaves the phis of a
 #: head one block enters twice an entry short.
-HEADS = "break-crit-edges,fix-irreducible"
+HEADS = LLVM.module("break-crit-edges", "fix-irreducible")
 
 
 #: LLVM's memory passes: the no-wrap flags that tell two offsets of an index apart (SCCP's from
 #: each value's range, CVP's from the branches it is under), loads of what a dominating access
 #: loaded or stored, what an equality decides, and stores nothing reads. They drop accesses and
 #: keep every other one as it is, so each still has the location of its instruction, and make no
-#: value a join must carry (GVN forwards no load: ``no-memdep``).
-def memory_passes(major):
-    numbering = gvn(major, scalar_pre=False, load_pre=False, memdep=False)
-    return f"sccp,correlated-propagation,early-cse<memssa>,{numbering},dse"
-
-
-#: To LLVM IR; :func:`memory_passes`; :data:`PASSES` and back.
+#: value a join must carry. Only EarlyCSE can forward a load.
+MEMORY = LLVM.module(
+    "sccp",
+    "correlated-propagation",
+    Pass("early-cse", memssa=True),
+    GVN.scalar_only(),
+    "dse",
+)
+#: To LLVM IR; :data:`MEMORY`; :data:`PASSES` and back.
 LOWER = (
     (
         "mlir-opt",
-        "--convert-arith-to-llvm",
-        "--convert-cf-to-llvm",
-        "--convert-func-to-llvm",
-        "--convert-ub-to-llvm",
-        "--reconcile-unrealized-casts",
-        "--ensure-debug-info-scope-on-llvm-func",
+        *MLIR.module(
+            "convert-arith-to-llvm",
+            "convert-cf-to-llvm",
+            "convert-func-to-llvm",
+            "convert-ub-to-llvm",
+            "reconcile-unrealized-casts",
+            "ensure-debug-info-scope-on-llvm-func",
+        ).flags(),
         "--mlir-print-debuginfo",
     ),
     ("mlir-translate", "--mlir-to-llvmir"),
 )
-#: What of :func:`memory_passes` words take, their loads each read once already.
-OVERWRITTEN = "early-cse<memssa>,dse"
-SCALAR = ("opt", f"-passes={PASSES}", "-S")
+#: What of :data:`MEMORY` words take, their loads each read once already.
+OVERWRITTEN = LLVM.module(Pass("early-cse", memssa=True), "dse")
+SCALAR = ("opt", PASSES.flag(), "-S")
 RAISE = ("mlir-translate", "--import-llvm", *mlir.PRINT)
-TIDY = ("mlir-opt", "--canonicalize", "--cse", *mlir.PRINT)
+TIDY = ("mlir-opt", *MLIR.module("canonicalize", "cse").flags(), *mlir.PRINT)
 #: What runs forever in :func:`endless`, alone in its module.
 MAIN = "cgen.main"
 #: The threshold is the instructions a loop LLVM unrolls may come to; bytes and words are native
@@ -85,21 +83,20 @@ ENDLESS = (
 )
 #: Inline every call and unroll the loops over state, as many turns as a byte index counts, no
 #: call peeled off the endless one.
-UNROLL = (
-    "function(instcombine<no-verify-fixpoint>,"
-    "loop-simplify,loop(loop-rotate,indvars),loop-unroll<no-peeling;full-unroll-max=256;O3>,"
-    "instcombine<no-verify-fixpoint>,simplifycfg)"
+UNROLL = LLVM.function(
+    COMBINE,
+    "loop-simplify",
+    LLVM.nest("loop", "loop-rotate", "indvars"),
+    "loop-unroll<no-peeling;full-unroll-max=256;O3>",
+    COMBINE,
+    "simplifycfg",
 )
-FLATTEN = f"forceattrs,internalize,always-inline,globaldce,{UNROLL}"
+FLATTEN = LLVM.module("forceattrs", "internalize", "always-inline", "globaldce", UNROLL)
 #: Make the state bytes values of the loop.
-PROMOTE = (
-    "function(sroa,instcombine<no-verify-fixpoint>,gvn,simplifycfg,"
-    "instcombine<no-verify-fixpoint>,loop-simplify)"
-)
+PROMOTE = LLVM.function("sroa", COMBINE, "gvn", "simplifycfg", COMBINE, "loop-simplify")
 #: Fold what one value of a state byte decides.
-ENTERED = "function(sccp,instcombine<no-verify-fixpoint>,simplifycfg,gvn,sccp,simplifycfg)"
-#: The function whose result :func:`endless` starts the byte at an address with, or the word
-#: of the bytes at two, the low one's first.
+ENTERED = LLVM.function("sccp", COMBINE, "simplifycfg", "gvn", "sccp", "simplifycfg")
+#: A promoted byte uses its address as a suffix. A word uses both addresses, low first.
 CELL = "cell."
 #: The lowering of ``index``: the lift has no 64-bit integers of its own.
 INDEX = "i64"
@@ -769,7 +766,7 @@ def endless(text, entry, reach, prefix, stores=None, *, fixed=None):
     and stores visible to indirect loads are mirrored in memory."""
 
     def opt(passes, text):
-        return mlir.run(prefix, [*ENDLESS, f"-passes={passes}"], text)
+        return mlir.run(prefix, [*ENDLESS, passes.flag()], text)
 
     wrapped = _state(text, reach, stores, set(), prefix, entry=entry)
     text, done = opt(FLATTEN, wrapped), set()
@@ -781,8 +778,8 @@ def endless(text, entry, reach, prefix, stores=None, *, fixed=None):
         if not cells:
             break
         done.update(cells)
-        text = opt(f"{PROMOTE},{UNROLL}", text)
-    return opt(f"globaldce,{PROMOTE}", text)
+        text = opt(LLVM.module(PROMOTE, UNROLL), text)
+    return opt(LLVM.module("globaldce", PROMOTE), text)
 
 
 def loops(text, prefix):
@@ -813,7 +810,7 @@ def entered(text, values, prefix):
         copy = f"{copy[:end]}  call void @next(i8 {after})\n{copy[end:]}"
         copies.append(copy.replace(f"@{MAIN}(", f"@{MAIN}.{n}(", 1))
     text = text.replace(whole, "".join(copies)) + "declare void @next(i8)\n"
-    text = mlir.run(prefix, ["opt", "-S", "-strip-debug", f"-passes={ENTERED}"], text)
+    text = mlir.run(prefix, ["opt", "-S", "-strip-debug", ENTERED.flag()], text)
     made = re.compile(rf"(?ms)^define void @{re.escape(MAIN)}\.(\d+)\(.*?^\}}\n")
     found = {int(m[1]): m[0] for m in made.finditer(text)}
     return [found[n] for n in range(len(values))], made.sub("", text)
@@ -858,7 +855,11 @@ def _state(text, reach, stores, done, prefix, **extra):
         "done": sorted(done),
         **extra,
     }
-    return mlir.run(prefix, ["di-state"], json.dumps(facts, default=int) + "\n" + text)
+    options = ()
+    if "memory" in facts:
+        major = mlir.toolchain(tuple(prefix)).major
+        facts["memory"], options = facts["memory"].compile(major)
+    return mlir.run(prefix, ["di-state", *options], json.dumps(facts, default=int) + "\n" + text)
 
 
 def _promote(text, reach, stores, done, prefix, *, fixed=None):
@@ -1004,11 +1005,11 @@ def headed(text, prefix):
     def skip(m):
         return m[0] if m[1] in names else f"{m[0][: m.start(2) - m.start()]} noinline optnone{m[2]}"
 
-    return mlir.run(prefix, ["opt", f"-passes={HEADS}", "-S"], _DEFINED.sub(skip, text))
+    return mlir.run(prefix, ["opt", HEADS.flag(), "-S"], _DEFINED.sub(skip, text))
 
 
 def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
-    """Generic-form MLIR ``text`` after LLVM's :func:`memory_passes`, or with ``pure`` after
+    """Generic-form MLIR ``text`` after LLVM's :data:`MEMORY`, or with ``pure`` after
     :data:`OVERWRITTEN` and :data:`PASSES`, given the loads' ``ranges`` and what may reach a
     ``device`` (:func:`lower`), in the same dialects with the same locations and attributes;
     the tools run under ``prefix`` (:func:`mlir.runner`). ``view`` is called with the LLVM IR
@@ -1017,9 +1018,9 @@ def combined(text, prefix, ranges=None, device=None, view=None, pure=None):
     not declare."""
     head, rest = text.split("\n", 1)
     text = "\n".join([head, *(_declare(n, *t) for n, t in (pure or {}).items()), rest])
-    passes = memory_passes(mlir.toolchain(tuple(prefix)).major) if pure is None else OVERWRITTEN
+    passes = MEMORY if pure is None else OVERWRITTEN
     low, table = lower(text, ranges, device)
-    low = expose(mlir.run(prefix, pipeline(LOWER), low), pure or ())
+    low = expose(mlir.lower(prefix, LOWER, low), pure or ())
     low = _state(low, {}, {}, (), prefix, memory=passes)
     if view:
         view(low, table)

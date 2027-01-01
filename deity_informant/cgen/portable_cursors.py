@@ -349,18 +349,16 @@ def report(mod, origins, locations, *, modules=()):
             continue
         if f'"tables:{identity}"' not in locations:
             continue
-        helper, load = origins.funcs[name], op
-        address = _address(helper, op)
+        access = origins.tables[op]
+        if access.get("kind") == "folded":
+            continue
+        address = _address(origins.funcs[name], op)
         if not address:
             continue
-        if op.name == "func.call":
-            helper = origins.funcs[op.prop("callee")[1:]]
-            (load,) = (o for o in helper.walk() if o.name == "memref.load")
-        table = helper.defs[load.args[0]].prop("name")[1:]
         _, pcs = mod.table_accesses.get(identity, (False, ()))
         row = {
             "function": name,
-            "table": table,
+            "table": access["object"],
             "view_id": identity,
             "pcs": list(pcs),
             "callers": [

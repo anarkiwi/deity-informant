@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from itertools import count, groupby
 
 from deity_informant_analysis import masks
+from llvm_irbridge import MLIR
 from llvm_irbridge.ir import type_list
 
 from ..underlay import Unmapped
@@ -67,7 +68,7 @@ class Storage:
     def typ(self):
         return f"memref<{self.size}xi8>"
 
-    def declaration(self, image, state, padding=(), *, public=False):
+    def declaration(self, image, state, padding=(), *, public=False, defer_constants=False):
         step = self.lane.step if self.lane else 1
         lo, hi = self.origins[state] if self.origins else (self.low, self.high)
         if self.lane and self.lane.points:
@@ -80,15 +81,31 @@ class Storage:
                 a, b = max(lo, start), min(hi, last)
                 if a <= b:
                     data[a - lo : b - lo + 1] = bytes(b - a + 1)
+        const = "" if defer_constants else "constant "
         if self.origins:
-            yield f'memref.global "private" constant @{self.origin} : memref<1xi16> = dense<{lo}>'
+            yield f'memref.global "private" {const}@{self.origin} : memref<1xi16> = dense<{lo}>'
 
-        const = "" if self.writable else "constant "
+        if self.writable:
+            const = ""
         visibility = "" if public else '"private" '
         yield (
             f"memref.global {visibility}{const}@{self.name} : {self.typ} "
             f'= dense<"0x{data.hex()}">'
         )
+
+
+def _freeze(text, names):
+    """Restore read-only declarations after optimizing without initializer folding."""
+    lines = text.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        stripped = line.lstrip()
+        if not stripped.startswith('"memref.global"('):
+            continue
+        op = mlir.parse(stripped)
+        if op.prop("sym_name") in names:
+            op.props = "constant, " + op.props
+            lines[i] = line.removesuffix(stripped) + mlir.generic(op)
+    return "".join(lines)
 
 
 def _storage(intervals, reserved, stable=False, live=None, operands=None, certified=None):
@@ -682,7 +699,7 @@ def _function(f, storage, tables, dispatch, views, selectors):
     return mlir.generic(replace(_clean(f.op), regions=[blocks]))
 
 
-def materialize(mod, states, prologue, *, stable=False, layout=None):
+def materialize(mod, states, prologue, *, stable=False, layout=None, preserve_loads=False):
     """Emit and verify a self-contained module per initial state, with ordinary host calls."""
     reserved = {o.prop("sym_name") for o in mod.top.regions[0][0].ops} | {prologue}
     for i, op in enumerate(op for f in mod.funcs for op in f.walk()):
@@ -829,6 +846,12 @@ def materialize(mod, states, prologue, *, stable=False, layout=None):
         mod.helper_parameters[name] = (
             ("address",) if callee in ("@io_read", "@load") else ("address", "value")
         )
+    # A constant global can fold into an instruction even when its initializer varies.
+    readonly = set()
+    if preserve_loads or mod.proof is None or len(states) > 1:
+        readonly.update(obj.name for obj in objects if not obj.writable)
+        readonly.update(obj.origin for obj in objects if obj.origin)
+    passes = MLIR.module("canonicalize", "cse", "symbol-dce").flags()
     modules = []
     for state, (label, image, rows) in enumerate(states):
         lines = ["module {"]
@@ -841,6 +864,7 @@ def materialize(mod, states, prologue, *, stable=False, layout=None):
                 state,
                 mod.padding.get(obj.name, ()),
                 public=mod.proof is not None and (obj.writable or obj in mod.carried),
+                defer_constants=bool(readonly),
             )
         )
         lines.extend(body)
@@ -850,9 +874,11 @@ def materialize(mod, states, prologue, *, stable=False, layout=None):
         lines.append("}")
         text = mlir.invoke(
             mod.prefix,
-            ["mlir-opt", "--canonicalize", "--cse", "--symbol-dce", *mlir.PRINT],
+            ["mlir-opt", *passes, *mlir.PRINT],
             "\n".join(lines),
         )
+        if readonly:
+            text = _freeze(text, readonly)
         modules.append(
             {"state": label, "module": text, "sha256": hashlib.sha256(text.encode()).hexdigest()}
         )

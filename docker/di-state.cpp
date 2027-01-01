@@ -9,9 +9,12 @@
 #include "llvm/IR/Verifier.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Passes/StandardInstrumentations.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/SourceMgr.h"
 #include <map>
+#include <optional>
 #include <set>
 
 using namespace llvm;
@@ -358,7 +361,9 @@ struct State {
 };
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1)
+    cl::ParseCommandLineOptions(argc, argv);
   auto Input = MemoryBuffer::getSTDIN();
   if (!Input)
     return 1;
@@ -389,7 +394,12 @@ int main() {
   FunctionAnalysisManager FAM;
   CGSCCAnalysisManager CGAM;
   ModuleAnalysisManager MAM;
-  PassBuilder PB;
+  PassInstrumentationCallbacks Callbacks;
+  std::optional<StandardInstrumentations> Trace;
+  if (argc > 1)
+    Trace.emplace(Context, false).registerCallbacks(Callbacks, &MAM);
+  PassBuilder PB(nullptr, PipelineTuningOptions(), std::nullopt,
+                 Trace ? &Callbacks : nullptr);
   PB.registerModuleAnalyses(MAM);
   PB.registerCGSCCAnalyses(CGAM);
   PB.registerFunctionAnalyses(FAM);
@@ -417,6 +427,8 @@ int main() {
         Before = After;
       }
     }
+    if (Trace)
+      Trace->getTimePasses().print();
     if (verifyModule(*M, &errs()))
       return 1;
     M->print(outs(), nullptr);
