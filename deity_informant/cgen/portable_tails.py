@@ -3,7 +3,7 @@
 from collections import defaultdict
 from dataclasses import replace
 
-from deity_informant_emitc.ir import Block
+from llvm_irbridge.ir import Block
 
 from . import mlir
 

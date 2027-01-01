@@ -11,7 +11,7 @@ import networkx as nx
 import numpy as np
 from deity_informant_analysis import strided
 from deity_informant_6502.isa import addressing
-from deity_informant_emitc.ir import type_list
+from llvm_irbridge.ir import type_list
 
 from . import mlir, regions
 from .mlir import Op

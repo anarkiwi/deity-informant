@@ -11,6 +11,9 @@ traps and the division into compilation units.
 Install the [native extension](native.md) and put LLVM 22's `mlir-opt` on
 `PATH` for emission. The lift also uses `mlir-translate`, `opt` and `di-state`.
 Its Docker fallback covers the LLVM optimization pipeline only.
+[llvm-irbridge](https://github.com/anarkiwi/llvm-irbridge) checks the compiler versions
+and supplies the shared MLIR reader, SSA index and branch operations. DI decodes
+instruction provenance on import and applies machine-specific memory rules.
 
 For a local installation with the [LLVM apt repository](https://apt.llvm.org/) enabled,
 run these commands in the Python environment where you installed deity-informant.

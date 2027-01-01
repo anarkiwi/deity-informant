@@ -47,19 +47,10 @@ def capture(directory):
         yield stages
 
 
-def walk(op):
-    """Visit the operation and its nested regions in source order."""
-    yield op
-    for region in op.regions:
-        for block in region:
-            for child in block.ops:
-                yield from walk(child)
-
-
 def _profile(text, pc):
     """Count operations at their instruction, retaining unlocated operations separately."""
     ops, sites = Counter(), Counter()
-    for op in walk(mlir.parse(text)):
+    for op in mlir.parse(text).walk():
         if pc is not None and op.pc != pc:
             continue
         name = op.name
