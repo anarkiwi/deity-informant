@@ -74,7 +74,8 @@ these checks with the complete fixture cache.
 
 ## Lift AY music
 
-`deity_informant.ay` reads AY/EMUL files, the ZX Spectrum counterpart of PSID. Each song has a
+`deity_informant.ay` reads AY/EMUL files, the ZX Spectrum counterpart of PSID, with
+[retrochipformat](https://github.com/anarkiwi/retrochipformat). Each song has a
 load map, a stack, an init and a play address and a length in play calls. `tools/ay_lift.py`
 lifts a song to C and replays init and every play call of its length.
 

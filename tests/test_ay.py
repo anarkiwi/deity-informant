@@ -55,7 +55,7 @@ def test_parse():
 @pytest.mark.parametrize(
     "data,message",
     [
-        (b"PSID" + bytes(40), "not an AY"),
+        (b"PSID" + bytes(40), "magic"),
         (container(b"\xc9")[:30], "outside|truncated"),
         (container(b"\xc9", pointer=-9999), "outside"),
         (container(b"\xc9", origin=0), "without code"),

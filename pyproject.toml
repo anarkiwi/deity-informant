@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.114.0"
+version = "0.114.1"
 description = "NMOS 6510 toolkit on the CPU provider's P-Code: whole-program lifting to native code and C, and a 6510 Ghidra/pypcode SLEIGH module with self-modifying-code constructors."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -29,6 +29,7 @@ dependencies = [
     "deity-informant-memory>=0.1.0,<0.2",
     "msgspec>=0.19",
     "numpy",
+    "retrochipformat>=0.4.0,<0.5",
     "retrochipmap>=0.2.0,<0.3",
     "networkx",
     "tqdm",
