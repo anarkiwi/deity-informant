@@ -4,24 +4,29 @@ from .integer_ops import BIN, CMP, SHIFT
 
 
 def _operands(block, modulus):
-    """Constants that are whole operand fields of the code bytes, as ``{value: (first byte,
-    offset from the field)}``. A byte any other constant derives from is not a field's."""
+    """Constants that are whole operand fields of the code bytes, as ``{value: (its bytes from
+    the least significant, offset from the field)}``. A byte any other constant derives from is
+    not a field's."""
     pc, fields, derived = block.instruction.site.pc.offset, {}, set()
     for op in block.instruction.operations:
         for v in op.inputs:
             if v.space != "c" or not v.origins:
                 continue
-            at = [(a.offset - pc) % modulus for a in v.origins]
-            if len(at) == v.width and at == list(range(at[0], at[0] + v.width)):
-                field = int.from_bytes(block.code[at[0] : at[0] + v.width], "little")
-                fields[v] = at[0], (v.offset - field) % (1 << (8 * v.width))
+            at = tuple((a.offset - pc) % modulus for a in v.origins)
+            if (
+                len(at) == v.width
+                and max(at) - min(at) == v.width - 1
+                and sorted(at)
+                in (
+                    list(at),
+                    list(at[::-1]),
+                )
+            ):
+                field = int.from_bytes(bytes(block.code[i] for i in at), "little")
+                fields[v] = at, (v.offset - field) % (1 << (8 * v.width))
             else:
                 derived.update(at)
-    return {
-        v: (at, delta)
-        for v, (at, delta) in fields.items()
-        if derived.isdisjoint(range(at, at + v.width))
-    }
+    return {v: (at, delta) for v, (at, delta) in fields.items() if derived.isdisjoint(at)}
 
 
 def _merge(variants, modulus):
@@ -30,7 +35,7 @@ def _merge(variants, modulus):
     groups = {}
     for block in variants:
         operands = _operands(block, modulus)
-        free = {at + i for v, (at, _) in operands.items() for i in range(v.width)}
+        free = {i for at, _ in operands.values() for i in at}
         code = tuple(None if i in free else b for i, b in enumerate(block.code))
         ops = tuple(
             (
@@ -50,9 +55,10 @@ class _Body:
     def __init__(self, program):
         self.program = program
         self.lines = []
-        self.memory = f"memref<{program.modulus}xi8>"
+        self.memory = f"memref<{program.size}xi8>"
         self.regs = f"memref<{program.register_bytes}xi8>"
         self.modulus = program.modulus
+        self.address = address_type(program)
         self.bytes = {}
         self.block = None
         self.fields = {}
@@ -82,9 +88,9 @@ class _Body:
         """Load an operand from the code. Its instruction can overwrite it, so loads come
         before the body."""
         bits = 8 * v.width
-        word = self.cast(self.code(pc, at), 8, bits)
+        word = self.cast(self.code(pc, at[0]), 8, bits)
         for i in range(1, v.width):
-            part, shift = self.cast(self.code(pc, at + i), 8, bits), self.literal(8 * i, bits)
+            part, shift = self.cast(self.code(pc, at[i]), 8, bits), self.literal(8 * i, bits)
             part = self.value(f"arith.shli {part}, {shift} : i{bits}")
             word = self.value(f"arith.ori {word}, {part} : i{bits}")
         if delta:
@@ -124,20 +130,31 @@ class _Body:
                 at = self.index(dst.offset + i)
                 self.lines.append(f"memref.store {byte}, %regs[{at}] : {self.regs}")
 
+    def wrap(self, value, source):
+        """An address within an address space that its type exceeds."""
+        if self.modulus < 1 << 24 or (source.space == "c" and source not in self.fields):
+            return value
+        mask = self.literal(self.modulus - 1, 32)
+        return self.value(f"arith.andi {value}, {mask} : i32")
+
     def bus(self, op, args, access):
         where = op.inputs[0]
-        addr = self.cast(args[0], where.width * 8, 16)
         target = "port" if access.role == "port" else None
+        addr = self.cast(args[0], where.width * 8, int(self.address[1:]))
+        if target is None:
+            addr = self.wrap(addr, where)
         if target is None and self.program.volatile:
             fixed = where.space == "c" and where not in self.fields
             device = self.program.device(where.offset) if fixed else None
             target = {True: "port", False: None, None: "bus"}[device]
         if target:
             if op.opcode == "LOAD":
-                return self.value(f"func.call @{target}_read({addr}) : (i16) -> i8")
-            self.lines.append(f"func.call @{target}_write({addr}, {args[1]}) : (i16, i8) -> ()")
+                return self.value(f"func.call @{target}_read({addr}) : ({self.address}) -> i8")
+            self.lines.append(
+                f"func.call @{target}_write({addr}, {args[1]}) : ({self.address}, i8) -> ()"
+            )
         else:
-            at = self.value(f"arith.index_castui {addr} : i16 to index")
+            at = self.value(f"arith.index_castui {addr} : {self.address} to index")
             if op.opcode == "LOAD":
                 return self.value(f"memref.load %ram[{at}] : {self.memory}")
             self.lines.append(f"memref.store {args[1]}, %ram[{at}] : {self.memory}")
@@ -195,6 +212,7 @@ class _Body:
                 return
             if kind in ("RETURN", "BRANCHIND"):
                 target = self.cast(args[0], 8 * op.inputs[0].width, 32)
+                target = self.wrap(target, op.inputs[0])
                 self.lines.append(f"func.return {target} : i32")
                 return
             if kind == "CBRANCH":
@@ -226,7 +244,7 @@ class _Body:
     def guarded(self, pc, variants):
         merged = _merge(variants, self.modulus)
         for n, (block, operands) in enumerate(merged):
-            free = {at + i for v, (at, _) in operands.items() for i in range(v.width)}
+            free = {i for at, _ in operands.values() for i in at}
             label = f"v{pc}_{n}"
             self.lines.append(f"^{label}:")
             matches = None
@@ -244,18 +262,26 @@ class _Body:
             self.body(block, operands)
 
 
+def address_type(program):
+    """The integer type of a bus address and a PC."""
+    return "i16" if program.modulus <= 1 << 16 else "i32"
+
+
 def _bus(program):
     """Accesses whose address decides between RAM and a device."""
     if not program.volatile:
         return ""
-    memory = f"memref<{program.modulus}xi8>"
+    memory, address = f"memref<{program.size}xi8>", address_type(program)
+    wide, widen = "%address", []
+    if address != "i32":
+        wide, widen = "%wide", [f"%wide = arith.extui %address : {address} to i32"]
     tests, found = [], None
     for n, (lo, hi) in enumerate(program.volatile):
         tests += [
             f"%lo{n} = arith.constant {lo} : i32",
             f"%hi{n} = arith.constant {hi} : i32",
-            f"%above{n} = arith.cmpi uge, %wide, %lo{n} : i32",
-            f"%below{n} = arith.cmpi ult, %wide, %hi{n} : i32",
+            f"%above{n} = arith.cmpi uge, {wide}, %lo{n} : i32",
+            f"%below{n} = arith.cmpi ult, {wide}, %hi{n} : i32",
             f"%in{n} = arith.andi %above{n}, %below{n} : i1",
         ]
         if found:
@@ -263,27 +289,27 @@ def _bus(program):
         found = f"%any{n}" if found else f"%in{n}"
     decode = "\n    ".join(
         [
-            "%wide = arith.extui %address : i16 to i32",
+            *widen,
             *tests,
             f"cf.cond_br {found}, ^device, ^memory",
         ]
     )
     at = f"""%ram = memref.get_global @ram : {memory}
-    %at = arith.index_castui %address : i16 to index"""
-    return f"""func.func private @bus_read(%address: i16) -> i8 {{
+    %at = arith.index_castui %address : {address} to index"""
+    return f"""func.func private @bus_read(%address: {address}) -> i8 {{
     {decode}
   ^device:
-    %input = func.call @port_read(%address) : (i16) -> i8
+    %input = func.call @port_read(%address) : ({address}) -> i8
     func.return %input : i8
   ^memory:
     {at}
     %byte = memref.load %ram[%at] : {memory}
     func.return %byte : i8
   }}
-  func.func private @bus_write(%address: i16, %value: i8) {{
+  func.func private @bus_write(%address: {address}, %value: i8) {{
     {decode}
   ^device:
-    func.call @port_write(%address, %value) : (i16, i8) -> ()
+    func.call @port_write(%address, %value) : ({address}, i8) -> ()
     func.return
   ^memory:
     {at}
@@ -299,28 +325,31 @@ def emit(program):
     for pc in sorted(program.blocks):
         b.guarded(pc, program.blocks[pc])
     code = "\n    ".join(b.lines)
+    address, unknown = b.address, max(program.modulus, 1 << 16)
+    narrow = "" if address == "i32" else f"%next = arith.trunci %target : i32 to {address}"
+    following = "%next" if narrow else "%target"
     return f"""module {{
   memref.global @ram : {b.memory} = dense<0>
   memref.global @regs : {b.regs} = dense<0>
-  func.func private @port_read(i16) -> i8
-  func.func private @port_write(i16, i8)
+  func.func private @port_read({address}) -> i8
+  func.func private @port_write({address}, i8)
   {_bus(program)}
-  func.func @di_step(%pc: i16) -> i32 {{
+  func.func @di_step(%pc: {address}) -> i32 {{
     %ram = memref.get_global @ram : {b.memory}
     %regs = memref.get_global @regs : {b.regs}
-    cf.switch %pc : i16, [{', '.join(cases)}]
+    cf.switch %pc : {address}, [{', '.join(cases)}]
     ^unknown:
-    %miss = arith.constant 65536 : i32
+    %miss = arith.constant {unknown} : i32
     func.return %miss : i32
     {code}
   }}
-  func.func @di_run(%entry: i16, %stop: i16, %fuel: i32) -> i32 {{
+  func.func @di_run(%entry: {address}, %stop: {address}, %fuel: i32) -> i32 {{
     %zero = arith.constant 0 : i32
     %one = arith.constant 1 : i32
-    %limit = arith.constant 65536 : i32
-    cf.br ^loop(%entry, %fuel : i16, i32)
-  ^loop(%pc: i16, %left: i32):
-    %done = arith.cmpi eq, %pc, %stop : i16
+    %limit = arith.constant {unknown} : i32
+    cf.br ^loop(%entry, %fuel : {address}, i32)
+  ^loop(%pc: {address}, %left: i32):
+    %done = arith.cmpi eq, %pc, %stop : {address}
     cf.cond_br %done, ^success, ^check
   ^success:
     %count = arith.subi %fuel, %left : i32
@@ -332,11 +361,11 @@ def emit(program):
     %exhausted = arith.constant -1 : i32
     func.return %exhausted : i32
   ^step:
-    %target = func.call @di_step(%pc) : (i16) -> i32
+    %target = func.call @di_step(%pc) : ({address}) -> i32
     %unknown = arith.cmpi eq, %target, %limit : i32
-    %next = arith.trunci %target : i32 to i16
+    {narrow}
     %less = arith.subi %left, %one : i32
-    cf.cond_br %unknown, ^deopt, ^loop(%next, %less : i16, i32)
+    cf.cond_br %unknown, ^deopt, ^loop({following}, %less : {address}, i32)
   ^deopt:
     %unlifted = arith.constant -2 : i32
     func.return %unlifted : i32
