@@ -31,12 +31,12 @@ jobs:
       - name: Check locked workspace and test targets
         run: cargo check --workspace --all-targets --locked
 
-  test:
+  wheel:
     needs: cargo-preflight
     if: &after-cargo >-
       !cancelled() &&
       (needs.cargo-preflight.result == 'success' || needs.cargo-preflight.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -44,23 +44,44 @@ jobs:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install
+      - name: Build the shared CPython stable ABI wheel
+        run: |
+          pip install maturin
+          maturin build --release --locked -i python -o wheels
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-wheel
+          path: wheels/*-abi3-*.whl
+          if-no-files-found: error
+          retention-days: 1
+
+  test:
+    needs: wheel
+    if: &after-wheel "!cancelled() && needs.wheel.result == 'success'"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            docker/provider-requirements.txt
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-wheel
+          path: wheels
+      - name: Install analysis tools and the extension in the checkout
         run: |
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/llvm.asc > /dev/null
           . /etc/os-release
           echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-22 main" \
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends clang-format g++ llvm-22 llvm-22-dev mlir-22-tools
-          sudo ln -s /usr/lib/llvm-22/bin/mlir-opt /usr/lib/llvm-22/bin/mlir-translate /usr/lib/llvm-22/bin/opt /usr/local/bin/
-          sh docker/build-di-state.sh "$RUNNER_TEMP/di-state"
-          sudo install "$RUNNER_TEMP/di-state" /usr/local/bin/
+          sudo apt-get install -y --no-install-recommends mlir-22-tools
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
           pip install -e ".[dev,disasm]" -r docker/provider-requirements.txt
-      # The coverage gate measures the native lifter, so the extension is built into the
-      # source tree beside the editable install.
-      - name: Build native extension
-        run: |
-          maturin build --release --locked -i python -o wheels
           unzip -j wheels/*.whl 'deity_informant/_native*' -d deity_informant
           python -c "import deity_informant as d; assert d.NATIVE"
       - name: Format
@@ -69,19 +90,18 @@ jobs:
         run: pylint deity_informant/
       - name: Build 6510 SLEIGH module (pypcode-bundled compiler)
         run: deity-informant emit-sleigh
-      - name: Test images
-        run: python tools/testimages.py
+      - name: Check Frama-C slicing with host Docker
+        run: |
+          for tool in docker gcc mlir-opt mlir-translate; do command -v "$tool" || exit 1; done
+          docker pull -q "$(PYTHONPATH=tools python -c 'import cslice; print(cslice.IMAGE)')"
+          pytest -q tests/test_pcode2mlir.py::test_slice_matches_reference_and_shrinks
       - uses: actions/cache@v6
         with:
           path: ~/.cache/pysayme
           key: pysayme-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
           restore-keys: pysayme-${{ runner.os }}-
-      # The duplication gate runs alone: its own processes take the machine's cores and
-      # memory, which it would otherwise share with the test workers.
       - name: Duplication
         run: pysayme check --behaviour
-      - name: Test
-        run: pytest tests/ -n auto --dist=worksteal --fixture-required --cov=deity_informant --cov-fail-under=85
 
   rust:
     needs: cargo-preflight
@@ -105,28 +125,44 @@ jobs:
         run: cargo test --workspace --locked
 
   native:
-    needs: cargo-preflight
-    if: *after-cargo
+    needs: wheel
+    if: *after-wheel
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python: ["3.12", "3.13"]
+        suite: [exhaustive, other]
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-wheel
+          path: wheels
       - uses: docker/setup-buildx-action@v4
-      - name: Build
+      - name: Build the installed-wheel test environment
         uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/native.Dockerfile
-          build-args: PYTHON_VERSION=${{ matrix.python }}
+          build-args: |
+            PYTHON_VERSION=${{ matrix.python }}
+            WHEELS=provided
           tags: di-native:${{ matrix.python }}
           load: true
           cache-from: type=gha,scope=native-${{ matrix.python }}
-          cache-to: type=gha,scope=native-${{ matrix.python }},mode=max
+          cache-to: ${{ github.event_name == 'push' && matrix.suite == 'other' && format('type=gha,scope=native-{0},mode=min', matrix.python) || '' }}
       - name: Test
-        run: docker run --rm di-native:${{ matrix.python }}
+        run: |
+          mkdir reports
+          docker run --rm -v "$PWD/reports:/reports" di-native:${{ matrix.python }} bash docker/test-native.sh ${{ matrix.suite }}
+      - uses: actions/upload-artifact@v7
+        if: matrix.python == '3.12'
+        with:
+          name: coverage-${{ matrix.suite }}
+          path: reports/coverage.*
+          if-no-files-found: error
+          retention-days: 1
 
   sdist:
     needs: cargo-preflight
@@ -178,15 +214,31 @@ jobs:
   # The one check the ruleset of main requires: a skipped check counts as passed there, so this
   # job always runs. Only the dependabot preflight may be skipped.
   ci:
-    needs: [cargo-preflight, test, rust, native, sdist, ghidra-integration]
+    needs: [cargo-preflight, wheel, test, rust, native, sdist, ghidra-integration]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require every job
         env:
           PREFLIGHT: ${{ needs.cargo-preflight.result }}
-          RESULTS: ${{ needs.test.result }} ${{ needs.rust.result }} ${{ needs.native.result }} ${{ needs.sdist.result }} ${{ needs.ghidra-integration.result }}
+          RESULTS: ${{ needs.wheel.result }} ${{ needs.test.result }} ${{ needs.rust.result }} ${{ needs.native.result }} ${{ needs.sdist.result }} ${{ needs.ghidra-integration.result }}
         run: |
           echo "preflight: $PREFLIGHT; jobs: $RESULTS"
           case $PREFLIGHT in success | skipped) ;; *) exit 1 ;; esac
           for result in $RESULTS; do [ "$result" = success ] || exit 1; done
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+          path: reports
+      - name: Require combined native coverage
+        env:
+          COVERAGE_FILE: coverage
+        run: |
+          pip install coverage
+          coverage combine reports/coverage.exhaustive reports/coverage.other
+          coverage report --fail-under=85

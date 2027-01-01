@@ -1,4 +1,5 @@
 ARG PYTHON_VERSION=3.12
+ARG WHEELS=build
 
 FROM rust:1.100-slim-trixie AS rust
 
@@ -6,14 +7,18 @@ FROM python:${PYTHON_VERSION}-slim-trixie AS compiler
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
+FROM scratch AS provided
+COPY wheels/*.whl /wheels/
+
 FROM compiler AS pydeps
 WORKDIR /src
 COPY pyproject.toml docker/provider-requirements.txt ./
 RUN python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; \
 print('\n'.join(p['dependencies'] + p['optional-dependencies']['dev'] + p['optional-dependencies']['disasm']))" > /requirements.txt \
-    && pip install --no-cache-dir -r /requirements.txt -r provider-requirements.txt
+    && pip install --no-cache-dir --prefix=/opt/deps -r /requirements.txt -r provider-requirements.txt
 
-FROM pydeps AS corpus
+FROM compiler AS corpus
+COPY --from=pydeps /opt/deps/ /usr/local/
 RUN apt-get update && apt-get install -y --no-install-recommends pasmo sdcc ca-certificates \
     && python -m deity_informant_z80.corpus /corpus
 
@@ -37,7 +42,9 @@ COPY docker docker
 COPY deity_informant deity_informant
 RUN maturin build --release --locked -i python -o /wheels
 
-FROM pydeps AS mlir
+FROM ${WHEELS} AS installer
+
+FROM compiler AS mlir
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && curl -fsSL -o /etc/apt/keyrings/llvm.asc https://apt.llvm.org/llvm-snapshot.gpg.key \
     && . /etc/os-release \
@@ -53,11 +60,13 @@ COPY docker/build-di-state.sh docker/di-state.cpp /src/
 RUN sh /src/build-di-state.sh /di-state
 
 FROM mlir AS test
+WORKDIR /src
+COPY --from=pydeps /opt/deps/ /usr/local/
 COPY --from=corpus /corpus /corpus
 ENV Z80_CORPUS=/corpus
 COPY --from=analyzer /di-state /usr/local/bin/
 ENV OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
-COPY --from=build /wheels /wheels
+COPY --from=installer /wheels /wheels
 RUN pip install --no-cache-dir --no-deps /wheels/*.whl \
     && python -c "from deity_informant import NATIVE; from deity_informant.cgen import mlir; assert NATIVE and mlir.runner() == [] and mlir.DOCKERFILE.is_file()" \
     && deity-informant emit-sleigh
@@ -66,5 +75,6 @@ COPY README.md pyproject.toml fixtures.toml ./
 COPY docs docs
 COPY tests tests
 COPY tools tools
+COPY docker/test-native.sh docker/
 COPY crates/di-lift/tests/progs.rs crates/di-lift/tests/progs.rs
 CMD ["pytest", "tests", "-n", "auto", "--dist=worksteal", "--fixture-required", "-q"]

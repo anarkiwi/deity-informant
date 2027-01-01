@@ -78,6 +78,9 @@ timeout_method = "thread"
 [tool.coverage.run]
 source = ["deity_informant"]
 
+[tool.coverage.paths]
+package = ["deity_informant", "*/site-packages/deity_informant"]
+
 [tool.black]
 line-length = 100
 
