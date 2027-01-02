@@ -1,7 +1,7 @@
 ARG PYTHON_VERSION=3.12
 ARG WHEELS=build
 
-FROM rust:1.100-slim-trixie AS rust
+FROM rust:1.101-slim-trixie AS rust
 
 FROM python:${PYTHON_VERSION}-slim-trixie AS compiler
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
