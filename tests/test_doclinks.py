@@ -6,8 +6,8 @@ trim is exactly when one breaks.  Hermetic: it reads the tree's own markdown.
 
 from pathlib import Path
 
-import deity_informant
 import doclinks
+import deity_informant
 
 
 def test_every_internal_link_resolves():

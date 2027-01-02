@@ -18,7 +18,7 @@ def test_missing_certified_access(src):
     del accesses[pc, False]
     broken = replace(proof, accesses=accesses)
     args = img, entries, [cert.T.W.IO]
-    opts = dict(loaded=loaded, states=states, prologue=name, proof=broken)
+    opts = {"loaded": loaded, "states": states, "prologue": name, "proof": broken}
     with pytest.raises(ValueError, match=f"{pc:#06x}: missing certified read"):
         cgen.translate(*args, **opts)
     _, _, info = cgen.translate(*args, **opts, report_only=True)

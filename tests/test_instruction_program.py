@@ -4,11 +4,11 @@ from hashlib import sha256
 import shutil
 
 import deity_informant_ir as ir
+from deity_informant_6502 import call_layout
 from deity_informant_6502.provider import Nmos
 from jennings.devices.mpu6502 import NativeMPU
 import pytest
 
-from deity_informant_6502 import call_layout
 from deity_informant.portable import Program
 from deity_informant.portable_replay import compiled
 from deity_informant.smc.asm import assemble

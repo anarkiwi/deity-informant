@@ -6,11 +6,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from deity_informant_emitc import locations
 from deity_informant_emitc.ir import Block
 
 from llvm_irbridge import LLVM, Pipeline, record, replay
 
-from deity_informant_emitc import locations
 from deity_informant.cgen import func, llvmopt, mlir, schedules
 
 ORIG = """"builtin.module"() ({

@@ -5,9 +5,8 @@ import subprocess
 import pytest
 
 from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
-from deity_informant_emitc import emit
+from deity_informant_emitc import emit, locations
 from llvm_irbridge import PRINT
-from deity_informant_emitc import locations
 from deity_informant.cgen import mlir, portable_units, portable_views
 
 
@@ -396,8 +395,8 @@ def test_byte_extraction_keeps_one_table_site(tools):
     tagged = [op for op in f.walk() if '"tables:17"' in op.where]
     assert len(tagged) == 1 and tagged[0].prop("callee") == "@write_pair"
     assert any('"lane"("output")' in op.where for op in f.walk() if op.name == "arith.trunci")
-    locations = [loc for row in result.source_map.values() for loc in row]
-    assert sum('"tables:17"' in loc for loc in locations) == 1
+    origins = [loc for row in result.source_map.values() for loc in row]
+    assert sum('"tables:17"' in loc for loc in origins) == 1
 
 
 def test_conditional_entry_unconditional_header_pack(tools, tmp_path):
