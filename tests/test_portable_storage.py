@@ -706,3 +706,135 @@ def test_offset_sources_require_immutable_values():
     fn.mod.live[1] = True
     assert sources() is None
     assert storage.offset_sources(fn, "%other", {}, {}) is None
+
+
+def _group(*runs, op="op"):
+    return list(runs), [op], storage.lane(list(runs))
+
+
+def test_flat_storage_covers_touched_tables_in_place():
+    """Reach never moves a table's start, and its neighbours stay behind it."""
+    table, state, other = (10, 30), (30, 33), (40, 50)
+    read = _group((14, 32), op="read")
+    moved = _group((30, 31), (32, 33), op="moved")
+    apart = _group((41, 42), (48, 49), op="apart")
+    assert storage.placed([moved, read, apart], [table, state, other]) == [
+        (10, 33, [(14, 33)], ["moved", "read"], None),
+        (41, 49, *apart),
+    ]
+    assert storage.placed([moved], [table, state]) == [(30, 33, *moved)]
+    assert storage.placed([read], ()) == [(14, 32, *read)]
+
+
+def test_instruction_operands_stay_with_their_code():
+    dense = _group((10, 20), (24, 26), op="dense")
+    operand, variable = _group((21, 22), op="operand"), _group((22, 23), op="variable")
+    cells = np.zeros(64, dtype=bool)
+    cells[21] = True
+    assert storage.placed([operand, dense, variable], [], cells) == [
+        (21, 22, *operand),
+        (10, 26, [(10, 20), (22, 23), (24, 26)], ["dense", "variable"], None),
+    ]
+
+
+def test_table_extents_exclude_instructions():
+    """Pointed bytes join across instructions, and a patched operand starts no table."""
+    bases = {(1, False, 0): {(20, 1), (20, 4)}, (2, False, 0): {(20, 6)}, (3, False, 0): {(50, 0)}}
+    instructions = {pc: SimpleNamespace(indirect=kind) for pc, kind in ((1, "post"), (2, "post"))}
+    instructions[3] = SimpleNamespace(indirect=None)
+    program = SimpleNamespace(bases=bases, insn=instructions, size=64, excluded=lambda a: a == 24)
+    layout = SimpleNamespace(objects=[{"start": 8, "end": 16}], P=program)
+    code = np.zeros(64, dtype=bool)
+    code[8:12] = True
+    assert storage.tables(SimpleNamespace(extents=layout, insn=code)) == [(12, 16), (21, 27)]
+    assert storage.tables(SimpleNamespace(extents=None)) == []
+
+
+STREAM = """
+init:   STA song
+        LDA #0
+        STA place
+        RTS
+play:   LDX song
+        LDA starts_lo,X
+        STA $FB
+        LDA starts_hi,X
+        STA $FC
+        LDY place
+        LDA ($FB),Y
+        CMP #$FF
+        BNE note
+        INY
+again:  LDA ($FB),Y
+        TAY
+        LDA ($FB),Y
+note:   STA $C000
+        INY
+        STY place
+        RTS
+song:   .byte 0
+place:  .byte 0
+starts_lo: .byte <one, <two
+starts_hi: .byte >one, >two
+one:    .byte 1,2,3,$FF,0
+two:    .byte 4,5,6,7,$FF,1
+end:
+"""
+
+
+def test_restart_bytes_belong_to_the_pointed_table(tools, tmp_path):
+    """Instructions sharing a pointer share its table, the last byte of it included."""
+    labels, image, *units = translated(tools, STREAM, {})
+    code, _, info = units[0]
+    first, end = labels["one"], labels["end"]
+    homes = {(lo, hi) for lo, hi in info["memory"].values() if lo < end and hi >= first}
+    assert homes == {(first, end - 1)}
+    plays(tmp_path, image, labels, code, info, 20)
+
+
+OVERRUN = """
+init:   STA cursor
+        LDA #5
+        STA first
+        STA last
+        RTS
+play:   LDX cursor
+        LDY notes,X
+read:   LDA table,Y
+        STA $C000
+        INC first
+        DEC last
+        INX
+        CPX #4
+        BCC keep
+        LDX #0
+keep:   STX cursor
+        RTS
+cursor: .byte 0
+notes:  .byte 2,3,5,6
+table:  .byte 11,12,13,14,15
+first:  .byte 0
+middle: .byte 77
+last:   .byte 0
+end:
+"""
+
+
+def test_overrun_reads_the_variables_behind_the_table(tools, tmp_path):
+    """One named array holds the table and the variables a read runs into."""
+    labels, image, *units = translated(tools, OVERRUN, {})
+    code, _, info = units[0]
+    table = labels["table"]
+    name = next(n for n, (lo, hi) in info["memory"].items() if lo <= table <= hi)
+    low, high = info["memory"][name]
+    assert low == table and high >= labels["middle"]
+    homes = [n for n, (lo, hi) in info["memory"].items() if lo <= labels["first"] <= hi]
+    assert homes == [name]
+    alias = next(
+        line.split()[1]
+        for line in code.splitlines()
+        if line.startswith("#define") and line.endswith(f"(mlir_state.{name})")
+    )
+    assert alias.endswith(f"_{table:04x}") and f"{alias}[" in code
+    assert not info["unmirrored"]
+    plays(tmp_path, image, labels, code, info, 12)

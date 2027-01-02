@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 import numpy as np
+from deity_informant_analysis import masks
 from networkx.utils import UnionFind
 
 from . import arithmetic, regions
@@ -292,6 +293,61 @@ def components(accesses, stable, operands=None, certified=None):
     return sorted(result, key=lambda row: row[0][0])
 
 
+def _clusters(spans, extents):
+    """The joined ``(low, end)`` spans of overlapping ``spans`` and the ``extents`` they touch."""
+    clusters = []
+    for a, b, used in sorted([*((*s, True) for s in spans), *((*e, False) for e in extents)]):
+        if clusters and a < clusters[-1][1]:
+            clusters[-1][1] = max(b, clusters[-1][1])
+            clusters[-1][2] |= used
+        else:
+            clusters.append([a, b, used])
+    return [(a, b) for a, b, used in clusters if used]
+
+
+def tables(mod):
+    """The ``(low, end)`` extents of the layout's objects and of each table read by pointer.
+
+    Every access through one pointer value is to the same table, whichever instruction
+    makes it, so the table spans all their bytes. Instructions inside an extent are not part
+    of its table.
+    """
+    if (layout := mod.extents) is None:
+        return []
+    found = [(o["start"], o["end"]) for o in layout.objects]
+    pointed = defaultdict(set)
+    for (pc, _, _), pairs in layout.P.bases.items():
+        if pc in layout.P.insn and layout.P.insn[pc].indirect == "post":
+            for base, index in pairs:
+                if not layout.P.excluded(at := (base + index) % layout.P.size):
+                    pointed[base].add(at)
+    found += sorted((min(at), max(at) + 1) for at in pointed.values())
+    return [(lo + a, lo + a + n) for lo, end in found for a, n in masks.runs(~mod.insn[lo:end])]
+
+
+def placed(groups, extents, operands=None):
+    """Keep tables where the program has them, as ``(low, end, runs, ops, lane)`` rows.
+
+    Flat storage covers the whole of every table it touches, and the variables there stay
+    in place inside it. An instruction operand belongs to its code.
+    """
+    spans = [(runs[0][0], runs[-1][1]) for runs, _, _ in groups]
+    flat = [b > a + 1 and not layout for (a, b), (_, _, layout) in zip(spans, groups, strict=True)]
+    clusters = _clusters([span for span, whole in zip(spans, flat, strict=True) if whole], extents)
+    starts = [a for a, _ in clusters]
+    rows = {}
+    for i, ((a, b), (runs, ops, layout)) in enumerate(zip(spans, groups, strict=True)):
+        home = bisect_right(starts, a) - 1
+        code = not flat[i] and operands is not None and operands[a]
+        if home < 0 or b > clusters[home][1] or code:
+            rows[i, None] = a, b, runs, ops, layout
+        else:
+            row = rows.setdefault((None, home), (*clusters[home], [], [], None))
+            row[2].extend(runs)
+            row[3].extend(ops)
+    return [(a, b, regions.union(runs), ops, layout) for a, b, runs, ops, layout in rows.values()]
+
+
 def _hulls(groups):
     """Partition disjoint access sets by overlapping physical spans."""
     current, end = [], -1
@@ -468,7 +524,7 @@ def windows(mod, addresses, objects):
             continue
         ranges = tuple((min(row), max(row)) if row else (obj.low, obj.low - 1) for row in needed)
         length = max(high - low + 1 for low, high in ranges)
-        if length + 2 < obj.high - obj.low + 1:
+        if length + 2 < max(reached) - min(reached) + 1:
             found[obj] = ranges
     return found
 
@@ -542,7 +598,8 @@ def padding(obj, ops, intervals, row=False, isolated=()):
         first = bisect_right(isolated, obj.low)
         return tuple((a, a) for a in isolated[first : bisect_left(isolated, obj.high, first)])
     runs = regions.union([r for op in ops for r in intervals[op]])
-    return tuple((end, start - 1) for (_, end), (start, _) in zip(runs, runs[1:]) if end < start)
+    edges = [(obj.low, obj.low), *runs, (obj.high + 1, obj.high + 1)]
+    return tuple((end, start - 1) for (_, end), (start, _) in zip(edges, edges[1:]) if end < start)
 
 
 def contained(objects):
