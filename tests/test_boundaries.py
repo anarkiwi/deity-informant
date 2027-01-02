@@ -23,19 +23,20 @@ def _imports(path):
             yield node.module.partition(".")[0]
 
 
+def _package():
+    """The package's sources as imported, by path from the directory that holds the package."""
+    (root,) = map(Path, find_spec("deity_informant").submodule_search_locations)
+    return {str(path.relative_to(root.parent)): path for path in root.rglob("*.py")}
+
+
 def test_lift_does_not_import_experiments():
     """Only the experiments under tools/lab reach the search engine."""
     lab = {path.stem: set(_imports(path)) for path in (ROOT / "tools/lab").glob("*.py")}
     assert "stoneburner_mlir" in lab["schedule"] and "deity_informant" in lab["study"]
     found = {
-        str(path.relative_to(ROOT)): sorted(set(_imports(path)) & (ENGINES | LAB))
-        for path in (ROOT / "deity_informant").rglob("*.py")
+        name: sorted(set(_imports(path)) & (ENGINES | LAB)) for name, path in _package().items()
     }
     assert {name: names for name, names in found.items() if names} == {}
-
-
-def _package():
-    return {str(path.relative_to(ROOT)): path for path in (ROOT / "deity_informant").rglob("*.py")}
 
 
 def _declared():

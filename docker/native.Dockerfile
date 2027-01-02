@@ -84,6 +84,6 @@ COPY README.md pyproject.toml fixtures.toml ./
 COPY docs docs
 COPY tests tests
 COPY tools tools
-COPY docker/test-native.sh docker/
+COPY docker/test-native.sh docker/provider-requirements.txt docker/
 COPY crates/di-lift/tests/progs.rs crates/di-lift/tests/progs.rs
 CMD ["pytest", "tests", "-n", "auto", "--dist=worksteal", "--fixture-required", "-q"]
