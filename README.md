@@ -23,7 +23,8 @@ See the [stack guide](docs/stack.md#cpu-support) for provider limits.
 ```bash
 pip install deity-informant
 pip install "deity-informant[disasm]"       # disasm and pcode commands
-pip install -e ".[dev,disasm]" && maturin develop --profile dev-release   # from a checkout, with the native extension
+pip install "deity-informant[quality]"      # C structure and ELF measurements of the smc scorecard
+pip install -e ".[dev,disasm,quality]" && maturin develop --profile dev-release   # from a checkout, with the native extension
 ```
 
 Optimized NMOS C generation requires the native extension and LLVM 22. Put `mlir-opt` on `PATH`

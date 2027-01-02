@@ -146,8 +146,8 @@ only when no witness lifts.
 ## Generating play routines from certified accesses
 
 The synthetic play corpus checks C translations with the
-[replay harness](cgen.md). Install the development dependencies, including
-pyelftools, the native extension and the C toolchain. Generate a baseline,
+[replay harness](cgen.md). Install `deity-informant[quality]`, the native
+extension and the C toolchain. Generate a baseline,
 then replay the retained programs.
 
 ```sh

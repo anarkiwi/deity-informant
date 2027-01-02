@@ -158,7 +158,7 @@ effects and samples are outside this path, as is the STE's DMA sound, which play
 ## Lift a Z-machine story
 
 [deity-informant-zcode](https://github.com/anarkiwi/deity-informant-zcode) gives the
-instructions of Z-machine versions 3, 4, 5, 7 and 8 and a host for them. An instruction that
+instructions of Z-machine versions 1 to 5, 7 and 8 and a host for them. An instruction that
 waits for input, a saved state or a restart ends a run at address 0. `tools/zcode_lift.py`
 plays a story with a script of lines under that host, checks every turn against the
 [dezorkify](https://github.com/anarkiwi/dezorkify) machine, and lifts the runs between the

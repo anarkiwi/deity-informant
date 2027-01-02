@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.119.0"
+version = "0.119.1"
 description = "NMOS 6510 toolkit on the CPU provider's P-Code: whole-program lifting to native code and C, and a 6510 Ghidra/pypcode SLEIGH module with self-modifying-code constructors."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -30,7 +30,7 @@ dependencies = [
     "msgspec>=0.19",
     "numpy",
     "retrochipformat>=0.4.1,<0.5",
-    "retrochipmap>=0.2.0,<0.3",
+    "retrochipmap>=0.2.0,<0.4",
     "networkx",
     "tqdm",
     "gateburner>=0.11.1,<0.12",
@@ -41,7 +41,8 @@ dependencies = [
 [project.optional-dependencies]
 disasm = ["dejennings>=0.15.0"]
 ghidra = ["pypcode"]
-dev = ["tree-sitter>=0.25,<0.28", "tree-sitter-c>=0.24,<0.25", "pystoneburner>=0.5,<0.6", "stoneburner-mlir>=0.3.2,<0.4", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.25", "pyfixturecache>=0.1,<0.2"]
+quality = ["tree-sitter>=0.25,<0.28", "tree-sitter-c>=0.24,<0.25", "pyelftools"]
+dev = ["pystoneburner>=0.5,<0.6", "stoneburner-mlir>=0.3.2,<0.4", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pysayme>=0.25", "pyfixturecache>=0.1,<0.2", "import-linter", "deptry", "pyyaml"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/deity-informant"
@@ -135,3 +136,42 @@ strict-roots = true
 strict-reasons = true
 
 [tool.pysayme.allow]
+
+[tool.importlinter]
+root_package = "deity_informant"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "The shipped package imports neither the repository's tools and tests nor the search engine"
+type = "forbidden"
+source_modules = ["deity_informant"]
+forbidden_modules = [
+    "tools",
+    "tests",
+    "pystoneburner",
+    "stoneburner",
+    "stoneburner_mlir",
+    "lab",
+    "experiment",
+    "dataset",
+    "schedule",
+    "study",
+]
+
+[tool.deptry]
+known_first_party = ["deity_informant"]
+optional_dependencies_dev_groups = ["dev"]
+
+# The CLI loads dejennings by name when a disassembling command runs.
+[tool.deptry.per_rule_ignores]
+DEP002 = ["dejennings"]
+
+[tool.boundaries.extras]
+quality = [
+    "deity_informant.smc.corpus",
+    "deity_informant.smc.exercise",
+    "deity_informant.smc.metrics",
+    "deity_informant.smc.quality",
+    "deity_informant.smc.scorecard",
+    "deity_informant.smc.structure",
+]

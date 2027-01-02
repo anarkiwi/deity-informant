@@ -1,5 +1,5 @@
 deity-informant-z80[reference]>=0.2.3,<0.3
 deity-informant-6809>=0.1.2,<0.2
 deity-informant-68000>=0.1.2,<0.2
-deity-informant-zcode[reference]>=0.3,<0.4
+deity-informant-zcode[reference]>=0.4,<0.5
 machine68k==0.5.3
