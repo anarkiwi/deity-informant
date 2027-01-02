@@ -73,13 +73,13 @@ LOOPS = {"countdown"}
 
 @pytest.fixture(name="mlir", scope="session")
 def fixture_mlir(tmp_path_factory):
-    """The command prefix running the MLIR tools: ``PATH`` or else the ``di-mlir`` image,
+    """The toolchain of the MLIR tools: ``PATH`` or else the ``di-mlir`` image,
     built here when Docker lacks it; skips without either."""
     with locked(tmp_path_factory):
-        prefix = structure.runner(build=True)
-    if prefix is None:
+        tools = structure.runner(build=True)
+    if tools is None:
         pytest.skip("needs mlir-opt or Docker")
-    return prefix
+    return tools
 
 
 def lift_source(src, inputs):

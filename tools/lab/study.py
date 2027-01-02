@@ -3,15 +3,18 @@
 import argparse
 import inspect
 import json
+import subprocess
 from pathlib import Path
 
-from llvm_irbridge import MLIR, Toolchain
+from llvm_irbridge import Pipeline, substitute
 from stoneburner import provenance
-from stoneburner_mlir import Rejected, Study, pipeline
+from stoneburner_mlir import Rejected, Study
 
-from . import experiment, mlir, schedule
-from ..smc.exercise import exercise
-from ..smc.playroutine import Case
+from deity_informant.cgen import mlir
+from deity_informant.smc.exercise import exercise
+from deity_informant.smc.playroutine import Case
+
+from . import experiment, schedule
 
 RECOVERY = {
     "verified": "max",
@@ -45,40 +48,31 @@ def synthetic(row):
     return exercise(Case(**saved["case"]), timed=True)["metrics"]
 
 
-def _checked(row, passes, replay):
-    stage = Path(row["path"])
-    if json.loads((stage / "flags.json").read_text()) != row["flags"]:
-        raise ValueError("changed stage flags")
-    with experiment.substitute(stage, passes) as observed:
+def _checked(row, stage, trial, replay):
+    with substitute(stage.path, trial) as observed:
         metrics = replay(row)
     if metrics["plays"] != row["metrics"]["plays"]:
         raise ValueError("play count changed")
     return observed["output"], dict(metrics, verified=1)
 
 
-def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False):
-    """Freeze production, search witnesses and the final proposal before evaluation."""
-    train, test, flags = schedule.samples(rows, set(report["holdout"]))
-    production = experiment.pass_flags(flags)
-    if production != list(report["production"]) or sorted(report["training"]) != sorted(
-        row["case_id"] for row in train
-    ):
-        raise ValueError("dataset differs from search")
+def _arms(report, production, replay, sequences, omit_groups):
+    """The pass names of each pipeline to compare, by label."""
     arms = {"production": production}
     if "candidate" in report:
-        arms["candidate"] = list(report["candidate"])
+        arms["candidate"] = tuple(report["candidate"])
     for index, item in enumerate([] if replay else report["counterexamples"]):
-        if list(item["passes"]) not in arms.values():
-            arms[f"trial-{index}"] = list(item["passes"])
+        if tuple(item["passes"]) not in arms.values():
+            arms[f"trial-{index}"] = tuple(item["passes"])
     for index, proposal in enumerate(report.get("proposals", ())):
-        arms[f"proposal-{index}"] = list(proposal)
+        arms[f"proposal-{index}"] = tuple(proposal)
     if omit_groups:
-        if tuple(production) + mlir.PRINT != mlir.PIPELINE:
+        if production != mlir.OPTIMIZE.steps:
             raise ValueError("group omissions require the main optimization stage")
-        for omitted in mlir.GROUPS:
-            arms[f"without-{omitted}"] = [
-                flag for name, group in mlir.GROUPS.items() if name != omitted for flag in group
-            ]
+        for omitted in mlir.STEPS:
+            arms[f"without-{omitted}"] = tuple(
+                step for name, steps in mlir.STEPS.items() if name != omitted for step in steps
+            )
     elif "candidate" not in arms and not sequences and "proposals" not in report:
         for index in range(len(production)):
             trial = production[:index] + production[index + 1 :]
@@ -87,35 +81,47 @@ def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False)
     if any(set(seq) - set(production) for seq in arms.values()):
         raise ValueError("unrecorded pass")
     for index, sequence in enumerate(sequences):
-        names = sequence.split(",")
+        names = tuple(sequence.split(","))
         if not all(name.replace("-", "").isalnum() and name[0].isalpha() for name in names):
             raise ValueError("expected comma-separated pass names")
-        arms[f"sequence-{index}"] = list(MLIR.module(*names).flags())
-    prefix = mlir.runner(tools=("mlir-opt",))
-    if prefix is None:
-        raise RuntimeError("mlir-opt unavailable")
+        arms[f"sequence-{index}"] = names
+    return arms
+
+
+def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False):
+    """Freeze production, search witnesses and the final proposal before evaluation."""
+    train, test, production = schedule.samples(rows, set(report["holdout"]))
+    if production != tuple(report["production"]) or sorted(report["training"]) != sorted(
+        row["case_id"] for row in train
+    ):
+        raise ValueError("dataset differs from search")
+    arms = _arms(report, production, replay, sequences, omit_groups)
+    tools = experiment.optimizer()
     metrics = {"passes": "min", **(RECOVERY if replay else {"identical": "max"})}
     if replay and report.get("method") == "exploration":
         metrics = RECOVERY
     units = {r["case_id"]: r for r in train + test}
     inputs = {name: schedule.snapshot(row, "input") for name, row in units.items()}
-    baselines = {name: schedule.snapshot(row, "baseline") for name, row in units.items()}
+    baselines = {name: schedule.snapshot(row, "baseline")[1] for name, row in units.items()}
     sources = {
         Path(mod) for mod in (__file__, experiment.__file__, mlir.__file__, schedule.__file__)
     }
     if replay:
         sources.add(Path(inspect.getfile(replay)))
-    steps = {key: tuple(flag.removeprefix("--") for flag in passes) for key, passes in arms.items()}
     labels = {}
-    for key, group in steps.items():
-        labels.setdefault(pipeline(group), key)
+    for key, steps in arms.items():
+        labels.setdefault(steps, key)
+
+    def label(text):
+        return labels[Pipeline.parse("mlir-opt", text).steps]
+
     context = {
-        "pipelines": arms,
+        "pipelines": {key: list(steps) for key, steps in arms.items()},
         "driver": f"{replay.__module__}.{replay.__qualname__}" if replay else "offline",
         "plays": {name: r["metrics"]["plays"] for name, r in units.items()} if replay else {},
-        "flags": list(flags),
+        "pipeline": rows[0]["pipeline"],
         "holdout": report["holdout"],
-        "optimizer": Toolchain.resolve(["mlir-opt"], prefix=prefix).manifest(),
+        "optimizer": tools.manifest(),
         "sources": provenance(sorted(sources)),
         "snapshots": {
             name: [r[k]["sha256"] for k in ("input", "baseline")] for name, r in units.items()
@@ -130,45 +136,43 @@ def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False)
     )
 
     def evaluate(text, name, _case):
-        arm = labels[text]
-        passes = arms[arm]
-        row = units[name]
-        source, baseline = inputs[name], baselines[name]
-        args = [MLIR.module(*steps[arm]).flag()] if arm.startswith("sequence-") else passes
+        trial = Pipeline.parse("mlir-opt", text)
+        stage, source = inputs[name]
         try:
             if replay:
-                output, values = _checked(row, args, replay)
+                output, values = _checked(units[name], stage, trial, replay)
             else:
-                output = mlir.invoke(prefix, experiment.flags_for(args, flags), source)
+                output = tools.stream([stage.command(trial)], source, timeout=None)
                 values = {}
-        except (AssertionError, RuntimeError) as error:
-            raise Rejected(str(error)) from error
-        if arm == "production" and output != baseline:
+        except (AssertionError, RuntimeError, subprocess.CalledProcessError) as error:
+            raise Rejected(getattr(error, "stderr", None) or str(error)) from error
+        if trial.steps == production and output != baselines[name]:
             raise ValueError(f"production pipeline drift for {name}")
-        return dict(values, passes=len(passes), identical=int(output == baseline))
+        return dict(values, passes=len(trial.steps), identical=int(output == baselines[name]))
 
-    reference = steps.pop("production")
-    view = study.run_cases(root, reference, steps.values(), evaluate)
+    view = study.run_cases(
+        root, production, (steps for key, steps in arms.items() if key != "production"), evaluate
+    )
     with (root / "measurements.jsonl").open("w") as stream:
         for name in units:
             measurements = {}
             for text, results in view["measurements"].items():
                 if name in results:
                     values = results[name]["output"]
-                    measurements[labels[text]] = (
+                    measurements[label(text)] = (
                         dict(values, verified=0) if "error" in values else values
                     )
             print(json.dumps({"case": name, "arms": measurements}), file=stream)
     regressions = {
-        labels[text]: {name: losses["output"] for name, losses in cases.items()}
+        label(text): {name: losses["output"] for name, losses in cases.items()}
         for text, cases in view["regressions"].items()
     }
     summary = {
         "spent": view["spent"],
-        "nominations": [labels[view["pipelines"][key]] for key in view["nominations"]],
-        "recommended": [labels[text] for text in view["recommended"]],
+        "nominations": [label(view["pipelines"][key]) for key in view["nominations"]],
+        "recommended": [label(text) for text in view["recommended"]],
         "failures": {
-            labels[view["pipelines"][key]]: reason for key, reason in view["failures"].items()
+            label(view["pipelines"][key]): reason for key, reason in view["failures"].items()
         },
         "regressions": regressions,
     }
@@ -225,12 +229,12 @@ def main(argv=None):
     elif not args.report:
         if not args.sequence and not args.omit_groups:
             parser.error("provide a report, --sequence or --omit-groups")
-        train, _, flags = schedule.samples(rows, set())
+        train, _, production = schedule.samples(rows, set())
         report.update(
             training=[r["case_id"] for r in train],
             holdout=[],
             counterexamples=[],
-            production=experiment.pass_flags(flags),
+            production=production,
         )
     result = compare(
         rows,

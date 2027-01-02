@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 import test_cgen as T
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant_evidence import runfacts, synth
 from deity_informant import cgen, underlay, wholeprog
 from deity_informant.cgen import harness
@@ -174,7 +174,7 @@ def program(src, port=IN, patch=None, ram=None):
 
 
 def translated(
-    prefix, src, port=IN, mapped=True, syn=False, calls=CALLS, sensitive=(), ram=None, edit=None
+    tools, src, port=IN, mapped=True, syn=False, calls=CALLS, sensitive=(), ram=None, edit=None
 ):
     """``(c, h, info, image, labels)`` of ``play`` of ``src`` (``ram``: :func:`program`): its
     facts of ``calls`` calls ``mapped`` by the port or of flat memory, with synthetic ones where
@@ -204,7 +204,7 @@ def translated(
         img = bytearray(img)
         edit(img, labels)
         p = replace(p, image=bytes(img))
-    c, h, info = cgen.render(p, "t.h", prefix)
+    c, h, info = cgen.render(p, "t.h", tools)
     return c, h, info, img, labels
 
 
@@ -227,10 +227,10 @@ def statements(text, call):
 
 
 @pytest.mark.parametrize("src, writes", [(SHADOW, 2), (POINTER, 1)], ids=["shadow", "pointer"])
-def test_a_shadow_below_the_registers_is_memory(prefix, tmp_path, src, writes):
+def test_a_shadow_below_the_registers_is_memory(tools, tmp_path, src, writes):
     """The accesses with the devices mapped out are of a state array at its true address, the
     others are the only device accesses."""
-    c, h, info, img, labels = translated(prefix, src)
+    c, h, info, img, labels = translated(tools, src)
     body = c[: c.index("#ifndef CGEN_HOST")] if "#ifndef CGEN_HOST" in c else c
     assert statements(body, "io_write(") == writes
     assert "= io_read(" not in body
@@ -239,47 +239,47 @@ def test_a_shadow_below_the_registers_is_memory(prefix, tmp_path, src, writes):
     assert replay(tmp_path, c, h, img, labels) == CALLS
 
 
-def test_a_table_below_the_registers_is_one_array(prefix, tmp_path):
+def test_a_table_below_the_registers_is_one_array(tools, tmp_path):
     """The entries of a table no run reads, between its own and those a read past its end takes,
     are RAM of its array too, at their place in it."""
     data = bytes(range(0x40, 0x40 + 0x18)).ljust(IO[1] - 0xC040) + b"\x60"
-    c, h, info, img, labels = translated(prefix, GAPPED, ram=(0xC040, data))
+    c, h, info, img, labels = translated(tools, GAPPED, ram=(0xC040, data))
     assert replay(tmp_path, c, h, img, labels) == CALLS
     assert any(lo <= 0xC040 and 0xC049 < lo + n for lo, n in info["regions"])
 
 
-def test_every_call_may_be_certified(prefix, tmp_path):
+def test_every_call_may_be_certified(tools, tmp_path):
     """Facts of every call, not of a count of them, map the port too."""
     src = SHADOW.replace("ADC #$07", "EOR #$07")
-    c, h, _, img, labels = translated(prefix, src, calls=None)
+    c, h, _, img, labels = translated(tools, src, calls=None)
     assert replay(tmp_path, c, h, img, labels) == CALLS
 
 
-def test_flat_facts_do_not_prove_ram_below_a_device(prefix):
+def test_flat_facts_do_not_prove_ram_below_a_device(tools):
     """Facts that take the shadow for device registers are refused."""
     with pytest.raises(underlay.Unmapped, match="its proof has to map it"):
-        translated(prefix, SHADOW.replace("LDA $C010,X", "LDA copy"), mapped=False)
+        translated(tools, SHADOW.replace("LDA $C010,X", "LDA copy"), mapped=False)
 
 
-def test_one_store_reaches_both_by_the_port(prefix, tmp_path):
+def test_one_store_reaches_both_by_the_port(tools, tmp_path):
     """It tests the port where it runs: one device access beside one of memory."""
-    c, h, info, img, labels = translated(prefix, BOTH)
+    c, h, info, img, labels = translated(tools, BOTH)
     assert statements(c, "io_write(") == 1
     assert not info["traps"]
     assert replay(tmp_path, c, h, img, labels) == CALLS
 
 
-def test_a_throw_away_read_reaches_what_the_port_maps(prefix, tmp_path):
+def test_a_throw_away_read_reaches_what_the_port_maps(tools, tmp_path):
     """An indexed store reads its address first: a device's, where a read of it counts, only
     with the devices mapped in."""
     src = BOTH.replace("play:", "play: LDA #$05\n STA $C010\n")
     src = src.replace("put:    STA $C010", "put:    LDX #$00\n STA $C010,X")
-    c, h, _, img, labels = translated(prefix, src, sensitive=(0xC010,))
+    c, h, _, img, labels = translated(tools, src, sensitive=(0xC010,))
     assert statements(c, "io_bus_read(") >= 1
     assert replay(tmp_path, c, h, img, labels, sensitive=(0xC010,)) == CALLS
 
 
-def test_one_load_reaches_both_by_a_port_nothing_proves(prefix, tmp_path):
+def test_one_load_reaches_both_by_a_port_nothing_proves(tools, tmp_path):
     """Mapped facts prove the port's cells hold it, so no value of it needs a trap: the side is
     taken with every mapping once the bytes that choose it are changed in both memories."""
 
@@ -287,7 +287,7 @@ def test_one_load_reaches_both_by_a_port_nothing_proves(prefix, tmp_path):
         start = symbols["tab"]
         image[start + 2 : start + CALLS] = bytes([1]) * (CALLS - 2)
 
-    c, h, info, img, labels = translated(prefix, ANY_PORT, syn=True, edit=choose_other)
+    c, h, info, img, labels = translated(tools, ANY_PORT, syn=True, edit=choose_other)
     assert sum("io_read(" in line.partition("= ")[2] for line in c.splitlines()) == 1
     assert not any(key[0] == "unmapped" for key in info["traps"].values())
     lib = T.compiled(tmp_path, c, h)
@@ -295,19 +295,19 @@ def test_one_load_reaches_both_by_a_port_nothing_proves(prefix, tmp_path):
     assert played(lib, bytes(img), labels) == CALLS
 
 
-def test_ram_no_fact_bounds_is_refused(prefix):
+def test_ram_no_fact_bounds_is_refused(tools):
     """A path no run takes reaches RAM through a pointer made of the call's
     count: a reader chosen at run time would take a device's address for the device's."""
     src = ANY_PORT.replace("LDA tab,X", "TXA\n ORA #$20\n STA $FC\n LDA tab,X")
     src = src.replace("at:     LDA $C010", f"LDA #${OUT:02X}\n STA $01\n LDY count\n LDA ($FB),Y")
     with pytest.raises(underlay.Unmapped, match="no run fact places"):
-        translated(prefix, src, syn=True)
+        translated(tools, src, syn=True)
 
 
-def test_an_unproven_mapping_traps(prefix, tmp_path):
+def test_an_unproven_mapping_traps(tools, tmp_path):
     """A path no run takes reaches a device's address with a port nothing proves: it traps
     there and makes no device access."""
-    c, h, info, img, labels = translated(prefix, HIDDEN, mapped=False, syn=True)
+    c, h, info, img, labels = translated(tools, HIDDEN, mapped=False, syn=True)
     [(k, key)] = [(k, key) for k, key in info["traps"].items() if key[0] == "unmapped"]
     assert key[1] == labels["at"] and f"trap({k}u)" in c
     assert info["trap_info"][k]["kind"] == "unmapped"
@@ -414,7 +414,7 @@ def test_the_ports_bits_are_its_lowest():
         underlay.Port(frozenset({1}), data=2).machine()
 
 
-def test_a_port_needs_run_facts(prefix):
+def test_a_port_needs_run_facts(tools):
     """What a port maps is known by runs alone."""
     img, labels, loaded = program(SHADOW)
     with pytest.raises(ValueError, match="needs proof"):
@@ -424,7 +424,7 @@ def test_a_port_needs_run_facts(prefix):
             [IO],
             (),
             loaded=loaded,
-            prefix=prefix,
+            tools=tools,
             under=underlay.Under(PORT),
         )
 

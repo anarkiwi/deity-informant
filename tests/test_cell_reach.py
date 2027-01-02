@@ -6,14 +6,14 @@ import pytest
 
 import test_certified as C
 import test_cgen as T
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen
 from deity_informant.cgen import harness
 
 pytestmark = T.pytestmark
 
 
-def lifted(prefix, src, sensitive=()):
+def lifted(tools, src, sensitive=()):
     """``(labels, img, c, info)`` of ``src`` lifted from both start states with its run facts."""
     img, labels, loaded = T.assemble(src)
     entries, states, name = C.started(img, labels, ("init", "play"), [0, 1])
@@ -29,7 +29,7 @@ def lifted(prefix, src, sensitive=()):
             iterator=True,
             proof=C.proof(img, labels, ("init", "play"), accs=[0, 1]),
         ),
-        output=cgen.Output(header="t.h", prefix=prefix),
+        output=cgen.Output(header="t.h", tools=tools),
     )
     return labels, img, c, info
 
@@ -157,8 +157,8 @@ end:
 
 
 @pytest.mark.parametrize("operands", [("arg",), ("arg", "two")])
-def test_patched_increment_reaches_its_operands(prefix, tmp_path, operands):
-    labels, img, c, info = lifted(prefix, patched_operand([f"{name}+1" for name in operands]))
+def test_patched_increment_reaches_its_operands(tools, tmp_path, operands):
+    labels, img, c, info = lifted(tools, patched_operand([f"{name}+1" for name in operands]))
     spans = info["memory"].values()
     for name in operands:
         assert any(lo <= labels[name] + 1 <= hi for lo, hi in spans)
@@ -167,22 +167,22 @@ def test_patched_increment_reaches_its_operands(prefix, tmp_path, operands):
 
 
 @pytest.mark.parametrize("alias", [False, True])
-def test_pointer_stores_and_patched_immediate(prefix, tmp_path, alias):
+def test_pointer_stores_and_patched_immediate(tools, tmp_path, alias):
     """The last buffer byte can alias the patched immediate."""
     src = (
         device_pointer("buf:    .byte 0,0,0,0", "")
         if alias
         else device_pointer("", "buf:    .byte 0,0,0,0,0,0")
     )
-    labels, img, c, info = lifted(prefix, src)
+    labels, img, c, info = lifted(tools, src)
     assert (labels["buf"] + 5 == labels["arg"] + 1) == alias
     assert not any(lo <= 0xC021 <= hi for lo, hi in info["memory"].values())
     C.plays(tmp_path, img, labels, c, info, 9)
 
 
-def test_bounded_return_read_misses_the_device(prefix, tmp_path):
+def test_bounded_return_read_misses_the_device(tools, tmp_path):
     sensitive = (0xC0FF,)
-    labels, img, c, info = lifted(prefix, PUSHED, sensitive)
+    labels, img, c, info = lifted(tools, PUSHED, sensitive)
     for acc, h in info["headers"].items():
         T.play(
             tmp_path / str(acc), c, h, img, labels, [("init", acc)] + [("play", 0)] * 9, sensitive
@@ -203,13 +203,13 @@ end:
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_return_reads_device_before_indirect_exit(prefix, tmp_path, device):
+def test_return_reads_device_before_indirect_exit(tools, tmp_path, device):
     """An input selects a dummy RTS read of code or a sensitive register."""
     img, labels, loaded = T.assemble(INPUT_RETURN)
     address = 0xC0FF if device else labels["one"]
     img[0xC011:0xC013] = address.to_bytes(2, "little")
     sensitive = (0xC0FF,)
-    c, h, info = T.translate(prefix, img, labels, loaded, sensitive=sensitive)
+    c, h, info = T.translate(tools, img, labels, loaded, sensitive=sensitive)
     [trap] = [k for k, t in info["trap_info"].items() if t["kind"] == "ind"]
     lib = T.compiled(tmp_path, c, h)
     harness.replay(

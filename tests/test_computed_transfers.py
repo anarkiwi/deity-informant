@@ -5,7 +5,7 @@ import pytest
 
 import test_certified as C
 import test_cgen as T
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen
 
 pytestmark = C.pytestmark
@@ -60,7 +60,7 @@ site:   RTS""",
 }
 
 
-def certified(prefix, src, accs=(0, 1)):
+def certified(tools, src, accs=(0, 1)):
     """``(labels, img, c, info)`` of ``src`` translated from the start states of ``accs`` with
     their run facts."""
     img, labels, loaded = T.assemble(src)
@@ -74,7 +74,7 @@ def certified(prefix, src, accs=(0, 1)):
         translation=cgen.Translation(
             loaded=loaded, states=states, prologue=name, iterator=True, proof=facts
         ),
-        output=cgen.Output(prefix=prefix, header="t.h"),
+        output=cgen.Output(tools=tools, header="t.h"),
     )
     return labels, img, c, info
 
@@ -88,11 +88,11 @@ def jump_guard(info):
 
 
 @pytest.mark.parametrize("jump", COMPUTED_JUMPS)
-def test_a_computed_transfer_the_code_leaves_open_goes_where_the_runs_went(prefix, tmp_path, jump):
+def test_a_computed_transfer_the_code_leaves_open_goes_where_the_runs_went(tools, tmp_path, jump):
     """A computed transfer whose targets the code does not give goes to those the runs of
     both states took, any other a deopt at it. Both states replay."""
     src = COMPUTED.format(jump=COMPUTED_JUMPS[jump])
-    labels, img, c, info = certified(prefix, src)
+    labels, img, c, info = certified(tools, src)
     assert jump_guard(info) == (labels["site"], {labels["h0"], labels["h1"]})
     assert not info["unbounded"]
     C.plays(tmp_path, img, labels, c, info, 4)
@@ -135,10 +135,10 @@ end:
 """
 
 
-def test_targets_the_runs_refute_give_way_to_the_runs(prefix, tmp_path):
+def test_targets_the_runs_refute_give_way_to_the_runs(tools, tmp_path):
     """The code gives a jump the targets of its table's image, the runs store another there:
     the jump goes where they went, any other a deopt. Both states replay."""
-    labels, img, c, info = certified(prefix, REFUTED)
+    labels, img, c, info = certified(tools, REFUTED)
     assert jump_guard(info)[1] == {labels["h2"]}
     C.plays(tmp_path, img, labels, c, info, 4)
 
@@ -212,12 +212,12 @@ site:   RTS""",
 
 
 @pytest.mark.parametrize("kind", ARM_JUMPS)
-def test_a_target_no_run_took_gives_code_that_ran_no_stack_height(prefix, tmp_path, kind):
+def test_a_target_no_run_took_gives_code_that_ran_no_stack_height(tools, tmp_path, kind):
     """The code gives a transfer a target the runs reach another way, at another stack height:
     the transfer leaves there, and the code runs at the height the runs reach it at. Both
     states replay."""
     jump, less = ARM_JUMPS[kind]
-    labels, img, c, info = certified(prefix, ARMS.format(jump=jump, less=less))
+    labels, img, c, info = certified(tools, ARMS.format(jump=jump, less=less))
     assert labels["a2"] in info["jumps"][labels["site"]]
     assert "path" not in {t["kind"] for t in info["trap_info"].values()}
     C.plays(tmp_path, img, labels, c, info, 4)
@@ -256,11 +256,11 @@ end:
 """
 
 
-def test_a_return_to_a_call_the_lift_leaves_out_is_a_return(prefix, tmp_path):
+def test_a_return_to_a_call_the_lift_leaves_out_is_a_return(tools, tmp_path):
     """The joined facts return to a call past an unproven store, which the lift leaves out: the
     routine's ``RTS`` still returns to its calls, each with its own index, so the store needs
     no check. Both states replay."""
-    labels, img, *out = C.translated(prefix, LEFT_OUT, {"synthetic": True})
+    labels, img, *out = C.translated(tools, LEFT_OUT, {"synthetic": True})
     c, _, info = out[0]
     assert [labels["ret"], labels["out"]] in [list(e) for e in info["paths"]["edges"]]
     assert [(t["kind"], t["pc"]) for t in info["trap_info"].values()] == [("unrun", labels["st"])]
@@ -317,10 +317,10 @@ def overlaid(states, subs):
     return src + "\nend:\n"
 
 
-def test_overlaid_code_is_lifted_as_the_states_hold_it(prefix, tmp_path):
+def test_overlaid_code_is_lifted_as_the_states_hold_it(tools, tmp_path):
     """Two states run different code at one address: every access is bounded by the state that
     makes it, and both states replay."""
-    labels, img, c, info = certified(prefix, overlaid(2, 6))
+    labels, img, c, info = certified(tools, overlaid(2, 6))
     assert not info["unbounded"]
     C.plays(tmp_path, img, labels, c, info, 2)
 

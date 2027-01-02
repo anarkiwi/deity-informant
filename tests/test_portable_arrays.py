@@ -2,7 +2,7 @@
 
 import numpy as np
 from test_unused import funcs_of, parsed
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from test_portable_inventory import fixture_audit  # noqa: F401  pylint: disable=unused-import
 from test_portable_storage import LANES
 from deity_informant.cgen import inventory, portable_arrays
@@ -61,10 +61,10 @@ def test_incomplete_overlap_cannot_prove_sharing(audit, monkeypatch):
     assert recovery(report)["shared_accesses"] == 0
 
 
-def test_folded_pointer_with_nested_displacement(prefix):
+def test_folded_pointer_with_nested_displacement(tools):
     fn = funcs_of(
         parsed(
-            prefix,
+            tools,
             """
     func.func @probe(%k:i16,%offset:i16,%mem:memref<65536xi8>) -> i8 {
         %step=arith.constant 2:i16

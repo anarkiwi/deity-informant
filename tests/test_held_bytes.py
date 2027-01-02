@@ -7,7 +7,7 @@ import pytest
 
 import test_cgen as T
 import test_certified as C
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 pytestmark = T.pytestmark
 
@@ -132,11 +132,11 @@ from:
 @pytest.mark.parametrize(
     "src", [COPIES, OPERANDS, PAST, PORT], ids=["copies", "operands", "past", "port"]
 )
-def test_only_reached_bytes_are_held(prefix, tmp_path, src):
+def test_only_reached_bytes_are_held(tools, tmp_path, src):
     """An instance's copies hold the hull of their own addresses, a pointer read the
     addresses its runs give it, an I/O call the memory of its address set: none holds the
     program's unread bytes."""
-    labels, img, (c, _, info) = C.translated(prefix, src, {})
+    labels, img, (c, _, info) = C.translated(tools, src, {})
     spans = info["memory"].values()
     assert spans
     assert all(hi < labels["unread"] or lo >= labels["end"] for lo, hi in spans)
@@ -182,8 +182,8 @@ end:
 """
 
 
-def test_a_view_a_store_reaches_from_below_is_written(prefix, tmp_path):
+def test_a_view_a_store_reaches_from_below_is_written(tools, tmp_path):
     """Whichever span first names a view, it is no constant one where a store writes it from a
     base below the store's own region."""
-    labels, img, (c, _, info) = C.translated(prefix, BELOW, {})
+    labels, img, (c, _, info) = C.translated(tools, BELOW, {})
     C.plays(tmp_path, img, labels, c, info, 8)

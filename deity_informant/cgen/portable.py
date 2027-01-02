@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from itertools import count, groupby
 
 from deity_informant_analysis import masks
-from llvm_irbridge import MLIR
+from llvm_irbridge import MLIR, PRINT
 from llvm_irbridge.ir import type_list
 
 from ..underlay import Unmapped
@@ -862,7 +862,7 @@ def materialize(mod, states, prologue, *, stable=False, layout=None, preserve_lo
             and mod.operand_cells[obj.low]
             and obj.low in (mod.proof.fetches or {})
         )
-    passes = MLIR.module("canonicalize", "cse", "symbol-dce").flags()
+    stage = ("mlir-opt", MLIR.module("canonicalize", "cse", "symbol-dce"), *PRINT)
     modules = []
     for state, (label, image, rows) in enumerate(states):
         lines = ["module {"]
@@ -883,11 +883,7 @@ def materialize(mod, states, prologue, *, stable=False, layout=None, preserve_lo
         if prologue is not None:
             lines.extend(_prologue(prologue, rows))
         lines.append("}")
-        text = mlir.invoke(
-            mod.prefix,
-            ["mlir-opt", *passes, *mlir.PRINT],
-            "\n".join(lines),
-        )
+        text = mod.tools.stream([stage], "\n".join(lines), timeout=None)
         if readonly:
             text = _freeze(text, readonly)
         modules.append(

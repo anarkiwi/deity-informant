@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import test_cgen as T
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant_evidence import facts as cfacts, provenance, runfacts, synth
 from deity_informant import cgen
 from deity_informant.cgen import program
@@ -60,13 +60,13 @@ def synthesized(src, entries=("init", "play")):
     return img, ents, kw, syn
 
 
-def both(prefix, src, **opts):
+def both(tools, src, **opts):
     """``(labels, img, plain, proven)``: ``src``'s ``(c, h, info)`` translated from
     both start states without and with their run facts (and ``translate``'s ``opts``)."""
-    return translated(prefix, src, {"proof": False, **opts}, opts)
+    return translated(tools, src, {"proof": False, **opts}, opts)
 
 
-def translated(prefix, src, *variants):
+def translated(tools, src, *variants):
     """``(labels, img, *out)``: ``src``'s ``(c, h, info)`` translated from both start states
     once per ``variants``, each ``translate``'s options (a function of the labels), with the
     run facts but where its ``proof`` is False, and play's synthetic facts where its
@@ -87,7 +87,7 @@ def translated(prefix, src, *variants):
                 ents,
                 [T.W.IO],
                 translation=cgen.Translation(**kw, **v),
-                output=cgen.Output(header="t.h", prefix=prefix),
+                output=cgen.Output(header="t.h", tools=tools),
             )
         )
     return labels, img, *out
@@ -105,10 +105,10 @@ def unrun_traps(info):
     return [(t["pc"], t["from"]) for t in info["trap_info"].values() if t["kind"] == "unrun"]
 
 
-def objects_of(src, prefix):
+def objects_of(src, tools):
     """``(labels, img, c, info)`` of ``src`` translated from both start states with their
     run facts."""
-    labels, img, (c, _, info) = translated(prefix, src, {})
+    labels, img, (c, _, info) = translated(tools, src, {})
     return labels, img, c, info
 
 
@@ -1808,7 +1808,7 @@ def test_a_pointer_pair_the_runs_store_takes_its_pointers_at_the_entry():
 
 @pytest.mark.parametrize("other", ["$1100", "$1400"])
 @pytest.mark.parametrize("access", ["LDA ($FB),Y", "TXA\n        STA ($FB),Y"])
-def test_operand_through_a_pointer_and_as_an_immediate(prefix, tmp_path, other, access):
+def test_operand_through_a_pointer_and_as_an_immediate(tools, tmp_path, other, access):
     """The pointer alternates between an immediate operand and a near or distant byte."""
     src = f"""
 init:   STA toggle
@@ -1838,19 +1838,19 @@ highs:  .byte hi(value+1),hi(other)
 other:  .byte 99
 end:
 """
-    labels, img, (c, _, info) = translated(prefix, src, {})
+    labels, img, (c, _, info) = translated(tools, src, {})
     plays(tmp_path, img, labels, c, info, 8)
 
 
 @pytest.mark.parametrize("source,cut", [(UNRUN, "cut"), (ARM, "join")], ids=["store", "branch"])
-def test_code_no_run_reaches_is_a_deopt(prefix, tmp_path, source, cut):
-    labels, img, (_, _, plain), (c, _, info) = both(prefix, source)
+def test_code_no_run_reaches_is_a_deopt(tools, tmp_path, source, cut):
+    labels, img, (_, _, plain), (c, _, info) = both(tools, source)
     assert not unrun_traps(plain)
     assert unrun_traps(info) == [(labels[cut], labels["br"])]
     plays(tmp_path, img, labels, c, info, 4)
 
 
-def test_synthetic_unreachable_side(prefix, tmp_path):
+def test_synthetic_unreachable_side(tools, tmp_path):
     img, ents, kw, syn = synthesized(GATED)
     dead = {(s.branch, s.target) for s in syn.sides if s.outcome == "unreachable"}
     assert dead
@@ -1867,7 +1867,7 @@ def test_synthetic_unreachable_side(prefix, tmp_path):
             ents,
             [T.W.IO],
             translation=cgen.Translation(**kw, synthetic=synthetic),
-            output=cgen.Output(prefix=prefix, header="t.h"),
+            output=cgen.Output(tools=tools, header="t.h"),
         )
         assert {(b, t) for b, t, _ in info["unreachable"]} == (dead if synthetic else set())
         assert bool(unrun_traps(info)) == (synthetic is None)
@@ -1960,8 +1960,8 @@ def test_synthetic_unreachable_side(prefix, tmp_path):
         pytest.param(CLEARED, 12, True, id="CLEARED"),
     ],
 )
-def test_certified_replay(prefix, tmp_path, src, n, synthetic):
-    labels, img, (c, _, info) = translated(prefix, src, {"synthetic": True} if synthetic else {})
+def test_certified_replay(tools, tmp_path, src, n, synthetic):
+    labels, img, (c, _, info) = translated(tools, src, {"synthetic": True} if synthetic else {})
     plays(tmp_path, img, labels, c, info, n)
 
 
@@ -1980,7 +1980,7 @@ end:
 @pytest.mark.parametrize(
     "source,entry", [(VOICES, "entry"), (OPERAND, "play")], ids=["voices", "operand"]
 )
-def test_synthetic_stores(prefix, tmp_path, source, entry):
+def test_synthetic_stores(tools, tmp_path, source, entry):
     img, labels, loaded = T.assemble(source)
     facts = proof(img, labels, (entry,))
     syn = synth.synth([bytes(img)], labels[entry], [T.W.IO], facts, quiet=True)
@@ -1999,7 +1999,7 @@ def test_synthetic_stores(prefix, tmp_path, source, entry):
             translation=cgen.Translation(
                 loaded=loaded, proof=facts, synthetic=syn if use else None
             ),
-            output=cgen.Output(prefix=prefix, header="t.h"),
+            output=cgen.Output(tools=tools, header="t.h"),
         )
         if entry == "play":
             assert unrun_traps(info) == [(labels["st"], labels["br"])]

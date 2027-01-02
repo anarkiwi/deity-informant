@@ -24,19 +24,19 @@ HEAD = """module {
 A, B, C = np.ogrid[:256, :256, :2]
 
 
-@pytest.fixture(name="prefix", scope="module")
-def fixture_prefix():
-    """The command prefix running ``mlir-opt``; skips without it."""
-    prefix = mlir.runner(build=True)
-    if prefix is None:
+@pytest.fixture(name="tools", scope="module")
+def fixture_tools():
+    """The toolchain of ``mlir-opt``; skips without it."""
+    tools = mlir.runner(build=True)
+    if tools is None:
         pytest.skip("needs mlir-opt or Docker")
-    return prefix
+    return tools
 
 
-def read(prefix, body, count=1):
+def read(tools, body, count=1):
     """``(function, truth values, sums)`` of the last ``count`` results ``body`` computes."""
     text = f"{HEAD}{body}\n    return\n  }}\n}}\n"
-    top = mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], text))
+    top = tools.read(text, op_type=mlir.Op.read)
     mod = SimpleNamespace(found=func.Found(), forget=lambda *_: None)
     f = func.Func(next(o for o in top.regions[0][0].ops if o.name == "func.func"), mod)
     made = [o.res[0] for o in f.walk() if o.res and f.types[o.res[0]] == "i1"][-count:]
@@ -90,12 +90,12 @@ def exact(f, sums, want):
 
 
 @pytest.mark.parametrize("body", CARRIES.values(), ids=CARRIES)
-def test_a_carry_is_bit_eight_of_each_sum_read(prefix, body):
-    f, (r,), sums = read(prefix, body)
+def test_a_carry_is_bit_eight_of_each_sum_read(tools, body):
+    f, (r,), sums = read(tools, body)
     assert exact(f, sums, over(f, r))
 
 
-def test_two_steps_carry_once(prefix):
+def test_two_steps_carry_once(tools):
     """The carries of a byte stepped twice add up to that of the sum by two, though the
     value between is not computed."""
     body = """%s = arith.addi %a, %one : i8
@@ -103,7 +103,7 @@ def test_two_steps_carry_once(prefix):
     %t = arith.addi %a, %two : i8
     %p = arith.cmpi eq, %s, %zero : i8
     %q = arith.cmpi eq, %t, %zero : i8"""
-    f, made, sums = read(prefix, body, 2)
+    f, made, sums = read(tools, body, 2)
     assert exact(f, sums, sum(over(f, v) for v in made))
     assert [s.k for s in sums] == [2]
 
@@ -118,11 +118,11 @@ UNREAD = {
 
 
 @pytest.mark.parametrize("body", UNREAD.values(), ids=UNREAD)
-def test_what_no_sum_carries_is_not_read(prefix, body):
-    assert not read(prefix, body)[2]
+def test_what_no_sum_carries_is_not_read(tools, body):
+    assert not read(tools, body)[2]
 
 
-def test_a_sums_carry_is_no_borrow(prefix):
+def test_a_sums_carry_is_no_borrow(tools):
     """A comparison that is an addition's carry is read as that alone."""
-    _, _, sums = read(prefix, CARRIES["no carry"])
+    _, _, sums = read(tools, CARRIES["no carry"])
     assert len(sums) == 1 and all(n < 0 for _, n in sums[0].terms)

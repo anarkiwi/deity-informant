@@ -4,22 +4,24 @@ import json
 
 import pytest
 
-from test_unused import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant.cgen import dataset, experiment, mlir, schedule, study
+from test_unused import fixture_tools  # noqa: F401  pylint: disable=unused-import
+from llvm_irbridge import MLIR, record
+
+from lab import dataset, experiment, schedule, study
 
 
-def _record(prefix, directory, source):
-    with experiment.capture(directory):
-        mlir.run(prefix, ["mlir-opt", "--cse", "--canonicalize", "--cse", *mlir.PRINT], source)
+def _record(tools, directory, source):
+    with record(directory):
+        tools.read(source, MLIR.module("cse", "canonicalize", "cse"))
     return next(dataset.rows([directory]))
 
 
 @pytest.fixture(name="samples")
-def fixture_samples(prefix, tmp_path):
+def fixture_samples(tools, tmp_path):
     return [
-        _record(prefix, tmp_path / "empty", "module { func.func @nothing() { return } }"),
+        _record(tools, tmp_path / "empty", "module { func.func @nothing() { return } }"),
         _record(
-            prefix,
+            tools,
             tmp_path / "add",
             """module {
           func.func @plus(%a: i8) -> i8 {
@@ -30,7 +32,7 @@ def fixture_samples(prefix, tmp_path):
         }""",
         ),
         _record(
-            prefix,
+            tools,
             tmp_path / "double",
             """module {
           func.func @repeat(%a: i8) -> (i8, i8) {
@@ -58,7 +60,7 @@ def test_counterexamples_and_holdout(samples, tmp_path):
     assert set(held["failed_holdout"]) == {"add", "double"}
     reduced = schedule.search(samples, 60, reduce=True)
     assert reduced["status"] == "matched"
-    assert reduced["candidate"] == ("--canonicalize", "--cse")
+    assert reduced["candidate"] == ("canonicalize", "cse")
     limited = schedule.search(samples, 1)
     assert limited["status"] == "budget_exhausted" and "candidate" not in limited
 
@@ -68,7 +70,7 @@ def test_invalid_samples(samples, tmp_path):
         schedule.search([*samples, samples[0]], 10)
     with pytest.raises(ValueError, match="holdouts"):
         schedule.search(samples, 10, ["missing"])
-    (tmp_path / "empty/0/input.mlir").write_text("module {}")
+    (tmp_path / "empty/0/input").write_text("module {}")
     with pytest.raises(ValueError, match="changed snapshot"):
         schedule.search(samples, 10)
 
@@ -86,7 +88,7 @@ def test_protected_study(samples, tmp_path):
     assert (root / "ledger.sqlite").stat().st_size
 
 
-@pytest.mark.usefixtures("prefix")
+@pytest.mark.usefixtures("tools")
 def test_replay_study(tmp_path):
     directory = tmp_path / "timer"
     experiment.main(["capture", "timer", str(directory)])
@@ -113,18 +115,20 @@ def test_replay_study(tmp_path):
     assert "sequence-0" not in json.loads((root / "summary.json").read_text())["nominations"]
 
 
-def test_replay_protection(samples, tmp_path, prefix):
+def test_replay_protection(samples, tmp_path, tools):
     row = samples[1]
     row["metrics"] = {"plays": 1}
     report = schedule.search([row], 60)
     stage = tmp_path / "add/0"
 
     def replay(_row):
-        result = mlir.run(prefix, ["mlir-opt", *row["flags"]], (stage / "input.mlir").read_text())
+        result = tools.read(
+            (stage / "input").read_text(), MLIR.module("cse", "canonicalize", "cse")
+        )
         return dict(
             dict.fromkeys(study.RECOVERY, 0),
             plays=1,
-            memory_bytes=int("arith.addi" in result),
+            memory_bytes=int(any(op.name == "arith.addi" for op in result.walk())),
         )
 
     root = tmp_path / "study"
@@ -146,7 +150,7 @@ def test_named_sequence(samples, tmp_path):
     assert view["regressions"]["sequence-1"] == {"add": ["identical"]}
 
 
-@pytest.mark.usefixtures("prefix")
+@pytest.mark.usefixtures("tools")
 def test_automatic_study(tmp_path):
     directory = tmp_path / "timer"
     experiment.main(["capture", "timer", str(directory)])

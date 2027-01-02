@@ -52,7 +52,7 @@ class Output:
     """Naming, layout and target options for C output."""
 
     header: str = "cgen.h"
-    prefix: str | None = None
+    tools: object = None
     lines: bool = False
     split: bool = False
     compact: bool = True
@@ -86,7 +86,7 @@ def translate(
         render,
         p,
         emit.header,
-        emit.prefix,
+        emit.tools,
         emit.lines,
         emit.split,
         emit.compact,

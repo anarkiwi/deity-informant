@@ -6,7 +6,7 @@ import pytest
 
 from test_certified import lifted, plays
 import test_cgen as cg
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from test_extents import PARALLEL
 from test_portable_storage import LANES
 from deity_informant import cgen
@@ -42,13 +42,13 @@ def test_invalid_layout(tables):
 
 
 @pytest.mark.parametrize("split", [True, False])
-def test_external_fields(prefix, tmp_path, split):
+def test_external_fields(tools, tmp_path, split):
     p, labels = lifted(LANES)
     tables = [
         SimpleNamespace(address=labels["field"], length=3, name="instrument", stride=7),
         Table(labels["cursor"], 1, "voice"),
     ]
-    code, header, info = cgen.render(p, "t.h", prefix, split=split, layout=tables)
+    code, header, info = cgen.render(p, "t.h", tools, split=split, layout=tables)
     assert {"instrument", "voice"} <= set(info["memory"])
     assert set(info["layout"]["storage"].values()) >= {"instrument", "voice"}
     assert "instrument" in header
@@ -57,13 +57,13 @@ def test_external_fields(prefix, tmp_path, split):
         plays(tmp_path, cg.assemble(LANES)[0], labels, code, info, 10, accs=(0,))
 
 
-def test_view_with_offset(prefix, tmp_path):
+def test_view_with_offset(tools, tmp_path):
     p, labels = lifted(PARALLEL)
     tables = [
         Table(labels["alo"] + 1, 3, "pitch_lo", before=1),
         Table(labels["ahi"], 4, "pitch_hi"),
     ]
-    code, _, info = cgen.render(p, "t.h", prefix, layout=tables)
+    code, _, info = cgen.render(p, "t.h", tools, layout=tables)
     assert "pitch_hi[" in code
     assert "pitch_less1_lo[" in code
     assert info["layout"]["views"]["pitch_hi"] == labels["ahi"]
@@ -78,7 +78,7 @@ def test_strided_alias_in_dense_backing():
     assert layout.view(71, (71, 78)) == "frequency_at1_lo"
 
 
-def test_persistent_constant_store_and_layout(prefix):
+def test_persistent_constant_store_and_layout(tools):
     src = """
 init:   RTS
 play:   LDA flag
@@ -93,7 +93,7 @@ end:
 
     def measured(layout):
         with inventory.collect():
-            text, _, info = cgen.render(program, "t.h", prefix, layout=layout)
+            text, _, info = cgen.render(program, "t.h", tools, layout=layout)
         storage = info["inventory"]["layouts"][0]["storage"]
         return text, structure.analyze(text, storage=storage)
 

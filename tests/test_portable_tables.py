@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from test_unused import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_unused import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 from deity_informant.cgen import mlir
 from deity_informant.cgen.portable_tables import Tables
@@ -38,7 +38,7 @@ def test_intern_by_type_and_contents():
 
 
 @pytest.mark.parametrize("width", [1, 8, 16])
-def test_verified_load(prefix, width):
+def test_verified_load(tools, width):
     element = f"i{width}"
     values = np.zeros(256, dtype=np.int64)
     values[255] = (1 << width) - 1
@@ -63,7 +63,7 @@ def test_verified_load(prefix, width):
         return %result : {element}
       }}
     }}"""
-    verified = mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], source))
+    verified = tools.read(source, op_type=mlir.Op.read)
     (read,) = [
         o for o in verified.regions[0][0].ops[1].regions[0][0].ops if o.name == "memref.load"
     ]

@@ -3,9 +3,10 @@
 from types import SimpleNamespace
 
 import pytest
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from llvm_irbridge import PRINT
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from test_portable_origins import _origins
-from deity_informant.cgen import mlir, portable_cursors, portable_origins
+from deity_informant.cgen import portable_cursors, portable_origins
 
 READ = """
   memref.global "private" @a : memref<256xi8>
@@ -31,18 +32,18 @@ READ = """
 """
 
 
-def _run(prefix, body, start=READ, locations=('"tables:1"',)):
+def _run(tools, body, start=READ, locations=('"tables:1"',)):
     mod = SimpleNamespace(table_accesses={1: (False, (23,))})
-    return portable_cursors.report(mod, _origins(prefix, start + body + "}"), set(locations))
+    return portable_cursors.report(mod, _origins(tools, start + body + "}"), set(locations))
 
 
-def test_selection(prefix):
+def test_selection(tools):
     body = """
     %q=arith.cmpi ne, %end,%r:i8
     %n=arith.select %q,%x,%reset:i8
     return %n:i8
     """
-    result = _run(prefix, body)
+    result = _run(tools, body)
     rows = result["cursors"]
     assert len(rows) == 1
     row = rows[0]
@@ -50,7 +51,7 @@ def test_selection(prefix):
     assert row["sentinel"] == 255 and row["reset"] == 0
     assert row["cursor"] == row["candidate"] and row["cursor"] != row["base"]
     assert result["position_reads"][0]["reason"] == "no_proven_step"
-    assert _run(prefix, body, locations=()) == {"cursors": [], "position_reads": []}
+    assert _run(tools, body, locations=()) == {"cursors": [], "position_reads": []}
 
 
 @pytest.mark.parametrize(
@@ -64,7 +65,7 @@ def test_selection(prefix):
         ("eq, %x,%end", "absent"),
     ],
 )
-def test_edge_values(prefix, predicate, reason):
+def test_edge_values(tools, predicate, reason):
     body = f"""
     %masked=arith.andi %r,%one:i8
     %q=arith.cmpi {predicate}:i8
@@ -72,7 +73,7 @@ def test_edge_values(prefix, predicate, reason):
   ^merge(%v:i8):
     return %v:i8
     """
-    rows = _run(prefix, body)["cursors"]
+    rows = _run(tools, body)["cursors"]
     if reason == "absent":
         assert not rows
     else:
@@ -83,14 +84,14 @@ def test_edge_values(prefix, predicate, reason):
 @pytest.mark.parametrize(
     "base,delta,success", [("%base", "%one", True), ("%i", "%one", False), ("%base", "%end", False)]
 )
-def test_next_position(prefix, base, delta, success):
+def test_next_position(tools, base, delta, success):
     body = f"""
     %next=arith.addi {delta},%x:i8
     %j=arith.extui %next:i8 to i16
     %s=func.call @read({base},%j):(i16,i16)->i8 loc("tables:2")
     return %s:i8
     """
-    rows = _run(prefix, body)["position_reads"]
+    rows = _run(tools, body)["position_reads"]
     assert len(rows) == 1
     row = rows[0]
     assert row["recovered"] is success
@@ -104,7 +105,7 @@ POINTER = READ.replace(
 
 
 @pytest.mark.parametrize("upper,success", [("%hi", True), ("%lo", False)])
-def test_carry(prefix, upper, success):
+def test_carry(tools, upper, success):
     body = f"""
     %inc=arith.constant 1:i16
     %eight=arith.constant 8:i16
@@ -116,7 +117,7 @@ def test_carry(prefix, upper, success):
     memref.store %high,%p[{upper}]:memref<256xi8>
     return %r:i8
     """
-    rows = _run(prefix, body, POINTER)["position_reads"]
+    rows = _run(tools, body, POINTER)["position_reads"]
     assert len(rows) == 1
     row = rows[0]
     assert row["recovered"] is success
@@ -125,7 +126,7 @@ def test_carry(prefix, upper, success):
 
 
 @pytest.mark.parametrize("boundary,success", [("%end", True), ("%one", False)])
-def test_carry_trap(prefix, boundary, success):
+def test_carry_trap(tools, boundary, success):
     body = f"""
     %next=arith.addi %x,%one:i8
     memref.store %next,%p[%lo]:memref<256xi8>
@@ -137,7 +138,7 @@ def test_carry_trap(prefix, boundary, success):
   ^done:
     return %r:i8
     """
-    rows = _run(prefix, body, POINTER)["position_reads"]
+    rows = _run(tools, body, POINTER)["position_reads"]
     assert len(rows) == 1
     row = rows[0]
     assert row["recovered"] is success
@@ -163,7 +164,7 @@ def _reset_arm(value):
     return body, READ
 
 
-def test_packed_probe(prefix):
+def test_packed_probe(tools):
     start = READ.split("%r=func.call", maxsplit=1)[0] + """
     %word=func.call @join(%other,%y):(i8,i8)->i16 loc("words:3")
     %addr=arith.addi %word,%i:i16
@@ -179,8 +180,8 @@ def test_packed_probe(prefix):
     %n=arith.select %q,%reset,%x:i8
     return %n:i8
     """
-    assert _run(prefix, body, start)["cursors"][0]["recovered"]
-    assert not _run(prefix, body, start.replace("%word,%i", "%word,%base"))["cursors"]
+    assert _run(tools, body, start)["cursors"][0]["recovered"]
+    assert not _run(tools, body, start.replace("%word,%i", "%word,%base"))["cursors"]
 
 
 def _conditional_store(shared, cell):
@@ -216,16 +217,16 @@ def _conditional_store(shared, cell):
         pytest.param(_conditional_store(True, "%hi"), False, id="other-cell"),
     ],
 )
-def test_position_reset(prefix, program, expected):
+def test_position_reset(tools, program, expected):
     body, start = program
-    rows = _run(prefix, body, start)["cursors"]
+    rows = _run(tools, body, start)["cursors"]
     assert bool(rows) is expected
     if expected:
         assert rows[0]["recovered"] and rows[0]["reset"] == 0
 
 
 @pytest.mark.parametrize("other,ok", [(-1, True), (0, False)])
-def test_singleton_sentinel(prefix, other, ok):
+def test_singleton_sentinel(tools, other, ok):
     def state(n):
         body = READ + """
         %obj=memref.get_global @marker:memref<1xi8>
@@ -242,7 +243,7 @@ def test_singleton_sentinel(prefix, other, ok):
             + body
             + "}"
         )
-        return {"module": mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], text)}
+        return {"module": tools.stream([("mlir-opt", *PRINT)], text)}
 
     units = [state(-1), state(other)]
     origins = portable_origins.Origins(units[0]["module"])

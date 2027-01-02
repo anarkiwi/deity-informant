@@ -6,7 +6,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from test_unused import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_unused import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant.cgen import mlir, mlirprofile
 
 SOURCE = """module {
@@ -34,8 +34,8 @@ GENERIC = """"builtin.module"() ({
 """
 
 
-def test_optimizer(prefix):
-    source = mlir.generic(mlir.optimize(SOURCE, prefix))
+def test_optimizer(tools):
+    source = mlir.generic(mlir.optimize(SOURCE, tools))
     record = mlirprofile.capture(source, mlir.parse(source)).plain()
     assert record["module"] == source
     assert record["sha256"] == hashlib.sha256(source.encode()).hexdigest()

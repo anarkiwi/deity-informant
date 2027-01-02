@@ -29,7 +29,7 @@ def _marked(attrs):
     return [int(x.partition(" : ")[0]) for x in attrs.split(f"{AT} = ")[1:]]
 
 
-def drop(funcs, top, prefix, discarded):
+def drop(funcs, top, tools, discarded):
     """``(top, {name: (takes, gives, tables)})``: ``top`` without the values nothing observes.
 
     ``funcs`` are its functions, ``takes`` and ``gives`` the places of the parameters and
@@ -55,7 +55,7 @@ def drop(funcs, top, prefix, discarded):
                     ops += _copies(f, o, BRANCHES[o.name], fresh)
                 ops.append(o)
             block.ops = ops
-    top = mlir.transform(prefix, PASSES, mlir.generic(top), "--allow-unregistered-dialect")
+    top = tools.read(mlir.generic(top), PASSES, unregistered=True, op_type=mlir.Op.read)
     out = {}
     for op in top.regions[0][0].ops:
         if op.name == "func.func" and op.regions[0] and op.regions[0][0].ops:

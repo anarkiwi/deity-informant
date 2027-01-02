@@ -2,7 +2,7 @@
 
 import test_cgen as T
 from test_certified import plays, translated
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 pytestmark = T.pytestmark
 
@@ -29,10 +29,10 @@ end:
 """
 
 
-def test_a_patched_operands_values_are_not_its_loads(prefix, tmp_path):
+def test_a_patched_operands_values_are_not_its_loads(tools, tmp_path):
     """A load at a patched base reads every row the operand steps through: the operand byte
     the instruction fetches does not take the loaded register's values. Both states replay."""
-    labels, img, *out = translated(prefix, STEPPED, {})
+    labels, img, *out = translated(tools, STEPPED, {})
     c, _, info = out[0]
     rows = labels["rows"]
     assert {rows + 3 * k for k in range(4)} <= {

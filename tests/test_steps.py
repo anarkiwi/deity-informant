@@ -5,7 +5,7 @@ from itertools import combinations_with_replacement, product
 import pytest
 
 import test_cgen as T
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 pytestmark = T.pytestmark
 
@@ -53,10 +53,10 @@ def orders(count):
 
 @pytest.mark.parametrize("way", STEPS)
 @pytest.mark.parametrize("reads", [*product(READS, repeat=1), *product(("load", "beside"), READS)])
-def test_a_counter_reads_as_it_is_wherever_it_steps(prefix, tmp_path, way, reads):
+def test_a_counter_reads_as_it_is_wherever_it_steps(tools, tmp_path, way, reads):
     """Every order of the step, the test and the reads runs as the program does."""
     for end in STEPS[way][2]:
         loops = [loop(n, way, order, reads, end) for n, order in enumerate(orders(len(reads)))]
         names = [f"e{n}" for n in range(len(loops))]
         src = "".join(loops) + DATA
-        T.check(prefix, tmp_path / str(end), src, [(n, 0) for n in names], entries=tuple(names))
+        T.check(tools, tmp_path / str(end), src, [(n, 0) for n in names], entries=tuple(names))

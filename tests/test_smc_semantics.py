@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from test_portable_arrays import SHARED
 from test_portable_inventory import fixture_audit  # noqa: F401  pylint: disable=unused-import
 from test_portable_storage import LANES
@@ -36,7 +36,7 @@ def test_overlapping_indices_are_not_parallel(audit):
     assert counts["record_groups_recoverable"] == 0
 
 
-def test_update_and_pointer_evidence(prefix):
+def test_update_and_pointer_evidence(tools):
     case = next(c for c in variants(42) if c.name == "roles_held")
     report = exercise(case)
     counts = analyze(report)
@@ -55,7 +55,7 @@ def test_update_and_pointer_evidence(prefix):
     assert analyze(report)["indirect_views_recovered"] == 0
 
 
-def test_operand_consumers(prefix):
+def test_operand_consumers(tools):
     case = next(c for c in variants(42) if c.name == "patch_object")
     counts = analyze(exercise(case))
     assert counts["scalar_smc_operands"] == counts["readable_smc_operands"] == 1

@@ -2,14 +2,15 @@
 reading of the forms it returns."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
 from deity_informant_emitc.ir import Block
 
-from llvm_irbridge import LLVM, replay
+from llvm_irbridge import LLVM, Pipeline, record, replay
 
-from deity_informant.cgen import experiment, func, llvmopt, mlir
+from deity_informant.cgen import func, llvmopt, mlir
 
 ORIG = """"builtin.module"() ({
   "memref.global"() <{sym_name = "M", sym_visibility = "private", type = memref<65536xi8>}> : () -> () loc("<stdin>":2:3)
@@ -374,13 +375,13 @@ def test_signed_intervals_bound_branches():
     assert func.solution(2, 5, 8) is None and func.solution(6, 5, 8) == (0, 4)
 
 
-@pytest.fixture(name="prefix", scope="module")
-def fixture_prefix():
-    """The command prefix running the MLIR and LLVM tools; skips without them."""
-    prefix = mlir.runner(build=True)
-    if prefix is None:
+@pytest.fixture(name="tools", scope="module")
+def fixture_tools():
+    """The toolchain of the MLIR and LLVM tools; skips without them."""
+    tools = mlir.runner(build=True)
+    if tools is None:
         pytest.skip("needs mlir-opt or Docker")
-    return prefix
+    return tools
 
 
 SHIFTS = """"builtin.module"() ({
@@ -408,16 +409,16 @@ SHIFTS = """"builtin.module"() ({
 """
 
 
-def combined(text, prefix, *args, **kw):
+def combined(text, tools, *args, **kw):
     """:func:`llvmopt.combined` of the module of ``text``."""
-    return llvmopt.combined(mlir.parse(text), prefix, *args, **kw)
+    return llvmopt.combined(mlir.parse(text), tools, *args, **kw)
 
 
 #: Each access of ``f`` may reach a device.
 DEVICE = {"f": [".d"] * 3}
 
 
-def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
+def test_a_load_reads_what_was_stored_unless_a_device_may(tools):
     """A load of a byte just stored is the value stored, and a store another overwrites goes,
     but every access that may reach a device stays, in order."""
     again = SHIFTS.replace(
@@ -427,7 +428,7 @@ def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
     )
     kept = {}
     for device in (None, {"f": [".d"] * 4}):
-        body = ops(combined(again, prefix, device=device).regions[0][0].ops[1])
+        body = ops(combined(again, tools, device=device).regions[0][0].ops[1])
         kept[bool(device)] = [
             (o.name[7:], o.pc) for o in body if o.name.startswith("memref.") and o.pc
         ]
@@ -437,8 +438,8 @@ def test_a_load_reads_what_was_stored_unless_a_device_may(prefix):
     assert kept[True] == [("load", 0x1004), ("store", 0x1006), ("load", 0x1008), ("store", 0x1009)]
 
 
-def test_shift_chain_folds_end_to_end(prefix):
-    top = combined(SHIFTS, prefix, device=DEVICE, pure={})
+def test_shift_chain_folds_end_to_end(tools):
+    top = combined(SHIFTS, tools, device=DEVICE, pure={})
     f, main = top.regions[0][0].ops[1:3]
     body = ops(f)
     shifts = [o for o in body if o.name == "arith.shrui"]
@@ -525,19 +526,19 @@ def bodies(text):
     return out
 
 
-def headed(text, prefix):
+def headed(text, tools):
     """The functions of LLVM IR ``text`` before and after :func:`llvmopt.native` alone gives
     their cycles one head."""
     nothing = LLVM.function("verify")
-    old = bodies(llvmopt.native(text, prefix, nothing))
+    old = bodies(llvmopt.native(text, tools, nothing))
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(llvmopt, "PASSES", nothing)
-        return old, bodies(llvmopt.native(text, prefix, nothing, ()))
+        return old, bodies(llvmopt.native(text, tools, nothing, ()))
 
 
-def test_cycles_entered_at_several_blocks_get_one_head(prefix):
+def test_cycles_entered_at_several_blocks_get_one_head(tools):
     """They do whatever their terminators, and the other functions stay as they are."""
-    was, now = headed(ENTWINED, prefix)
+    was, now = headed(ENTWINED, tools)
     assert {f for f, body in was.items() if body != now[f]} == {"twice", "inside"}
 
 
@@ -563,7 +564,7 @@ RANGED = SHIFTS.replace(
 )
 
 
-def test_load_ranges_fold_end_to_end(prefix):
+def test_load_ranges_fold_end_to_end(tools):
     """A load's interval is its call's ``range``: a compare it decides folds, and the call
     comes back as the load of its global, dead once nothing reads it."""
 
@@ -576,7 +577,7 @@ def test_load_ranges_fold_end_to_end(prefix):
     assert "__ld.M.r0_9" in fns
     assert ranges == ["[{llvm.range = #llvm.constant_range<i8, 0, 10>}]"]
     assert not declared((0, 0xFF))[1]
-    f = combined(RANGED, prefix, {"f": [(0, 9), None]}, DEVICE).regions[0][0].ops[1]
+    f = combined(RANGED, tools, {"f": [(0, 9), None]}, DEVICE).regions[0][0].ops[1]
     body = ops(f)
     assert not [o for o in body if o.name == "arith.cmpi"]
     ret = body[-1]
@@ -584,7 +585,7 @@ def test_load_ranges_fold_end_to_end(prefix):
     assert one.name == "arith.constant" and one.int_prop("value") == 1
     loads = [o for o in body if o.name == "memref.load"]
     assert [o.pc for o in loads] == [0x1008]
-    unfolded = ops(combined(RANGED, prefix, None, DEVICE).regions[0][0].ops[1])
+    unfolded = ops(combined(RANGED, tools, None, DEVICE).regions[0][0].ops[1])
     assert [o for o in unfolded if o.name == "arith.cmpi"]
     assert [o.pc for o in unfolded if o.name == "memref.load"] == [0x1004, 0x1008]
 
@@ -619,7 +620,7 @@ def test_positions_llvm_gives_unlocated_operations_are_no_location_numbers(lower
     assert locs["arith.xori"] == ((0x100A, "1:6"),) and locs["arith.extui"] == ((0x100E, "1:8"),)
 
 
-def test_large_switch_values_survive_generic_printing(prefix):
+def test_large_switch_values_survive_generic_printing(tools):
     """A byte dispatch can have more cases than MLIR prints as a list by default."""
     cases = list(range(0, 256, 2))
     arms = ", ".join(f"{v}: ^even" for v in cases)
@@ -633,12 +634,12 @@ func.func @dispatch(%x: i8) -> i8 {{
   return %one : i8
 }}
 """
-    top = mlir.optimize(src, prefix)
+    top = mlir.optimize(src, tools)
     switch = next(op for op in ops(top.regions[0][0].ops[0]) if op.name == "cf.switch")
     assert [v & 255 for _, _, v in switch.edges()[1:]] == cases
 
 
-def test_only_a_function_that_cannot_trap_is_said_to_return(prefix):
+def test_only_a_function_that_cannot_trap_is_said_to_return(tools):
     """An access that may reach a device may trap instead: only pure functions return."""
     text = "".join(
         f"declare {t} @{n}({a})\n"
@@ -650,7 +651,7 @@ def test_only_a_function_that_cannot_trap_is_said_to_return(prefix):
             ("i16", "__word", "i8, i8"),
         )
     )
-    lines = llvmopt.native(text, prefix, LLVM.function("verify"), ("__word",)).splitlines()
+    lines = llvmopt.native(text, tools, LLVM.function("verify"), ("__word",)).splitlines()
     groups = {
         line.split()[1]: line.partition("{")[2] for line in lines if line.startswith("attributes")
     }
@@ -669,7 +670,7 @@ def test_only_a_function_that_cannot_trap_is_said_to_return(prefix):
     assert {n for n, x in got.items() if "willreturn" in x} == {"__word"}
 
 
-def test_no_pass_moves_a_load_ahead_of_an_access_that_may_trap(prefix):
+def test_no_pass_moves_a_load_ahead_of_an_access_that_may_trap(tools):
     """A byte is read again after an access that may trap where the program does."""
     text = """declare i8 @io_read(i16)
 declare i8 @io_read.d(i16)
@@ -684,11 +685,11 @@ define i8 @f(i64 %i) {
   ret i8 %z
 }
 """
-    out = llvmopt.native(text, prefix, llvmopt.MEMORY, ())
+    out = llvmopt.native(text, tools, llvmopt.MEMORY, ())
     assert "call i8 @__ld.M(" in out.split("call i8 @io_read(")[1]
 
 
-def test_a_load_of_no_address_is_poison(prefix, lowered):
+def test_a_load_of_no_address_is_poison(tools, lowered):
     """A load LLVM leaves of a poison address, with its range and that nothing writes it, comes
     back as a poison value the recovered dialects have."""
     text = """define i8 @f(i8 %a, i8 %b) {
@@ -698,14 +699,14 @@ def test_a_load_of_no_address_is_poison(prefix, lowered):
 !0 = !{i8 0, i8 4}
 !1 = !{}
 """
-    hidden = llvmopt.native(text, prefix, LLVM.function("verify"))
+    hidden = llvmopt.native(text, tools, LLVM.function("verify"))
     assert "load i8" not in hidden and "!range" not in hidden
-    raised = mlir.parse(mlir.run(prefix, list(llvmopt.RAISE), hidden))
+    raised = mlir.parse(tools.stream([llvmopt.RAISE], hidden))
     names = {o.name for o in llvmopt.recover(raised, lowered[1]).walk()}
     assert "ub.poison" in names and not any(name.startswith("llvm.") for name in names)
 
 
-def test_forwarding_reopens_dead_store_elimination(prefix):
+def test_forwarding_reopens_dead_store_elimination(tools):
     """Forwarding a live read lets a later store kill the first one."""
     ir = """
 define i8 @play(ptr %p, i8 %a, i8 %b) {
@@ -715,11 +716,11 @@ define i8 @play(ptr %p, i8 %a, i8 %b) {
   ret i8 %read
 }
 """
-    out = llvmopt.native(ir, prefix, LLVM.module("dse", "early-cse<memssa>"))
+    out = llvmopt.native(ir, tools, LLVM.module("dse", "early-cse<memssa>"))
     assert "store i8 %a" not in out and "store i8 %b" in out and "ret i8 %a" in out
 
 
-def test_multiway_entry_keeps_direct_edges(prefix):
+def test_multiway_entry_keeps_direct_edges(tools):
     """A three-way cycle keeps its own branches while a binary cycle gets a head."""
     multiway = """define i8 @multi(i8 %x) {
   switch i8 %x, label %a [
@@ -740,30 +741,30 @@ out:
   ret i8 %r
 }
 """
-    was, now = headed(ENTWINED + multiway, prefix)
+    was, now = headed(ENTWINED + multiway, tools)
     assert was["multi"] == now["multi"] and was["twice"] != now["twice"]
 
 
-def test_record_lowering_and_memory_passes(prefix, tmp_path):
+def test_record_lowering_and_memory_passes(tools, tmp_path):
     """Every recorded process replays independently, including native memory passes."""
 
-    plain = combined(SHIFTS, prefix, device=DEVICE, pure={})
-    with experiment.capture(tmp_path, native=True) as stages:
-        traced = combined(SHIFTS, prefix, device=DEVICE, pure={})
-    assert mlir.generic(plain) == mlir.generic(traced) and len(stages) == 1
-    manifest = json.loads((tmp_path / "toolchain.json").read_text())
-    assert set(manifest["tools"]) == set(mlir.TOOLS)
-    root = tmp_path / "compiler"
-    calls = sorted(root.iterdir(), key=lambda path: int(path.name))
-    names = [json.loads((path / "command.json").read_text())["argv"][0] for path in calls]
+    plain = combined(SHIFTS, tools, device=DEVICE, pure={})
+    with record(tmp_path, native=True, flags=llvmopt.TRACE):
+        traced = combined(SHIFTS, tools, device=DEVICE, pure={})
+    assert mlir.generic(plain) == mlir.generic(traced)
+    calls = sorted(tmp_path.iterdir(), key=lambda path: int(path.name))
+    commands = [json.loads((path / "command.json").read_text())["argv"] for path in calls]
+    names = [Path(argv[0]).name.removesuffix(f"-{tools.major}") for argv in commands]
     assert names == ["mlir-opt", "mlir-translate", "di-state", "mlir-translate", "mlir-opt"]
+    assert Pipeline.of(commands[0]) == llvmopt.LOWER[0][1]
+    assert Pipeline.of(commands[4]) == llvmopt.TIDY
     report = (calls[2] / "stderr").read_text()
     assert "IR Dump After" in report and "Pass execution timing report" in report
     for stage in calls:
         assert replay(stage).stdout == (stage / "stdout").read_text()
 
 
-def test_memory_pipeline_does_not_forward_across_a_join(prefix):
+def test_memory_pipeline_does_not_forward_across_a_join(tools):
     ir = """
 define i8 @choose(ptr %p, i1 %c, i8 %a, i8 %b) {
   br i1 %c, label %left, label %right
@@ -778,5 +779,5 @@ join:
   ret i8 %x
 }
 """
-    out = llvmopt.native(ir, prefix, llvmopt.MEMORY)
+    out = llvmopt.native(ir, tools, llvmopt.MEMORY)
     assert "load i8, ptr %p" in out and "phi i8" not in out

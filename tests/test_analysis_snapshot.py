@@ -6,14 +6,14 @@ import shutil
 import pytest
 
 import analysis_snapshot as snapshot
-from test_cgen import fixture_prefix  # pylint: disable=unused-import
+from test_cgen import fixture_tools  # pylint: disable=unused-import
 from deity_informant import NATIVE, wholeprog
 
 pytestmark = pytest.mark.skipif(not NATIVE or not shutil.which("gcc"), reason="native lift and gcc")
 
 
 @pytest.fixture(scope="module", name="reference")
-def fixture_reference(prefix, tmp_path_factory):
+def fixture_reference(tools, tmp_path_factory):
     path = tmp_path_factory.mktemp("snapshots") / "baseline"
     cases = path.with_suffix(".json")
     cases.write_text(json.dumps(["lookup_tables", "patched_opcodes"]))

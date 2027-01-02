@@ -4,9 +4,10 @@ from types import SimpleNamespace
 
 from deity_informant_6502.call_layout import REGS
 from deity_informant_emitc import Flow, Semantics
+from llvm_irbridge import MLIR, PRINT
 
 import test_cgen as cg
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant.cgen import emit as cpu
 from deity_informant.cgen import (
     mlir,
@@ -19,34 +20,34 @@ from deity_informant.cgen import (
 pytestmark = cg.pytestmark
 
 
-def _ops(prefix, source):
-    text = mlir.invoke(prefix, ["mlir-opt", "--canonicalize", *mlir.PRINT], source)
-    return mlir.parse(text).regions[0][0].ops
+def _ops(tools, source):
+    top = tools.read(source, MLIR.module("canonicalize"), op_type=mlir.Op.read)
+    return top.regions[0][0].ops
 
 
-def test_entry_and_pruned_call(prefix, tmp_path):
+def test_entry_and_pruned_call(tools, tmp_path):
     """Pruning unused inputs leaves the shared subroutine's X register in slot zero."""
-    code, _, _ = cg.check(prefix, tmp_path, cg.SUBS, cg.entry_calls([0, 6, 255]))
+    code, _, _ = cg.check(tools, tmp_path, cg.SUBS, cg.entry_calls([0, 6, 255]))
     assert "void entry(uint8_t a)" in code
     assert "(uint8_t x) {" in code
     assert "uint8_t x = a &" in code
 
 
-def test_status_input(prefix, tmp_path):
+def test_status_input(tools, tmp_path):
     source = """
 entry: ADC #7
        STA $C000
        RTS
 end:
 """
-    code, _, _ = cg.check(prefix, tmp_path, source, cg.entry_calls([0, 255]))
+    code, _, _ = cg.check(tools, tmp_path, source, cg.entry_calls([0, 255]))
     assert "void entry(uint8_t a, uint8_t status)" in code
 
 
-def test_exported_registers(prefix):
+def test_exported_registers(tools):
     """Only the optimizer's original argument positions identify a private ABI."""
     (fn,) = _ops(
-        prefix,
+        tools,
         """
         func.func private @sub(%a:i8, %b:i8, %c:i8, %d:i8, %e:i16) {
           return
@@ -77,7 +78,7 @@ def test_exported_registers(prefix):
         assert not semantics.parameters
 
 
-def test_register_write_survives_promotion(prefix, tmp_path):
+def test_register_write_survives_promotion(tools, tmp_path):
     """A value used by two stores keeps the register it was computed into."""
     source = """
 entry: EOR #$3c
@@ -86,15 +87,15 @@ entry: EOR #$3c
        RTS
 end:
 """
-    code, _, _ = cg.check(prefix, tmp_path, source, cg.entry_calls(range(256)))
+    code, _, _ = cg.check(tools, tmp_path, source, cg.entry_calls(range(256)))
     assert "uint8_t reg_a_1000 =" in code, code
     assert code.count("reg_a_1000") == 3
 
 
-def test_only_unambiguous_register_producers(prefix):
+def test_only_unambiguous_register_producers(tools):
     """A caller's location and a changed operation cannot identify a destination."""
     (fn,) = _ops(
-        prefix,
+        tools,
         """
         func.func @sub(%a:i8, %b:i8) -> (i8,i8,i8,i8) {
           %x = arith.addi %a, %b : i8 loc("site:1"("register:1:arith.addi"("0x1234"("1:0"))))
@@ -113,7 +114,7 @@ def test_only_unambiguous_register_producers(prefix):
     assert not semantics.flow.origins
 
 
-def test_register_from_pruned_load_copy(prefix, tmp_path):
+def test_register_from_pruned_load_copy(tools, tmp_path):
     """The load's COPY to A can disappear while both uses of the byte survive."""
     source = """
 entry: LDA $2000
@@ -122,11 +123,11 @@ entry: LDA $2000
        RTS
 end:
 """
-    code, _, _ = cg.check(prefix, tmp_path, source, cg.entry_calls([0]))
+    code, _, _ = cg.check(tools, tmp_path, source, cg.entry_calls([0]))
     assert "reg_a_1000" in code, code
 
 
-def test_split_join_proof_and_local_origins(prefix, monkeypatch):
+def test_split_join_proof_and_local_origins(tools, monkeypatch):
     """The definition proves a join for both callers, each with its own location hints."""
     src = portable_views._join("pack") + """
         func.func @one(%x:i8) -> i16 {
@@ -139,7 +140,7 @@ def test_split_join_proof_and_local_origins(prefix, monkeypatch):
           return %b:i16
         }
     """
-    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)
+    text = tools.stream([("mlir-opt", *PRINT)], src)
     units = {}
     hints = portable_names.hints
 

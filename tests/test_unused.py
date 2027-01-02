@@ -11,13 +11,13 @@ HEAD = """module {
 """
 
 
-@pytest.fixture(name="prefix", scope="module")
-def fixture_prefix():
-    """The command prefix running ``mlir-opt``; skips without it."""
-    prefix = mlir.runner(build=True)
-    if prefix is None:
+@pytest.fixture(name="tools", scope="module")
+def fixture_tools():
+    """The toolchain of ``mlir-opt``; skips without it."""
+    tools = mlir.runner(build=True)
+    if tools is None:
         pytest.skip("needs mlir-opt or Docker")
-    return prefix
+    return tools
 
 
 def funcs_of(top):
@@ -27,9 +27,9 @@ def funcs_of(top):
     return {f.name: f for f in funcs}
 
 
-def parsed(prefix, body):
+def parsed(tools, body):
     """The generic form of the functions ``body``, parsed."""
-    return mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], HEAD + body + "}\n"))
+    return tools.read(HEAD + body + "}\n", op_type=mlir.Op.read)
 
 
 def reads(_, o):
@@ -41,10 +41,10 @@ def calls(f):
     return [o.prop("callee")[1:] for o in f.walk() if o.name == "func.call"]
 
 
-def dropped(prefix, body, discarded=reads):
+def dropped(tools, body, discarded=reads):
     """``(functions, places)`` of ``body`` after :func:`unused.drop`."""
-    top = parsed(prefix, body)
-    top, places = unused.drop(list(funcs_of(top).values()), top, prefix, discarded)
+    top = parsed(tools, body)
+    top, places = unused.drop(list(funcs_of(top).values()), top, tools, discarded)
     return funcs_of(top), places
 
 
@@ -70,9 +70,9 @@ ROUND = """
 """
 
 
-def test_a_register_only_passed_round_a_loop_goes(prefix):
+def test_a_register_only_passed_round_a_loop_goes(tools):
     """The one register the loop writes stays, known by its place, through call and loop."""
-    funcs, places = dropped(prefix, ROUND)
+    funcs, places = dropped(tools, ROUND)
     assert places["f"][:2] == ([1], [1])
     loop = funcs["play"].blocks[1]
     assert len(loop.args) == 1
@@ -96,10 +96,10 @@ NEVER = """
 """
 
 
-def test_a_block_a_constant_keeps_from_running_stays_whole(prefix):
+def test_a_block_a_constant_keeps_from_running_stays_whole(tools):
     """Its write keeps its operands, and a value given to both successors stays one to the
     successor which uses it."""
-    funcs, _ = dropped(prefix, NEVER)
+    funcs, _ = dropped(tools, NEVER)
     entry, arm, last = funcs["play"].blocks
     assert arm.ops[0].args[1] == arm.args[0][0] and not last.args
     x, no = funcs["play"].blocks[0].args[0][0], entry.ops[-1].args[0]
@@ -119,8 +119,8 @@ READS = """
 
 
 @pytest.mark.parametrize("discarded, count", [(reads, 1), (lambda f, o: False, 2)])
-def test_a_read_goes_only_where_its_value_is_all_it_makes(prefix, discarded, count):
-    funcs, _ = dropped(prefix, READS, discarded)
+def test_a_read_goes_only_where_its_value_is_all_it_makes(tools, discarded, count):
+    funcs, _ = dropped(tools, READS, discarded)
     assert calls(funcs["play"]) == ["io_read"] * count + ["io_write"]
 
 
@@ -157,17 +157,17 @@ IDLE = """
 """
 
 
-def test_a_call_without_effect_is_made_for_its_result_only(prefix):
+def test_a_call_without_effect_is_made_for_its_result_only(tools):
     """A callee of idle functions is idle; one that loops may not end, one that writes is
     observed, and the call whose result is written stays."""
-    funcs = funcs_of(parsed(prefix, IDLE))
+    funcs = funcs_of(parsed(tools, IDLE))
     assert unused.uncall(list(funcs.values()), reads)
     assert calls(funcs["play"]) == ["spin", "writes", "idle", "io_write"]
     assert not unused.uncall(list(funcs.values()), reads)
 
 
 @pytest.mark.parametrize("predicate", ["eq", "ne"])
-def test_derived_result_flags(prefix, predicate):
+def test_derived_result_flags(tools, predicate):
     """A flag is redundant only when every exit computes it from the same result column."""
     body = """
     func.func private @read(%cond: i1, %arg: i8) -> (i8, i8, i8) {
@@ -195,8 +195,8 @@ def test_derived_result_flags(prefix, predicate):
     }
     """
     mem = regions.Memory(bytes(65536), np.zeros(65536, dtype=bool), [], (0, 0))
-    mod = optimizer.Module(parsed(prefix, body.replace("PRED", predicate)), mem)
-    mod.prefix = prefix
+    mod = optimizer.Module(parsed(tools, body.replace("PRED", predicate)), mem)
+    mod.tools = tools
     mod.drop_unused()
     read, play = mod.by_name["read"], mod.by_name["play"]
     assert calls(read) == ["io_read"] and calls(play) == ["read", "observe"]

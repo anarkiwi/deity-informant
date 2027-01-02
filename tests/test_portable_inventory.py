@@ -11,7 +11,7 @@ from test_cell_reach import INPUT_RETURN
 
 from test_certified import proof, started, translated
 from test_certified_scope import POINTED
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from test_portable_storage import LANES, WINDOW
 from test_unused import funcs_of, parsed
 from deity_informant.cgen.access import AccessFacts
@@ -35,12 +35,12 @@ MODEL = Model({}, mirrors=((0xC000, 0xC080, 32),), names=_named)
 
 
 @pytest.fixture(name="audit")
-def fixture_audit(prefix):
+def fixture_audit(tools):
     """Collect evidence from a real translation using the public hook."""
 
     def run(source, **kw):
         with inventory.collect():
-            labels, _, *units = translated(prefix, source, kw)
+            labels, _, *units = translated(tools, source, kw)
         report = units[0][2]["inventory"]
         json.dumps(report)
         return labels, report
@@ -126,10 +126,10 @@ def test_device_bounds():
     assert register(program, [], (0xBFFF, 0xC000)) == ("raw", None)
 
 
-def test_volatile_return_guard(prefix):
+def test_volatile_return_guard(tools):
     img, labels, loaded = cg.assemble(INPUT_RETURN)
     with inventory.collect():
-        code, _, info = cg.translate(prefix, img, labels, loaded, sensitive=(0xC0FF,))
+        code, _, info = cg.translate(tools, img, labels, loaded, sensitive=(0xC0FF,))
     assert "read_bus_window(uint16_t address)" in code and "io_bus_read(" in code
     io = info["inventory"]["io"]
     guards = [x for x in io if x["form"] == "volatile_window"]
@@ -139,9 +139,9 @@ def test_volatile_return_guard(prefix):
     assert all(hi - lo < 0x10000 - 1 for lo, hi in info["memory"].values())
 
 
-def test_dedicated_page_requires_stack_opcode(prefix):
+def test_dedicated_page_requires_stack_opcode(tools):
     top = parsed(
-        prefix,
+        tools,
         """
     func.func @play(%index:i8,%buf:memref<65536xi8>)->i8 {
         %page=arith.constant 256:i16
@@ -185,7 +185,7 @@ def test_overlapping_pointer_and_data():
     assert slot(fn, load, {10}) == "unknown"
 
 
-def test_missing_emission_is_a_miss(prefix, monkeypatch):
+def test_missing_emission_is_a_miss(tools, monkeypatch):
     """A live table read needs both an allocation and a mapped C location."""
     original = inventory.report
 
@@ -194,7 +194,7 @@ def test_missing_emission_is_a_miss(prefix, monkeypatch):
 
     monkeypatch.setattr(inventory, "report", drop_locations)
     with inventory.collect():
-        _, _, info = translated(prefix, WINDOW, {})[-1]
+        _, _, info = translated(tools, WINDOW, {})[-1]
     report = info["inventory"]
     assert recovery(report)["unresolved_table_reads"] == 1
     assert report["semantic"]["tables"][0]["reason"] == "missing_output"
@@ -213,7 +213,7 @@ def test_reach_singleton():
     assert program.unbounded() == [(2, "no set")]
 
 
-def test_compact_guard(prefix):
+def test_compact_guard(tools):
     body = """
     func.func private @trap(i16)
     memref.global @ram : memref<65536xi8>
@@ -235,7 +235,7 @@ def test_compact_guard(prefix):
       return
     }
     """
-    fn = funcs_of(parsed(prefix, body))["load"]
+    fn = funcs_of(parsed(tools, body))["load"]
     load = next(op for op in fn.walk() if op.name == "memref.load")
     test = next(op for op in fn.walk() if op.name == "arith.cmpi")
     limits = portable._table_limits
@@ -243,7 +243,7 @@ def test_compact_guard(prefix):
     assert not dict(limits(fn, {load: portable.Storage("data", 256, 511, False)}))
 
 
-def test_dead_read_is_data_and_rmw_write_is_bus(prefix, tmp_path):
+def test_dead_read_is_data_and_rmw_write_is_bus(tools, tmp_path):
     source = """
     entry: LDA $C010
            LDA #1
@@ -255,7 +255,7 @@ def test_dead_read_is_data_and_rmw_write_is_bus(prefix, tmp_path):
     image, labels, loaded = cg.assemble(source)
     sensitive = tuple(range(0xC000, 0xC100))
     with inventory.collect():
-        code, header, info = cg.translate(prefix, image, labels, loaded, sensitive=sensitive)
+        code, header, info = cg.translate(tools, image, labels, loaded, sensitive=sensitive)
     cg.play(tmp_path, code, header, image, labels, cg.entry_calls([0, 255]), sensitive)
     roles = [(r["operation"], r["access_role"]) for r in info["inventory"]["io"]]
     assert roles == [
@@ -284,7 +284,7 @@ def test_slot_direction_and_pointer_alias():
     assert access.data(partial, 0, False) == {255, 0, 1}
 
 
-def test_mixed_indirect_store_keeps_bus_read(prefix, tmp_path):
+def test_mixed_indirect_store_keeps_bus_read(tools, tmp_path):
     image, labels, loaded = cg.assemble(POINTED)
     entries, states, name = started(image, labels, ("init", "play"), [0])
     facts = proof(image, labels, ("init", "play"), accs=[0])
@@ -298,7 +298,7 @@ def test_mixed_indirect_store_keeps_bus_read(prefix, tmp_path):
             translation=cgen.Translation(
                 loaded=loaded, states=states, prologue=name, iterator=True, proof=facts
             ),
-            output=cgen.Output(prefix=prefix, header="t.h"),
+            output=cgen.Output(tools=tools, header="t.h"),
         )
     calls = [("init", 0)] + [("play", 0)] * 8
     assert cg.play(tmp_path, code, info["headers"], image, labels, calls, sensitive) == len(calls)
@@ -308,7 +308,7 @@ def test_mixed_indirect_store_keeps_bus_read(prefix, tmp_path):
     )
 
 
-def test_record_evidence(prefix):
+def test_record_evidence(tools):
     body = """
     func.func private @output(%i:i8,%j:i8,%buf:memref<65536xi8>) {
       %one=arith.constant 1:i8
@@ -337,7 +337,7 @@ def test_record_evidence(prefix):
       return
     }
     """
-    funcs = funcs_of(parsed(prefix, body))
+    funcs = funcs_of(parsed(tools, body))
     f = funcs["output"]
     first, second, other = loads = [op for op in f.walk() if op.name == "memref.load"]
     obj = portable.Storage("ram", 32, 39, True)
@@ -361,13 +361,13 @@ def test_record_evidence(prefix):
     call = next(op for op in play.walk() if op.name == "func.call")
     f.mod = SimpleNamespace(sites={"output": [(play, call)]})
     assert not list(portable._edge_addresses(f, first))
-    direct = funcs_of(parsed(prefix, body.replace("extui %s", "extui %i")))["output"]
+    direct = funcs_of(parsed(tools, body.replace("extui %s", "extui %i")))["output"]
     direct.mod = f.mod
     load = next(op for op in direct.walk() if op.name == "memref.load")
     assert list(portable._edge_addresses(direct, load)) == [(35, 36)]
 
 
-def test_switch_selector_bounds(prefix):
+def test_switch_selector_bounds(tools):
     body = """
     func.func @play(%x:i8,%ram:memref<65536xi8>)->i8 {
       %base=arith.constant 256:i16
@@ -380,16 +380,16 @@ def test_switch_selector_bounds(prefix):
       return %r:i8
     }
     """
-    f = funcs_of(parsed(prefix, body))["play"]
+    f = funcs_of(parsed(tools, body))["play"]
     load = next(op for op in f.walk() if op.name == "memref.load")
     assert set(portable._edge_addresses(f, load)) == {(257, 258), (511, 512)}
 
 
 @pytest.mark.parametrize(("other", "role"), [(4, "flags"), (12, "packed_bits"), (3, None)])
-def test_bitfield_evidence(prefix, other, role):
+def test_bitfield_evidence(tools, other, role):
     f = funcs_of(
         parsed(
-            prefix,
+            tools,
             f"""
     func.func @play(%x:i8) -> (i8,i8) {{
         %a=arith.constant 1:i8
@@ -404,7 +404,7 @@ def test_bitfield_evidence(prefix, other, role):
     assert portable_records._masked(f, f.blocks[0].args[0][0]) == role
 
 
-def test_player_preserves_consumed_reads_without_bus_reads(prefix, tmp_path):
+def test_player_preserves_consumed_reads_without_bus_reads(tools, tmp_path):
     image, labels, loaded = cg.assemble("""
     entry: LDA $C010
            STA $C000,X
@@ -412,7 +412,7 @@ def test_player_preserves_consumed_reads_without_bus_reads(prefix, tmp_path):
     end:
     """)
     with inventory.collect():
-        code, header, info = cg.translate(prefix, image, labels, loaded)
+        code, header, info = cg.translate(tools, image, labels, loaded)
     assert "io_bus_read(" not in code
     assert [(r["operation"], r["access_role"]) for r in info["inventory"]["io"]] == [
         ("io_read", "data"),

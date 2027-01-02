@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from test_certified import translated, plays
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 from deity_informant.cgen import (
     mlir,
@@ -67,11 +67,11 @@ end:
 
 
 @pytest.mark.parametrize("splat", [False, True])
-def test_immutable_windows_share_code(prefix, tmp_path, splat):
+def test_immutable_windows_share_code(tools, tmp_path, splat):
     source = (
         WINDOW.replace("1,2,3,4,5,6,7,8,9,10,11,12", "3,3,3,3,5,6,7,8,9,9,9,9") if splat else WINDOW
     )
-    labels, image, *units = translated(prefix, source, {})
+    labels, image, *units = translated(tools, source, {})
     code, _, info = units[0]
     start = labels["bytes"]
     assert {0: (start, start + 3), 1: (start + 8, start + 11)} in info["windows"].values()
@@ -108,8 +108,8 @@ end:
 """
 
 
-def test_interleaved_indexed_and_direct_access(prefix, tmp_path):
-    labels, image, *units = translated(prefix, LANES, {})
+def test_interleaved_indexed_and_direct_access(tools, tmp_path):
+    labels, image, *units = translated(tools, LANES, {})
     code, _, info = units[0]
     for key in ("field", "other"):
         start = labels[key]
@@ -120,9 +120,9 @@ def test_interleaved_indexed_and_direct_access(prefix, tmp_path):
     plays(tmp_path, image, labels, code, info, 20)
 
 
-def test_uneven_copies_are_ranked_by_address(prefix, tmp_path):
+def test_uneven_copies_are_ranked_by_address(tools, tmp_path):
     src = LANES.replace("0,7,14", "0,7,13")
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     start = labels["field"]
     assert (start, start + 7, start + 13) in info["indices"].values()
@@ -147,16 +147,16 @@ def test_projection_requires_exact_members():
     assert lane.projection(np.array([17]), 7) is None
 
 
-def test_zero_fill_unread_immutable_holes(prefix, tmp_path):
+def test_zero_fill_unread_immutable_holes(tools, tmp_path):
     src = LANES.replace("0,7,14", "0,1,14")
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     start = labels["field"]
     name = next(n for n, (lo, _) in info["memory"].items() if lo == start)
     assert name not in info["padding"]  # writable aliases
     plays(tmp_path, image, labels, code, info, 20)
     src = src.replace("STA field,Y", "STA $C002")
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     start = labels["field"]
     name = next(n for n, (lo, _) in info["memory"].items() if lo == start)
@@ -164,7 +164,7 @@ def test_zero_fill_unread_immutable_holes(prefix, tmp_path):
     plays(tmp_path, image, labels, code, info, 20)
 
 
-def test_retained_call_origins(prefix, tmp_path):
+def test_retained_call_origins(tools, tmp_path):
     src = """
 init:   STA flag
         RTS
@@ -179,16 +179,16 @@ push:   EOR flag
 flag:   .byte 0
 end:
 """
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     row = next(f for f in info["provenance"]["functions"].values() if f["entry"] == labels["push"])
     assert row["calls"] == [[labels[label], labels["push"]] for label in ("first", "second")]
     plays(tmp_path, image, labels, code, info, 4)
 
 
-def test_dense_alias_selectors(prefix, tmp_path):
+def test_dense_alias_selectors(tools, tmp_path):
     src = LANES.replace("0,7,14", "0,1,14")
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     first = labels["other"]
     assert (first, ((first, first + 1), (first + 14, first + 14))) in info["slices"].values()
@@ -226,7 +226,7 @@ def test_immutable_lane_reuses_dense_backing():
     assert list(storage.contained([outer, inner, writable, larger])) == [(inner, outer)]
 
 
-def test_init_io_runs(prefix, tmp_path):
+def test_init_io_runs(tools, tmp_path):
     src = """
 init:   LDX #7
 loop:   STA $C000,X
@@ -246,16 +246,16 @@ play:   INC counter
 counter: .byte 0
 end:
 """
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     for header in info["headers"].values():
         assert header.count("io_write(") < 29
     plays(tmp_path, image, labels, code, info, 4)
 
 
-def test_isolated_rows_keep_packed_fields(prefix, tmp_path):
+def test_isolated_rows_keep_packed_fields(tools, tmp_path):
     src = LANES.replace("0,7,14", "0,2,4").replace("field+7", "field+2")
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     start = labels["field"]
     assert (start, start + 4) in info["memory"].values()
@@ -263,7 +263,7 @@ def test_isolated_rows_keep_packed_fields(prefix, tmp_path):
     plays(tmp_path, image, labels, code, info, 20)
 
 
-def test_adjacent_rows_require_outer_columns_and_proof(prefix, tmp_path):
+def test_adjacent_rows_require_outer_columns_and_proof(tools, tmp_path):
     src = LANES.replace("0,7,14", "0,3,6").replace("field+7", "field+3")
     src = src.replace(
         "play:   LDX cursor",
@@ -282,7 +282,7 @@ loop:   LDA anchor,X
         EOR field+9,Y
         STA field+11,Y""",
     ).replace("14,15,16", "14,15,16,17,18")
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     start = labels["field"]
     second = next(name for name, (lo, _) in info["memory"].items() if lo == start + 9)
@@ -425,9 +425,9 @@ end:
         pytest.param(POINTER_FIELDS, 0x1800, 0x107, 12, id="paired-pointer"),
     ],
 )
-def test_repeated_writable_fields(prefix, tmp_path, src, base, stride, frames):
+def test_repeated_writable_fields(tools, tmp_path, src, base, stride, frames):
     """Direct selectors and paired pointers address all members of a writable field."""
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     first = labels[base] if isinstance(base, str) else base
     assert (first, first + stride, first + 2 * stride) in info["state"]["fields"].values()
@@ -456,7 +456,7 @@ def test_sparse_table_requires_complete_disjoint_proof():
 @pytest.mark.parametrize(
     "points", [(0x206, 0x1800, 0x1802, 0x1804), (0x2A08, 0x2A06, 0x207, 0x206)]
 )
-def test_sparse_indirect_replay(prefix, tmp_path, points):
+def test_sparse_indirect_replay(tools, tmp_path, points):
     """Exercise the same packed cells through indirect writes and indexed reads."""
     src = """
 init:   STA cursor
@@ -489,7 +489,7 @@ end:
 """
     src = src.replace("LOW", ",".join(str(a & 255) for a in points))
     src = src.replace("HIGH", ",".join(str(a >> 8) for a in points))
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     assert tuple(sorted(points)) in info["indices"].values()
     plays(tmp_path, image, labels, code, info, 12)
@@ -568,7 +568,7 @@ def test_unknown_access_respects_extent():
 @pytest.mark.parametrize(
     "low, high, expected", [("0,255,14", "24,0,26", True), ("14,255,0", "26,0,24", False)]
 )
-def test_partial_pointer_selector(prefix, tmp_path, low, high, expected):
+def test_partial_pointer_selector(tools, tmp_path, low, high, expected):
     """A sparse selector must preserve the original field ranks in both start states."""
     src = POINTER_FIELDS.replace(
         "        INX",
@@ -588,7 +588,7 @@ def test_partial_pointer_selector(prefix, tmp_path, low, high, expected):
         STA $C000
         INX""",
     ).replace("end:", f"partial_low: .byte {low}\npartial_high: .byte {high}\nend:")
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     assert ((0x1800, 0x1907, 0x1A0E) in info["state"]["fields"].values()) == expected
     plays(tmp_path, image, labels, code, info, 12)
@@ -650,7 +650,7 @@ def test_operand_instances_require_exact_address_sets():
     assert not storage.certified_points(mod, runs, {})
 
 
-def test_successor_table_indexes_operands(prefix, tmp_path):
+def test_successor_table_indexes_operands(tools, tmp_path):
     """An offset chain carries a sign sentinel past the last immediate byte."""
     src = """
 init:   RTS
@@ -671,7 +671,7 @@ field:  LDA #1
 next:   .byte 5,0,0,0,0,10,0,0,0,0,255
 end:
 """
-    labels, image, *units = translated(prefix, src, {})
+    labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     first = labels["field"] + 1
     assert (first, first + 5, first + 10) in info["state"]["fields"].values()

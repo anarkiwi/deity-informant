@@ -1,4 +1,4 @@
-"""Running ``mlir-opt`` and reading its generic-form output.
+"""The LLVM and MLIR tools of a lift and the operations read from them.
 
 The tools come from ``PATH``, else the ``di-mlir`` Docker image (``docker/mlir.Dockerfile``);
 :func:`parse` reads MLIR into :class:`Op` trees.
@@ -10,28 +10,26 @@ import functools
 import os
 import shutil
 import subprocess
-from contextvars import ContextVar
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from llvm_irbridge import MLIR, PRINT, Toolchain, invoke as run_tool, ir, reader, stream
+from llvm_irbridge import MLIR, Toolchain, ir, reader
 
-experiment = ContextVar("mlir_experiment", default=None)
 IMAGE = "di-mlir:llvm22-reader"
+RUN = ("docker", "run", "--rm", "-i", IMAGE)
 TOOLS = ("mlir-opt", "mlir-translate", "di-state")
 DOCKERFILE = (Path(__file__).resolve().parents[1] / "_llvm" / "mlir.Dockerfile").resolve()
 generic = ir.generic
-#: The optimization pipeline: promote cells, inline the callees not marked ``no_inline``, fold.
-_STEPS = {
+#: The passes of each step of the optimization: promote cells, inline the callees not marked
+#: ``no_inline``, fold.
+STEPS = {
     "promote": ("canonicalize", "mem2reg"),
     "inline": ("inline", "symbol-dce"),
     "simplify": ("canonicalize", "cse"),
     "propagate": ("sccp", "canonicalize", "cse"),
 }
-GROUPS = {name: MLIR.module(*steps).flags() for name, steps in _STEPS.items()}
-OPTIMIZE = MLIR.module(*(step for steps in _STEPS.values() for step in steps))
-PIPELINE = OPTIMIZE.flags() + PRINT
+OPTIMIZE = MLIR.module(*(step for steps in STEPS.values() for step in steps))
 
 
 def have_docker_image():
@@ -42,11 +40,15 @@ def have_docker_image():
     return done.returncode == 0
 
 
+_resolve = functools.cache(Toolchain.resolve)
+
+
 def runner(build=False, local=True, *, tools=TOOLS):
-    """The command prefix for ``tools``: empty when all are on ``PATH`` (and ``local``), else
-    ``docker run``; None when neither is available (``build`` builds the image if missing)."""
+    """The toolchain of ``tools``: those on ``PATH`` when all are (and ``local``), else those
+    of the Docker image; None when neither is available (``build`` builds the image if
+    missing)."""
     if local and all(map(shutil.which, tools)):
-        return []
+        return _resolve(tools)
     if not shutil.which("docker"):
         return None
     if not have_docker_image():
@@ -55,56 +57,19 @@ def runner(build=False, local=True, *, tools=TOOLS):
         cmd = ["docker", "build", "-q", "-f", str(DOCKERFILE), "-t", IMAGE]
         cmd += ["--build-context", f"irbridge={reader.BUILD.parent}", str(DOCKERFILE.parent)]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
-    return ["docker", "run", "--rm", "-i", IMAGE]
+    return _resolve(tools, prefix=RUN)
 
 
-def run(prefix, argv, text):
-    """The stdout of ``argv`` (under ``prefix``) fed ``text``."""
-    if argv[0] == "mlir-opt" and (hook := experiment.get()) is not None:
-        return hook(prefix, argv, text)
-    return invoke(prefix, argv, text)
-
-
-def invoke(prefix, argv, text):
-    """Invoke the tool directly, including from an experiment."""
-    try:
-        return run_tool(prefix, argv, text, timeout=None).stdout
-    except subprocess.CalledProcessError as error:
-        raise RuntimeError(f"{argv[0]}: {error.stderr[:4000]}") from error
-
-
-def lower(prefix, stages, text):
-    """Stream translation stages, splitting them when a recording is active."""
-    try:
-        return stream(prefix, stages, text, timeout=None)
-    except subprocess.CalledProcessError as error:
-        raise RuntimeError(f"lowering: {error.stderr[:4000]}") from error
-
-
-@functools.cache
-def toolchain(prefix):
-    """Validate the exact binaries used in the lowering pipeline once per runner."""
-    tools = TOOLS
-    if not prefix:
-        tools = {tool: shutil.which(tool) or tool for tool in tools}
-    return Toolchain.resolve(tools, prefix=prefix)
-
-
-def transform(prefix, pipeline, text, *allow):
-    """The module of ``text`` after a ``pipeline`` of MLIR's general passes, run by the reader,
-    or by ``mlir-opt``, with the flags ``allow``, where an experiment watches its stages."""
-    if experiment.get() is None:
-        return parse(text, module=True, pipeline=pipeline.render())
-    return parse(run(prefix, ["mlir-opt", *allow, *pipeline.flags(), *PRINT], text))
-
-
-def optimize(text, prefix, keep=frozenset()):
-    """The module of MLIR ``text`` after :data:`PIPELINE`, rerun while a callee
+def optimize(text, tools, keep=frozenset()):
+    """The module of MLIR ``text`` after :data:`OPTIMIZE`, rerun while a callee
     marked ``no_inline`` is left with a single call site, which is then inlined, but those
     named in ``keep``."""
     while True:
-        top = transform(prefix, OPTIMIZE, text)
-        calls = [o for o in top.walk() if o.name == "func.call"]
+        top = tools.read(text, OPTIMIZE, op_type=Op.read)
+        ops = list(top.walk())
+        if any(o.name == "memref.alloca" for o in ops):
+            raise RuntimeError("unpromoted cells cannot be lowered to C")
+        calls = [o for o in ops if o.name == "func.call"]
         sites = Counter(o.prop("callee") for o in calls)
         single = [
             o
@@ -139,6 +104,19 @@ class Op(ir.Op):
     #: call site it was inlined through, innermost first.
     loc: tuple = ()
     view_id: int | None = None
+
+    @classmethod
+    def read(cls, *fields, **named):
+        """The operation the reader gives, its instruction locations decoded."""
+        op = cls(*fields, **named)
+        if op.where:
+            op.pc = _instruction(op.where)
+            op.loc = _chain(op.where)
+        # Block arguments are renamed and reordered by later rewrites.
+        for region in op.regions:
+            for block in region:
+                block.arg_locs.clear()
+        return op
 
 
 #: The bits of a type's values, an ``index`` an address.
@@ -192,45 +170,15 @@ def _chain(loc):
     return next((((pc, node),) for pc, node in _sites(loc) if node is not None), ())
 
 
-def strip_locs(s):
-    """``(s without its ``loc(...)`` locations, the instruction address of the last one or
-    None, its :func:`_chain`, its text)``: an inlined operation's own instruction, never the
-    call's it was inlined through."""
-    out, pc, at, chain, where = [], None, 0, (), ""
-    while (i := s.find(" loc(", at)) >= 0:
-        out.append(s[at:i])
-        depth, j = 0, i + 4
-        while True:
-            depth += (s[j] == "(") - (s[j] == ")")
-            j += 1
-            if not depth:
-                break
-        where = s[i + 5 : j - 1]
-        pc = _instruction(where)
-        chain = _chain(where)
-        at = j
-    out.append(s[at:])
-    return "".join(out), pc, chain, where
-
-
 @functools.cache
 def _reading():
-    """The command prefix of the MLIR reader, empty where neither it nor an image is found."""
-    if os.environ.get("IRBRIDGE_READ"):
+    """The command prefix of the MLIR reader: none where one is installed or no image is."""
+    if os.environ.get("IRBRIDGE_READ") or shutil.which(reader.READER):
         return ()
-    return tuple(runner(tools=(reader.READER,)) or ())
+    return RUN if have_docker_image() else ()
 
 
 def parse(text, **options):
     """Read assembly and decode the original instruction locations; the options are
     those of :func:`llvm_irbridge.reader.read`."""
-    top = ir.parse(text, op_type=Op, prefix=_reading(), **options)
-    for op in top.walk():
-        if op.where:
-            op.pc = _instruction(op.where)
-            op.loc = _chain(op.where)
-        # Block arguments are renamed and reordered by later rewrites.
-        for region in op.regions:
-            for block in region:
-                block.arg_locs.clear()
-    return top
+    return ir.parse(text, op_type=Op.read, prefix=_reading(), **options)

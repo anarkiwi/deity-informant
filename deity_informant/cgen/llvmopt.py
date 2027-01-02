@@ -12,7 +12,7 @@ import json
 from collections import deque
 from dataclasses import dataclass, field, replace
 
-from llvm_irbridge import GVN, LLVM, MLIR, Pass
+from llvm_irbridge import GVN, LLVM, MLIR, PRINT, Pass
 from llvm_irbridge.ir import Block, type_list
 
 from . import mlir
@@ -47,22 +47,25 @@ MEMORY = LLVM.module(
 LOWER = (
     (
         "mlir-opt",
-        *MLIR.module(
+        MLIR.module(
             "convert-arith-to-llvm",
             "convert-cf-to-llvm",
             "convert-func-to-llvm",
             "convert-ub-to-llvm",
             "reconcile-unrealized-casts",
             "ensure-debug-info-scope-on-llvm-func",
-        ).flags(),
+        ),
         "--mlir-print-debuginfo",
     ),
     ("mlir-translate", "--mlir-to-llvmir"),
 )
 #: What of :data:`MEMORY` words take, their loads each read once already.
 OVERWRITTEN = LLVM.module(Pass("early-cse", memssa=True), "dse")
-RAISE = ("mlir-translate", "--import-llvm", *mlir.PRINT)
+RAISE = ("mlir-translate", "--import-llvm", *PRINT)
 TIDY = MLIR.module("canonicalize", "cse")
+#: The flags by tool that make a recording (:func:`llvm_irbridge.record`) hold the timing and
+#: IR of each pass ``di-state`` runs.
+TRACE = {"di-state": ("-time-passes", "-print-after-all")}
 #: The lowering of ``index``: the lift has no 64-bit integers of its own.
 INDEX = "i64"
 BINARY = {
@@ -586,18 +589,19 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         return self.cmp(SLT, both, self.const(0, t, o), o)
 
 
-def native(text, prefix, memory, pure=None):
+def native(text, tools, memory, pure=None):
     """LLVM IR ``text`` after the ``memory`` passes over its accesses as loads and stores and,
     given the names of its functions that do nothing but compute, ``pure``, after
     :data:`PASSES` and :data:`HEADS`."""
     stages = {"memory": memory}
     if pure is not None:
         stages |= {"scalar": PASSES, "heads": HEADS}
-    major, request, options = mlir.toolchain(tuple(prefix)).major, {"pure": list(pure or ())}, []
+    request, options = {"pure": list(pure or ())}, []
     for stage, passes in stages.items():
-        request[stage], flags = passes.compile(major)
+        request[stage], flags = passes.compile(tools.major)
         options += flags
-    return mlir.run(prefix, ["di-state", *options], json.dumps(request) + "\n" + text)
+    data = json.dumps(request) + "\n" + text
+    return tools.run("di-state", options, data, timeout=None).stdout
 
 
 def recover(top, table):
@@ -612,18 +616,18 @@ def recover(top, table):
     return replace(table.top, regions=[[block]])
 
 
-def combined(top, prefix, ranges=None, device=None, pure=None):
+def combined(top, tools, ranges=None, device=None, pure=None):
     """Module ``top`` after LLVM's :data:`MEMORY`, or with ``pure`` after :data:`OVERWRITTEN`
     and :data:`PASSES`, given the loads' ``ranges`` and what may reach a ``device``
-    (:func:`lower`), in the same dialects with the same locations and attributes; the tools run
-    under ``prefix`` (:func:`mlir.runner`). ``pure``: the types ``(ins, outs)`` by name of
+    (:func:`lower`), in the same dialects with the same locations and attributes, by the
+    ``tools`` of :func:`mlir.runner`. ``pure``: the types ``(ins, outs)`` by name of
     functions of their arguments alone it calls and does not declare."""
     if pure:
         block = top.regions[0][0]
         ops = [_declare(name, *types) for name, types in pure.items()] + block.ops
         top = replace(top, regions=[[replace(block, ops=ops)]])
     low, table = lower(top, ranges, device)
-    low = mlir.lower(prefix, LOWER, mlir.generic(low))
-    low = native(low, prefix, MEMORY if pure is None else OVERWRITTEN, pure)
-    top = recover(mlir.parse(mlir.run(prefix, list(RAISE), low)), table)
-    return mlir.transform(prefix, TIDY, mlir.generic(top))
+    low = tools.stream(LOWER, mlir.generic(low), timeout=None)
+    low = native(low, tools, MEMORY if pure is None else OVERWRITTEN, pure)
+    top = recover(mlir.parse(tools.stream([RAISE], low, timeout=None)), table)
+    return tools.read(mlir.generic(top), TIDY, op_type=mlir.Op.read)

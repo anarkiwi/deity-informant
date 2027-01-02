@@ -110,7 +110,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         self.served = {}
         self.records = None
         self.idioms = Counter()
-        self.prefix = ()
+        self.tools = None
         self.proof = None
         self.path_accesses = {}
         self.paths = None
@@ -174,10 +174,10 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if self.kpos in f.takes and self.lifted.get(f.name, (0, ()))[1]:
                 f.instance(f.takes.index(self.kpos))
 
-    def combine(self, prefix):
-        """Take the functions after LLVM's passes, its tools run under ``prefix``, the results
+    def combine(self, tools):
+        """Take the functions after LLVM's passes, run by ``tools``, the results
         they forward read as the arguments first (:meth:`forward`)."""
-        self.prefix = prefix
+        self.tools = tools
         self.read_pcs = set(self.io_reads())
         self.forward()
         self.calls()
@@ -209,7 +209,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 apart = bounded or self.mem.vol[lo : hi + 1].any()
             tag = ".d" if apart else ".s" if fixed else ""
             device[f.name].append(tag)
-        self.load(llvmopt.combined(self.top, self.prefix, ivs, device, pure))
+        self.load(llvmopt.combined(self.top, self.tools, ivs, device, pure))
 
     @staticmethod
     def is_access(o):
@@ -461,7 +461,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 f.yields()
         made, again = self.io_reads(), True
         while again:
-            top, kept = unused.drop(self.funcs, self.top, self.prefix, discarded)
+            top, kept = unused.drop(self.funcs, self.top, self.tools, discarded)
             self.load(top)
             for f in self.funcs:
                 takes, gives, f.ktabs = kept[f.name]

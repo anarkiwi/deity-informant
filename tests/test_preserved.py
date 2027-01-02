@@ -8,7 +8,7 @@ from deity_informant_evidence import runfacts
 
 import test_cgen as cg
 from test_certified import plays, translated
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 from deity_informant.cgen import inventory, portable_preserved
 from deity_informant.cgen.access import AccessFacts
@@ -43,10 +43,10 @@ end:
 """
 
 
-def test_folded_branch(prefix, tmp_path):
+def test_folded_branch(tools, tmp_path):
     """The emitted store retains both its value and the original predicate's identity."""
     with inventory.collect():
-        labels, image, *units = translated(prefix, PREDICATE, {})
+        labels, image, *units = translated(tools, PREDICATE, {})
     code, _, info = units[0]
     addr = labels["flag"]
     assert f"predicate_{addr:04x} = 255u;" in code
@@ -57,10 +57,10 @@ def test_folded_branch(prefix, tmp_path):
     plays(tmp_path, image, labels, code, info, 2)
 
 
-def test_folded_index(prefix, tmp_path):
+def test_folded_index(tools, tmp_path):
     """A constant selector keeps its field and its role in the containing struct."""
     with inventory.collect():
-        labels, image, *units = translated(prefix, CONSTANT, {})
+        labels, image, *units = translated(tools, CONSTANT, {})
     code, _, info = units[0]
     addr = labels["flag"]
     for layout in info["inventory"]["layouts"]:

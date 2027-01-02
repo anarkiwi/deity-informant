@@ -7,14 +7,14 @@ import pytest
 
 import test_certified as C
 import test_cgen as T
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant_evidence import provenance, runfacts
 from deity_informant import cgen
 
 pytestmark = T.pytestmark
 
 
-def certified(prefix, src, calls, accs=(0,)):
+def certified(tools, src, calls, accs=(0,)):
     """``(labels, image, c, info)`` of ``src``'s ``play`` translated from the states ``init``
     leaves for ``accs`` with the facts of its first ``calls`` calls."""
     img, labels, loaded = T.assemble(src)
@@ -27,14 +27,14 @@ def certified(prefix, src, calls, accs=(0,)):
         translation=cgen.Translation(
             proof=facts, loaded=loaded, states=states, prologue="init", iterator=True
         ),
-        output=cgen.Output(header="t.h", prefix=prefix),
+        output=cgen.Output(header="t.h", tools=tools),
     )
     return labels, img, c, info
 
 
-def replayed(tmp_path, prefix, src, calls, accs=(0,)):
+def replayed(tmp_path, tools, src, calls, accs=(0,)):
     """:func:`certified`, each state's calls replayed against the 6502."""
-    labels, img, c, info = certified(prefix, src, calls, accs)
+    labels, img, c, info = certified(tools, src, calls, accs)
     C.plays(tmp_path, img, labels, c, info, calls, accs)
     return labels, c, info
 
@@ -314,9 +314,9 @@ FARCOPY = (
     ],
     ids="pointed toggled pushed nested page1 unstored wrapped advanced farcopy framed".split(),
 )
-def test_a_certified_run_never_traps(prefix, tmp_path, src, calls):
+def test_a_certified_run_never_traps(tools, tmp_path, src, calls):
     """Replayed for the calls its facts hold, the program writes what the 6502 does."""
-    replayed(tmp_path, prefix, src, calls)
+    replayed(tmp_path, tools, src, calls)
 
 
 #: Each state's own code lies at one address, its calls of ``one`` at other places.
@@ -349,14 +349,14 @@ end:
 """
 
 
-def test_each_states_own_code_calls_through_its_own_operands(prefix, tmp_path):
+def test_each_states_own_code_calls_through_its_own_operands(tools, tmp_path):
     """A call one state makes checks its own opcode, not that of another state's call."""
-    replayed(tmp_path, prefix, OVERLAID, 3, (0, 1))
+    replayed(tmp_path, tools, OVERLAID, 3, (0, 1))
 
 
-def test_a_device_store_leaves_the_program_its_constant_bytes(prefix):
+def test_a_device_store_leaves_the_program_its_constant_bytes(tools):
     """An I/O store with an address set is no store to RAM of unknown address."""
-    labels, _, _, info = certified(prefix, POINTED, 8)
+    labels, _, _, info = certified(tools, POINTED, 8)
     spans = info["memory"].values()
     assert any(lo <= labels["ram"] + 1 <= hi for lo, hi in spans)
     assert all(labels["cur"] <= lo <= hi < labels["end"] for lo, hi in spans)

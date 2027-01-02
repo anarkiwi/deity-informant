@@ -3,10 +3,11 @@
 from types import SimpleNamespace
 
 import pytest
+from llvm_irbridge import PRINT
 
 import test_certified as certified
 import test_cgen as cg
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant.cgen import inventory, mlir, planner, portable_cursors, portable_origins
 
 pytestmark = cg.pytestmark
@@ -25,14 +26,14 @@ HELPERS = """
 """
 
 
-def _origins(prefix, body):
+def _origins(tools, body):
     text = "module {" + HELPERS + body + "}"
-    return portable_origins.Origins(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], text))
+    return portable_origins.Origins(tools.stream([("mlir-opt", *PRINT)], text))
 
 
-def test_recursive_substitution_and_unreachable_poison(prefix):
+def test_recursive_substitution_and_unreachable_poison(tools):
     view = _origins(
-        prefix,
+        tools,
         """
   func.func @play(%condition:i1,%other:i8) -> i16 {
     %n=arith.constant 5 : i8
@@ -57,9 +58,9 @@ def test_recursive_substitution_and_unreachable_poison(prefix):
     assert view[3]["composition"] == "repeated"
 
 
-def test_helper_pair_and_conflicting_indices(prefix):
+def test_helper_pair_and_conflicting_indices(tools):
     view = _origins(
-        prefix,
+        tools,
         """
   memref.global "private" @a : memref<256xi8>
   func.func private @read(%base:i16,%i:i16) -> i8 {
@@ -89,18 +90,18 @@ def test_helper_pair_and_conflicting_indices(prefix):
     assert not view["words"][4]["sources"]
 
 
-def test_snapshot_coverage(prefix):
+def test_snapshot_coverage(tools):
     with planner.capture() as records:
-        certified.translated(prefix, certified.WORDPTR, {})
+        certified.translated(tools, certified.WORDPTR, {})
     rows = planner.view_coverage(records[0])
     assert len(rows) == 2
     assert all(r["words"]["considered"] and not r["words"]["missing"] for r in rows)
     assert not any(r["tables"]["missing"] for r in rows)
 
 
-def test_shared_index_survives_loop_carried_shift(prefix):
+def test_shared_index_survives_loop_carried_shift(tools):
     report = _origins(
-        prefix,
+        tools,
         """
     memref.global "private" @bytes : memref<32xi8>
     func.func private @helper(%a:i8,%b:i8) -> i16 {
@@ -137,7 +138,7 @@ def test_shared_index_survives_loop_carried_shift(prefix):
     assert report[7]["composition"] == "loaded_or_updated"
 
 
-def test_patched_update_and_store_share_an_extent(prefix):
+def test_patched_update_and_store_share_an_extent(tools):
     source = """
 init:   STA sel
         LDA #lo(data)
@@ -163,7 +164,7 @@ sel:    .byte 0
 end:
 """
     with planner.capture() as records:
-        certified.translated(prefix, source, {})
+        certified.translated(tools, source, {})
     for row in records[0]:
         sites = portable_origins.Origins(row["module"]).report()["tables"]
         assert any(v["write"] for v in sites.values())
@@ -173,9 +174,9 @@ end:
     assert all(not report["tables"]["missing"] for report in planner.view_coverage(records[0]))
 
 
-def test_shared_index_and_selected_state_high(prefix):
+def test_shared_index_and_selected_state_high(tools):
     words = _origins(
-        prefix,
+        tools,
         """
     memref.global "private" @low : memref<8xi8>
     memref.global "private" @high : memref<8xi8>
@@ -201,7 +202,7 @@ def test_shared_index_and_selected_state_high(prefix):
     assert words[3]["composition"] == "selected_high"
 
 
-def test_packed_lanes_pair_only_at_the_same_rank(prefix):
+def test_packed_lanes_pair_only_at_the_same_rank(tools):
     """Separate base pointers may feed the same byte selector before lane conversion."""
     body = """
     memref.global "private" @lo : memref<3xi8>
@@ -234,7 +235,7 @@ def test_packed_lanes_pair_only_at_the_same_rank(prefix):
     }"""
 
     def paired(src):
-        return _origins(prefix, src).report()["words"][5]["sources"]
+        return _origins(tools, src).report()["words"][5]["sources"]
 
     assert paired(body)
     assert not paired(body.replace("%x, %hbase", "%y, %hbase"))
@@ -254,8 +255,8 @@ FOLDED = """
 """
 
 
-def test_folded_read_is_not_a_runtime_access(prefix):
-    origins = _origins(prefix, FOLDED)
+def test_folded_read_is_not_a_runtime_access(tools):
+    origins = _origins(tools, FOLDED)
     load = mlir.Op("memref.load", ["%value"], ["%bytes", "%i"], "", [], pc=37, view_id=3)
     source = SimpleNamespace(name="play", walk=lambda: [load])
     obj = SimpleNamespace(name="array", writable=False)
@@ -274,13 +275,13 @@ def test_folded_read_is_not_a_runtime_access(prefix):
         inventory._semantic(mod, origins, locations)
 
 
-def test_nonconstant_helper_without_access_is_invalid(prefix):
+def test_nonconstant_helper_without_access_is_invalid(tools):
     body = FOLDED.replace("arith.constant -2 : i8", "arith.trunci %base : i16 to i8")
     with pytest.raises(ValueError, match="expected one table access in lookup"):
-        _origins(prefix, body).report()
+        _origins(tools, body).report()
 
 
-def test_constant_pair_has_no_runtime_selector(prefix):
+def test_constant_pair_has_no_runtime_selector(tools):
     body = FOLDED.partition("func.func @play")[0] + """
       func.func @play(%base:i16) -> i16 {
         %k=arith.constant 1 : i16
@@ -291,6 +292,6 @@ def test_constant_pair_has_no_runtime_selector(prefix):
         return %word : i16
       }
     """
-    word = _origins(prefix, body).report()["words"][5]
+    word = _origins(tools, body).report()["words"][5]
     assert not word["sources"]
     assert word["low"] == word["high"] == [{"kind": "constant", "value": 254}]

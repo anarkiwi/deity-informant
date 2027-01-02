@@ -31,14 +31,14 @@ def entry_points(text, *types):
     return out
 
 
-@pytest.fixture(name="prefix", scope="session")
-def fixture_prefix(tmp_path_factory):
-    """The command prefix running ``mlir-opt``; skips without it or Docker."""
+@pytest.fixture(name="tools", scope="session")
+def fixture_tools(tmp_path_factory):
+    """The toolchain of ``mlir-opt``; skips without it or Docker."""
     with locked(tmp_path_factory):
-        prefix = mlir.runner(build=True)
-    if prefix is None:
+        tools = mlir.runner(build=True)
+    if tools is None:
         pytest.skip("needs mlir-opt or Docker")
-    return prefix
+    return tools
 
 
 def assemble(src, org=0x1000, patch=None):
@@ -114,7 +114,7 @@ def compiled(tmp_path, c, h):
 
 
 def translate(
-    prefix,
+    tools,
     img,
     labels,
     loaded,
@@ -136,15 +136,15 @@ def translate(
         translation=cgen.Translation(
             loaded=loaded, states=states, prologue=name, iterator=name is not None
         ),
-        output=cgen.Output(prefix=prefix, header="t.h"),
+        output=cgen.Output(tools=tools, header="t.h"),
     )
     return c, h if acc is None else info["headers"][acc], info
 
 
-def check(prefix, tmp_path, src, calls, **kw):
+def check(tools, tmp_path, src, calls, **kw):
     """Compare the compiled program's bus traffic with the interpreter."""
     img, labels, loaded = assemble(src)
-    c, h, info = translate(prefix, img, labels, loaded, **kw)
+    c, h, info = translate(tools, img, labels, loaded, **kw)
     assert play(tmp_path, c, h, img, labels, calls, kw.get("sensitive", ())) == len(calls)
     return c, h, info
 
@@ -2643,7 +2643,7 @@ c{p}{k}:   LDA f{p}{k}
 
 
 @pytest.mark.parametrize("name", sorted(OPS) + sorted(UNARY))
-def test_op_semantics(prefix, tmp_path, name):
+def test_op_semantics(tools, tmp_path, name):
     """Every P-Code op through MLIR and C99, on edge values, against its meaning."""
     if name in OPS:
         sizes, out, meaning = OPS[name]
@@ -2664,7 +2664,7 @@ def test_op_semantics(prefix, tmp_path, name):
         loaded=(0x10, 0x22),
         live=((0x10, 0x10 + sizes[0]), (0x14, 0x14 + sizes[1]), (0x20, 0x20 + out)),
     )
-    c, h, info = cgen.render(p, header="t.h", prefix=prefix)
+    c, h, info = cgen.render(p, header="t.h", tools=tools)
     lib = compiled(tmp_path, c, h)
     cells = {}
     for var, (org, end) in info["memory"].items():
@@ -2718,17 +2718,17 @@ def test_program_lifted_from_init_state_matches_the_reference():
 
 
 @pytest.mark.parametrize("sensitive", [(0xC005, 0xC000), tuple(range(0xC000, 0xC100))])
-def test_sensitive_reads_are_kept(prefix, tmp_path, sensitive):
+def test_sensitive_reads_are_kept(tools, tmp_path, sensitive):
     img, labels, loaded = assemble(SENS)
     calls = entry_calls([0x15, 0x02, 0x20, 0x15])
-    plain, _, _ = translate(prefix, img, labels, loaded)
-    c, h, _ = translate(prefix, img, labels, loaded, sensitive=sensitive)
+    plain, _, _ = translate(tools, img, labels, loaded)
+    c, h, _ = translate(tools, img, labels, loaded, sensitive=sensitive)
     assert plain.count("io_read") < c.count("io_read")
     play(tmp_path, c, h, img, labels, calls, sensitive)
 
 
 @pytest.mark.parametrize("mode", [*MODES, "zpx"])
-def test_pointer_from_a_table_reads_past_its_data(prefix, tmp_path, mode):
+def test_pointer_from_a_table_reads_past_its_data(tools, tmp_path, mode):
     """A read whose bases (a pointer table's words, through a zero-page pair with ``Y``, a pair
     read ``(zp,X)``, or self-modified operand cells) lie in the program replays every pattern;
     without the last pattern's terminator the cursor runs off the program and reads the
@@ -2737,28 +2737,28 @@ def test_pointer_from_a_table_reads_past_its_data(prefix, tmp_path, mode):
     for i, p2 in enumerate(("6, 7, 8, 9, 0", "6, 7, 8, 9")):
         img, labels, loaded = assemble(machine_src(mode, p2=p2))
         img[labels["end"] : labels["end"] + 0x400] = b"\x05" * 0x400
-        c, h, _ = translate(prefix, img, labels, loaded, **WITH_INIT)
+        c, h, _ = translate(tools, img, labels, loaded, **WITH_INIT)
         play(tmp_path / str(i), c, h, img, labels, calls)
 
 
 @pytest.mark.parametrize("mode", list(MODES))
-def test_pointer_words_outside_the_program(prefix, tmp_path, mode):
+def test_pointer_words_outside_the_program(tools, tmp_path, mode):
     """A pointer table's word naming bytes outside the program (RAM it never loaded) reads
     the memory there."""
     src = machine_src(mode, lo2="$00", hi2="$40")
-    check(prefix, tmp_path, src, [("init", 0)] + [("play", 0)] * 20, **WITH_INIT)
+    check(tools, tmp_path, src, [("init", 0)] + [("play", 0)] * 20, **WITH_INIT)
 
 
-def test_unresolved_jump_traps(prefix, tmp_path):
+def test_unresolved_jump_traps(tools, tmp_path):
     edit = ("entry:  AND #$03", "entry:  LDX tlo\n        STX tlo\n        AND #$03")
     img, labels, loaded = assemble(LOHI.replace(*edit))
-    c, h, info = translate(prefix, img, labels, loaded)
+    c, h, info = translate(tools, img, labels, loaded)
     k = next(k for k, key in info["traps"].items() if key[0] == "ind")
     assert k in info["trap_info"]
     with pytest.raises(AssertionError, match="trap"):
         play(tmp_path, c, h, img, labels, [("entry", 1)])
     facts = trace.collect(img, lambda s: [s.call(labels["entry"], a) for a in range(4)])
-    c, h, info = translate(prefix, img, labels, loaded, facts=facts)
+    c, h, info = translate(tools, img, labels, loaded, facts=facts)
     assert info["facts_edges"]
     (tmp_path / "facts").mkdir()
     play(tmp_path / "facts", c, h, img, labels, entry_calls(range(4), 2))
@@ -2859,8 +2859,8 @@ def test_unresolved_jump_traps(prefix, tmp_path):
         pytest.param(ZPCLEAR, entry_calls([0, 0]), id="ZPCLEAR"),
     ],
 )
-def test_entry_replay(prefix, tmp_path, src, calls):
-    check(prefix, tmp_path, src, calls)
+def test_entry_replay(tools, tmp_path, src, calls):
+    check(tools, tmp_path, src, calls)
 
 
 @pytest.mark.parametrize(
@@ -2889,29 +2889,29 @@ def test_entry_replay(prefix, tmp_path, src, calls):
         pytest.param(INDXREC_SITES, id="INDXREC_SITES"),
     ],
 )
-def test_init_replay(prefix, tmp_path, src):
+def test_init_replay(tools, tmp_path, src):
     img, labels, loaded = assemble(src)
     accs = (0, 1)
-    c, _, info = translate(prefix, img, labels, loaded, accs=accs, **WITH_INIT)
+    c, _, info = translate(tools, img, labels, loaded, accs=accs, **WITH_INIT)
     for a in accs:
         calls = [("init", a)] + [("play", 0)] * 120
         play(tmp_path / str(a), c, info["headers"], img, labels, calls)
 
 
 @pytest.mark.parametrize("reads", [False, True])
-def test_interrupt_frame_status(prefix, tmp_path, reads):
+def test_interrupt_frame_status(tools, tmp_path, reads):
     """A ``BRK`` handler's ``RTI`` restores the flags the frame saved; the status byte is
     packed only for a handler reading the frame as data (``TSX; LDA $0101,X``)."""
     src = BRKFLAGS.replace(
         "FRAME", "TSX\n        LDA $0101,X\n        STA $C004" if reads else "NOP"
     )
     calls = [("entry", 0)] + entry_calls([0x80, 0x81, 0x82, 0x83], 2)
-    check(prefix, tmp_path, src, calls)
+    check(tools, tmp_path, src, calls)
 
 
-def test_data_driven_opcode_change(prefix, tmp_path):
+def test_data_driven_opcode_change(tools, tmp_path):
     img, labels, loaded = assemble(DATAOP)
-    c, _, info = translate(prefix, img, labels, loaded, accs=[0, 1], **WITH_INIT)
+    c, _, info = translate(tools, img, labels, loaded, accs=[0, 1], **WITH_INIT)
     [trap] = [k for k, key in info["traps"].items() if key == ("deopt", labels["dir"])]
     for acc in (0, 1):
         calls = [("init", acc)] + [("play", 0)] * 4
@@ -3008,22 +3008,22 @@ def probed(src):
     return src.replace("init:", head, 1).replace("end:", "probe:  .byte 0\nend:")
 
 
-def test_untaken_path_and_data_invariance(prefix, tmp_path):
+def test_untaken_path_and_data_invariance(tools, tmp_path):
     img_a, labels, loaded = assemble(UNTAKEN)
     img_b, _, _ = assemble(UNTAKEN, patch={"tab": [1, 0x80, 3, 0xFF]})
-    c_a, h_a, _ = translate(prefix, img_a, labels, loaded)
-    c_b, h_b, _ = translate(prefix, img_b, labels, loaded)
+    c_a, h_a, _ = translate(tools, img_a, labels, loaded)
+    c_b, h_b, _ = translate(tools, img_b, labels, loaded)
     assert c_a == c_b and h_a != h_b
     play(tmp_path, c_a, h_b, img_b, labels, entry_calls([0], 3))
 
 
-def test_relocation_invariance(prefix, tmp_path):
+def test_relocation_invariance(tools, tmp_path):
     """The ``.c`` is the same at either origin, the ``.h`` not; an odd ``A`` makes a pointer of
     two words' halves, whose read replays too."""
     outs = []
     for org in (0x1000, 0x2345):
         img, labels, loaded = assemble(RELOC, org)
-        c, h, _ = translate(prefix, img, labels, loaded)
+        c, h, _ = translate(tools, img, labels, loaded)
         for calls in (entry_calls([0, 2, 2, 0], 2), entry_calls([0, 2, 1, 3])):
             play(tmp_path, c, h, img, labels, calls)
         outs.append((c, h))
@@ -3032,7 +3032,7 @@ def test_relocation_invariance(prefix, tmp_path):
     assert not numbers.intersection([*range(0x1000, 0x2000), *range(0x2300, 0x2400)])
 
 
-def test_split_units_replay_each_state(prefix, tmp_path):
+def test_split_units_replay_each_state(tools, tmp_path):
     """Split into units, a replayed init's ``.c`` is its entries' units, the shared routine's
     and the state's, each defined once; the units built together replay each state from its
     own ``.h`` as the one ``.c`` does."""
@@ -3044,7 +3044,7 @@ def test_split_units_replay_each_state(prefix, tmp_path):
         ents,
         [W.IO],
         translation=inputs,
-        output=cgen.Output(header="t.h", prefix=prefix, split=True),
+        output=cgen.Output(header="t.h", tools=tools, split=True),
     )
     assert {"t_play.c", "t_poke.c", "t_state.c"} <= files.keys()
     calls = [("play", 0), ("poke", 0)] * 3
@@ -3060,13 +3060,13 @@ def test_split_units_replay_each_state(prefix, tmp_path):
         assert got == 1 + len(calls)
 
 
-def test_init_io_writes_data_decides_are_replayed(prefix, tmp_path):
+def test_init_io_writes_data_decides_are_replayed(tools, tmp_path):
     """An I/O write the data makes conditional is one of the writes the header replays in
     order of an init that is replayed: the same ``.c`` for either data."""
     texts = set()
     for first in (1, 0x81):
         img, labels, loaded = assemble(probed(DATAIO), patch={"order": [first]})
-        c, h, _ = translate(prefix, img, labels, loaded, ("init", "play"), init=0, accs=[0])
+        c, h, _ = translate(tools, img, labels, loaded, ("init", "play"), init=0, accs=[0])
         (tmp_path / str(first)).mkdir()
         calls = [("init", 0)] + [("play", k) for k in range(4)]
         play(tmp_path / str(first), c, h, img, labels, calls)
@@ -3074,7 +3074,7 @@ def test_init_io_writes_data_decides_are_replayed(prefix, tmp_path):
     assert len(texts) == 1
 
 
-def test_cursor_stepped_by_a_modelled_read_replays(prefix, tmp_path):
+def test_cursor_stepped_by_a_modelled_read_replays(tools, tmp_path):
     """A cursor stepped by an I/O read replays, whether the model answers the read with 0 or 1
     or it may answer any byte."""
     img, labels, loaded = assemble(TO.POLLED)
@@ -3093,7 +3093,7 @@ def test_cursor_stepped_by_a_modelled_read_replays(prefix, tmp_path):
                 iterator=True,
                 devices=model,
             ),
-            output=cgen.Output(prefix=prefix, header="t.h"),
+            output=cgen.Output(tools=tools, header="t.h"),
         )
         for acc in range(4):
             calls = [("init", acc)] + [("play", 0)] * 150
@@ -3102,11 +3102,11 @@ def test_cursor_stepped_by_a_modelled_read_replays(prefix, tmp_path):
 
 @pytest.mark.parametrize("name", ["JUMPTAB", "JMPIND", "PUSHRTS"])
 @pytest.mark.parametrize("traced", [True, False])
-def test_computed_transfers(prefix, tmp_path, name, traced):
+def test_computed_transfers(tools, tmp_path, name, traced):
     img, labels = W.assemble(getattr(W, name))
     pc = labels["entry"]
     facts = trace.collect(img, lambda s: [s.call(pc, a) for a in range(4)]) if traced else None
-    c, h, info = translate(prefix, img, labels, (0x1000, 0x1900), facts=facts)
+    c, h, info = translate(tools, img, labels, (0x1000, 0x1900), facts=facts)
     if traced:
         assert info["facts_edges"]
     else:
@@ -3115,10 +3115,10 @@ def test_computed_transfers(prefix, tmp_path, name, traced):
 
 
 @pytest.mark.parametrize("clear", [True, False])
-def test_status_parameter(prefix, tmp_path, clear):
+def test_status_parameter(tools, tmp_path, clear):
     start = "CLC\n        " if clear else ""
     src = f"entry:  {start}ADC #$01\n        STA $C000\n        RTS\nend:\n"
-    _, _, info = check(prefix, tmp_path, src, entry_calls([0, 5, 0xFF]))
+    _, _, info = check(tools, tmp_path, src, entry_calls([0, 5, 0xFF]))
     assert info["status"] == ([] if clear else ["entry"])
 
 
@@ -3135,9 +3135,9 @@ def test_status_parameter(prefix, tmp_path, clear):
         pytest.param(TO.COUNTED, id="TO.COUNTED"),
     ],
 )
-def test_record_walks(prefix, tmp_path, src):
+def test_record_walks(tools, tmp_path, src):
     img, labels, loaded = assemble(src)
-    c, _, info = translate(prefix, img, labels, loaded, accs=range(4), **WITH_INIT)
+    c, _, info = translate(tools, img, labels, loaded, accs=range(4), **WITH_INIT)
     for acc in range(4):
         play(
             tmp_path / str(acc),
@@ -3150,8 +3150,8 @@ def test_record_walks(prefix, tmp_path, src):
 
 
 @pytest.mark.parametrize("src", [IOCLEAR, probed(IOCLEAR)], ids=["direct", "probe"])
-def test_init_io_write_order(prefix, tmp_path, src):
+def test_init_io_write_order(tools, tmp_path, src):
     img, labels, loaded = assemble(src)
-    c, h, info = translate(prefix, img, labels, loaded, accs=(0,), **WITH_INIT)
+    c, h, info = translate(tools, img, labels, loaded, accs=(0,), **WITH_INIT)
     assert info["prologue"] == "replayed"
     play(tmp_path, c, h, img, labels, [("init", 0)] + [("play", 0)] * 8)
