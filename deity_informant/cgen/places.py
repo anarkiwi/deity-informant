@@ -60,9 +60,9 @@ def table(mod, states, modules, code, proof, jumps=()):
     rows, filler, derived = {}, {}, set()
     for state, (label, item) in enumerate(zip(states, modules, strict=True)):
         declared = {
-            op.prop("sym_name")
-            for op in mlir.parse(item["module"]).regions[0][0].ops
-            if op.name == "memref.global"
+            mlir.parse(line).prop("sym_name")
+            for line in map(str.lstrip, item["module"].splitlines())
+            if line.startswith('"memref.global"(')
         }
         derived |= declared.difference(obj.name for obj in objects)
         rows[label], filler[label] = [], []
