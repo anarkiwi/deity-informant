@@ -7,8 +7,9 @@ import pytest
 from llvm_irbridge import MLIR, PRINT, Pipeline, record, substitute
 
 from test_unused import fixture_tools  # noqa: F401  pylint: disable=unused-import
-from deity_informant.cgen import mlir
 from lab import experiment
+
+from deity_informant.cgen import mlir
 
 SOURCE = """module {
   func.func @read(%x: i8) -> i8 {
