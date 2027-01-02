@@ -7,22 +7,22 @@ import pytest
 from deity_informant.cgen import flags, func, mlir
 
 
-@pytest.fixture(name="prefix", scope="module")
-def fixture_prefix():
-    """The command prefix running ``mlir-opt``; skips without it."""
-    prefix = mlir.runner(build=True)
-    if prefix is None:
+@pytest.fixture(name="tools", scope="module")
+def fixture_tools():
+    """The toolchain of ``mlir-opt``; skips without it."""
+    tools = mlir.runner(build=True)
+    if tools is None:
         pytest.skip("needs mlir-opt or Docker")
-    return prefix
+    return tools
 
 
-def settled(prefix, body, args="%a: i8, %b: i8"):
+def settled(tools, body, args="%a: i8, %b: i8"):
     """The function of ``body`` after :func:`flags.settle`, as MLIR verifies it."""
     text = "module {\n  func.func private @io_write(i16, i8)\n"
     text += f"  func.func @f({args}) {{\n    %io = arith.constant -16384 : i16\n{body}  }}\n}}\n"
-    top = mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], text))
+    top = tools.read(text, op_type=mlir.Op.read)
     flags.settle(lifted(top))
-    return lifted(mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], mlir.generic(top))))
+    return lifted(tools.read(mlir.generic(top), op_type=mlir.Op.read))
 
 
 def lifted(top):
@@ -46,30 +46,30 @@ CARRY = """
 
 
 @pytest.mark.parametrize("made", ["subi %one, %f : i8", "cmpi eq, %f, %zero : i8"])
-def test_an_inverted_flag_is_one_xor(prefix, made):
+def test_an_inverted_flag_is_one_xor(tools, made):
     wide = "    %w = arith.extui %n : i1 to i8\n" if "cmpi" in made else ""
     body = f"{CARRY}    %n = arith.{made}\n{wide}"
     body += (
         f"    func.call @io_write(%io, {'%w' if wide else '%n'}) : (i16, i8) -> ()\n    return\n"
     )
-    f = settled(prefix, body)
+    f = settled(tools, body)
     flag = f.defs[written(f)[0].args[0]]
     while flag.name == "arith.ori" and flag.args[0] == flag.args[1]:
         flag = f.defs[flag.args[0]]
     assert flag.name == "arith.xori" and f.defs[flag.args[0]].name == "arith.cmpi"
 
 
-def test_a_byte_that_is_no_flag_is_left(prefix):
+def test_a_byte_that_is_no_flag_is_left(tools):
     body = "    %one = arith.constant 1 : i8\n    %n = arith.subi %one, %a : i8\n"
-    f = settled(prefix, body + "    func.call @io_write(%io, %n) : (i16, i8) -> ()\n    return\n")
+    f = settled(tools, body + "    func.call @io_write(%io, %n) : (i16, i8) -> ()\n    return\n")
     assert written(f)[0].name == "arith.subi"
 
 
 @pytest.mark.parametrize("n", range(8))
-def test_a_tested_bit_is_the_byte_shifted(prefix, n):
+def test_a_tested_bit_is_the_byte_shifted(tools, n):
     """Every byte gives its bit ``n``, by a shift and a mask alone."""
     f = settled(
-        prefix,
+        tools,
         f"""
     %k = arith.constant {(1 << n) - (n == 7) * 256} : i8
     %zero = arith.constant 0 : i8
@@ -98,10 +98,10 @@ BRANCH = f"""{CARRY}
 """
 
 
-def test_a_branch_decides_on_the_flag_itself(prefix):
+def test_a_branch_decides_on_the_flag_itself(tools):
     """Its sides swap with what they pass, and the side the flag is set on widens it itself,
     where its value is known."""
-    f = settled(prefix, BRANCH)
+    f = settled(tools, BRANCH)
     entry, set_, clear = f.blocks
     term = entry.ops[-1]
     assert f.defs[term.args[0]].name == "arith.cmpi" and term.succs == [set_.name, clear.name]

@@ -4,13 +4,14 @@ import subprocess
 
 import pytest
 
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant_emitc import emit
+from llvm_irbridge import PRINT
 from deity_informant.cgen import inventory, mlir, portable_units, portable_views
 
 
-def _module(prefix, source, helper=portable_views._join("pack")):
-    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], helper + "\n" + source)
+def _module(tools, source, helper=portable_views._join("pack")):
+    text = tools.stream([("mlir-opt", *PRINT)], helper + "\n" + source)
     ops = dict(portable_units._partition(text, ["play"], None, False, relocatable=False))[None]
     code = portable_units._module(ops)
     return emit(code), mlir.Values(
@@ -67,8 +68,8 @@ func.func @play(%lo:i8,%hi:i8,%n:i8,%step:i16) -> i16 {
 """
 
 
-def test_loop_word_and_exit(prefix, tmp_path):
-    result, f = _module(prefix, LOOP)
+def test_loop_word_and_exit(tools, tmp_path):
+    result, f = _module(tools, LOOP)
     _, header, body, end = f.blocks
     assert [t for _, t in header.args] == ["i16", "i8"]
     assert [t for _, t in end.args] == ["i16"]
@@ -126,8 +127,8 @@ func.func @play(%v:i8,%x:i16,%y:i16) -> i16 {
 """
 
 
-def test_parallel_switch_edges(prefix, tmp_path):
-    result, f = _module(prefix, DISPATCH)
+def test_parallel_switch_edges(tools, tmp_path):
+    result, f = _module(tools, DISPATCH)
     switch = f.blocks[0].ops[-1]
     assert switch.ints("operandSegmentSizes") == [1, 1, 2]
     assert switch.ints("case_operand_segments") == [1, 1]
@@ -157,38 +158,38 @@ def test_parallel_switch_edges(prefix, tmp_path):
         DISPATCH.replace("@pack(%lo,%hi)", "@pack(%hi,%lo)"),
     ],
 )
-def test_unproven_edges_keep_both_bytes(prefix, source):
-    _, f = _module(prefix, source)
+def test_unproven_edges_keep_both_bytes(tools, source):
+    _, f = _module(tools, source)
     assert [t for _, t in f.blocks[1].args] == ["i8", "i8"]
     assert f.blocks[1].ops[0].name == "func.call"
 
 
-def test_impure_join_is_not_removed(prefix):
+def test_impure_join_is_not_removed(tools):
     helper = "func.func private @observe(i8)\n" + portable_views._join("pack").replace(
         "return %word", "func.call @observe(%low):(i8)->()\nreturn %word"
     )
-    result, f = _module(prefix, DISPATCH, helper)
+    result, f = _module(tools, DISPATCH, helper)
     assert "observe(" in result.source
     assert any(op.name == "func.call" for op in f.walk())
 
 
-def test_unavailable_seed(prefix):
+def test_unavailable_seed(tools):
     source = LOOP.replace("  %seed = func.call @pack(%lo,%hi) : (i8,i8) -> i16\n", "")
     source = source.replace(
         "  return %seed", "  %seed = func.call @pack(%lo,%hi) : (i8,i8) -> i16\n  return %seed"
     )
-    _, f = _module(prefix, source)
+    _, f = _module(tools, source)
     assert [t for _, t in f.blocks[1].args] == ["i8", "i8", "i8"]
 
 
-def test_seed_formed_once_before_loop(prefix, tmp_path):
+def test_seed_formed_once_before_loop(tools, tmp_path):
     source = LOOP.replace("  %seed = func.call @pack(%lo,%hi) : (i8,i8) -> i16\n", "")
     source = source.replace("cf.cond_br %skip,^exit(%hi,%lo:i8,i8),", "cf.br ")
     source = source.replace(
         "  return %seed",
         "  %seed = func.call @pack(%lower,%upper) : (i8,i8) -> i16\n  return %seed",
     )
-    result, f = _module(prefix, source)
+    result, f = _module(tools, source)
     assert [t for _, t in f.blocks[1].args] == ["i16", "i8"]
     assert [b.name for b in f.blocks for op in b.ops if op.prop("callee") == "@pack"] == [
         f.blocks[0].name
@@ -205,9 +206,9 @@ def test_seed_formed_once_before_loop(prefix, tmp_path):
     )
 
 
-def test_straight_line_split_removed(prefix):
+def test_straight_line_split_removed(tools):
     result, _ = _module(
-        prefix,
+        tools,
         """
     func.func @play(%x:i16) -> i16 {
         %bits = arith.constant 8:i16
@@ -222,9 +223,9 @@ def test_straight_line_split_removed(prefix):
     assert "pack(" not in result.source and "return mlir_arg0;" in result.source
 
 
-def test_keep_shared_extraction(prefix):
+def test_keep_shared_extraction(tools):
     result, fn = _module(
-        prefix,
+        tools,
         """
     func.func @play(%x:i16,%b:i1) -> i16 {
         %bits = arith.constant 8:i16
@@ -248,9 +249,9 @@ def test_keep_shared_extraction(prefix):
     assert sum(op.name == "arith.shrui" for op in fn.walk()) == 1
 
 
-def test_conditional_word_update(prefix, tmp_path):
+def test_conditional_word_update(tools, tmp_path):
     result, fn = _module(
-        prefix,
+        tools,
         """
     func.func @play(%lo:i8,%hi:i8,%n:i8)->i16 {
         %bits = arith.constant 8:i16
@@ -294,9 +295,9 @@ def test_conditional_word_update(prefix, tmp_path):
     )
 
 
-def test_mixed_merge_anchors_repeated_join(prefix, tmp_path):
+def test_mixed_merge_anchors_repeated_join(tools, tmp_path):
     result, fn = _module(
-        prefix,
+        tools,
         """
     func.func @play(%x:i16,%b:i1,%c:i1,%lo:i8,%hi:i8)->i16 {
         %bits=arith.constant 8:i16
@@ -354,8 +355,8 @@ func.func @play(%a:i8,%b:i8)->i16 {
 """
 
 
-def test_masked_merge_keeps_one_word(prefix, tmp_path):
-    result, fn = _module(prefix, MASKED)
+def test_masked_merge_keeps_one_word(tools, tmp_path):
+    result, fn = _module(tools, MASKED)
     assert [typ for _, typ in fn.blocks[-1].args] == ["i16"]
     mask = next(op for op in fn.walk() if op.name == "arith.andi")
     assert fn.const_of(mask.args[1]) == 4095
@@ -380,17 +381,17 @@ def test_masked_merge_keeps_one_word(prefix, tmp_path):
         MASKED.replace("andi %hi", "andi %a"),
     ],
 )
-def test_mask_needs_proven_lanes(prefix, source):
-    _, fn = _module(prefix, source)
+def test_mask_needs_proven_lanes(tools, source):
+    _, fn = _module(tools, source)
     assert [typ for _, typ in fn.blocks[-1].args] == ["i8", "i8"]
 
 
-def test_byte_extraction_keeps_one_table_site(prefix):
+def test_byte_extraction_keeps_one_table_site(tools):
     source = LOOP.replace(
         "@write_pair(%lower,%upper):(i8,i8)->()",
         '@write_pair(%lower,%upper):(i8,i8)->() loc("tables:17"("output"))',
     )
-    result, f = _module(prefix, source)
+    result, f = _module(tools, source)
     tagged = [op for op in f.walk() if '"tables:17"' in op.where]
     assert len(tagged) == 1 and tagged[0].prop("callee") == "@write_pair"
     assert any('"lane"("output")' in op.where for op in f.walk() if op.name == "arith.trunci")
@@ -398,9 +399,9 @@ def test_byte_extraction_keeps_one_table_site(prefix):
     assert sum('"tables:17"' in loc for loc in locations) == 1
 
 
-def test_conditional_entry_unconditional_header_pack(prefix, tmp_path):
+def test_conditional_entry_unconditional_header_pack(tools, tmp_path):
     result, f = _module(
-        prefix,
+        tools,
         """
     func.func @play(%lo:i8, %hi:i8, %n:i8) -> i16 {
         %zero=arith.constant 0:i8
@@ -441,24 +442,24 @@ def test_conditional_entry_unconditional_header_pack(prefix, tmp_path):
 
 
 @pytest.mark.parametrize("lower,signature", [("%p", ["i16"]), ("%l", ["i8", "i8"])])
-def test_poison_pair_preserves_each_defined_lane(prefix, lower, signature):
+def test_poison_pair_preserves_each_defined_lane(tools, lower, signature):
     source = DISPATCH.replace(
         "  cf.switch", "  %p = ub.poison : i8\n  %l = arith.constant 9:i8\n  cf.switch"
     ).replace("%hy,%ly:", f"%p,{lower}:")
-    _, f = _module(prefix, source)
+    _, f = _module(tools, source)
     assert [t for _, t in f.blocks[1].args] == signature
     if lower == "%p":
         assert any(op.name == "ub.poison" and op.types[1] == ["i16"] for op in f.walk())
 
 
-def test_literal_word_on_parallel_edge(prefix, tmp_path):
+def test_literal_word_on_parallel_edge(tools, tmp_path):
     source = DISPATCH.replace(
         "  cf.switch",
         """  %literal_hi = arith.constant -1:i8
   %b = arith.constant -128:i8
   cf.switch""",
     ).replace("%hy,%ly:", "%literal_hi,%b:")
-    result, f = _module(prefix, source)
+    result, f = _module(tools, source)
     assert [t for _, t in f.blocks[1].args] == ["i16"]
     _execute(
         tmp_path,

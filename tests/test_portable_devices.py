@@ -5,9 +5,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from deity_informant_emitc import Flow, Options, Semantics, emit
+from llvm_irbridge import PRINT
 from retrochipmap import Named, ValuePart
 
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from test_portable_words import _execute
 from deity_informant.cgen import (
     mlir,
@@ -92,8 +93,8 @@ func.func @play(%s:i8,%v:i16) {
 """
 
 
-def _emit(prefix, text=_MODULE, *, images=(bytes([0, 2, 4]),), writes=()):
-    ops = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], text)).regions[0][0].ops
+def _emit(tools, text=_MODULE, *, images=(bytes([0, 2, 4]),), writes=()):
+    ops = tools.read(text, op_type=mlir.Op.read).regions[0][0].ops
     f = mlir.Values(ops[-1].regions[0])
     access = next(op for op in f.walk() if op.name == "memref.load")
     access.view_id = 15
@@ -109,8 +110,8 @@ def _emit(prefix, text=_MODULE, *, images=(bytes([0, 2, 4]),), writes=()):
     return emit(portable_units._module(ops), semantics=semantics, options=Options(group_state=True))
 
 
-def test_device_cleanup_keeps_unused_load_and_effects(prefix):
-    ops = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], _MODULE)).regions[0][0].ops
+def test_device_cleanup_keeps_unused_load_and_effects(tools):
+    ops = tools.read(_MODULE, op_type=mlir.Op.read).regions[0][0].ops
     fn = mlir.Values(ops[-1].regions[0])
     load = next(op for op in fn.walk() if op.name == "memref.load")
     load.view_id = 15
@@ -130,8 +131,8 @@ def test_device_cleanup_keeps_unused_load_and_effects(prefix):
     assert effects == ["@io_bus_read", "@io_write"] * 2
 
 
-def test_interleaved_effect_order(prefix, tmp_path):
-    result = _emit(prefix)
+def test_interleaved_effect_order(tools, tmp_path):
+    result = _emit(tools)
     assert "write_pair_hi_lo(" in result.source
     assert "io_write(PAIR_HI(slot)" in result.source
     assert "io_write(PAIR_LO(slot)" in result.source
@@ -176,8 +177,8 @@ def test_interleaved_effect_order(prefix, tmp_path):
         {"text": _MODULE.replace("tables:15", "tables:22")},
     ],
 )
-def test_unproven_selector(prefix, changes):
-    source = _emit(prefix, **changes).source
+def test_unproven_selector(tools, changes):
+    source = _emit(tools, **changes).source
     assert "PAIR_HI(" not in source and "write_pair_hi_lo(" not in source
 
 
@@ -189,18 +190,18 @@ def test_unproven_selector(prefix, changes):
         ("  %bus2 =", "  func.call @io_write(%a,%lo):(i16,i8)->()\n  %bus2 ="),
     ],
 )
-def test_distinct_values_and_interference(prefix, change):
-    source = _emit(prefix, _MODULE.replace(*change)).source
+def test_distinct_values_and_interference(tools, change):
+    source = _emit(tools, _MODULE.replace(*change)).source
     assert "PAIR_HI(" in source and "write_pair_hi_lo(" not in source
 
 
-def test_shared_accessor_preserves_each_origin(prefix):
+def test_shared_accessor_preserves_each_origin(tools):
     source = (
         _MODULE
         + "func.func @again"
         + _MODULE.split("func.func @play")[1].replace('"first"', '"again"')
     )
-    ops = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], source)).regions[0][0].ops
+    ops = tools.read(source, op_type=mlir.Op.read).regions[0][0].ops
     semantics = Semantics(records={"cache": ("channels", ("lo", "hi"))}, flow=Flow())
     tables = {15: ("offsets", 0, ((0, 0), (1, 2), (2, 4)))}
     origins = portable_devices.recover(ops, semantics, tables, _name)
@@ -222,11 +223,11 @@ def test_shared_accessor_preserves_each_origin(prefix):
     assert calls.count("@write_pair_hi_lo") == 2
 
 
-def test_row_operand_has_no_device_role(prefix):
+def test_row_operand_has_no_device_role(tools):
     source = _MODULE.replace("%row = arith.shli %s,", "%row = arith.shli %other,").replace(
         "@play(%s:i8,", "@play(%s:i8,%other:i8,"
     )
-    ops = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], source)).regions[0][0].ops
+    ops = tools.read(source, op_type=mlir.Op.read).regions[0][0].ops
     hints = Semantics(records={"cache": ("channels", ("lo", "hi"))}, flow=Flow())
     tables = {15: ("offsets", 0, ((0, 0), (1, 2), (2, 4)))}
     portable_devices.recover(ops, hints, tables, _name)
@@ -265,16 +266,16 @@ func.func @play(%arg:i8) {
 """
 
 
-def _calls(prefix, source, names=_name):
-    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], source)
+def _calls(tools, source, names=_name):
+    text = tools.stream([("mlir-opt", *PRINT)], source)
     ops = mlir.parse(text).regions[0][0].ops
     hints = Semantics(parameters={"put": ("x", "value"), "relay": ("x", "value")})
     portable_devices.recover(ops, hints, {}, names)
     return emit(portable_units._module(ops), semantics=hints)
 
 
-def test_selector_parameters_and_offsets_are_proven(prefix):
-    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], _CALLS)
+def test_selector_parameters_and_offsets_are_proven(tools):
+    text = tools.stream([("mlir-opt", *PRINT)], _CALLS)
     ops = mlir.parse(text).regions[0][0].ops
     params = {name: ("x", "a") for name in ("put", "relay")}
     flow = Flow(weak={(fn, i) for fn in params for i in range(2)})
@@ -286,9 +287,9 @@ def test_selector_parameters_and_offsets_are_proven(prefix):
     assert hints.parameters["put"] == ("slot", "a")
 
 
-def test_private_calls_keep_byte_uses(prefix, tmp_path):
+def test_private_calls_keep_byte_uses(tools, tmp_path):
     """Constants with unrelated uses retain the offset, including through a relay."""
-    result = _calls(prefix, _CALLS)
+    result = _calls(tools, _CALLS)
     assert "io_write(PAIR_LO(slot)" in result.source
     assert "relay(1u," in result.source and "put(2u," in result.source
     assert "put(slot, value)" in result.source
@@ -326,13 +327,13 @@ def test_private_calls_keep_byte_uses(prefix, tmp_path):
         ("constant 4:i8", "constant 6:i8"),
     ],
 )
-def test_unknown_call_edge_blocks_component(prefix, change):
-    result = _calls(prefix, _CALLS.replace(*change))
+def test_unknown_call_edge_blocks_component(tools, change):
+    result = _calls(tools, _CALLS.replace(*change))
     assert "PAIR_LO(" not in result.source
     assert "put(uint8_t x," in result.source
 
 
-def test_incompatible_forwarded_groups(prefix):
+def test_incompatible_forwarded_groups(tools):
     """Two families with different spacing cannot share a selector."""
     source = _CALLS.replace(
         "  func.call @put(%offset",
@@ -349,7 +350,7 @@ def test_incompatible_forwarded_groups(prefix):
             return Named("PORT", address - 8192, 8192, 1, "slot")
         return _name(address)
 
-    result = _calls(prefix, source, names)
+    result = _calls(tools, source, names)
     assert "PAIR_LO(" not in result.source and "PORT(" not in result.source
 
 
@@ -392,9 +393,9 @@ func.func @play(%v:i16) {
         (16, 8, 255, 127, False),
     ],
 )
-def test_observable_bits(prefix, tmp_path, width, split, low, high, packed):
+def test_observable_bits(tools, tmp_path, width, split, low, high, packed):
     source = _FIELD.replace("SPLIT", str(split)).replace("LOW", str(low)).replace("HIGH", str(high))
-    result = _calls(prefix, source, _ports(width, split).get)
+    result = _calls(tools, source, _ports(width, split).get)
     assert ("write_field_io_only_lo_hi(" in result.source) == packed
     _execute(
         tmp_path,
@@ -417,7 +418,7 @@ def test_observable_bits(prefix, tmp_path, width, split, low, high, packed):
     )
 
 
-def test_bit_congruence(prefix, tmp_path):
+def test_bit_congruence(tools, tmp_path):
     source = (
         _FIELD.replace("SPLIT", "8")
         .replace("LOW", "255")
@@ -432,7 +433,7 @@ def test_bit_congruence(prefix, tmp_path):
         )
         .replace("shrui %v", "shrui %right")
     )
-    result = _calls(prefix, source, _ports(16, 8).get)
+    result = _calls(tools, source, _ports(16, 8).get)
     assert "write_field_io_only_lo_hi(" in result.source
     assert result.source.count("^") == 1
     _execute(
@@ -456,18 +457,18 @@ def test_bit_congruence(prefix, tmp_path):
     )
 
 
-def test_requires_matching_metadata(prefix):
+def test_requires_matching_metadata(tools):
     source = _FIELD.replace("SPLIT", "8").replace("LOW", "255").replace("HIGH", "255")
     ports = _ports(16, 8)
     ports[400] = ports[400]._replace(name="PAIR_LO")
     for part in (None, ValuePart("FIELD", 16, 8, 15), ValuePart("OTHER", 16, 8, 255)):
         ports[901] = ports[901]._replace(name="PAIR_HI", part=part)
-        assert "write_field" not in _calls(prefix, source, ports.get).source
+        assert "write_field" not in _calls(tools, source, ports.get).source
     source = source.replace("400:i16", "4096:i16").replace("901:i16", "4099:i16")
-    assert "write_pair" not in _calls(prefix, source).source
+    assert "write_pair" not in _calls(tools, source).source
 
 
-def test_interleaved_load_is_not_hoisted(prefix, tmp_path):
+def test_interleaved_load_is_not_hoisted(tools, tmp_path):
     source = _MODULE.partition("  %bits =")[0] + """
       %x = memref.load %buffer[%high]:memref<6xi8> loc("tables:99")
       func.call @io_write(%a,%x):(i16,i8)->()
@@ -476,7 +477,7 @@ def test_interleaved_load_is_not_hoisted(prefix, tmp_path):
       return
     }
     """
-    result = _emit(prefix, source)
+    result = _emit(tools, source)
     assert "write_pair_from_state_hi_lo(" in result.source
     assert sum('"tables:99"' in x for labels in result.source_map.values() for x in labels) == 1
     _execute(
@@ -499,10 +500,10 @@ def test_interleaved_load_is_not_hoisted(prefix, tmp_path):
     escaped = source.replace(
         "      return", "      memref.store %x,%buffer[%low]:memref<6xi8>\n      return"
     )
-    assert "write_pair" not in _emit(prefix, escaped).source
+    assert "write_pair" not in _emit(tools, escaped).source
 
 
-def test_fixed_slots_share_accessor(prefix, tmp_path):
+def test_fixed_slots_share_accessor(tools, tmp_path):
     source = _FIELD.replace("SPLIT", "8").replace("LOW", "255").replace("HIGH", "255")
     source = source.replace("400:i16", "4096:i16").replace("901:i16", "4097:i16")
     source = source.replace(
@@ -514,7 +515,7 @@ def test_fixed_slots_share_accessor(prefix, tmp_path):
     func.call @io_write(%last,%high):(i16,i8)->()
     return""",
     )
-    result = _calls(prefix, source)
+    result = _calls(tools, source)
     assert "write_pair_io_only_lo_hi(0u," in result.source
     assert "write_pair_io_only_lo_hi(2u," in result.source
     _execute(
@@ -535,7 +536,7 @@ def test_fixed_slots_share_accessor(prefix, tmp_path):
     )
 
 
-def test_word_through_transfer_join(prefix):
+def test_word_through_transfer_join(tools):
     source = """
     func.func private @io_write(i16,i8)
     func.func @play(%lo:i8,%hi:i8,%cond:i1) {
@@ -556,7 +557,7 @@ def test_word_through_transfer_join(prefix):
       return
     }
     """
-    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], portable_views._join("pack") + source)
+    text = tools.stream([("mlir-opt", *PRINT)], portable_views._join("pack") + source)
     ops = mlir.parse(text).regions[0][0].ops
     portable_devices.recover(ops, Semantics(), {}, _name)
     play = mlir.Values(next(op for op in ops if op.prop("sym_name") == "play").regions[0])

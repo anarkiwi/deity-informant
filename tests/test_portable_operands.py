@@ -3,7 +3,7 @@
 from retrochipmap import Model, Named, machine
 
 from test_certified import lifted, plays, translated
-from test_cgen import fixture_prefix, pytestmark  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools, pytestmark  # noqa: F401  pylint: disable=unused-import
 from test_portable_inventory import MODEL
 from deity_informant import cgen
 from deity_informant.cgen import inventory
@@ -30,17 +30,17 @@ end:
 """
 
 
-def test_output_contributions(prefix):
+def test_output_contributions(tools):
     p, labels = lifted(MIX, devices=MODEL)
-    text, _, _ = cgen.render(p, "t.h", prefix)
+    text, _, _ = cgen.render(p, "t.h", tools)
     lo, hi = labels["play"] + 1, labels["high"] + 1
     assert f"test_mode_bits_{lo:04x}" in text
     assert f"test_mode_bits_{hi:04x}" in text
-    named, _, _ = cgen.render(p, "t.h", prefix, layout=[Table(lo, 1, "volume")])
+    named, _, _ = cgen.render(p, "t.h", tools, layout=[Table(lo, 1, "volume")])
     assert "volume" in named and f"test_mode_bits_{lo:04x}" not in named
 
 
-def test_fetch_only(prefix):
+def test_fetch_only(tools):
     source = """
 init:   RTS
 play:   LDA #$03
@@ -59,7 +59,7 @@ high:   ORA #$10
 end:
 """
     p, labels = lifted(source, devices=MODEL)
-    text, _, _ = cgen.render(p, "t.h", prefix)
+    text, _, _ = cgen.render(p, "t.h", tools)
     assert f"test_mode_low_bits_{labels['play']+1:04x}" in text
     assert f"test_mode_high_bits_{labels['high']+1:04x}" in text
 
@@ -114,10 +114,10 @@ def _register(addr):
     return None
 
 
-def test_ram_packed_fields(prefix, tmp_path):
+def test_ram_packed_fields(tools, tmp_path):
     model = Model({}, names=_register)
     with inventory.collect():
-        labels, image, *units = translated(prefix, PACKED, {"devices": model})
+        labels, image, *units = translated(tools, PACKED, {"devices": model})
     code, _, info = units[0]
     root = structure._parse(code)
     for layout in info["inventory"]["layouts"]:
@@ -129,18 +129,18 @@ def test_ram_packed_fields(prefix, tmp_path):
         }
     plays(tmp_path, image, labels, code, info, 6)
     p, labels = lifted(PACKED, devices=model)
-    custom, _, _ = cgen.render(p, "t.h", prefix, layout=[Table(labels["routing"], 1, "track_mask")])
+    custom, _, _ = cgen.render(p, "t.h", tools, layout=[Table(labels["routing"], 1, "track_mask")])
     assert "track_mask" in custom and "test_routing_bits_" not in custom
 
 
-def test_ambiguous_fields(prefix):
+def test_ambiguous_fields(tools):
     model = Model({}, names=_register)
     for source in (
         PACKED.replace(".byte 3", ".byte 19"),
         PACKED.replace("STA $C010", "STA $C010\n        STA $C011"),
     ):
         p, _ = lifted(source, devices=model)
-        text, _, _ = cgen.render(p, "t.h", prefix)
+        text, _, _ = cgen.render(p, "t.h", tools)
         assert "test_routing_bits_" not in text
 
 
@@ -185,16 +185,16 @@ end:
 """
 
 
-def test_cursor_source_and_external_layout(prefix):
+def test_cursor_source_and_external_layout(tools):
     program, labels = lifted(CURSOR, devices=MODEL)
     target, source = (labels[k] for k in ("phase", "preset"))
-    code, _, _ = cgen.render(program, "t.h", prefix)
+    code, _, _ = cgen.render(program, "t.h", tools)
     assert f"cursor_{target:04x} = cursor_source_{source:04x};" in code
-    custom, _, _ = cgen.render(program, "t.h", prefix, layout=[Table(target, 1, "track_position")])
+    custom, _, _ = cgen.render(program, "t.h", tools, layout=[Table(target, 1, "track_position")])
     assert f"track_position = track_position_source_{source:04x};" in custom
 
 
-def test_fixed_storage_and_user_override(prefix):
+def test_fixed_storage_and_user_override(tools):
     source = """
 init:   RTS
 play:   LDA $01
@@ -206,13 +206,13 @@ end:
 """
     model = machine("c64").spaces["memory"].model
     program, _ = lifted(source, devices=model)
-    text, _, _ = cgen.render(program, "t.h", prefix)
+    text, _, _ = cgen.render(program, "t.h", tools)
     assert "cpu_port_0001" in text
-    custom, _, _ = cgen.render(program, "t.h", prefix, layout=[Table(1, 1, "bank_switch")])
+    custom, _, _ = cgen.render(program, "t.h", tools, layout=[Table(1, 1, "bank_switch")])
     assert "bank_switch" in custom and "cpu_port_0001" not in custom
 
 
-def test_redundant_writeback_preserves_operand_fetch(prefix):
+def test_redundant_writeback_preserves_operand_fetch(tools):
     source = """
 init:   RTS
 play:   LDA #2
@@ -225,7 +225,7 @@ end:
     addr = labels["play"] + 1
     assert p.proof.fetches[addr] == (2,)
     with inventory.collect():
-        text, header, info = cgen.render(p, "t.h", prefix)
+        text, header, info = cgen.render(p, "t.h", tools)
     (key,) = [k for k, a in info["state"]["vars"].items() if a == addr]
     assert f"const uint8_t {key} = 2;" in header
     assert info["inventory"]["operand_sinks"][addr] == ["io_data"]

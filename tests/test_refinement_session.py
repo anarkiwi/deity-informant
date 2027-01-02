@@ -10,7 +10,7 @@ import analysis_cases as cases
 import analysis_snapshot as snapshot
 import test_cgen as T
 from test_certified import lifted
-from test_cgen import fixture_prefix  # pylint: disable=unused-import
+from test_cgen import fixture_tools  # pylint: disable=unused-import
 from test_extents import RELOAD
 from test_overlaid import COUNTS, PATCHES, overlaid
 from deity_informant_evidence import trace
@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(not NATIVE, reason="native lift")
 
 @pytest.mark.skipif(not shutil.which("gcc"), reason="compiled execution snapshots")
 @pytest.mark.parametrize("name", cases.CASES)
-def test_checked_snapshot(prefix, monkeypatch, name):
+def test_checked_snapshot(tools, monkeypatch, name):
     """The full cold and checked records agree, including discovery and replay."""
     monkeypatch.setattr(program, "_lift_session", lambda: None)
     cold = snapshot.capture(name)

@@ -1,7 +1,7 @@
 """Operations the lift fuses in a routine inlined into its caller, and the run facts."""
 
 import test_certified as C
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 pytestmark = C.T.pytestmark
 
@@ -47,8 +47,8 @@ end:
 """
 
 
-def test_an_inlined_fused_load_is_no_instructions(prefix, tmp_path):
+def test_an_inlined_fused_load_is_no_instructions(tools, tmp_path):
     """The pointer word the lift loads in one operation, inlined through the call, is of no
     instruction, so each state's header keeps the table it reads. Both states replay."""
-    labels, img, c, info = C.objects_of(ROWS, prefix)
+    labels, img, c, info = C.objects_of(ROWS, tools)
     C.plays(tmp_path, img, labels, c, info, 4)

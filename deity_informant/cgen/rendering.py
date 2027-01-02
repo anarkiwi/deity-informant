@@ -211,7 +211,7 @@ class _Prepared:
     whys: dict
 
 
-def _prepare(p, prefix, timed):
+def _prepare(p, tools, timed):
     """Finish signature pruning before C-specific record renumbering."""
     symbols, funcs = [], p.funcs
     if p.fixed is not None and p.fixed.size:
@@ -230,14 +230,14 @@ def _prepare(p, prefix, timed):
         dead_pcs(p, funcs),
         None if p.below is None else (p.below, p.volatile),
     )
-    run = mlir.runner(build=True) if prefix is None else prefix
-    if run is None:
+    tools = tools or mlir.runner(build=True)
+    if tools is None:
         raise RuntimeError(f"needs {', '.join(mlir.TOOLS)} on PATH or Docker")
-    top = mlir.optimize(text, run, emit.procedures(funcs))
+    top = mlir.optimize(text, tools, emit.procedures(funcs))
     timed("mlir")
     mod = _module(p, top, memory, symbols, regfile)
     mod.access = access
-    mod.combine(run)
+    mod.combine(tools)
     mod.prune()
     if p.init is None:
         states = {None: (0, p.image, None)}
@@ -263,9 +263,9 @@ def _materialize(p, mod, states, *, stable=False, layout=None, preserve_loads=Fa
     return modules
 
 
-def portable_modules(p, prefix=None, *, stable=True, layout=None):
+def portable_modules(p, tools=None, *, stable=True, layout=None):
     """Emit the initialized MLIR of each state directly, without constructing C syntax."""
-    prepared = _prepare(p, prefix, lambda _: None)
+    prepared = _prepare(p, tools, lambda _: None)
     names = Layout(layout) if layout is not None else None
     return _materialize(p, prepared.mod, prepared.states, stable=stable, layout=names)
 
@@ -308,7 +308,7 @@ def _incoming(prepared, image, functions):
 def render(
     p,
     header="cgen.h",
-    prefix=None,
+    tools=None,
     lines=False,
     split=False,
     compact=True,
@@ -325,7 +325,7 @@ def render(
         now = time.perf_counter()
         times[key], start = now - start, now
 
-    prepared = _prepare(p, prefix, timed)
+    prepared = _prepare(p, tools, timed)
     mod = prepared.mod
     layout = Layout(layout) if layout is not None else None
     modules = _materialize(
@@ -430,7 +430,7 @@ def render(
     return files if split else files[None], next(iter(headers.values())), info
 
 
-def render_portable(program, header="cgen.h", *, prefix=None, split=False, layout=None):
+def render_portable(program, header="cgen.h", *, tools=None, split=False, layout=None):
     """Return common C, initialized headers by state, and code source maps by filename."""
-    code, _, info = render(program, header, prefix, split=split, layout=layout)
+    code, _, info = render(program, header, tools, split=split, layout=layout)
     return code, info["headers"], info["source_maps"]

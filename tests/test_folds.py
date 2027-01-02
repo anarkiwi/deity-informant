@@ -11,14 +11,14 @@ import pytest
 
 import folds as tool
 import test_cgen as T
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from test_certified import COUNTERS, VOICES, proof, started
 from deity_informant_evidence import synth
 from deity_informant import cgen
 from deity_informant.cgen import folds, infojson
 
 
-def voices(prefix, tmp_path):
+def voices(tools, tmp_path):
     """``(labels, a, b)``: :data:`VOICES`' info.json paths lifted with the song set's facts
     alone (``a``) and joined with play's synthetic facts (``b``)."""
     img, labels, loaded = T.assemble(VOICES)
@@ -28,7 +28,7 @@ def voices(prefix, tmp_path):
     out = []
     for n, kw in (("a", {"proof": facts}), ("b", {"proof": facts, "synthetic": syn})):
         path = tmp_path / f"{n}.json"
-        cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, prefix=prefix, info_path=path, **kw)
+        cgen.translate(img, ents, [T.W.IO], (), loaded=loaded, tools=tools, info_path=path, **kw)
         out.append(path)
     return labels, *out
 
@@ -39,10 +39,10 @@ def voice_class(path, labels):
     return next(r for r in tool.load(path) if r["class"] == want)
 
 
-def test_song_facts_keep_voices_apart_by_the_one_voice_that_counts(prefix, tmp_path):
+def test_song_facts_keep_voices_apart_by_the_one_voice_that_counts(tools, tmp_path):
     """With the song set's facts alone the voices do not fold: the first voice alone runs its
     count, and the record says so, from the song."""
-    labels, a, _ = voices(prefix, tmp_path)
+    labels, a, _ = voices(tools, tmp_path)
     rec = voice_class(a, labels)
     assert not rec["folded"] and rec["function"] is None
     first = rec["copies"][0]
@@ -52,10 +52,10 @@ def test_song_facts_keep_voices_apart_by_the_one_voice_that_counts(prefix, tmp_p
     assert f"copy ${labels['v0']:04X} runs ${labels['i0']:04X}, by song" in rec["why"]
 
 
-def test_synthetic_facts_fold_voices_and_the_diff_names_each_voices_run(prefix, tmp_path, capsys):
+def test_synthetic_facts_fold_voices_and_the_diff_names_each_voices_run(tools, tmp_path, capsys):
     """Joined with the synthetic facts the voices fold; the diff from the song-only lift names
     the change and, per voice, the side a synthetic run closed."""
-    labels, a, b = voices(prefix, tmp_path)
+    labels, a, b = voices(tools, tmp_path)
     rec = voice_class(b, labels)
     assert rec["folded"] and rec["function"] and "why" not in rec
     assert tool.main([str(a), str(b), "--json"]) == 1
@@ -71,7 +71,7 @@ def test_synthetic_facts_fold_voices_and_the_diff_names_each_voices_run(prefix, 
     assert capsys.readouterr().out == ""
 
 
-def test_copies_covered_three_ways_name_each_copys_side(prefix, tmp_path, capsys):
+def test_copies_covered_three_ways_name_each_copys_side(tools, tmp_path, capsys):
     """:data:`COUNTERS`' copies stay apart: the record names the pair the search failed on,
     and per copy the side it differs by: closed by a synthetic run, or proven unreachable."""
     img, labels, loaded = T.assemble(COUNTERS)
@@ -83,7 +83,7 @@ def test_copies_covered_three_ways_name_each_copys_side(prefix, tmp_path, capsys
         "states": states,
         "prologue": name,
         "iterator": True,
-        "prefix": prefix,
+        "tools": tools,
         "proof": facts,
     }
     path = tmp_path / "info.json"

@@ -1,55 +1,72 @@
-"""Record the lift's MLIR optimization stages and compare pass pipelines offline."""
+"""Record the compiler calls of a lift and compare pass pipelines at one of them offline."""
 
 import argparse
 import json
 from collections import Counter
-from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from llvm_irbridge import MLIR, record
+from llvm_irbridge import MLIR, Pipeline, record, substitute
 from tqdm import tqdm
 
-from . import mlir
+from . import llvmopt, mlir
 from ..smc.exercise import exercise
 from ..smc.playroutine import Case, cases
 from ..smc.selection import candidates
 
-ALLOW = "--allow-unregistered-dialect"
+#: The files of a recorded call that hold a stage's MLIR.
+FILES = {"input": "input", "baseline": "stdout"}
 
 
-@contextmanager
-def _intercept(hook):
-    token = mlir.experiment.set(hook)
-    try:
-        yield
-    finally:
-        mlir.experiment.reset(token)
+@dataclass(frozen=True)
+class Stage:
+    """A recorded call of ``mlir-opt`` with a pass pipeline."""
+
+    path: Path
+    pipeline: Pipeline
+    #: Its arguments other than the pipeline, which every trial keeps.
+    rest: tuple
+
+    @classmethod
+    def load(cls, path):
+        """The stage recorded under ``path``, None for a call without an MLIR pipeline."""
+        path = Path(path)
+        argv = json.loads((path / "command.json").read_text())["argv"]
+        pipeline = Pipeline.of(argv)
+        if pipeline is None or pipeline.tool != "mlir-opt":
+            return None
+        return cls(path, pipeline, tuple(a for a in argv[1:] if Pipeline.of([a]) is None))
+
+    @property
+    def passes(self):
+        """The names of its passes in order, which only a flat module pipeline has."""
+        steps = self.pipeline.steps
+        if self.pipeline.anchor != "builtin.module" or not all(isinstance(s, str) for s in steps):
+            raise ValueError("expected flat module passes")
+        return steps
+
+    def text(self, key):
+        """Its ``input`` or ``baseline`` MLIR."""
+        return (self.path / FILES[key]).read_bytes().decode()
+
+    def command(self, pipeline):
+        """The stage of :meth:`llvm_irbridge.Toolchain.stream` running ``pipeline`` instead."""
+        return ("mlir-opt", pipeline, *self.rest)
 
 
-@contextmanager
-def capture(directory, *, native=False):
-    """Record all compiler stages and expose mlir-opt stages for schedule experiments."""
-    root = Path(directory)
-    root.mkdir(parents=True, exist_ok=True)
-    stages = []
+def stages(directory):
+    """The stages of the recording under ``directory``, in call order."""
+    calls = (p for p in Path(directory).iterdir() if p.is_dir() and p.name.isdecimal())
+    found = map(Stage.load, sorted(calls, key=lambda p: int(p.name)))
+    return [stage for stage in found if stage is not None]
 
-    def save(prefix, argv, text):
-        if native and not stages:
-            manifest = mlir.toolchain(tuple(prefix)).manifest()
-            (root / "toolchain.json").write_text(json.dumps(manifest, indent=2))
-        stage = root / str(len(stages))
-        stage.mkdir()
-        stages.append(list(argv[1:]))
-        (stage / "input.mlir").write_text(text)
-        (stage / "flags.json").write_text(json.dumps(stages[-1]))
-        result = mlir.invoke(prefix, argv, text)
-        (stage / "baseline.mlir").write_text(result)
-        return result
 
-    extra = {"di-state": ("-time-passes", "-print-after-all")} if native else {}
-    with record(root / "compiler", native=native, flags=extra), _intercept(save):
-        yield stages
+def optimizer():
+    """The toolchain of ``mlir-opt`` alone."""
+    tools = mlir.runner(tools=("mlir-opt",))
+    if tools is None:
+        raise RuntimeError("mlir-opt unavailable")
+    return tools
 
 
 def _profile(text, pc):
@@ -71,47 +88,33 @@ def _delta(new, old):
     return {k: new[k] - old[k] for k in sorted(new.keys() | old.keys()) if new[k] != old[k]}
 
 
-def pass_flags(flags):
-    """Recover passes from a supported schedule capture in execution order."""
-    if set(flags) - {*mlir.PIPELINE, ALLOW, "--remove-dead-values"}:
-        raise ValueError("unsupported optimizer flags")
-    return [x for x in flags if x not in (*mlir.PRINT, ALLOW)]
-
-
-def flags_for(passes, flags):
-    """Keep the dialect and output configuration fixed across schedules."""
-    return ["mlir-opt", *([ALLOW] if ALLOW in flags else []), *passes, *mlir.PRINT]
-
-
 def _trials(passes, pipelines, omit):
     if not pipelines:
-        yield "input", []
-        for i, flag in enumerate(passes):
+        yield "input", ()
+        for i, name in enumerate(passes):
             if omit:
-                yield f"omit {i+1} {flag}", passes[:i] + passes[i + 1 :]
+                yield f"omit {i+1} {name}", passes[:i] + passes[i + 1 :]
             else:
-                yield f"after {i+1} {flag}", passes[: i + 1]
-    for pipeline in pipelines:
-        yield pipeline, [MLIR.module(pipeline).flag()]
+                yield f"after {i+1} {name}", passes[: i + 1]
+    for text in pipelines:
+        yield text, Pipeline.parse("mlir-opt", f"builtin.module({text})").steps
 
 
 def compare(stage, out, *, pipelines=(), omit=False, pc=None):
     """Compare successive prefixes or independent alternatives to the recorded pipeline."""
-    prefix = mlir.runner(tools=("mlir-opt",))
-    if prefix is None:
-        raise RuntimeError("mlir-opt unavailable")
-    flags = json.loads((stage / "flags.json").read_text())
-    passes = pass_flags(flags)
-    text = (stage / "input.mlir").read_text()
-    baseline = (stage / "baseline.mlir").read_text()
+    tools = optimizer()
+    stage = Stage.load(stage)
+    if stage is None:
+        raise ValueError("expected a recorded mlir-opt pipeline")
+    text, baseline = stage.text("input"), stage.text("baseline")
     out.mkdir(parents=True, exist_ok=True)
     previous = _profile(baseline, pc)
     results = []
-    for i, (label, trial) in enumerate(
-        tqdm(list(_trials(passes, pipelines, omit)), unit="pipeline")
+    for i, (label, steps) in enumerate(
+        tqdm(list(_trials(stage.passes, pipelines, omit)), unit="pipeline")
     ):
-        args = flags_for(trial, flags)
-        result = mlir.invoke(prefix, args, text)
+        trial = MLIR.module(*steps)
+        result = tools.stream([stage.command(trial)], text, timeout=None)
         path = out / f"{i}.mlir"
         path.write_text(result)
         profile = _profile(result, pc)
@@ -119,7 +122,7 @@ def compare(stage, out, *, pipelines=(), omit=False, pc=None):
         row = {
             "label": label,
             "file": path.name,
-            "passes": trial,
+            "pipeline": trial.render(),
             "ops": dict(profile[0]),
             "changes": delta,
             "sites": _delta(profile[1], previous[1]),
@@ -132,34 +135,6 @@ def compare(stage, out, *, pipelines=(), omit=False, pc=None):
             previous = profile
     (out / "report.json").write_text(json.dumps(results, indent=2))
     return results
-
-
-@contextmanager
-def substitute(stage, passes):
-    """Replay one candidate inside the full lift, only at a matching recorded input."""
-    target = int(stage.name)
-    expected = json.loads((stage / "flags.json").read_text())
-    index = 0
-    observed = {}
-
-    def run(prefix, argv, text):
-        nonlocal index
-        if index == target:
-            if list(argv[1:]) != expected or text != (stage / "input.mlir").read_text():
-                raise ValueError("MLIR stage changed, capture again")
-            argv = flags_for(passes, expected)
-        index += 1
-        result = mlir.invoke(prefix, argv, text)
-        if index == target + 1:
-            if "--mem2reg" in expected and '"memref.alloca"(' in result:
-                raise RuntimeError("unpromoted cells cannot be lowered to C")
-            observed["output"] = result
-        return result
-
-    with _intercept(run):
-        yield observed
-    if index <= target:
-        raise ValueError("translation did not reach recorded stage")
 
 
 def main(argv=None):
@@ -193,13 +168,13 @@ def main(argv=None):
         case = next((x for x in pool if x.name == args.case), None)
         if case is None:
             cli.error("available cases: " + ", ".join(x.name for x in pool))
-        with capture(args.directory, native=args.native) as stages:
+        with record(args.directory, native=args.native, flags=llvmopt.TRACE if args.native else {}):
             metrics = exercise(case)["metrics"]
         (args.directory / "case.json").write_text(
             json.dumps({"case": asdict(case), "metrics": metrics})
         )
-        for i, flags in enumerate(stages):
-            print(i, *(x for x in flags if x not in mlir.PRINT))
+        for stage in stages(args.directory):
+            print(stage.path.name, stage.pipeline.render())
         return
     results = compare(args.stage, args.out, pipelines=args.pipeline, omit=args.omit, pc=args.pc)
     if args.check is not None:
@@ -207,9 +182,12 @@ def main(argv=None):
             cli.error("choose a candidate number from the report")
         case_path = args.stage.parent / "case.json"
         if not case_path.is_file():
-            cli.error("use substitute() inside the original driver for a custom capture")
+            cli.error(
+                "use llvm_irbridge.substitute inside the original driver for a custom capture"
+            )
         saved = json.loads(case_path.read_text())
-        with substitute(args.stage, results[args.check]["passes"]):
+        trial = Pipeline.parse("mlir-opt", results[args.check]["pipeline"])
+        with substitute(args.stage, trial):
             metrics = exercise(Case(**saved["case"]))["metrics"]
         print("Verified replay, metric changes", _delta(metrics, saved["metrics"]))
 

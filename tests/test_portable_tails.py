@@ -4,8 +4,9 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
+from llvm_irbridge import PRINT
 
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant.cgen import cost, marks, mlir, portable_cost, portable_units
 
 SOURCE = """module {
@@ -39,8 +40,8 @@ SOURCE = """module {
 }"""
 
 
-def _compile(prefix, source, copies):
-    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], source)
+def _compile(tools, source, copies):
+    text = tools.stream([("mlir-opt", *PRINT)], source)
     mod = SimpleNamespace(
         proof=True,
         marks=marks.Marks(),
@@ -55,9 +56,9 @@ def _compile(prefix, source, copies):
     return files[None], headers[0], maps[None], sites
 
 
-def test_shared_transfer(prefix, tmp_path):
+def test_shared_transfer(tools, tmp_path):
     """Share an indexed effect and return, keeping both source chains and branch arguments."""
-    code, header, mapping, sites = _compile(prefix, SOURCE, {})
+    code, header, mapping, sites = _compile(tools, SOURCE, {})
     assert sites.pieces["left"] == sites.pieces["right"] == ["tail_2000"]
     assert code.count("io_write(") == 2
     assert any('"1:2"' in loc and '"2:4"' in loc for locs in mapping.values() for loc in locs)
@@ -84,7 +85,7 @@ def test_shared_transfer(prefix, tmp_path):
 
 
 @pytest.mark.parametrize("reason", ["address", "return", "copies", "callee"])
-def test_distinct_transfers(prefix, reason):
+def test_distinct_transfers(tools, reason):
     """A matching instruction address alone cannot justify combining effects."""
     edits = {
         "address": ("65534", "65533"),
@@ -96,6 +97,6 @@ def test_distinct_transfers(prefix, reason):
     if reason == "callee":
         source = source.replace("module {", "module { func.func private @other(i16,i8)")
     _, _, _, sites = _compile(
-        prefix, source, {"left": {8192: [8192, 8200]}} if reason == "copies" else {}
+        tools, source, {"left": {8192: [8192, 8200]}} if reason == "copies" else {}
     )
     assert all("tail_2000" not in pieces for pieces in sites.pieces.values())

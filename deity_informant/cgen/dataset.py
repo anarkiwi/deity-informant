@@ -1,4 +1,4 @@
-"""Export per-stage optimization features from MLIR captures as JSON Lines."""
+"""Export per-stage optimization features from recorded lifts as JSON Lines."""
 
 import argparse
 import hashlib
@@ -6,20 +6,8 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import mlir
+from . import experiment, mlir
 from .. import batch
-
-
-def _module(text):
-    """Parse generic MLIR, asking mlir-opt to print custom syntax without running passes."""
-    try:
-        return mlir.parse(text)
-    except ValueError:
-        prefix = mlir.runner(tools=("mlir-opt",))
-        if prefix is None:
-            raise RuntimeError("mlir-opt required to normalize custom MLIR syntax") from None
-        argv = ["mlir-opt", "--allow-unregistered-dialect", *mlir.PRINT]
-        return mlir.parse(mlir.invoke(prefix, argv, text))
 
 
 def profile(path):
@@ -29,7 +17,7 @@ def profile(path):
     data = Path(path).read_bytes()
     if not data.strip():
         raise ValueError(f"empty MLIR capture: {path}")
-    top = _module(data.decode("utf-8"))
+    top = mlir.parse(data.decode("utf-8"), module=True)
     ops, sites = Counter(), defaultdict(Counter)
     functions = blocks = edges = 0
     for op in top.walk():
@@ -57,21 +45,20 @@ def profile(path):
 
 
 def rows(directories):
-    """Yield captures in caller order and stages in numeric order, excluding source text."""
+    """Yield recordings in caller order and their stages in call order, excluding source
+    text."""
     for directory in directories:
         root = Path(directory).resolve()
         manifest = root / "case.json"
         saved = json.loads(manifest.read_text()) if manifest.is_file() else {}
-        stages = (p for p in root.iterdir() if p.is_dir() and p.name.isdecimal())
-        for stage in sorted(stages, key=lambda p: int(p.name)):
+        for stage in experiment.stages(root):
             yield {
                 "case_id": saved.get("case", {}).get("name", root.name),
-                "stage": int(stage.name),
-                "path": str(stage),
-                "flags": json.loads((stage / "flags.json").read_text()),
+                "stage": int(stage.path.name),
+                "path": str(stage.path),
+                "pipeline": stage.pipeline.render(),
                 "metrics": saved.get("metrics", {}),
-                "input": profile(stage / "input.mlir"),
-                "baseline": profile(stage / "baseline.mlir"),
+                **{key: profile(stage.path / name) for key, name in experiment.FILES.items()},
             }
 
 

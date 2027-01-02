@@ -6,9 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from deity_informant_analysis import masks
+from llvm_irbridge import MLIR, PRINT
 import test_cgen as cg
 from test_certified import proof
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant import cgen
 from deity_informant.cgen import (
     mlir,
@@ -39,11 +40,9 @@ define void @io_write(i16 zeroext %address, i8 zeroext %data) {
 """
 
 
-def _writes(prefix, module, entries):
-    lowered = mlir.invoke(
-        prefix, ["mlir-opt", "--convert-to-llvm", "--reconcile-unrealized-casts"], module
-    )
-    llvm = mlir.invoke(prefix, ["mlir-translate", "--mlir-to-llvmir"], lowered)
+def _writes(tools, module, entries):
+    lower = MLIR.module("convert-to-llvm", "reconcile-unrealized-casts")
+    llvm = tools.stream([lower, ("mlir-translate", "--mlir-to-llvmir")], module)
     for line in llvm.splitlines():
         if "call void @io_write(" in line:
             assert "i16 zeroext" in line and "i8 zeroext" in line
@@ -61,7 +60,14 @@ def _writes(prefix, module, entries):
         ]
     )
     result = subprocess.run(
-        [*prefix, "bash", "-ec", 'exec lli-22 --extra-module=<(printf "%s" "$1") -', "lli", driver],
+        [
+            *tools.prefix,
+            "bash",
+            "-ec",
+            'exec lli-22 --extra-module=<(printf "%s" "$1") -',
+            "lli",
+            driver,
+        ],
         input=llvm,
         text=True,
         stdout=subprocess.PIPE,
@@ -71,7 +77,7 @@ def _writes(prefix, module, entries):
     return [tuple(map(int, line.split())) for line in result.stdout.splitlines()]
 
 
-def test_indirect_state_updates(prefix):
+def test_indirect_state_updates(tools):
     case = next(x for x in cases() if x.name == "pointer")
     with planner.capture() as checkpoints:
         exercise(case)
@@ -81,20 +87,20 @@ def test_indirect_state_updates(prefix):
     for tick in range(1, case.plays + 1):
         total += tick % 8
         expected.extend((0xD400 + 7 * i, total + 2 - i) for i in range(3))
-    assert _writes(prefix, state["module"], ["play"] * case.plays) == expected
+    assert _writes(tools, state["module"], ["play"] * case.plays) == expected
 
 
-def test_shared_entry_state_and_distinct_initializers(prefix):
+def test_shared_entry_state_and_distinct_initializers(tools):
     img, labels, loaded = cg.assemble(cg.SHAREDOUT)
     entries, states, name = cg.starts(img, labels, ("init", "play", "poke"), 0, range(2))
     with planner.capture() as checkpoints:
         cgen.translate(
-            img, entries, [cg.W.IO], loaded=loaded, prefix=prefix, states=states, prologue=name
+            img, entries, [cg.W.IO], loaded=loaded, tools=tools, states=states, prologue=name
         )
     modules = checkpoints[0]
     assert len(modules) == 2
     for initial, state in enumerate(modules):
-        writes = _writes(prefix, state["module"], ["play", "poke", "play", "poke"])
+        writes = _writes(tools, state["module"], ["play", "poke", "play", "poke"])
         assert writes == [(0xC000, initial + delta) for delta in (0, 1, 1, 2)]
 
 
@@ -128,21 +134,21 @@ MIXED = """module {
 }"""
 
 
-def test_mixed_io_and_constant_check(prefix):
+def test_mixed_io_and_constant_check(tools):
     image = bytearray(65536)
     image[257] = 200
     mem = regions.Memory(image, masks.mask(at=[257], size=65536), [(256, 257)], (255, 512))
-    top = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], MIXED))
+    top = tools.read(MIXED, op_type=mlir.Op.read)
     mod = optimizer.Module(top, mem)
     mod.symbols = [(0, 201)]
-    mod.prefix = prefix
+    mod.tools = tools
     mod.addr_sets = {(0x1000, True): [(255, 257)], (0x1001, False): [(256, 258)]}
     rows = [(256, 3, True), (256, 42, False), (256, 4, True)]
     state = portable.materialize(mod, [(0, image, rows)], "init")[0]
     text = state["module"]
     assert "memref<1xi8>" in text and "memref<257xi8>" not in text
     assert all(s not in text for s in ("@M", "@G", "@codechk", "cgen.", "arith.kfam"))
-    assert _writes(prefix, text, ["init", "play"]) == [(256, v) for v in (3, 4, 201, 42, 1)]
+    assert _writes(tools, text, ["init", "play"]) == [(256, v) for v in (3, 4, 201, 42, 1)]
 
 
 @pytest.mark.parametrize(
@@ -153,7 +159,7 @@ def test_mixed_io_and_constant_check(prefix):
         ([(2, 128)], [2]),
     ],
 )
-def test_indexed_word_wraps_before_storage_offset(prefix, monkeypatch, runs, certified):
+def test_indexed_word_wraps_before_storage_offset(tools, monkeypatch, runs, certified):
     src = """module {
       memref.global "private" @M : memref<65536xi8>
       func.func private @io_write(i16, i8)
@@ -185,8 +191,8 @@ def test_indexed_word_wraps_before_storage_offset(prefix, monkeypatch, runs, cer
     image = bytearray(65536)
     image[2] = 51
     mem = regions.Memory(image, masks.mask(size=65536), [(127, 128), (256, 257)], (0, 3))
-    mod = optimizer.Module(mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)), mem)
-    mod.prefix = prefix
+    mod = optimizer.Module(tools.read(src, op_type=mlir.Op.read), mem)
+    mod.tools = tools
     mod.addr_sets = {(0x1000, False): runs, (0x1001, True): runs}
     monkeypatch.setattr(mod, "certified", lambda _fn, _op: certified)
     text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
@@ -197,10 +203,10 @@ def test_indexed_word_wraps_before_storage_offset(prefix, monkeypatch, runs, cer
     assert "callee = @word_join_" in text
     assert "callee = @read_data_0002_at" in text
     assert "callee = @store_data_0002_at" in text
-    assert _writes(prefix, text, ["play", "play"]) == [(256, 51), (256, 254)]
+    assert _writes(tools, text, ["play", "play"]) == [(256, 51), (256, 254)]
 
 
-def test_constant_index_from_an_edge_outside_the_run(prefix):
+def test_constant_index_from_an_edge_outside_the_run(tools):
     src = """module {
       memref.global "private" @M : memref<65536xi8>
       func.func private @io_write(i16, i8)
@@ -224,12 +230,12 @@ def test_constant_index_from_an_edge_outside_the_run(prefix):
     image = bytearray(65536)
     image[514] = 73
     mem = regions.Memory(image, masks.mask(size=65536), [(256, 257)], (512, 515))
-    mod = optimizer.Module(mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)), mem)
-    mod.prefix = prefix
+    mod = optimizer.Module(tools.read(src, op_type=mlir.Op.read), mem)
+    mod.tools = tools
     mod.addr_sets = {(0x1000, False): [(512, 514)]}
     text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
     assert "memref<3xi8>" in text
-    assert _writes(prefix, text, ["play"]) == [(256, 73)]
+    assert _writes(tools, text, ["play"]) == [(256, 73)]
 
     mod.proof = SimpleNamespace(slots={})
     mod.path_accesses = {(0x1000, False): (512, 513)}
@@ -238,7 +244,7 @@ def test_constant_index_from_an_edge_outside_the_run(prefix):
     assert portable._ram_bounds(mod, fn, load, {}) == [(512, 515)]
 
 
-def test_shared_code_compares_definitions_and_uses_across_initializers(prefix):
+def test_shared_code_compares_definitions_and_uses_across_initializers(tools):
     """Changing local names preserves sharing, changing a subtraction operand breaks it."""
     src = """module {
       func.func private @io_write(i16, i8)
@@ -251,7 +257,7 @@ def test_shared_code_compares_definitions_and_uses_across_initializers(prefix):
         return
       }
     }"""
-    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)
+    text = tools.stream([("mlir-opt", *PRINT)], src)
 
     def compile_pair(other):
         modules = [{"module": module, "state": k} for k, module in enumerate([text, other])]
@@ -265,18 +271,18 @@ def test_shared_code_compares_definitions_and_uses_across_initializers(prefix):
         )
 
     renamed = text.replace("%", "%local")
-    assert _writes(prefix, renamed, ["play"]) == [(256, 255)]
+    assert _writes(tools, renamed, ["play"]) == [(256, 255)]
     files, headers, _ = compile_pair(renamed)
     assert "play(" in files[None] and set(headers) == {0, 1}
-    changed = mlir.invoke(
-        prefix, ["mlir-opt", *mlir.PRINT], src.replace("subi %arg, %one", "subi %one, %arg")
+    changed = tools.stream(
+        [("mlir-opt", *PRINT)], src.replace("subi %arg, %one", "subi %one, %arg")
     )
-    assert _writes(prefix, changed, ["play"]) == [(256, 1)]
+    assert _writes(tools, changed, ["play"]) == [(256, 1)]
     with pytest.raises(ValueError, match="initial state changes executable code"):
         compile_pair(changed)
 
 
-def test_direct_word_offset_uses_same_view_as_indexed(prefix):
+def test_direct_word_offset_uses_same_view_as_indexed(tools):
     src = """module {
       memref.global "private" @M : memref<65536xi8>
       func.func private @io_write(i16, i8)
@@ -302,16 +308,16 @@ def test_direct_word_offset_uses_same_view_as_indexed(prefix):
     image = bytearray(65536)
     image[:2] = [37, 89]
     mem = regions.Memory(image, masks.mask(size=65536), [(256, 257)], (0, 3))
-    mod = optimizer.Module(mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], src)), mem)
-    mod.prefix = prefix
+    mod = optimizer.Module(tools.read(src, op_type=mlir.Op.read), mem)
+    mod.tools = tools
     mod.addr_sets = {(pc, False): [(0, 3)] for pc in (0x1000, 0x1001)}
     text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
     assert text.count("callee = @read_data_0000_at") == 2
-    assert _writes(prefix, text, ["play"]) == [(256, 37), (256, 89)]
+    assert _writes(tools, text, ["play"]) == [(256, 37), (256, 89)]
 
 
 @pytest.mark.parametrize("certified", [False, True])
-def test_read_instrumentation(prefix, certified):
+def test_read_instrumentation(tools, certified):
     """Observe the storage access before the device write consumes it."""
     image, labels, loaded = cg.assemble("""
 play:   LDA count
@@ -327,7 +333,7 @@ end:
             [(labels["play"], "play")],
             [cg.W.IO],
             translation=cgen.Translation(loaded=loaded, proof=facts),
-            output=cgen.Output(prefix=prefix, preserve_loads=True),
+            output=cgen.Output(tools=tools, preserve_loads=True),
         )
     ops = mlir.parse(records[0][0]["module"]).regions[0][0].ops
     (storage,) = [op for op in ops if op.name == "memref.global"]

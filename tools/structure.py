@@ -8,33 +8,34 @@ EmitC conversions) and ``mlir-translate``, from ``PATH`` or else the ``di-mlir``
 import sys
 from pathlib import Path
 
+from llvm_irbridge import MLIR
+
 from deity_informant.cgen import mlir as cgen_mlir
-from deity_informant.cgen.mlir import run
 from pcode2c import text_cli  # pylint: disable=wrong-import-order
 
-LIFT = ["--canonicalize", "--cse", "--mem2reg", "--lift-cf-to-scf", "--canonicalize", "--cse"]
-LOWER = ["--canonicalize", "--cse", "--convert-to-emitc", "--reconcile-unrealized-casts"]
-LOWER += ["--form-expressions"]
+LIFT = MLIR.module("canonicalize", "cse", "mem2reg", "lift-cf-to-scf", "canonicalize", "cse")
+LOWER = MLIR.module(
+    "canonicalize", "cse", "convert-to-emitc", "reconcile-unrealized-casts", "form-expressions"
+)
 HEADER = "#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n"
 
 
 def runner(build=False):
-    """The command prefix running the MLIR tools: none when ``mlir-opt`` and ``mlir-translate``
-    are on ``PATH``, else ``docker run``; None when neither is available."""
+    """The toolchain of ``mlir-opt`` and ``mlir-translate``: from ``PATH``, else the Docker
+    image; None when neither is available."""
     return cgen_mlir.runner(build, tools=("mlir-opt", "mlir-translate"))
 
 
-def structure(mlir, prefix):
+def structure(mlir, tools):
     """C text for the ``cf`` MLIR ``mlir``: structured by ``lift-cf-to-scf`` and printed by
     EmitC. Undefined (``ub.poison``) values lifting introduces on untaken paths become zero."""
-    scf = run(prefix, ["mlir-opt", *LIFT], mlir)
-    top = cgen_mlir.parse(scf)
+    top = tools.read(mlir, LIFT, op_type=cgen_mlir.Op.read)
     for op in top.walk():
         if op.name == "ub.poison" and op.types[1][0] != "index":
             op.name, op.props = "arith.constant", f"value = 0 : {op.types[1][0]}"
-    emitc = run(prefix, ["mlir-opt", *LOWER], cgen_mlir.generic(top))
+    stages = [LOWER, ("mlir-translate", "--mlir-to-cpp")]
     protos, lines = [], []
-    for line in run(prefix, ["mlir-translate", "--mlir-to-cpp"], emitc).splitlines():
+    for line in tools.stream(stages, cgen_mlir.generic(top), timeout=None).splitlines():
         if line.startswith("extern ") and line.endswith("] = {0};"):
             line = line.removeprefix("extern ").replace(" = {0};", ";")
         elif line.startswith("void ") and line.endswith("() {"):
@@ -49,10 +50,10 @@ def main(argv=None):
 
 
 def _render(args):
-    prefix = runner(build=True)
-    if prefix is None:
+    tools = runner(build=True)
+    if tools is None:
         sys.exit("needs mlir-opt and mlir-translate on PATH, or docker")
-    return structure(Path(args.mlir).read_text(encoding="utf-8"), prefix)
+    return structure(Path(args.mlir).read_text(encoding="utf-8"), tools)
 
 
 if __name__ == "__main__":

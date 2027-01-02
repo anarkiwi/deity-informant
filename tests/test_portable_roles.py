@@ -2,14 +2,14 @@
 
 import pytest
 
-from test_cgen import fixture_prefix, pytestmark  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools, pytestmark  # noqa: F401  pylint: disable=unused-import
 from deity_informant.smc.asm import assemble
 from deity_informant.smc.exercise import exercise
 from deity_informant.smc.playroutine import cases
 from deity_informant.smc.variations import variants
 
 
-@pytest.mark.usefixtures("prefix")
+@pytest.mark.usefixtures("tools")
 @pytest.mark.parametrize("case", list(variants(42))[:4], ids=lambda c: c.name)
 def test_indexed_updates(case):
     _, labels = assemble(case.source, case.origin)
@@ -30,7 +30,7 @@ def test_indexed_updates(case):
         assert "object/unknown/counter/shared/multi-address/read+write" in report["signatures"]
 
 
-@pytest.mark.usefixtures("prefix")
+@pytest.mark.usefixtures("tools")
 def test_split_write_keeps_one_logical_object():
     case = next(c for c in variants(42) if c.name == "patch_object")
     _, labels = assemble(case.source, case.origin)
@@ -46,7 +46,7 @@ def test_split_write_keeps_one_logical_object():
     )
 
 
-@pytest.mark.usefixtures("prefix")
+@pytest.mark.usefixtures("tools")
 @pytest.mark.parametrize("case", list(cases(42)), ids=lambda c: c.name)
 def test_state_and_scratch(case):
     report = exercise(case)

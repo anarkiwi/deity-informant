@@ -3,7 +3,7 @@
 import pytest
 
 import test_cgen as T
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 pytestmark = T.pytestmark
 
@@ -69,26 +69,24 @@ def idioms(info, **want):
     "kind,setup,op,branch,step",
     [("add", "CLC", "ADC", "BCC", "IN"), ("sub", "SEC", "SBC", "BCS", "DE")],
 )
-def test_carry_branch_steps_high_byte(
-    prefix, tmp_path, source, high, kind, setup, op, branch, step
-):
+def test_carry_branch_steps_high_byte(tools, tmp_path, source, high, kind, setup, op, branch, step):
     """A carry branch around the step of the high byte, in memory or a register, is the
     word operation's high byte."""
     step = high.format(step + ("C" if "hi" in high else "Y"))
     src = source.replace("{step} hi", "{step}").format(setup=setup, op=op, branch=branch, step=step)
-    _, _, info = T.check(prefix, tmp_path, src + DELTAS, T.entry_calls(range(8), 40))
+    _, _, info = T.check(tools, tmp_path, src + DELTAS, T.entry_calls(range(8), 40))
     assert idioms(info, **{kind: 1}), info["idioms"]
 
 
 @pytest.mark.parametrize("kind,way", [("add", "inc"), ("sub", "dec")])
-def test_word_counter(prefix, tmp_path, kind, way):
+def test_word_counter(tools, tmp_path, kind, way):
     """A byte stepped past its wrap with the byte above stepped on the wrap is a word step."""
     src = COUNTER[way] + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
-    _, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0], 600))
+    _, _, info = T.check(tools, tmp_path, src, T.entry_calls([0], 600))
     assert idioms(info, **{kind: 1}), info["idioms"]
 
 
-def test_word_step_a_compare_skips_is_one_sum(prefix, tmp_path):
+def test_word_step_a_compare_skips_is_one_sum(tools, tmp_path):
     """A word step in registers a compare skips: the low byte the wrap leaves zero is the
     sum's, so no choice tests it for the value it holds."""
     src = """
@@ -106,38 +104,38 @@ skip:   STA $C000
         STY $C001
         RTS
 """
-    c, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8), 2))
+    c, _, info = T.check(tools, tmp_path, src + WORDS, T.entry_calls(range(8), 2))
     assert idioms(info, add=1), c
 
 
-def test_step_join_takes_each_side(prefix, tmp_path):
+def test_step_join_takes_each_side(tools, tmp_path):
     """A stepped high byte whose flags the join tests keeps both sides' values."""
     src = STEP.format(setup="CLC", op="ADC", branch="BCC", step="INC")
     src += "skip:   BNE done\n        STX $C002\ndone:   LDA hi\n        STA $C001\n        RTS\n"
-    _, _, info = T.check(prefix, tmp_path, src + DELTAS, T.entry_calls(range(8), 80))
+    _, _, info = T.check(tools, tmp_path, src + DELTAS, T.entry_calls(range(8), 80))
     assert idioms(info, add=1), info["idioms"]
 
 
 @pytest.mark.parametrize("kind", ["shl", "shr"])
-def test_register_shift(prefix, tmp_path, kind):
+def test_register_shift(tools, tmp_path, kind):
     """A byte shift and the rotate taking its carry are one word shift."""
     src = "entry:  AND #$07\n TAX\n " + SHIFT[kind] + " STA $C001\n RTS\n"
-    _, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    _, _, info = T.check(tools, tmp_path, src + WORDS, T.entry_calls(range(8)))
     assert idioms(info, **{kind: 1}), info["idioms"]
 
 
 @pytest.mark.parametrize("source,count", [(MEMORY, 1), (REPEATED, 3)])
 @pytest.mark.parametrize("kind", ["shl", "shr"])
-def test_memory_shift(prefix, tmp_path, kind, source, count):
+def test_memory_shift(tools, tmp_path, kind, source, count):
     """A word shifted in memory, a bit at a time, is shifted once by the count and stored a
     byte at a time."""
     src = source[kind] + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
-    _, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(0, 256, 5), 3))
+    _, _, info = T.check(tools, tmp_path, src, T.entry_calls(range(0, 256, 5), 3))
     assert info["idioms"][kind] == 1, info["idioms"]
 
 
 @pytest.mark.parametrize("index", ["", ",X"])
-def test_double_increment_is_one_store(prefix, tmp_path, index):
+def test_double_increment_is_one_store(tools, tmp_path, index):
     """A store the next store to its byte overwrites is dropped."""
     src = f"""
 entry:  AND #$03
@@ -150,11 +148,11 @@ entry:  AND #$03
 cnt:    .byte 0,0,0,0
 end:
 """
-    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(4), 70))
+    c, _, info = T.check(tools, tmp_path, src, T.entry_calls(range(4), 70))
     assert idioms(info), c
 
 
-def test_read_between_stores_keeps_both(prefix, tmp_path):
+def test_read_between_stores_keeps_both(tools, tmp_path):
     """A store a read between it and the next store to its byte may reach stays."""
     src = """
 entry:  TAX
@@ -166,11 +164,11 @@ entry:  TAX
 cnt:    .byte 0,7
 end:
 """
-    _, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0, 1], 150))
+    _, _, info = T.check(tools, tmp_path, src, T.entry_calls([0, 1], 150))
     assert idioms(info), info["idioms"]
 
 
-def test_word_and_its_test_count_once(prefix, tmp_path):
+def test_word_and_its_test_count_once(tools, tmp_path):
     """A subtraction and the branch on its borrow read one word, compared as words."""
     src = """
 entry:  AND #$07
@@ -187,11 +185,11 @@ entry:  AND #$07
         STY $C002
 clear:  RTS
 """
-    _, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    _, _, info = T.check(tools, tmp_path, src + WORDS, T.entry_calls(range(8)))
     assert idioms(info, sub=1), info["idioms"]
 
 
-def test_carry_of_a_sum_is_no_borrow(prefix, tmp_path):
+def test_carry_of_a_sum_is_no_borrow(tools, tmp_path):
     """A sum's carry subtracted from unrelated bytes does not pair them into words."""
     table = ",".join(str(x * 7 & 255) for x in range(256))
     src = f"""
@@ -207,20 +205,20 @@ entry:  AND #$07
         RTS
 tab:    .byte {table},0
 """
-    _, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    _, _, info = T.check(tools, tmp_path, src + WORDS, T.entry_calls(range(8)))
     assert info["idioms"]["sub"] == 0, info["idioms"]
 
 
-def test_byte_read_before_its_step(prefix, tmp_path):
+def test_byte_read_before_its_step(tools, tmp_path):
     """A byte read before it is stepped past its wrap is still the low byte of a word step."""
     src = "entry:  LDA lo\n        STA $C002\n" + COUNTER["inc"].replace("entry:", "") + OUT
     _, _, info = T.check(
-        prefix, tmp_path, src + "lo: .byte 0\nhi: .byte 0\nend:\n", T.entry_calls([0], 600)
+        tools, tmp_path, src + "lo: .byte 0\nhi: .byte 0\nend:\n", T.entry_calls([0], 600)
     )
     assert idioms(info, add=1), info["idioms"]
 
 
-def test_bytes_summed_into_a_word(prefix, tmp_path):
+def test_bytes_summed_into_a_word(tools, tmp_path):
     """A byte a loop sums into, the byte above stepped on each carry, is a word sum."""
     src = """
 entry:  LDX #7
@@ -238,11 +236,11 @@ skip:   DEX
         STA $C001
         RTS
 """
-    _, _, info = T.check(prefix, tmp_path, src + DELTAS, T.entry_calls([0], 2))
+    _, _, info = T.check(tools, tmp_path, src + DELTAS, T.entry_calls([0], 2))
     assert idioms(info, add=1), info["idioms"]
 
 
-def test_shifted_byte_is_a_word_operand(prefix, tmp_path):
+def test_shifted_byte_is_a_word_operand(tools, tmp_path):
     """A byte shifted into two is the word it is shifted to where a word operation reads it."""
     src = """
 entry:  AND #$07
@@ -262,20 +260,20 @@ entry:  AND #$07
         STA hi
 """
     src += OUT + "t: .byte 0,0\n" + DELTAS
-    _, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), 40))
+    _, _, info = T.check(tools, tmp_path, src, T.entry_calls(range(8), 40))
     assert idioms(info, sub=1, shl=1), info["idioms"]
 
 
-def test_word_stepped_twice(prefix, tmp_path):
+def test_word_stepped_twice(tools, tmp_path):
     """A word stepped again, its low byte read between, is one sum of it, stored once."""
     body = COUNTER["inc"].replace("skip", "next") + "next:   LDA lo\n        STA $C002\n"
     src = body + COUNTER["inc"].replace("entry:", "") + OUT + "lo: .byte 0\nhi: .byte 0\nend:\n"
-    _, _, info = T.check(prefix, tmp_path, src, T.entry_calls([0], 300))
+    _, _, info = T.check(tools, tmp_path, src, T.entry_calls([0], 300))
     assert idioms(info, add=2, store=1), info["idioms"]
 
 
 @pytest.mark.parametrize("low,high", [(0x33, 0x1A), (0xCD, 0xE5), (0xFF, 0xFF), (1, 0)])
-def test_constant_added_to_a_table_word(prefix, tmp_path, low, high):
+def test_constant_added_to_a_table_word(tools, tmp_path, low, high):
     """A constant added to a word read from tables replays whichever way its carry is read."""
     src = f"""
 entry:  AND #$07
@@ -289,11 +287,11 @@ entry:  AND #$07
         STA $C001
         RTS
 """
-    _, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    _, _, info = T.check(tools, tmp_path, src + WORDS, T.entry_calls(range(8)))
     assert info["idioms"]["add"] + info["idioms"]["sub"] == 1, info["idioms"]
 
 
-def test_shift_of_a_word_sum(prefix, tmp_path):
+def test_shift_of_a_word_sum(tools, tmp_path):
     """The low byte of a word sum shifted right a bit at a time is the sum shifted."""
     src = """
 entry:  AND #$07
@@ -315,7 +313,7 @@ entry:  AND #$07
         RTS
 lo: .byte 0
 """
-    _, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    _, _, info = T.check(tools, tmp_path, src + WORDS, T.entry_calls(range(8)))
     assert (info["idioms"]["add"], info["idioms"]["shr"]) == (1, 1), info["idioms"]
 
 
@@ -323,7 +321,7 @@ lo: .byte 0
     "back, left",
     [("SEC;SBC rate;STA lo;LDA hi;SBC #$00", 0), ("CLC;ADC rate;STA lo;LDA hi;ADC #$00", 1)],
 )
-def test_words_simplify_as_words(prefix, tmp_path, back, left):
+def test_words_simplify_as_words(tools, tmp_path, back, left):
     """A word stepped and stepped back is the word it was, twice stepped is one sum; no call
     that stood for its bytes is left."""
     steps = "LDA lo;CLC;ADC rate;STA $20;LDA hi;ADC #$00;STA $21;LDA $20;" + back.replace(
@@ -340,11 +338,11 @@ hi:     .byte $12
 rate:   .byte $35
 end:
 """
-    _, _, _ = T.check(prefix, tmp_path, src, T.entry_calls([0], 20))
+    _, _, _ = T.check(tools, tmp_path, src, T.entry_calls([0], 20))
 
 
 @pytest.mark.parametrize("masked", [True, False])
-def test_cutoff_sum(prefix, tmp_path, masked):
+def test_cutoff_sum(tools, tmp_path, masked):
     """Only bounded low digits carry exactly once at eight."""
     src = f"""
 entry:  AND #7
@@ -366,7 +364,7 @@ entry:  AND #7
         STA ahi,X
         RTS
 """ + WORDS
-    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8)))
+    c, _, info = T.check(tools, tmp_path, src, T.entry_calls(range(8)))
     assert idioms(info, add=int(masked)), c
 
 
@@ -386,7 +384,7 @@ entry:  AND #7
     ],
     ids=["branch", "repeated", "borrow", "carry-in", "negate", "complement", "carry-branch"],
 )
-def test_split_word_forms(prefix, tmp_path, operation, kind):
+def test_split_word_forms(tools, tmp_path, operation, kind):
     """The stored halves share a word operation over both carry outcomes."""
     body = "\n        ".join(operation.split(";"))
     src = f"""
@@ -400,11 +398,11 @@ entry:  AND #7
         RTS
 top:    .byte 1,2,3,4,5,6,7,8
 """ + WORDS
-    c, _, info = T.check(prefix, tmp_path, src, T.entry_calls(range(8), n=3))
+    c, _, info = T.check(tools, tmp_path, src, T.entry_calls(range(8), n=3))
     assert idioms(info, **{kind: 1}), c
 
 
-def test_loop_preserves_shifted_word(prefix, tmp_path):
+def test_loop_preserves_shifted_word(tools, tmp_path):
     """The same word crosses the latch, including a carry from high to low."""
     src = """
 entry:  AND #$07
@@ -429,6 +427,6 @@ again:  LSR A
         STA $C000
         RTS
 """
-    code, _, info = T.check(prefix, tmp_path, src + WORDS, T.entry_calls(range(8)))
+    code, _, info = T.check(tools, tmp_path, src + WORDS, T.entry_calls(range(8)))
     assert info["idioms"]["shr"]
     assert ">> 1" in code and code.count("word_join(") == 4

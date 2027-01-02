@@ -5,7 +5,7 @@ states overlaid at one address."""
 
 import pytest
 
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from test_certified import plays, translated
 
 #: A jump through a table its operand picks by arithmetic on the song's data, and an immediate
@@ -132,10 +132,10 @@ p1l:    LDA ov+24,X
         "counts-state",
     ],
 )
-def test_patched_instruction_bytes_have_storage(prefix, tmp_path, src, cells):
+def test_patched_instruction_bytes_have_storage(tools, tmp_path, src, cells):
     """What the runs fetched decides the code: a computed jump's pointers and, where the start
     states hold unlike players at one address, each player's instructions."""
-    labels, img, *out = translated(prefix, src, {})
+    labels, img, *out = translated(tools, src, {})
     c, _, info = out[0]
     for address in cells(labels):
         assert any(lo <= address <= hi for lo, hi in info["memory"].values())

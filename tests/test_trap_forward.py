@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from test_cgen import fixture_prefix, pytestmark  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools, pytestmark  # noqa: F401  pylint: disable=unused-import
 from deity_informant.cgen import mlir, optimizer, regions
 
 
@@ -15,7 +15,7 @@ from deity_informant.cgen import mlir, optimizer, regions
         "",
     ],
 )
-def test_forward_only_across_returning_paths(prefix, exit_path):
+def test_forward_only_across_returning_paths(tools, exit_path):
     """The other exit conflicts on every forwarded result unless its path traps."""
     source = f"""
     func.func private @trap(i16)
@@ -38,10 +38,10 @@ def test_forward_only_across_returning_paths(prefix, exit_path):
       return
     }}
     """
-    top = mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], source))
+    top = tools.read(source, op_type=mlir.Op.read)
     mem = regions.Memory(bytes(65536), np.zeros(65536, dtype=bool), [], (0, 0))
     mod = optimizer.Module(top, mem)
-    mod.prefix = prefix
+    mod.tools = tools
     mod.drop_unused()
     helper, entry = mod.by_name["helper"], mod.by_name["entry"]
     call, observe = [o for o in entry.walk() if o.name == "func.call"]
@@ -55,7 +55,7 @@ def test_forward_only_across_returning_paths(prefix, exit_path):
 
 
 @pytest.mark.parametrize("other, forwarded", [("%b", False), ("%a", True)])
-def test_result_through_recursive_swap(prefix, other, forwarded):
+def test_result_through_recursive_swap(tools, other, forwarded):
     """An exit through a recursive call must preserve the same formal on every path."""
     source = f"""
     func.func private @helper(%a: i8, %b: i8, %c: i1) -> i8 {{
@@ -72,7 +72,7 @@ def test_result_through_recursive_swap(prefix, other, forwarded):
       return %r : i8
     }}
     """
-    top = mlir.parse(mlir.run(prefix, ["mlir-opt", *mlir.PRINT], source))
+    top = tools.read(source, op_type=mlir.Op.read)
     mem = regions.Memory(bytes(65536), np.zeros(65536, dtype=bool), [], (0, 0))
     mod = optimizer.Module(top, mem)
     assert mod.forward() == forwarded

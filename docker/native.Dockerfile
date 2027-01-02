@@ -73,7 +73,7 @@ COPY --from=analyzer /di-state /irbridge-read /usr/local/bin/
 ENV OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
 COPY --from=installer /wheels /wheels
 RUN pip install --no-cache-dir --no-deps /wheels/*.whl \
-    && python -c "from deity_informant import NATIVE; from deity_informant.cgen import mlir; assert NATIVE and mlir.runner() == [] and mlir.DOCKERFILE.is_file()" \
+    && python -c "from deity_informant import NATIVE; from deity_informant.cgen import mlir; assert NATIVE and mlir.runner().prefix == () and mlir.DOCKERFILE.is_file()" \
     && deity-informant emit-sleigh
 # Only tests, tools and docs are copied so imports resolve to the installed wheel.
 COPY README.md pyproject.toml fixtures.toml ./

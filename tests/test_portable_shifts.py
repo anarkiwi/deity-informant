@@ -2,9 +2,10 @@
 
 import pytest
 
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from test_portable_words import _execute
 from deity_informant_emitc import emit
+from llvm_irbridge import PRINT
 from deity_informant.cgen import mlir, portable_shifts
 
 LOOP = """
@@ -39,8 +40,8 @@ func.func @play(%word:i8,%count:i8)->i8 {
 """
 
 
-def _parse(prefix, source):
-    top = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], source))
+def _parse(tools, source):
+    top = tools.read(source, op_type=mlir.Op.read)
     ops = top.regions[0][0].ops
     fn = next(fn for fn in ops if fn.prop("sym_name") == "play")
     return top, ops, mlir.Values(fn.regions[0])
@@ -49,13 +50,13 @@ def _parse(prefix, source):
 @pytest.mark.parametrize(
     "source,direction,mix,bits,slot", [(LOOP, ">>", "0", 16, 1), (LEFT, "<<", "x", 8, 0)]
 )
-def test_all_counts(prefix, tmp_path, source, direction, mix, bits, slot):
-    top, ops, f = _parse(prefix, source)
+def test_all_counts(tools, tmp_path, source, direction, mix, bits, slot):
+    top, ops, f = _parse(tools, source)
     loop = f.blocks[1]
     assert list(portable_shifts.counts(f)) == [loop.args[slot][0]]
     portable_shifts.fold(ops)
     assert loop.ops[-1].name == "cf.br" and loop.ops[-1].succs == [f.blocks[-1].name]
-    text = mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], mlir.generic(top))
+    text = tools.stream([("mlir-opt", *PRINT)], mlir.generic(top))
     result = emit(text)
     assert result.source.count(direction) == 1 and "while (" not in result.source
     _execute(
@@ -97,21 +98,21 @@ def test_all_counts(prefix, tmp_path, source, direction, mix, bits, slot):
         + LOOP.replace("  %out =", "  func.call @observe(%x):(i16)->()\n  %out ="),
     ],
 )
-def test_preserve_unproven_loop(prefix, source):
-    top, ops, f = _parse(prefix, source)
+def test_preserve_unproven_loop(tools, source):
+    top, ops, f = _parse(tools, source)
     before = mlir.generic(top)
     assert not list(portable_shifts.counts(f))
     portable_shifts.fold(ops)
     assert mlir.generic(top) == before
 
 
-def test_interned_helper_and_call_origins(prefix):
+def test_interned_helper_and_call_origins(tools):
     source = LOOP.replace("%one:i16\n", '%one:i16 loc("shift")\n').replace(
         "%minus:i8\n", '%minus:i8 loc("counter")\n'
     )
     name = "shift_right_countdown16"
     top, ops, f = _parse(
-        prefix,
+        tools,
         f"func.func private @{name}(i8)\n" + source + source.replace("@play", "@second"),
     )
     portable_shifts.fold(ops)
@@ -119,7 +120,7 @@ def test_interned_helper_and_call_origins(prefix):
     assert call.name == "func.call" and call.prop("callee") == "@" + name + "_"
     assert '"shift"' in call.where and '"counter"' in call.where
     assert len(ops) == 4 and ops[-1].prop("sym_visibility") == "private"
-    result = emit(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], mlir.generic(top)))
+    result = emit(tools.stream([("mlir-opt", *PRINT)], mlir.generic(top)))
     assert result.source.count(">>") == 1
 
 
@@ -142,16 +143,16 @@ func.func @play(%word:i16,%count:i8)->i16 {
 
 
 @pytest.mark.parametrize("guarded", [True, False])
-def test_zero_tested_count(prefix, tmp_path, guarded):
+def test_zero_tested_count(tools, tmp_path, guarded):
     source = (
         ZERO_TEST
         if guarded
         else ZERO_TEST.replace("cf.cond_br %skip,^exit(%word:i16),^loop", "cf.br ^loop")
     )
-    top, ops, f = _parse(prefix, source)
+    top, ops, f = _parse(tools, source)
     portable_shifts.fold(ops)
     assert f.blocks[0].ops[-1].name == "cf.br"
-    result = emit(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], mlir.generic(top)))
+    result = emit(tools.stream([("mlir-opt", *PRINT)], mlir.generic(top)))
     assert "while (" not in result.source and result.source.count(">>") == 1
     _execute(
         tmp_path,
@@ -179,8 +180,8 @@ def test_zero_tested_count(prefix, tmp_path, guarded):
         ("cmpi eq,%count,%zero", "cmpi eq,%zero,%count"),
     ],
 )
-def test_keep_distinct_entry_condition(prefix, change):
-    top, ops, f = _parse(prefix, ZERO_TEST.replace(*change))
+def test_keep_distinct_entry_condition(tools, change):
+    top, ops, f = _parse(tools, ZERO_TEST.replace(*change))
     portable_shifts.fold(ops)
     assert f.blocks[0].ops[-1].name == "cf.cond_br"
     assert "shift_right_wrapping16" in mlir.generic(top)

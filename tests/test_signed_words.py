@@ -3,7 +3,7 @@
 import pytest
 
 import test_cgen as T
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 pytestmark = T.pytestmark
 
@@ -36,15 +36,15 @@ end:
 DOWN = "PHA\n LDA hi,Y\n SEC\n SBC #$01\n STA hi,Y\n PLA\n"
 
 
-def slide(prefix, tmp_path, sign="BPL", step=DOWN, between=""):
+def slide(tools, tmp_path, sign="BPL", step=DOWN, between=""):
     """The C of ``entry`` of :data:`SLIDE`, replayed over every delta, and its info."""
     src = SLIDE.format(sign=sign, step=step, between=between)
-    T.check(prefix, tmp_path, src, T.entry_calls(range(8), 60))
+    T.check(tools, tmp_path, src, T.entry_calls(range(8), 60))
 
 
-def test_a_signed_byte_is_added_to_its_word(prefix, tmp_path):
+def test_a_signed_byte_is_added_to_its_word(tools, tmp_path):
     """Compare the sign extension with the interpreter across every delta."""
-    slide(prefix, tmp_path)
+    slide(tools, tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -57,7 +57,7 @@ def test_a_signed_byte_is_added_to_its_word(prefix, tmp_path):
     ],
     ids=["other sign", "other step", "other byte", "read between"],
 )
-def test_other_steps_stay_branches(prefix, tmp_path, change):
+def test_other_steps_stay_branches(tools, tmp_path, change):
     """A step on the other sign, by another amount, of another byte, or whose byte is read
     before the sum is no sign extension."""
-    slide(prefix, tmp_path, **change)
+    slide(tools, tmp_path, **change)

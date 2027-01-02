@@ -9,13 +9,13 @@ from deity_informant.cgen import harness
 STRIDE = 7
 
 
-@pytest.fixture(name="prefix", scope="module")
-def fixture_prefix():
-    """The command prefix running the LLVM tools; skips without them."""
-    prefix = T.cgen.mlir.runner(build=True)
-    if prefix is None:
+@pytest.fixture(name="tools", scope="module")
+def fixture_tools():
+    """The toolchain of the LLVM tools; skips without them."""
+    tools = T.cgen.mlir.runner(build=True)
+    if tools is None:
         pytest.skip("needs mlir-opt or Docker")
-    return prefix
+    return tools
 
 
 #: Records apart in memory, reached through two calls by the offset a loop counts down, and
@@ -44,9 +44,9 @@ RAW = {"offset used": "STA $C000,X", "offset unused": "STA $C000"}
 
 
 @pytest.mark.parametrize("raw", RAW)
-def test_a_number_goes_down_calls_beside_the_offset(prefix, tmp_path, raw):
+def test_a_number_goes_down_calls_beside_the_offset(tools, tmp_path, raw):
     """Every function takes the number of the record; the offset only what still needs it."""
-    T.check(prefix, tmp_path, PASSED.format(raw=RAW[raw]), T.entry_calls([0], 6))
+    T.check(tools, tmp_path, PASSED.format(raw=RAW[raw]), T.entry_calls([0], 6))
 
 
 UNEVEN = """
@@ -64,9 +64,9 @@ end:
 
 
 @pytest.mark.parametrize("last", [14, 15])
-def test_only_evenly_spaced_offsets_count_records(prefix, tmp_path, last):
+def test_only_evenly_spaced_offsets_count_records(tools, tmp_path, last):
     src = UNEVEN.format(last=last)
-    T.check(prefix, tmp_path, src, T.entry_calls([0], 4))
+    T.check(tools, tmp_path, src, T.entry_calls([0], 4))
 
 
 VOICES = f"""
@@ -84,12 +84,12 @@ end:
 """
 
 
-def test_a_voices_registers_and_fields_go_by_its_number(prefix, tmp_path):
+def test_a_voices_registers_and_fields_go_by_its_number(tools, tmp_path):
     """The registers of a voice take its number and name the fields it picks."""
     img, labels, loaded = T.assemble(VOICES)
     vol = [(synthdev.TONE, synthdev.TONE + 0x100)]
     entries = [(labels["entry"], "entry")]
-    kw = {"loaded": loaded, "header": "t.h", "prefix": prefix, "devices": synthdev.MODEL}
+    kw = {"loaded": loaded, "header": "t.h", "tools": tools, "devices": synthdev.MODEL}
     c, h, info = T.cgen.translate(img, entries, vol, **kw)
     lib = T.compiled(tmp_path, c, h)
     assert harness.replay(
@@ -126,10 +126,10 @@ end:
 
 
 @pytest.mark.parametrize("src", [UNBOUNDED, DOWNWARD, DOUBLED], ids=["up", "down", "doubled"])
-def test_an_offset_no_loop_bounds_or_a_shift_makes_is_not_divided(prefix, tmp_path, src):
+def test_an_offset_no_loop_bounds_or_a_shift_makes_is_not_divided(tools, tmp_path, src):
     """A field goes by the number of an offset another counter ends, one that goes down past
     0 wrapped to the element, and of a doubled byte."""
-    T.check(prefix, tmp_path, src, T.entry_calls(range(4), 3))
+    T.check(tools, tmp_path, src, T.entry_calls(range(4), 3))
 
 
 SKIPPED = """
@@ -148,6 +148,6 @@ end:
 """
 
 
-def test_an_index_that_skips_an_element_counts_no_records(prefix, tmp_path):
+def test_an_index_that_skips_an_element_counts_no_records(tools, tmp_path):
     """An access made for 0 and 2 of 0, 1 and 2 is one of an array, not of records apart."""
-    T.check(prefix, tmp_path, SKIPPED, T.entry_calls([0], 4))
+    T.check(tools, tmp_path, SKIPPED, T.entry_calls([0], 4))

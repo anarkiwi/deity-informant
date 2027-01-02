@@ -3,7 +3,7 @@
 from deity_informant_analysis import masks
 from deity_informant_evidence.facts import Facts
 
-from test_unused import fixture_prefix, parsed  # pylint: disable=unused-import
+from test_unused import fixture_tools, parsed  # pylint: disable=unused-import
 from deity_informant.cgen import mlir, optimizer, portable, regions
 from deity_informant.smc.exercise import exercise
 from deity_informant.smc.playroutine import Case
@@ -37,9 +37,9 @@ def test_store_survives_a_dead_load():
     assert metrics["checked_calls"] == metrics["sanitized_calls"] == 5
 
 
-def test_dead_load_preserves_group_layout(prefix):
+def test_dead_load_preserves_group_layout(tools):
     top = parsed(
-        prefix,
+        tools,
         """
         memref.global "private" @M : memref<65536xi8>
         func.func @play(%value: i8) {
@@ -57,7 +57,7 @@ def test_dead_load_preserves_group_layout(prefix):
     image = bytearray(65536)
     image[32] = 17
     mod = optimizer.Module(top, regions.Memory(image, masks.mask(size=65536), [], (32, 35)))
-    mod.prefix, mod.proof = prefix, Facts(cells={32: (17,)})
+    mod.tools, mod.proof = tools, Facts(cells={32: (17,)})
     mod.live[32] = True
     text = portable.materialize(mod, [(None, image, None)], None)[0]["module"]
     assert '"memref.load"' not in text
@@ -98,14 +98,14 @@ def test_redundant_write_preserves_constant_state():
     assert metrics["checked_calls"] == metrics["sanitized_calls"] == 5
 
 
-def test_constant_exports_require_matching_proof_in_every_state(prefix):
-    top = parsed(prefix, "func.func @play() { return }")
+def test_constant_exports_require_matching_proof_in_every_state(tools):
+    top = parsed(tools, "func.func @play() { return }")
     image = bytearray(65536)
     image[32:39] = bytes(range(7))
     other = image.copy()
     other[35] = 77
     mod = optimizer.Module(top, regions.Memory(image, masks.mask(size=65536), [(36, 37)], (32, 39)))
-    mod.prefix = prefix
+    mod.tools = tools
     mod.proof = Facts(cells={32: (0,), 33: (1,), 34: (2, 4), 35: (3,), 36: (4,), 38: (6,)})
     mod.live[32:38] = True
     modules = portable.materialize(mod, [(0, image, None), (1, other, None)], None)

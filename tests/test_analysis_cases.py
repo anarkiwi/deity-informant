@@ -6,18 +6,18 @@ import shutil
 import pytest
 
 import analysis_cases as cases
-from test_cgen import fixture_prefix  # pylint: disable=unused-import
+from test_cgen import fixture_tools  # pylint: disable=unused-import
 from deity_informant import NATIVE, cgen
 
 pytestmark = pytest.mark.skipif(not NATIVE or not shutil.which("gcc"), reason="native lift and gcc")
 
 
 @pytest.fixture(scope="module", name="run_case")
-def fixture_run_case(prefix):
+def fixture_run_case(tools):
     def run(name):
         args, kw, calls = cases.CASES[name]()
         assert (args, kw, calls) == cases.CASES[name]()
-        code, _, info = cgen.translate(*args, **kw, output=cgen.Output(prefix=prefix))
+        code, _, info = cgen.translate(*args, **kw, output=cgen.Output(tools=tools))
         results = cases.execute(args, kw, calls, code, info)
         assert json.loads(json.dumps(results)) == results
         return kw["translation"], info, [state["calls"] for state in results]
@@ -104,9 +104,9 @@ def test_missing_state_rejected():
         cases.execute(args, kw, calls, "", {"headers": {0: ""}})
 
 
-def test_reference_difference(prefix):
+def test_reference_difference(tools):
     args, kw, calls = cases.unknown_stores()
-    code, _, info = cgen.translate(*args, **kw, output=cgen.Output(prefix=prefix))
+    code, _, info = cgen.translate(*args, **kw, output=cgen.Output(tools=tools))
     image = bytearray(args[0])
     image[args[1][0][0]] = 0x60
     with pytest.raises(ValueError, match="I/O"):

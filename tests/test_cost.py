@@ -8,7 +8,7 @@ import pytest
 
 import wholeprog_progs as W
 from test_cgen import FXSHARE, assemble, starts
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant import NATIVE, cgen
 from deity_informant.cgen import harness
 from deity_informant.cgen import cost, marks
@@ -64,7 +64,7 @@ end:
 """
 
 
-def lift(prefix, src, entries=("entry",), lines=False, **kw):
+def lift(tools, src, entries=("entry",), lines=False, **kw):
     """``(c, h, info, labels)`` of ``src`` translated with ``entries``."""
     img, labels, loaded = assemble(src)
     ents, states, name = starts(img, labels, entries, kw.pop("init", None), kw.pop("accs", None))
@@ -74,7 +74,7 @@ def lift(prefix, src, entries=("entry",), lines=False, **kw):
         [W.IO],
         loaded=loaded,
         header="t.h",
-        prefix=prefix,
+        tools=tools,
         lines=lines,
         states=states,
         prologue=name,
@@ -92,9 +92,9 @@ def kinds(emission):
     return out
 
 
-def test_structuring_copies_count_each_printing(prefix):
+def test_structuring_copies_count_each_printing(tools):
     """The report counts each emitted store at its instruction location."""
-    c, _, info, labels = lift(prefix, FXSHARE)
+    c, _, info, labels = lift(tools, FXSHARE)
     structure = info["structure"]
     assert structure["gotos"] == c.count("goto ")
     assert structure["functions"] == c.count("\n}\n") > 0
@@ -114,10 +114,10 @@ def test_structuring_copies_count_each_printing(prefix):
     assert len(kinds(info["emission"]).get("E1", [])) == sum(n - 1 for n in copies.values())
 
 
-def test_each_check_past_a_traps_first_is_a_site(prefix):
+def test_each_check_past_a_traps_first_is_a_site(tools):
     """Every check the ``.c`` makes is listed with its instruction and its trap, and each printed
     way to a trap beyond one per check is an E2 site."""
-    _, _, info, _ = lift(prefix, TRAPS)
+    _, _, info, _ = lift(tools, TRAPS)
     e = info["emission"]
     assert {x["kind"] for x in e["checks"]} >= {"zone", "codechk"}
     assert all(set(x) == {"kind", "at", "trap"} for x in e["checks"])
@@ -126,11 +126,11 @@ def test_each_check_past_a_traps_first_is_a_site(prefix):
     assert len(kinds(e).get("E2", [])) == extra
 
 
-def test_lines_own_every_byte(prefix, tmp_path):
+def test_lines_own_every_byte(tools, tmp_path):
     """With ``lines`` every compiled byte of the ``.c`` is an original instruction's or an
     artifact's, named by its ``#line`` file; without them the ``.c`` has none."""
-    c, h, info, labels = lift(prefix, CURSOR, ("init", "play"), True, init=0, accs=range(2))
-    plain = lift(prefix, CURSOR, ("init", "play"), init=0, accs=range(2))[0]
+    c, h, info, labels = lift(tools, CURSOR, ("init", "play"), True, init=0, accs=range(2))
+    plain = lift(tools, CURSOR, ("init", "play"), init=0, accs=range(2))[0]
     assert '#line 1 "frame"' in c and "#line" not in plain
     (tmp_path / "t.c").write_text(c)
     (tmp_path / "t.h").write_text(h)

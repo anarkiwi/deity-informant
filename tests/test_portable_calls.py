@@ -1,11 +1,11 @@
 """Direct-call data flow from storage to payloads in optimized MLIR."""
 
-from test_cgen import fixture_prefix, pytestmark  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools, pytestmark  # noqa: F401  pylint: disable=unused-import
 from deity_informant_analysis import masks
 from deity_informant.cgen import mlir, optimizer, portable_calls, portable_operands, regions
 
 
-def _module(prefix, helpers, body):
+def _module(tools, helpers, body):
     source = f"""
     func.func private @sink(i8)
     {helpers}
@@ -20,7 +20,7 @@ def _module(prefix, helpers, body):
       return
     }}
     """
-    top = mlir.parse(mlir.invoke(prefix, ["mlir-opt", *mlir.PRINT], source))
+    top = tools.read(source, op_type=mlir.Op.read)
     mem = regions.Memory(bytes(65536), masks.mask(size=65536), [], (0, 3))
     mod = optimizer.Module(top, mem)
     mod.calls()
@@ -43,9 +43,9 @@ def _loads(fn):
     return [op for op in fn.walk() if op.name == "memref.load"]
 
 
-def test_result_position_and_call_site(prefix):
+def test_result_position_and_call_site(tools):
     mod = _module(
-        prefix,
+        tools,
         """
         func.func private @wrap(i8) -> i8
         func.func private @pair(%a: i8, %b: i8) -> (i8, i8) {
@@ -80,9 +80,9 @@ def test_result_position_and_call_site(prefix):
     assert _sinks(mod.by_name["pair"], trace) == [{(x, "source"), (z, "source")}]
 
 
-def test_recursive_permutation_and_internal_load(prefix):
+def test_recursive_permutation_and_internal_load(tools):
     mod = _module(
-        prefix,
+        tools,
         """
         func.func private @rec(%a: i8, %b: i8, %flag: i1, %m: memref<3xi8>) -> (i8, i8) {
           %j = arith.constant 1 : index
@@ -115,9 +115,9 @@ def test_recursive_permutation_and_internal_load(prefix):
     ]
 
 
-def test_nonreturning_paths_and_shared_actual(prefix):
+def test_nonreturning_paths_and_shared_actual(tools):
     mod = _module(
-        prefix,
+        tools,
         """
         func.func private @trap(i16)
         func.func private @cycle(%a: i8, %flag: i1) -> i8 {
@@ -144,9 +144,9 @@ def test_nonreturning_paths_and_shared_actual(prefix):
     assert _sinks(mod.by_name["cycle"], trace) == [{(_loads(entry)[0], "source")}]
 
 
-def test_trap_cannot_forward_to_a_reachable_join(prefix):
+def test_trap_cannot_forward_to_a_reachable_join(tools):
     mod = _module(
-        prefix,
+        tools,
         """
         func.func private @trap(i16)
         func.func private @pick(%a: i8, %b: i8, %flag: i1) -> i8 {

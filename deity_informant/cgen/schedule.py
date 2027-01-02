@@ -6,9 +6,10 @@ import json
 from itertools import islice
 from pathlib import Path
 
-from stoneburner_mlir import Corpus, Rejected
+from llvm_irbridge import MLIR
+from stoneburner_mlir import Corpus
 
-from . import mlir, experiment
+from . import experiment, mlir
 
 
 def _digest(text):
@@ -16,17 +17,21 @@ def _digest(text):
 
 
 def snapshot(row, key):
-    """Read a frozen capture and verify the recorded digest."""
-    path = Path(row["path"]) / f"{key}.mlir"
-    text = path.read_bytes().decode()
+    """``(stage, text)``: the recorded stage of ``row`` and its ``input`` or ``baseline``,
+    the digest verified."""
+    stage = experiment.Stage.load(row["path"])
+    if stage is None or stage.pipeline.render() != row["pipeline"]:
+        raise ValueError(f"changed stage {row['path']}")
+    text = stage.text(key)
     if _digest(text) != row[key]["sha256"]:
-        raise ValueError(f"changed snapshot {path}")
-    return text
+        raise ValueError(f"changed snapshot {stage.path / experiment.FILES[key]}")
+    return stage, text
 
 
 def samples(rows, holdout):
-    """Keep training and validation disjoint, including aliases of the same input."""
-    inputs, names, flags, train, test = set(), set(), set(), [], []
+    """``(training rows, holdout rows, passes)``: training and validation disjoint, aliases
+    of the same input included, and the names of the passes of their one pipeline."""
+    inputs, names, pipelines, train, test = set(), set(), set(), [], []
     for row in rows:
         name = row["case_id"]
         key = row["input"]["sha256"]
@@ -34,32 +39,25 @@ def samples(rows, holdout):
             raise ValueError(f"duplicate case or input {name}")
         inputs.add(key)
         names.add(name)
-        flags.add(tuple(row["flags"]))
+        pipelines.add(row["pipeline"])
         (test if name in holdout else train).append(row)
-    if not train or len(flags) != 1 or len(test) != len(holdout):
+    if not train or len(pipelines) != 1 or len(test) != len(holdout):
         raise ValueError("need one common pipeline, training cases and all named holdouts")
     train.sort(key=lambda r: (sum(r["input"]["ops"].values()), r["case_id"]))
-    captured = flags.pop()
-    experiment.pass_flags(captured)
-    return train, test, captured
+    return train, test, experiment.Stage.load(train[0]["path"]).passes
 
 
 def corpus(rows, budget, holdout=()):
     """Bind the optimizer and immutable stage snapshots to the generic search."""
-    train, test, flags = samples(rows, set(holdout))
-    passes = tuple(experiment.pass_flags(flags))
-    prefix = mlir.runner(tools=("mlir-opt",))
-    if prefix is None:
-        raise RuntimeError("mlir-opt unavailable")
+    train, test, passes = samples(rows, set(holdout))
+    tools = experiment.optimizer()
     units = {r["case_id"]: r for r in train + test}
     inputs = {name: snapshot(row, "input") for name, row in units.items()}
 
     def evaluate(name, trial):
-        try:
-            result = mlir.invoke(prefix, experiment.flags_for(trial, flags), inputs[name])
-        except RuntimeError as error:
-            raise Rejected(str(error)) from error
-        if trial == passes and result != snapshot(units[name], "baseline"):
+        stage, text = inputs[name]
+        result = tools.stream([stage.command(MLIR.module(*trial))], text, timeout=None)
+        if trial == passes and result != snapshot(units[name], "baseline")[1]:
             raise ValueError(f"production pipeline drift for {name}")
         return _digest(result)
 
@@ -72,14 +70,17 @@ def corpus(rows, budget, holdout=()):
     )
 
 
+def _groups(problem):
+    """The optimization steps, which only the main stage is made of."""
+    if problem.reference != mlir.OPTIMIZE.steps:
+        raise ValueError("group search requires the main optimization stage")
+    return mlir.STEPS
+
+
 def search(rows, budget, holdout=(), *, reduce=False, group_depth=None, explain=False):
     """Use individual passes or whole optimization groups as graph edges."""
     problem = corpus(rows, budget, holdout)
-    groups = None
-    if group_depth is not None:
-        if problem.reference + mlir.PRINT != mlir.PIPELINE:
-            raise ValueError("group search requires the main optimization stage")
-        groups = mlir.GROUPS
+    groups = None if group_depth is None else _groups(problem)
     report = problem.search(reduce=reduce, groups=groups, depth=group_depth, explain=explain)
     report["method"] = "deletion" if reduce else "groups" if groups else "ordering"
     return report
@@ -88,11 +89,10 @@ def search(rows, budget, holdout=(), *, reduce=False, group_depth=None, explain=
 def explore(rows, budget, holdout, depth, limit):
     """Freeze distinct grouped outcomes for semantic evaluation, including changed IR."""
     problem = corpus(rows, budget, holdout)
-    if problem.reference + mlir.PRINT != mlir.PIPELINE:
-        raise ValueError("group search requires the main optimization stage")
+    groups = _groups(problem)
     if limit < 1:
         raise ValueError("expected a positive pipeline limit")
-    proposals = problem.proposals(groups=mlir.GROUPS, depth=depth)
+    proposals = problem.proposals(groups=groups, depth=depth)
     return {
         "method": "exploration",
         "production": problem.reference,

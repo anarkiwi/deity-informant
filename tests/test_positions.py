@@ -3,7 +3,7 @@
 import pytest
 
 import test_cgen as T
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 pytestmark = T.pytestmark
 
@@ -38,6 +38,6 @@ end:
 
 
 @pytest.mark.parametrize("step", ["INY", "INY\n        INY"])
-def test_stepped_reads(prefix, tmp_path, step):
+def test_stepped_reads(tools, tmp_path, step):
     """Replay each variable length record over successive calls."""
-    T.check(prefix, tmp_path, RECORDS.format(step=step), T.entry_calls([0], 12))
+    T.check(tools, tmp_path, RECORDS.format(step=step), T.entry_calls([0], 12))

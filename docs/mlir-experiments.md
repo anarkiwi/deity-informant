@@ -1,11 +1,18 @@
 # Comparing MLIR pass schedules
 
-Install the development dependencies and the C lift toolchain. Record each
-synthetic routine in a fresh directory. A capture runs the checked routine once.
-The numbered directories hold the input, production output and arguments for
-each direct invocation of `mlir-opt` through the lift’s MLIR runner.
-The separate `compiler/` directory stores every DI compiler process in execution
-order, including both sides of the lowering pipe and `di-state`. The
+Install the development dependencies and the C lift toolchain. The lift runs every
+LLVM and MLIR tool through one [llvm-irbridge](https://github.com/anarkiwi/llvm-irbridge)
+toolchain and names passes as its pipelines. The experiments record, rerun and
+substitute those calls with llvm-irbridge.
+[stoneburner-mlir](https://github.com/anarkiwi/stoneburner-mlir) searches and scores
+candidate schedules only. The lift does not import the experiment modules.
+
+Record each synthetic routine in a fresh directory. A capture runs the checked
+routine once inside `llvm_irbridge.record`. Each numbered directory holds one
+compiler call in execution order: `input`, `command.json`, `stdout`, `stderr` and
+`result.json`. A stage is a call of `mlir-opt` with a pass pipeline. Its number is
+its directory name, its baseline is `stdout` and `Pipeline.of(argv)` gives its passes.
+The calls of `mlir-translate` and `di-state` are recorded between the stages. The
 standalone EmitC verification process has its own entry point.
 
 ```sh
@@ -20,7 +27,7 @@ python -m deity_informant.cgen.study build/stages.jsonl build/schedule.json buil
 ```
 
 The JSONL has one row per case and stage. It includes the absolute snapshot
-directory, flags, case metrics and two profiles. Each profile gives a SHA-256
+directory, pipeline text, case metrics and two profiles. Each profile gives a SHA-256
 digest, operation counts, loads and stores by original instruction address,
 function and block counts and successor edge count. Retain the local snapshots
 for replay. Inspect `report.json` in the trace directory to see which pass changes
@@ -30,26 +37,25 @@ the saved synthetic case. The CLI also accepts a retained corpus via
 `capture NAME DIR --suite FILE`.
 
 For a real program wrap its existing checked translation in
-`with experiment.capture(directory):`. Replay the same driver inside
-`with experiment.substitute(directory / "0", passes):` with a list of optimizer
-flags. Substitution verifies both input and arguments at that stage.
+`with llvm_irbridge.record(directory):`. Replay the same driver inside
+`with llvm_irbridge.substitute(directory / "0", MLIR.module(*names)):` with the
+pass names of the candidate. Substitution verifies both input and arguments at that stage.
 Keep source material and captures local.
 
 ## Native pass diagnostics
 
 Run `python -m deity_informant.cgen.experiment capture timer build/native --native`
-to add pass timing and IR dumps to each optimizer’s `stderr`. The first direct
-MLIR stage records the compiler manifest in `toolchain.json`. Recording materializes
-the lowering pipe. Normal compilation streams it. Each `compiler/N` directory
-contains the command, input, output, diagnostics and elapsed time. Replay one
-trusted stage in the original compiler environment with
-`llvm_irbridge.replay("build/native/compiler/0")`. Replay runs the recorded command
+to add pass timing and IR dumps to each optimizer’s `stderr`. Recording runs each
+pipeline in its own `mlir-opt` process and materializes the lowering pipe. Normal
+compilation runs pipelines in the MLIR reader and streams the pipe. Replay one
+trusted call in the original compiler environment with
+`llvm_irbridge.replay("build/native/0")`. Replay runs the recorded command
 without the diagnostic flags. Rebuild `di-state` from the installed package to
 enable native tracing and version checks.
 
 ## Search and validation
 
-Choose one stage with a common pipeline and distinct inputs. Reserve entire
+Choose one stage with a common flat module pipeline and distinct inputs. Reserve entire
 program families for validation using repeated `--holdout` IDs. Search first
 checks that production reproduces the recordings. It explores sequences of
 existing passes in order of length, allowing repeats and collapsing prefixes

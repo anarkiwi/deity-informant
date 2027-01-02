@@ -5,8 +5,10 @@ import json
 
 import pytest
 
-from test_unused import fixture_prefix  # noqa: F401  pylint: disable=unused-import
-from deity_informant.cgen import dataset, experiment, mlir
+from test_unused import fixture_tools  # noqa: F401  pylint: disable=unused-import
+from llvm_irbridge import MLIR, record
+
+from deity_informant.cgen import dataset
 
 SOURCE = """module {
   func.func private @external()
@@ -25,11 +27,10 @@ SOURCE = """module {
 """
 
 
-def test_capture_export(prefix, tmp_path, monkeypatch):
+def test_capture_export(tools, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    flags = ["--canonicalize", *mlir.PRINT]
-    with experiment.capture("saved"):
-        baseline = mlir.run(prefix, ["mlir-opt", *flags], SOURCE)
+    with record("saved"):
+        tools.read(SOURCE, MLIR.module("canonicalize"))
     case = {"case": {"name": "choose", "source": "private source"}, "metrics": {"plays": 7}}
     (tmp_path / "saved/case.json").write_text(json.dumps(case))
     dataset.main(["saved", "--out", "rows.jsonl"])
@@ -38,10 +39,10 @@ def test_capture_export(prefix, tmp_path, monkeypatch):
     row = json.loads(raw)
     assert row["case_id"] == "choose" and row["metrics"] == {"plays": 7}
     assert row["stage"] == 0 and row["path"] == str(tmp_path / "saved/0")
-    assert row["flags"] == flags
+    assert row["pipeline"] == "builtin.module(canonicalize)"
     before, after = row["input"], row["baseline"]
     assert before["sha256"] == hashlib.sha256(SOURCE.encode()).hexdigest()
-    assert after["sha256"] == hashlib.sha256(baseline.encode()).hexdigest()
+    assert after["sha256"] == hashlib.sha256((tmp_path / "saved/0/stdout").read_bytes()).hexdigest()
     assert before["functions"] == 1 and before["blocks"] == 3 and before["edges"] == 2
     assert before["ops"]["arith.addi"] == 1 and "arith.addi" not in after["ops"]
     assert before["memory_by_pc"] == {"0x1234": {"memref.load": 1, "memref.store": 1}}
@@ -59,11 +60,13 @@ def test_generic_stages_without_manifest(tmp_path):
         b'sym_visibility = "private"}> ({}) : () -> ()\r\n'
         b"}) : () -> ()\r\n"
     )
-    for name in ("a/10", "a/2", "b/0"):
+    optimize = ["mlir-opt", MLIR.module().flag()]
+    for name in ("a/10", "a/2", "b/0", "b/1"):
         stage = tmp_path / name
         stage.mkdir(parents=True)
-        (stage / "flags.json").write_text("[]")
-        for file in ("input.mlir", "baseline.mlir"):
+        argv = ["mlir-translate"] if name == "b/1" else optimize
+        (stage / "command.json").write_text(json.dumps({"argv": argv}))
+        for file in ("input", "stdout"):
             (stage / file).write_bytes(generic)
     (tmp_path / "a/report").mkdir()
     out = tmp_path / "stages.jsonl"

@@ -5,7 +5,7 @@ import pytest
 import cgenplay
 import test_cgen as T
 from test_certified import lifted, plays, translated
-from test_cgen import fixture_prefix  # noqa: F401  pylint: disable=unused-import
+from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 
 pytestmark = T.pytestmark
 
@@ -151,10 +151,10 @@ end:
 """
 
 
-def test_the_command_line_replays_a_table_stored_past_its_domain(prefix, tmp_path, capsys):
+def test_the_command_line_replays_a_table_stored_past_its_domain(tools, tmp_path, capsys):
     """``tools/cgenplay.py --proof`` replays a translation over detected tables exactly."""
     img, labels, loaded = T.assemble(RELOAD)
-    assert prefix is not None
+    assert tools is not None
     (tmp_path / "p.bin").write_bytes(bytes(img[loaded[0] : loaded[1]]))
     args = [str(tmp_path / "p.bin"), "--org", hex(loaded[0]), "--volatile", "0xC000-0xC100"]
     args += ["--entry", f"{labels['init']}:init", "--entry", f"{labels['play']}:play"]
@@ -341,16 +341,16 @@ end:
         "path",
     ],
 )
-def test_detected_table_replay(prefix, tmp_path, src):
+def test_detected_table_replay(tools, tmp_path, src):
     """Exercise both initialized states, including reads of neighboring data and code."""
-    labels, img, *out = translated(prefix, src, {})
+    labels, img, *out = translated(tools, src, {})
     c, _, info = out[0]
     assert set(info["headers"]) == {0, 1}
     plays(tmp_path, img, labels, c, info, 9)
 
 
 @pytest.mark.parametrize("src", [STORES, RELOAD], ids=["stores", "reload"])
-def test_short_declaration_preserves_certified_store(prefix, tmp_path, src):
+def test_short_declaration_preserves_certified_store(tools, tmp_path, src):
     """The declaration stops before the last store. Its byte remains observable on replay."""
     _, lb, _ = T.assemble(src)
     tables = {
@@ -368,7 +368,7 @@ def test_short_declaration_preserves_certified_store(prefix, tmp_path, src):
     if src == RELOAD:
         expected[lb["re"], False] = [lb["after"]]
     assert {(r.pc, r.store): r.past for r in program.extents.overruns()} == expected
-    labels, img, *out = translated(prefix, src, {"tables": tables})
+    labels, img, *out = translated(tools, src, {"tables": tables})
     c, _, info = out[0]
     assert any(lo <= lb["dst"] and lb["after"] <= hi for lo, hi in info["memory"].values())
     plays(tmp_path, img, labels, c, info, 9)

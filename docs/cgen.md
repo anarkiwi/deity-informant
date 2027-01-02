@@ -13,7 +13,9 @@ Install the [native extension](native.md) and put LLVM 22's `mlir-opt` on
 `mlir-translate` and `di-state`. The Docker fallback covers all four except for
 emission, which needs `irbridge-read` on `PATH`.
 [llvm-irbridge](https://github.com/anarkiwi/llvm-irbridge) checks the compiler versions
-and supplies the MLIR reader, SSA index and branch operations. DI decodes
+and supplies the MLIR reader, SSA index and branch operations. `cgen.mlir.runner()` resolves
+its one `Toolchain`. Every pass is named in a `Pipeline` and every tool runs through the
+toolchain's `read`, `stream` and `run`. DI decodes
 instruction provenance on import and applies machine-specific memory rules.
 
 For a local installation with the [LLVM apt repository](https://apt.llvm.org/) enabled,
