@@ -5,7 +5,7 @@
 For C replay tests, install the [C toolchain](cgen.md) and make `irbridge-read` available on `PATH` to the standalone compiler.
 
 ```bash
-pip install -e ".[dev,disasm]"
+pip install -e ".[dev,disasm,quality]"
 black --check deity_informant/ tests/ tools/ && pylint deity_informant/
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 deity-informant emit-sleigh
@@ -46,6 +46,21 @@ heap they leave behind; a flat profile points at the time guard, and `--duration
 
 For local runs, `python tools/testimages.py` provisions Docker images before the test timeouts
 start.
+
+## Boundaries and dependencies
+
+CI runs these in the image of `docker/native.Dockerfile`; each fails on a violation.
+
+| Check | Command | Fails when |
+|---|---|---|
+| Imports | `lint-imports` (`[tool.importlinter]`) | the installed package imports `tools`, `tests`, the modules of `tools/lab` or the stoneburner search engine |
+| Private modules | `tests/test_boundaries.py` | the package imports a module or name of a sibling package that starts with an underscore |
+| Dependencies | `deptry deity_informant` (`[tool.deptry]`) | an import has no declared dependency, comes from a development dependency or from one only installed by another package, or a dependency is unused |
+| Extras | `tools/bare_imports.py`, the `bare` stage | a module fails to import where the wheel is installed alone, unless `[tool.boundaries.extras]` names it under the extra it needs; or a module named there imports without its extra |
+| Manifests | `git ls-files \| python tools/manifests.py` | a manifest pins a family package with `==`, lacks a Dependabot entry, or `pyproject.toml` and `Cargo.toml` state different versions |
+
+`dejennings` is exempt from the unused-dependency rule (`[tool.deptry.per_rule_ignores]`): the
+CLI loads it by name when a disassembling command runs.
 
 ## Continuous integration
 

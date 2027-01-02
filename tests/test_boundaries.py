@@ -1,17 +1,14 @@
-"""The lift imports neither the pass-schedule experiments nor their search engine, names every
-family package it imports, and reads no MLIR that a provider produced."""
+"""The lift imports sibling packages through their public modules and reads no MLIR that a
+provider produced. ``lint-imports`` and ``deptry`` check what it may import at all."""
 
 import ast
 from importlib.util import find_spec
-from itertools import chain
 from pathlib import Path
-import tomllib
 
 from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
-ENGINES = {"stoneburner", "stoneburner_mlir"}
-LAB = {"lab", "experiment", "dataset", "schedule", "study"}
+FAMILY = ("deity_informant_", "llvm_irbridge")
 
 
 def _imports(path):
@@ -29,35 +26,39 @@ def _package():
     return {str(path.relative_to(root.parent)): path for path in root.rglob("*.py")}
 
 
-def test_lift_does_not_import_experiments():
-    """Only the experiments under tools/lab reach the search engine."""
-    lab = {path.stem: set(_imports(path)) for path in (ROOT / "tools/lab").glob("*.py")}
-    assert "stoneburner_mlir" in lab["schedule"] and "deity_informant" in lab["study"]
-    found = {
-        name: sorted(set(_imports(path)) & (ENGINES | LAB)) for name, path in _package().items()
-    }
-    assert {name: names for name, names in found.items() if names} == {}
+def _private(path):
+    """The family's modules and names the source at ``path`` imports that an underscore hides."""
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            names = [f"{node.module}.{alias.name}" for alias in node.names]
+        else:
+            continue
+        for name in names:
+            parts = name.split(".")
+            if parts[0].startswith(FAMILY) and any(
+                part.startswith("_") and not part.endswith("__") for part in parts
+            ):
+                yield name
 
 
-def _declared():
-    """The distributions that the project's dependencies and extras name, as module names."""
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    named = [*project["dependencies"], *chain(*project["optional-dependencies"].values())]
-    return {Requirement(item).name.replace("-", "_") for item in named}
-
-
-def test_family_imports_are_declared():
-    """The package imports a provider or library of the family only as a dependency or extra."""
-    declared = _declared()
-    assert "deity_informant_6502" in declared and "deity_informant_zcode" not in declared
-    found = {
-        name: sorted(
-            module
-            for module in set(_imports(path))
-            if module.startswith("deity_informant_") and module not in declared
-        )
-        for name, path in _package().items()
-    }
+def test_family_is_imported_through_public_modules(tmp_path):
+    """The package reaches no module or name that a sibling package keeps private."""
+    source = tmp_path / "source.py"
+    source.write_text(
+        "from . import _own\n"
+        "import _ctypes, llvm_irbridge._reader, deity_informant._native\n"
+        "from deity_informant_6502._execution import step\n"
+        "from deity_informant_ir import __version__, _allocate, layout\n",
+        encoding="utf-8",
+    )
+    assert list(_private(source)) == [
+        "llvm_irbridge._reader",
+        "deity_informant_6502._execution.step",
+        "deity_informant_ir._allocate",
+    ]
+    found = {name: sorted(_private(path)) for name, path in _package().items()}
     assert {name: names for name, names in found.items() if names} == {}
 
 

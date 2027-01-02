@@ -16,7 +16,7 @@ DATA = Ref("data", "byte")
 
 
 def _words(version):
-    size = 6 if version == 3 else 9
+    size = 6 if version <= 3 else 9
     words = b"".join(
         zchars([*(ord(c) - 91 for c in word), *[5] * (size - len(word))]) + b"\0"
         for word in ("go", "undo")
@@ -30,7 +30,7 @@ def _story(version):
     items = [
         label("main"),
         ins("print", text=ztext("Hello, sailor!\n")),
-        ins("call" if version == 3 else "call_vs", Ref("twice"), 21, store=16),
+        ins("call" if version <= 3 else "call_vs", Ref("twice"), 21, store=16),
         ins("print_num", V(16)),
         ins("random", 6, store=17),
         ins("add", DATA, 24, store=18),
@@ -43,7 +43,7 @@ def _story(version):
         *([ins("restore_undo", store=19)] * (version >= 5)),
         ins("loadb", 0x11, 0, store=19),
         ins("test", V(19), 1, to="done"),
-        ins("output_stream", 2),
+        *([ins("output_stream", 2)] * (version >= 3)),
         ins("restart"),
         label("done"),
         ins("print", text=ztext("Bye")),
@@ -55,9 +55,11 @@ def _story(version):
     return story(version, items, data=bytes([16, *bytes(23), 2, *bytes(15)]), words=_words(version))
 
 
-@pytest.mark.parametrize("version", [3, 5])
+@pytest.mark.parametrize("version", [1, 2, 3, 5])
 def test_story_lifts_to_c_that_plays_its_script(version, capsys, tmp_path):
-    case = Case(f"v{version}", _story(version), lines=("look", "go, undo", "go"), draws=(9, 3))
+    case = Case(
+        f"v{version}", _story(version), lines=("look", "go, undo", "go"), draws=(9, 3, 5, 2, 7, 1)
+    )
     program, calls = zcode_lift.lift(case, progress=False)
     kinds = {edge.transfer for edge in program.graph().edges}
     assert {"repeat", "return"} <= kinds and kinds & {"call", "callind"}

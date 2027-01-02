@@ -14,7 +14,7 @@ FROM compiler AS pydeps
 WORKDIR /src
 COPY pyproject.toml docker/provider-requirements.txt ./
 RUN python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; \
-print('\n'.join(p['dependencies'] + p['optional-dependencies']['dev'] + p['optional-dependencies']['disasm']))" > /requirements.txt \
+print('\n'.join(sum(p['optional-dependencies'].values(), p['dependencies'])))" > /requirements.txt \
     && pip install --no-cache-dir --prefix=/opt/deps -r /requirements.txt -r provider-requirements.txt
 
 FROM compiler AS corpus
@@ -48,6 +48,13 @@ RUN maturin build --release --locked -i python -o /wheels
 
 FROM ${WHEELS} AS installer
 
+# The wheel alone, with nothing but what it says it depends on.
+FROM python:${PYTHON_VERSION}-slim-trixie AS bare
+WORKDIR /src
+COPY --from=installer /wheels /wheels
+COPY pyproject.toml tools/bare_imports.py ./
+RUN pip install --no-cache-dir /wheels/*.whl && pip check && python bare_imports.py > /bare.txt
+
 FROM compiler AS mlir
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && curl -fsSL -o /etc/apt/keyrings/llvm.asc https://apt.llvm.org/llvm-snapshot.gpg.key \
@@ -76,6 +83,7 @@ ENV Z80_CORPUS=/corpus
 COPY --from=analyzer /di-state /irbridge-read /usr/local/bin/
 ENV OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
 COPY --from=installer /wheels /wheels
+COPY --from=bare /bare.txt /bare.txt
 RUN pip install --no-cache-dir --no-deps /wheels/*.whl \
     && python -c "from deity_informant import NATIVE; from deity_informant.cgen import mlir; assert NATIVE and mlir.runner().prefix == () and mlir.DOCKERFILE.is_file()" \
     && deity-informant emit-sleigh

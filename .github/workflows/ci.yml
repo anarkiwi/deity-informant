@@ -81,7 +81,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends g++ libmlir-22-dev llvm-22-dev mlir-22-tools
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
-          pip install -e ".[dev,disasm]" -r docker/provider-requirements.txt
+          pip install -e ".[dev,disasm,quality]" -r docker/provider-requirements.txt
           mkdir -p "$RUNNER_TEMP/bin"
           sh "$(python -c 'from llvm_irbridge.reader import BUILD; print(BUILD)')" "$RUNNER_TEMP/bin/irbridge-read"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
@@ -155,6 +155,14 @@ jobs:
           load: true
           cache-from: type=gha,scope=native-${{ matrix.python }}
           cache-to: ${{ github.event_name == 'push' && matrix.suite == 'other' && format('type=gha,scope=native-{0},mode=min', matrix.python) || '' }}
+      - name: Check boundaries and dependencies
+        if: matrix.suite == 'other'
+        env:
+          IMAGE: di-native:${{ matrix.python }}
+        run: |
+          docker run --rm --network none "$IMAGE" lint-imports
+          docker run --rm --network none -v "$PWD:/repo:ro" -w /repo "$IMAGE" deptry deity_informant
+          git ls-files | docker run --rm -i --network none -v "$PWD:/repo:ro" -w /repo "$IMAGE" python tools/manifests.py
       - name: Test
         run: |
           mkdir reports
