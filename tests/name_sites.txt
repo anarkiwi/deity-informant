@@ -165,3 +165,8 @@ term.type.endswith('_expression')
 value.text.lstrip(b' (\t').startswith(b'mlir_state.')
 # deity_informant/sndh.py — SNDH metadata prefixes
 value.removeprefix('~')
+# deity_informant/cgen/layout_harness.py — Quoted header in generated C
+line.split('"')
+line.startswith('#include "')
+# deity_informant/cgen/places.py — MLIR global declarations for layout verification
+line.startswith('"memref.global"(')

@@ -267,7 +267,7 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
   run-time condition: it reaches whatever follows, and nothing is copied or mirrored for it.  (`test_a_shorter_declared_table_reads_on_into_its_overrun_entries`)
   The [layout check](layout-check.md) enforces this on compiled C: it reads the program's
   memory back through the address of each C object, compares it with the original machine and
-  fails an object that is moved, copied, mirrored, split or packed.
+  fails an object that is moved, copied, mirrored, split or packed.  (`test_translation_keeps_the_layout`)
 - A table declaration describes the logical object. The [extent replay tests](../tests/test_extents.py)
   check observable writes past a short declaration against the original machine.  (`test_short_declaration_preserves_certified_store`)
 - The optimizer can promote scratch bytes to SSA when all paths write them

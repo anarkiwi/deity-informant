@@ -8,7 +8,7 @@ import numpy as np
 
 from . import layout_check
 from .portable_mlir import address_type
-from .portable_replay import _BRIDGE, _Native
+from .portable_replay import BRIDGE, Native
 
 #: The address space of a flat program's RAM.
 KEY = ("m", 0)
@@ -30,7 +30,7 @@ def described(program, unit):
         for block in variants:
             code[(pc + np.arange(len(block.code))) % program.modulus] = True
     host = Path(unit).with_name("host.c")
-    bridge = _BRIDGE.replace("ADDRESS", f"uint{address_type(program)[1:]}_t")
+    bridge = BRIDGE.replace("ADDRESS", f"uint{address_type(program)[1:]}_t")
     host.write_text("#include <stdint.h>\n" + bridge, encoding="utf-8")
     none = np.zeros(program.modulus, bool)
     return layout_check.Program(
@@ -63,7 +63,7 @@ def check(program, runs, work):
     unit.write_text(emit(program.mlir()).source, encoding="utf-8")
 
     def drive(lib, trace):
-        runner = _Native(program, lib)
+        runner = Native(program, lib)
 
         def observe(_site, access, address, _value):
             if access is None or access.role == "port":

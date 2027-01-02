@@ -112,7 +112,7 @@ class Answered(PcodeVM):
         return self.log
 
 
-def _bind(lib, image, sensitive):
+def bind(lib, image, sensitive):
     """Load ``image`` into the library's memory and name its sensitive addresses; its log
     arrays ``(logn, loga, logv, logw)``."""
     ctypes.memmove(ctypes.addressof(ctypes.c_uint8.in_dll(lib, "IO")), bytes(image), 0x10000)
@@ -132,7 +132,7 @@ def _bind(lib, image, sensitive):
     return logs
 
 
-def _made(
+def invoke(
     lib, fns, logs, call, noarg, status
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
     """``(k, log)``: the library's return code and access log of ``call`` ``(name, a)``."""
@@ -182,12 +182,12 @@ def replay(  # pylint: disable=too-many-arguments,too-many-positional-arguments,
     bank map the reference sees memory through (:func:`.wholeprog.reference_call`).
     With ``observe``, trace instructions and call ``observe(n, ref, result, got)`` at
     every matching boundary. The reference memory is borrowed for this call only."""
-    logs = _bind(lib, image, sensitive)
+    logs = bind(lib, image, sensitive)
     fns = {name: ctypes.cast(getattr(lib, name), ctypes.c_void_p) for name in pcs}
     ref, dev = bytearray(image), bytearray(image)
     keep = set(sensitive)
     for n, (name, a) in enumerate(tqdm(calls, disable=not progress, desc="calls", unit="call")):
-        k, got = _made(lib, fns, logs, (name, a), noarg, status)
+        k, got = invoke(lib, fns, logs, (name, a), noarg, status)
         if trap is not None and n == trap[0]:
             assert k == trap[1], (n, name, "trap", k, "want", trap[1])
             return n
@@ -218,7 +218,7 @@ def replay_answers(  # pylint: disable=too-many-arguments,too-many-positional-ar
     whose reads of ``inputs`` answer in order what the original's did; the number of calls,
     AssertionError at the first whose reads and writes differ in address, value or order.
     Pass info["reads"] for inputs whose unused reads may be dropped."""
-    logs = _bind(lib, image, ())
+    logs = bind(lib, image, ())
     spans = [a for lo, hi in inputs for a in range(lo, hi)]
     recorded = (ctypes.c_uint8 * 0x10000).in_dll(lib, "recorded")
     values = (ctypes.c_uint8 * (1 << 16)).in_dll(lib, "answerv")
@@ -234,7 +234,7 @@ def replay_answers(  # pylint: disable=too-many-arguments,too-many-positional-ar
             assert len(fed) <= len(values), (n, name, "reads", len(fed))
             values[: len(fed)] = fed
             given.value, taken.value = len(fed), 0
-            k, got = _made(lib, fns, logs, (name, a), (), status)
+            k, got = invoke(lib, fns, logs, (name, a), (), status)
             assert k < 0, (n, name, "trap", k)
             _same(got, want, n, name)
     finally:

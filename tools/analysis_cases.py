@@ -338,7 +338,7 @@ def _replay(lib, args, kwargs, calls, info, state):
     sensitive = kwargs.get("sensitive_reads", ())
     bank = machines.banked_map() if settings.under else None
     ref, dev = bytearray(state.memory), bytearray(image)
-    logs = harness._bind(lib, image, sensitive)
+    logs = harness.bind(lib, image, sensitive)
     cells = _live(lib, info, settings)
     pcs = {name: pc for pc, name in entries}
     init = settings.prologue
@@ -348,7 +348,7 @@ def _replay(lib, args, kwargs, calls, info, state):
     rows = []
     for index, call in enumerate(calls):
         name, a = call
-        trap, got = harness._made(lib, fns, logs, call, (init,), info["status"])
+        trap, got = harness.invoke(lib, fns, logs, call, (init,), info["status"])
         if name == "guarded" and state.label == 1:
             if info["traps"].get(trap, (None,))[0] != "deopt" or got:
                 raise ValueError(f"expected guard failure before output, got {trap} {got}")
