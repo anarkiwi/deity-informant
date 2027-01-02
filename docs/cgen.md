@@ -160,6 +160,9 @@ generated name, check the following maps before using the ordinary formula.
   byte indexing (`indexed`), computed addresses (`pointer`) and mixed or
   runtime accesses (`unknown`). Allocation gaps alone never count as uses.
   `tools/cgenplay.py` prints the unlifted count and its breakdown.
+- `info["memory"][name]` gives the inclusive bounds of an allocation in the
+  program's memory. A flat allocation covers the whole of every layout table
+  its accesses touch, so a byte at address `a` is element `a - low`.
 - `info["strides"][name]` is the distance between adjacent elements of a
   packed field. Element `i` corresponds to `low + i * stride`. Different
   fields can have overlapping bounds and disjoint address sets.

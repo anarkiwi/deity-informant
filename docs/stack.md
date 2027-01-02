@@ -247,9 +247,8 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 ### Memory (deity-informant-memory)
 
 - Tables are declared at their true extents, in the original memory order.
-- A table that play reads past carries annotated overrun entries for the bytes it reaches.
-  A declaration can end before the last certified access. The layout records that
-  access so the lifter can account for aliases with neighboring objects.
+- An access past a table's end never changes the table's extent. The layout records the
+  access and the bytes it reaches, which belong to the objects that follow.
 - External memory assertions (table layouts and any other declared fact about memory) are
   always accepted as input. Where an assertion and the facts disagree, the model reports a
   contradiction and never silently picks one.
@@ -261,8 +260,11 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
   Code no fact reaches is a de-optimisation exit, not analysed code. Discovery without facts
   is a check, never a source of code.
 - The lift uses the certified opcode variants and the addresses reached through
-  patched operands. Its memory lowering groups overlapping access intervals
-  into one allocation, so a write through one view is visible from another.
+  patched operands.
+- Tables and variables stay where the program has them. A flat allocation covers the whole
+  of every table its accesses touch, with the variables between them at their original
+  offsets, and each name is an alias of its place there. An access past a table's end is a
+  run-time condition: it reaches whatever follows, and nothing is copied or mirrored for it.
 - A table declaration describes the logical object. The [extent replay tests](../tests/test_extents.py)
   check observable writes past a short declaration against the original machine.
 - The optimizer can promote scratch bytes to SSA when all paths write them

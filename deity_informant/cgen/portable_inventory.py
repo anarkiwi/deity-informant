@@ -535,7 +535,11 @@ def _views(mod, accesses, layout, labels, anchors):
                 continue
             if obj.low <= base <= obj.high:
                 grouped[obj, base].update(targets)
+    tables = portable_storage.tables(mod)
     for (obj, base), cells in grouped.items():
+        # An access is named for the table it indexes, wherever a run takes it past the end.
+        own = [(a, b) for a, b in tables if a <= base < b]
+        cells = {c for c in cells if any(a <= c < b for a, b in own)} or cells
         if layout is not None:
             if obj.name in layout.storage.values():
                 continue

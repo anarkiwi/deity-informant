@@ -37,7 +37,7 @@ def test_fixed_byte_in_overlapping_views(origin):
 
 @pytest.mark.parametrize("indexed", [False, True])
 def test_external_storage(indexed):
-    """A second access by index prevents splitting a byte out of its region."""
+    """A second access by index keeps a byte in its table, from the base it indexes."""
 
     src = f"""
 init:   LDA #5
@@ -62,5 +62,5 @@ end:
 """
     report = exercise(Case("external", src, (), 16))
     groups = [(lo, hi) for lo, hi in report["memory"].values() if lo <= 0x340 <= hi]
-    assert groups == [(0x340, 0x344 if indexed else 0x340)]
+    assert groups == [(0x33F, 0x344) if indexed else (0x340, 0x340)]
     assert report["metrics"]["smc_operands"] == 1
