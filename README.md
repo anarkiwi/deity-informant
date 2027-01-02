@@ -58,6 +58,8 @@ c, h, info = cgen.translate(
 
 ## Components
 
+The [design documents](docs/design/README.md) describe each subsystem and review the design.
+
 | Component | What it is | Doc |
 |---|---|---|
 | `cli`, `sleigh/` | console script and SLEIGH overlay over deity-informant-6502's instruction lifter (`deity_informant_6502.isa`), VM and SLEIGH module | [lifter](docs/lifter.md) |
