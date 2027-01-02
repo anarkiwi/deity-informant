@@ -54,3 +54,15 @@ def test_synthetic_extension_has_a_reason():
     certified = replace(paths, accesses={**paths.accesses, key: frozenset()})
     checks = access.check_bounds(access.AccessFacts(program.image), paths, {key: runs}, certified)
     assert any(valid and "synthetic" in reason for _, valid, reason in checks)
+
+
+def test_witnessed_load_in_a_dispatch_still_requires_addresses():
+    program, labels = cert.lifted(cert.WRAP)
+    pc = labels["rd"]
+    proof = program.proof
+    fetches = {**(proof.fetches or {}), pc: (program.image[pc], 0x9D)}
+    accesses = dict(proof.accesses)
+    del accesses[pc, False]
+    broken = replace(proof, fetches=fetches, accesses=accesses)
+    problems = list(access.missing_accesses(program.image, broken, program.opcodes))
+    assert problems == [(pc, "missing certified read addresses (absx)")]

@@ -118,24 +118,34 @@ class AccessFacts:
 
 def missing_accesses(image, proof, forms):
     """Required reads and writes absent from a certified instruction's bus facts."""
+    witnessed = {(pc, store) for pc, store, _ in proof.slots or ()}
+    for state in proof.states:
+        witnessed.update(state)
     for pc in sorted(proof.executed):
-        for code in forms.get(pc) or (proof.fetches or {}).get(pc) or (image[pc],):
-            form = addressing(code)
-            if "data" not in form.slots or form.jump_pointer:
+        codes = (proof.fetches or {}).get(pc) or forms.get(pc) or (image[pc],)
+        for store, direction in ((False, "read"), (True, "write")):
+            required = [code for code in codes if _requires_data(code, direction)]
+            # Fetch sets include the initial byte even if overwritten before execution.
+            if not required or len(required) < len(codes) and (pc, store) not in witnessed:
                 continue
-            for store, direction in enumerate(("read", "write")):
-                if "data" not in bus_roles(code, direction):
-                    continue
-                points = proof.accesses.get((pc, bool(store)))
-                if not points:
-                    yield pc, f"missing certified {direction} addresses ({form.mode})"
-                elif form.indirect and proof.slots is not None and not store:
-                    yield from _missing_slots(proof, pc, code, form, points)
+            points = proof.accesses.get((pc, store))
+            if not points:
+                modes = sorted({addressing(code).mode for code in required})
+                yield pc, f"missing certified {direction} addresses ({', '.join(modes)})"
+            elif not store and proof.slots is not None:
+                yield from _missing_slots(proof, pc, required, points)
 
 
-def _missing_slots(proof, pc, code, form, points):
-    for i, role in enumerate(form.slots):
-        if role == "data" and "data" in bus_roles(code, "write"):
+def _requires_data(code, direction):
+    form = addressing(code)
+    return "data" in form.slots and not form.jump_pointer and "data" in bus_roles(code, direction)
+
+
+def _missing_slots(proof, pc, codes, points):
+    if not all(addressing(code).indirect for code in codes):
+        return
+    for i, role in enumerate(addressing(codes[0]).slots):
+        if role == "data" and any("data" in bus_roles(code, "write") for code in codes):
             continue
         at = proof.slots.get((pc, False, i))
         if not at or not at <= points:
