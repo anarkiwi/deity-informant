@@ -4,6 +4,8 @@ DI 0.102 uses the [standalone providers](stack.md). The plan below records
 the extraction boundaries and validation sequence. Track downstream cutovers
 separately using the [retirement checklist](architecture-retirement.md).
 
+The [design documents](design/README.md) describe the architecture as it stands, with a [critical review](design/review.md). This file is the migration record.
+
 The [analysis study](architecture-analysis.md) compares algorithms and implementation seams. The [measurements](architecture-measurements.md) identify costs and a loss of table precision. The [evidence and memory work orders](architecture-evidence.md) map the source APIs to their replacements. The [retirement inventory](architecture-retirement.md) covers consumers outside DI.
 
 ## Architecture decisions
