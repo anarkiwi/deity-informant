@@ -29,13 +29,13 @@ def test_sparse_indices_are_selector_relative(audit):
         assert view["stride"] == 7
 
 
-def test_intersecting_bases_share_a_lane(audit):
+def test_intersecting_bases_share_a_table(audit):
     _, report = audit(SHARED)
     shared = [
         row["storage"] for row in report["semantic"]["tables"] if row["storage"]["kind"] == "shared"
     ]
     assert len(shared) == 3, report["semantic"]["tables"]
-    assert {v["offset"] for v in shared} == {0, 1}
+    assert {v["offset"] for v in shared} == {0, 7}
     assert all(v["base_offsets"] == [0, 7] and v["shared_offset"] == 0 for v in shared)
 
 

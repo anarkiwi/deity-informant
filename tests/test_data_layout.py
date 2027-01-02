@@ -48,10 +48,9 @@ def test_external_fields(tools, tmp_path, split):
         SimpleNamespace(address=labels["field"], length=3, name="instrument", stride=7),
         Table(labels["cursor"], 1, "voice"),
     ]
-    code, header, info = cgen.render(p, "t.h", tools, split=split, layout=tables)
-    assert {"instrument", "voice"} <= set(info["memory"])
-    assert set(info["layout"]["storage"].values()) >= {"instrument", "voice"}
-    assert "instrument" in header
+    code, _, info = cgen.render(p, "t.h", tools, split=split, layout=tables)
+    assert "voice" in info["memory"] and "voice" in info["layout"]["storage"].values()
+    assert info["layout"]["views"]["instrument"] == labels["field"]
     assert "instrument" in ("".join(code.values()) if split else code)
     if not split:
         plays(tmp_path, cg.assemble(LANES)[0], labels, code, info, 10, accs=(0,))

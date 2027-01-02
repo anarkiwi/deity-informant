@@ -265,6 +265,9 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
   of every table its accesses touch, with the variables between them at their original
   offsets, and each name is an alias of its place there. An access past a table's end is a
   run-time condition: it reaches whatever follows, and nothing is copied or mirrored for it.
+- The fields of interleaved records share their records' bytes, indexed by the program's own
+  offsets. Only bytes with instructions between them, such as the operands of unrolled
+  copies, become an array per field.
 - A table declaration describes the logical object. The [extent replay tests](../tests/test_extents.py)
   check observable writes past a short declaration against the original machine.
 - The optimizer can promote scratch bytes to SSA when all paths write them
