@@ -112,6 +112,13 @@ layout_check.check(program, drive, work).verify()
 and `filler` of `[expr, element, count]` for the storage the state's module keeps, the `derived`
 constants, and runs of instruction bytes and of the bytes the certified facts read and write.
 The header holds what `init` leaves, so the reference runs `init` before the first comparison.
+The rows come from the storage objects as they are after every storage decision and from the
+globals each state's module still declares, which is what is rendered to C.
+
+An array that holds a window of a table, a different one in each start state, gets no special
+treatment. Its rows give each byte its true address in that state, the rules hold within the
+state, and the bytes of the table outside the window are missing bytes that need a reason the
+state's reference run bears out. Zero padding up to the longest window is filler.
 The stack page is claimed as `promoted`, which certification requires of it. The return
 addresses of calls are control state and are not traced.
 

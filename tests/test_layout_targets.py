@@ -180,3 +180,15 @@ def test_rows_follow_the_declaration_of_each_storage_form():
     image = bytearray(0x10000)
     image[0x1000:0x1003] = 0x6C, 0xFF, 0x20
     assert places.vectors(image, [0x1000]).tolist() == [0x20FF, 0x2000]
+
+
+def test_window_rows_are_the_true_addresses_of_each_state(reports):
+    """A window is judged as any object: true addresses per state, and no exemption."""
+    _, labels, _, info = layout_sweep.translated(_source("test_portable_storage.WINDOW"), (0, 1))
+    (name,) = info["windows"]
+    start = labels["bytes"]
+    for label, first in ((0, start), (1, start + 8)):
+        rows = [row for row in info["places"]["rows"][label] if row[0] == name]
+        assert rows == [[name, 0, first, 4, 1]] and info["windows"][name][label][0] == first
+        report, _ = reports("test_portable_storage.WINDOW")[label]
+        assert report.rules == ["split"] and report.exempt == {f"{name}_base": ("derived", 2)}
