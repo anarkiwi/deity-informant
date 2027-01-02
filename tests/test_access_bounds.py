@@ -21,8 +21,8 @@ def test_missing_certified_access(src):
     opts = dict(loaded=loaded, states=states, prologue=name, proof=broken)
     with pytest.raises(ValueError, match=f"{pc:#06x}: missing certified read"):
         cgen.translate(*args, **opts)
-    program, _ = cgen.lift(*args, **opts, report_only=True)
-    assert pc in dict(program.unbounded())
+    _, _, info = cgen.translate(*args, **opts, report_only=True)
+    assert pc in dict(info["unbounded"])
 
 
 def test_widening_requires_evidence():
@@ -44,3 +44,13 @@ def test_missing_pointer_slot():
     proof = replace(program.proof, slots=slots)
     problems = dict(access.missing_accesses(program.image, proof, program.opcodes))
     assert problems[pc] == "missing certified data read slot 2"
+
+
+def test_synthetic_extension_has_a_reason():
+    program, labels = cert.lifted(cert.WRAP)
+    paths = program.proof
+    key = (labels["rd"], False)
+    runs = [(labels["tab"], labels["end"])]
+    certified = replace(paths, accesses={**paths.accesses, key: frozenset()})
+    checks = access.check_bounds(access.AccessFacts(program.image), paths, {key: runs}, certified)
+    assert any(valid and "synthetic" in reason for _, valid, reason in checks)

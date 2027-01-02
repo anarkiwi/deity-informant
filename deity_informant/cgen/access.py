@@ -5,7 +5,6 @@ from collections import defaultdict
 from deity_informant_6502.call_layout import BYTE_MAX
 from deity_informant_6502.isa import addressing, bus_roles, length, mnemonic, pointer_pair
 
-
 from .regions import union
 
 
@@ -143,12 +142,17 @@ def _missing_slots(proof, pc, code, form, points):
             yield pc, f"missing certified {role} read slot {i}"
 
 
-def check_bounds(access, proof, projected):
+def check_bounds(access, proof, projected, certified=None):
     """Explain padding between certified points and reject unsupported endpoints."""
     for (pc, store), runs in projected.items():
         targets = access.data(proof, pc, store)
         if not targets:
             continue
+        if certified is not None and certified is not proof:
+            extra = targets - access.data(certified, pc, store)
+            if extra and any(lo <= a < end for lo, end in runs for a in extra):
+                direction = "write" if store else "read"
+                yield pc, True, f"synthetic paths extend certified {direction} addresses"
         bases = {
             base
             for i in range(access.last_slots(proof).get((pc, store), -1) + 1)

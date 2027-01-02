@@ -366,5 +366,5 @@ When a translation supplies `proof`, the lift checks executed instruction varian
 against their read and write facts. Missing addresses or indirect read slots and
 unsupported range endpoints raise `ValueError` with the instruction PC.
 `Translation(report_only=True)` keeps these diagnostics in `info["unbounded"]`.
-`info["bound_reasons"]` records sparse hulls and byte-index ranges backed by a
-certified base when such ranges are present.
+`info["bound_reasons"]` records sparse hulls, byte-index ranges backed by a
+certified base and addresses contributed by synthetic paths.

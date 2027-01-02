@@ -84,6 +84,7 @@ source = ["deity_informant"]
 
 [tool.coverage.paths]
 package = ["deity_informant", "*/site-packages/deity_informant"]
+tools = ["tools", "/src/tools"]
 
 [tool.black]
 line-length = 100

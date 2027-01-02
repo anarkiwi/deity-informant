@@ -409,7 +409,9 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         p.unrun = unrun_code(p)
         p.data = _without(p.data, p.unrun)
         missing = tuple(access.missing_accesses(image, given, p.opcodes))
-        checks = list(access.check_bounds(access.AccessFacts(image, p.opcodes), paths, p.addr_sets))
+        checks = list(
+            access.check_bounds(access.AccessFacts(image, p.opcodes), paths, p.addr_sets, given)
+        )
         p.widening = tuple((pc, reason) for pc, valid, reason in checks if valid)
         p.missing = missing + tuple((pc, reason) for pc, valid, reason in checks if not valid)
         if not report_only:
