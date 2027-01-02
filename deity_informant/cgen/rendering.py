@@ -24,6 +24,7 @@ from . import (
     portable_storage,
     portable_units,
     optimizer,
+    places,
 )
 from .access import AccessFacts
 from .func import site_pc
@@ -424,6 +425,9 @@ def render(
             "opcodes": {addr: {"values": values} for addr, values in mod.opcodes.items()},
         },
         idioms={k: mod.idioms[k] for k in ("add", "sub", "shr", "shl", "store")},
+    )
+    info["places"] = places.table(
+        mod, prepared.states, modules, mod.insn, p.proof, places.vectors(p.image, p.starts).tolist()
     )
     if inventory.enabled.get():
         info["inventory"] = inventory.report(mod, p, info, modules, sites)

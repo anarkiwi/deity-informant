@@ -183,6 +183,8 @@ generated name, check the following maps before using the ordinary formula.
 - `info["table_accesses"][i]` gives the store flag and instruction PCs of a
   memory operation. Match `"tables:i"` in the line map to identify emitted
   uses. A folded operation can represent several PCs.
+- `info["places"]` gives the rows of the [layout check](layout-check.md): the
+  original address of every element of each emitted object, per start state.
 - `info["slices"][i]` gives the unwrapped byte-index base and inclusive
   access runs for operation `"tables:i"` in the source maps. It only
   describes indexing into an ordinary array. These origins can name

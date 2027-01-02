@@ -77,6 +77,7 @@ The [design documents](docs/design/README.md) describe each subsystem and review
 | `cgen.arithmetic` | byte arithmetic joined by a carry as word arithmetic | [arithmetic](docs/arithmetic.md) |
 | `cgen.folds`, `tools/folds.py` | why copies folded or not, and the fact behind each difference | [folds](docs/folds.md) |
 | `cgen.harness` | compiling a translation with a host harness and replaying it against the reference | [cgen](docs/cgen.md) |
+| `layout_check`, `cgen.layout_harness`, `portable_layout`, `tools/layout_sweep.py` | checking that generated C keeps every byte where the program has it | [layout check](docs/layout-check.md) |
 | `tools/pcode2c.py` and others | a lift as C, MLIR and structured C | [structured](docs/structured.md) |
 | `smc/` | self-modifying code scenarios, machine descriptions and oracles | [smc-scenarios](docs/smc-scenarios.md) |
 

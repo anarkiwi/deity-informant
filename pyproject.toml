@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.119.1"
+version = "0.119.2"
 description = "NMOS 6510 toolkit on the CPU provider's P-Code: whole-program lifting to native code and C, and a 6510 Ghidra/pypcode SLEIGH module with self-modifying-code constructors."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -168,6 +168,9 @@ DEP002 = ["dejennings"]
 
 [tool.boundaries.extras]
 quality = [
+    "deity_informant.cgen.layout_harness",
+    "deity_informant.layout_check",
+    "deity_informant.portable_layout",
     "deity_informant.smc.corpus",
     "deity_informant.smc.exercise",
     "deity_informant.smc.metrics",

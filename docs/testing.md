@@ -47,6 +47,13 @@ heap they leave behind; a flat profile points at the time guard, and `--duration
 For local runs, `python tools/testimages.py` provisions Docker images before the test timeouts
 start.
 
+## Layout
+
+`tests/test_layout_check.py` holds the rules of the [layout check](layout-check.md) and a C
+program that breaks each. `tests/test_layout_targets.py` runs it on each target. A case that
+breaks the rule today is a strict expected failure with its failing addresses, so it errors
+once the lift keeps that layout.
+
 ## Boundaries and dependencies
 
 CI runs these in the image of `docker/native.Dockerfile`; each fails on a violation.
