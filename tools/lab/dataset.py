@@ -6,8 +6,10 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import experiment, mlir
-from .. import batch
+from deity_informant import batch
+from deity_informant.cgen import mlir
+
+from . import experiment
 
 
 def profile(path):

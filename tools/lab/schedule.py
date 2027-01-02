@@ -9,7 +9,9 @@ from pathlib import Path
 from llvm_irbridge import MLIR
 from stoneburner_mlir import Corpus
 
-from . import experiment, mlir
+from deity_informant.cgen import mlir
+
+from . import experiment
 
 
 def _digest(text):

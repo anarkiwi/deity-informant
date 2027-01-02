@@ -9,10 +9,10 @@ from pathlib import Path
 from llvm_irbridge import MLIR, Pipeline, record, substitute
 from tqdm import tqdm
 
-from . import llvmopt, mlir
-from ..smc.exercise import exercise
-from ..smc.playroutine import Case, cases
-from ..smc.selection import candidates
+from deity_informant.cgen import llvmopt, mlir
+from deity_informant.smc.exercise import exercise
+from deity_informant.smc.playroutine import Case, cases
+from deity_informant.smc.selection import candidates
 
 #: The files of a recorded call that hold a stage's MLIR.
 FILES = {"input": "input", "baseline": "stdout"}

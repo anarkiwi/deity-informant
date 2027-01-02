@@ -17,13 +17,13 @@ standalone EmitC verification process has its own entry point.
 
 ```sh
 for case in timer opcode_dispatch pointer; do
-    python -m deity_informant.cgen.experiment capture "$case" "build/lab/$case"
+    PYTHONPATH=tools python -m lab.experiment capture "$case" "build/lab/$case"
 done
-python -m deity_informant.cgen.experiment compare build/lab/timer/0 build/trace --omit
-python -m deity_informant.cgen.dataset build/lab/* --out build/stages.jsonl
-python -m deity_informant.cgen.schedule build/stages.jsonl --stage 0 --budget 2000 \
+PYTHONPATH=tools python -m lab.experiment compare build/lab/timer/0 build/trace --omit
+PYTHONPATH=tools python -m lab.dataset build/lab/* --out build/stages.jsonl
+PYTHONPATH=tools python -m lab.schedule build/stages.jsonl --stage 0 --budget 2000 \
     --holdout pointer --out build/schedule.json
-python -m deity_informant.cgen.study build/stages.jsonl build/schedule.json build/study
+PYTHONPATH=tools python -m lab.study build/stages.jsonl build/schedule.json build/study
 ```
 
 The JSONL has one row per case and stage. It includes the absolute snapshot
@@ -44,7 +44,7 @@ Keep source material and captures local.
 
 ## Native pass diagnostics
 
-Run `python -m deity_informant.cgen.experiment capture timer build/native --native`
+Run `PYTHONPATH=tools python -m lab.experiment capture timer build/native --native`
 to add pass timing and IR dumps to each optimizer’s `stderr`. Recording runs each
 pipeline in its own `mlir-opt` process and materializes the lowering pipe. Normal
 compilation runs pipelines in the MLIR reader and streams the pipe. Replay one
@@ -89,8 +89,8 @@ compare additional MLIR passes by name. The report argument is optional when
 proposing sequences directly.
 
 ```sh
-python -m deity_informant.cgen.study build/stages.jsonl build/schedule.json build/checked --replay --omit-groups
-python -m deity_informant.cgen.study build/stages.jsonl build/alternatives --replay \
+PYTHONPATH=tools python -m lab.study build/stages.jsonl build/schedule.json build/checked --replay --omit-groups
+PYTHONPATH=tools python -m lab.study build/stages.jsonl build/alternatives --replay \
     --sequence canonicalize,mem2reg,inline,symbol-dce,sccp,cse \
     --sequence canonicalize,mem2reg,inline,symbol-dce,canonicalize,cse,sccp
 ```
@@ -129,7 +129,7 @@ searches up to three optimization groups, freezes a proposal and checks its
 generated program. The production compiler stays unchanged.
 
 ```sh
-python -m deity_informant.cgen.study build/stages.jsonl build/group-study \
+PYTHONPATH=tools python -m lab.study build/stages.jsonl build/group-study \
     --budget 500 --group-depth 3 --holdout pointer --explain --replay
 ```
 
@@ -151,7 +151,7 @@ command replays up to eight distinct training outcomes, including the empty
 sequence if available.
 
 ```sh
-python -m deity_informant.cgen.study build/stages.jsonl build/explore \
+PYTHONPATH=tools python -m lab.study build/stages.jsonl build/explore \
     --budget 500 --group-depth 3 --holdout pointer --explore 8 --replay
 ```
 

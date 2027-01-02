@@ -8,7 +8,7 @@ import pytest
 from test_unused import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from llvm_irbridge import MLIR, record
 
-from deity_informant.cgen import dataset
+from lab import dataset
 
 SOURCE = """module {
   func.func private @external()

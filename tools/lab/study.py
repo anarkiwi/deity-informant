@@ -10,9 +10,11 @@ from llvm_irbridge import Pipeline, substitute
 from stoneburner import provenance
 from stoneburner_mlir import Rejected, Study
 
-from . import experiment, mlir, schedule
-from ..smc.exercise import exercise
-from ..smc.playroutine import Case
+from deity_informant.cgen import mlir
+from deity_informant.smc.exercise import exercise
+from deity_informant.smc.playroutine import Case
+
+from . import experiment, schedule
 
 RECOVERY = {
     "verified": "max",

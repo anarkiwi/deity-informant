@@ -7,7 +7,7 @@ import pytest
 from test_unused import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from llvm_irbridge import MLIR, record
 
-from deity_informant.cgen import dataset, experiment, schedule, study
+from lab import dataset, experiment, schedule, study
 
 
 def _record(tools, directory, source):

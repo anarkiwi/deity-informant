@@ -69,7 +69,7 @@ python -m deity_informant.smc.scorecard --manifest workloads.csv --root /data \
   Without this flag profiles are temporary.
 
 The same `deity_informant.batch` runner handles
-`deity_informant.smc.corpus`, `deity_informant.cgen.dataset` and the tools
+`deity_informant.smc.corpus`, `tools/lab/dataset.py` and the tools
 `analysis_snapshot.py capture`, `smcgen.py`, `fuzzsweep.py`, `cmetrics.py`,
 and `cclones.py`. Ordered reports retain input order. Fuzz sweeps
 sort failures by seed. Single-worker runs execute inline unless profiling
