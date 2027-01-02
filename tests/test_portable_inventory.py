@@ -53,15 +53,13 @@ def test_storage_roles(audit):
     first = labels["field"]
     counts = recovery(report)
     assert counts["mutable_globals"] == 1
-    assert counts["mutable_bytes"] == 4
+    assert counts["mutable_bytes"] == 22
     assert counts["indexed_accesses_without_storage_identity"] == 0
     assert counts["lookup_accesses"] == 3
     assert counts["mutable_indexed_accesses"] == 2
-    assert counts["cell_accesses"] == 1
+    assert counts["cell_accesses"] == 0
     for table in report["semantic"]["tables"]:
         storage = table["storage"]
-        if storage["kind"] == "cell":
-            assert storage["offset"] == 1
         if storage["kind"] == "state":
             assert storage["stride"] == 7
             assert storage["base"] == first
@@ -70,23 +68,23 @@ def test_storage_roles(audit):
     assert "io/raw" in report["signatures"]
     assert "modes/region/unknown/abs+absy" in report["signatures"]
     for layout in report["layouts"]:
-        assert (layout["mutable_globals"], layout["mutable_bytes"]) == (1, 4)
+        assert (layout["mutable_globals"], layout["mutable_bytes"]) == (1, 22)
         assert layout["unclassified"] == []
         rows = {r["address"]: r for r in layout["storage"].values()}
         root = layout["storage"]["mlir_state"]
-        assert root["bytes"] == 4 and root["kind"] == "struct"
+        assert root["bytes"] == 22 and root["kind"] == "struct"
         members = [r for r in layout["storage"].values() if r["kind"] == "field"]
         assert [m["offset"] for m in members] == [0, members[0]["bytes"]]
         assert all(m["backing"] == "mlir_state" for m in members)
         assert set(root["roles"]) == set().union(*(m["roles"] for m in members))
         field = rows[first]
-        assert field["addresses"] == [first, first + 7, first + 14]
-        assert field["role_addresses"]["io_data_store_data"] == [first + 7]
+        assert field["access_runs"] == [(first + i, first + i + 2) for i in (0, 7, 14)]
+        assert first + 7 in field["role_addresses"]["io_data_store_data"]
         assert field["functions"] == ["play"]
         assert rows[labels["cursor"]]["roles"] == ["predicate_selector_store_data"]
     accesses = report["region_uses"]
     assert not any(use["raw"] for use in accesses)
-    (read,) = [r for r in accesses if r["index"] == 1]
+    (read,) = [r for r in accesses if r["index"] == 7]
     assert read["origins"][0]["targets"] == [first + 7]
     assert read["basis"] == "storage"
 

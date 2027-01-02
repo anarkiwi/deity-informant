@@ -109,12 +109,19 @@ def _freeze(text, names):
 
 
 def _storage(
-    intervals, reserved, stable=False, live=None, operands=None, certified=None, extents=()
+    intervals,
+    reserved,
+    stable=False,
+    live=None,
+    operands=None,
+    certified=None,
+    extents=(),
+    code=None,
 ):
     """Share bytes across functions and through chains of partial overlaps."""
     out = {}
     groups = portable_storage.components(intervals, stable, operands, certified)
-    groups = portable_storage.placed(groups, extents, operands)
+    groups = portable_storage.placed(groups, extents, operands, code)
     for ordinal, (lo, end, runs, ops, lane) in enumerate(groups):
         hi = end - 1
         name = f"memory_{ordinal}" if stable else f"data_{lo:04x}"
@@ -717,7 +724,8 @@ def materialize(mod, states, prologue, *, stable=False, layout=None, preserve_lo
     for op in parts:
         certified.pop(op, None)
     extents = portable_storage.tables(mod)
-    storage = _storage(intervals, reserved, stable, mod.live, operands, certified, extents)
+    code = None if mod.extents is None else mod.insn
+    storage = _storage(intervals, reserved, stable, mod.live, operands, certified, extents, code)
     if parts:
         patched = {storage[u] for op, users in parts.items() if is_write(op) for u in users}
         for op, obj in storage.items():

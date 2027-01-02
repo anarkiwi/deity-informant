@@ -108,15 +108,18 @@ end:
 """
 
 
+def _in_place(info, low, high):
+    """Whether one allocation holds every byte of ``low..high`` at its original offset."""
+    return any(
+        lo <= low and high <= hi and not info["strides"].get(name) and name not in info["indices"]
+        for name, (lo, hi) in info["memory"].items()
+    )
+
+
 def test_interleaved_indexed_and_direct_access(tools, tmp_path):
     labels, image, *units = translated(tools, LANES, {})
     code, _, info = units[0]
-    for key in ("field", "other"):
-        start = labels[key]
-        assert any(
-            bounds == (start, start + 14) and info["strides"].get(name) == 7
-            for name, bounds in info["memory"].items()
-        )
+    assert _in_place(info, labels["field"], labels["other"] + 14)
     plays(tmp_path, image, labels, code, info, 20)
 
 
@@ -124,8 +127,7 @@ def test_uneven_copies_are_ranked_by_address(tools, tmp_path):
     src = LANES.replace("0,7,14", "0,7,13")
     labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
-    start = labels["field"]
-    assert (start, start + 7, start + 13) in info["indices"].values()
+    assert _in_place(info, labels["field"], labels["field"] + 13)
     plays(tmp_path, image, labels, code, info, 20)
 
 
@@ -253,17 +255,15 @@ end:
     plays(tmp_path, image, labels, code, info, 4)
 
 
-def test_isolated_rows_keep_packed_fields(tools, tmp_path):
+def test_isolated_rows_stay_in_place(tools, tmp_path):
     src = LANES.replace("0,7,14", "0,2,4").replace("field+7", "field+2")
     labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
-    start = labels["field"]
-    assert (start, start + 4) in info["memory"].values()
-    assert (start + 1, start + 5) in info["memory"].values()
+    assert _in_place(info, labels["field"], labels["field"] + 5)
     plays(tmp_path, image, labels, code, info, 20)
 
 
-def test_adjacent_rows_require_outer_columns_and_proof(tools, tmp_path):
+def test_adjacent_rows_share_their_table(tools, tmp_path):
     src = LANES.replace("0,7,14", "0,3,6").replace("field+7", "field+3")
     src = src.replace(
         "play:   LDX cursor",
@@ -284,9 +284,8 @@ loop:   LDA anchor,X
     ).replace("14,15,16", "14,15,16,17,18")
     labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
-    start = labels["field"]
-    second = next(name for name, (lo, _) in info["memory"].items() if lo == start + 9)
-    assert info["padding"][second] == tuple((start + i, start + i) for i in (10, 13, 16))
+    for start in (labels["anchor"], labels["field"], labels["field"] + 9):
+        assert _in_place(info, start, start + 8)
     plays(tmp_path, image, labels, code, info, 20)
 
 
@@ -430,7 +429,7 @@ def test_repeated_writable_fields(tools, tmp_path, src, base, stride, frames):
     labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
     first = labels[base] if isinstance(base, str) else base
-    assert (first, first + stride, first + 2 * stride) in info["state"]["fields"].values()
+    assert _in_place(info, first, first + 2 * stride)
     plays(tmp_path, image, labels, code, info, frames)
 
 
@@ -565,11 +564,9 @@ def test_unknown_access_respects_extent():
     assert not storage._pointer_span(memory, (1536, 1792), whole=True)
 
 
-@pytest.mark.parametrize(
-    "low, high, expected", [("0,255,14", "24,0,26", True), ("14,255,0", "26,0,24", False)]
-)
-def test_partial_pointer_selector(tools, tmp_path, low, high, expected):
-    """A sparse selector must preserve the original field ranks in both start states."""
+@pytest.mark.parametrize("low, high", [("0,255,14", "24,0,26"), ("14,255,0", "26,0,24")])
+def test_partial_pointer_selector(tools, tmp_path, low, high):
+    """A sparse selector must reach the original bytes in both start states."""
     src = POINTER_FIELDS.replace(
         "        INX",
         """        TXA
@@ -590,7 +587,7 @@ def test_partial_pointer_selector(tools, tmp_path, low, high, expected):
     ).replace("end:", f"partial_low: .byte {low}\npartial_high: .byte {high}\nend:")
     labels, image, *units = translated(tools, src, {})
     code, _, info = units[0]
-    assert ((0x1800, 0x1907, 0x1A0E) in info["state"]["fields"].values()) == expected
+    assert _in_place(info, 0x1800, 0x1A0E)
     plays(tmp_path, image, labels, code, info, 12)
 
 
@@ -838,3 +835,19 @@ def test_overrun_reads_the_variables_behind_the_table(tools, tmp_path):
     assert alias.endswith(f"_{table:04x}") and f"{alias}[" in code
     assert not info["unmirrored"]
     plays(tmp_path, image, labels, code, info, 12)
+
+
+def test_interleaved_fields_stay_in_their_records():
+    """Fields at one stride share their records' bytes unless instructions lie between them."""
+    fields = [
+        ([(a, a + 1) for a in range(start, start + 21, 7)], [name], storage.Lane(7, 3))
+        for start, name in ((40, "lo"), (41, "hi"))
+    ]
+    code = np.zeros(80, bool)
+    runs = [(40, 42), (47, 49), (54, 56)]
+    assert storage.placed(fields, (), code=code) == [(40, 56, runs, ["lo", "hi"], None)]
+    assert storage.placed(fields, [(40, 61)], code=code) == [(40, 61, runs, ["lo", "hi"], None)]
+    apart = [(40, 55, *fields[0]), (41, 56, *fields[1])]
+    assert storage.placed(fields, [(40, 61)]) == apart
+    code[50] = True
+    assert storage.placed(fields, (), code=code) == apart

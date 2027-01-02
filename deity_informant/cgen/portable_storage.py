@@ -325,21 +325,25 @@ def tables(mod):
     return [(lo + a, lo + a + n) for lo, end in found for a, n in masks.runs(~mod.insn[lo:end])]
 
 
-def placed(groups, extents, operands=None):
+def placed(groups, extents, operands=None, code=None):
     """Keep tables where the program has them, as ``(low, end, runs, ops, lane)`` rows.
 
     Flat storage covers the whole of every table it touches, and the variables there stay
-    in place inside it. An instruction operand belongs to its code.
+    in place inside it, as do the fields of interleaved records. An instruction operand
+    belongs to its code, and bytes with instructions (``code``) between them stay a lane.
     """
     spans = [(runs[0][0], runs[-1][1]) for runs, _, _ in groups]
-    flat = [b > a + 1 and not layout for (a, b), (_, _, layout) in zip(spans, groups, strict=True)]
+    flat = [
+        b > a + 1 and (not layout or code is not None and not code[a:b].any())
+        for (a, b), (_, _, layout) in zip(spans, groups, strict=True)
+    ]
     clusters = _clusters([span for span, whole in zip(spans, flat, strict=True) if whole], extents)
     starts = [a for a, _ in clusters]
     rows = {}
     for i, ((a, b), (runs, ops, layout)) in enumerate(zip(spans, groups, strict=True)):
         home = bisect_right(starts, a) - 1
-        code = not flat[i] and operands is not None and operands[a]
-        if home < 0 or b > clusters[home][1] or code:
+        operand = not flat[i] and operands is not None and operands[a]
+        if home < 0 or b > clusters[home][1] or operand:
             rows[i, None] = a, b, runs, ops, layout
         else:
             row = rows.setdefault((None, home), (*clusters[home], [], [], None))

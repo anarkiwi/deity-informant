@@ -6,7 +6,14 @@ from contextvars import ContextVar
 import numpy as np
 from llvm_irbridge.ir import type_list
 
-from . import arithmetic, portable_arrays, portable_cursors, portable_inventory, portable_origins
+from . import (
+    arithmetic,
+    portable_arrays,
+    portable_cursors,
+    portable_inventory,
+    portable_origins,
+    portable_storage,
+)
 from .func import is_write
 
 enabled = ContextVar("storage_inventory", default=False)
@@ -22,7 +29,7 @@ def collect():
         enabled.reset(token)
 
 
-def _table(fn, op, obj, row, words):
+def _table(fn, op, obj, row, words, runs=()):
     if not obj or obj.name != row["object"]:
         row.update(recovered=False, reason="missing_storage")
         return
@@ -51,6 +58,8 @@ def _table(fn, op, obj, row, words):
             storage["addresses"] = obj.lane.points
         else:
             storage["stride"] = obj.lane.step
+    elif (reached := portable_storage.lane(runs)) and reached.step:
+        storage["stride"] = reached.step
     row.update(storage=storage, kind="fixed" if base or direct is not None else "computed")
     pending, seen, bases = [address], set(), {}
     while pending:
@@ -144,7 +153,8 @@ def _semantic(mod, origins, locations):
                 decisions.setdefault("folded_table_reads", []).append(row)
                 continue
             else:
-                _table(fn, op, mod.storage.get(op), row, evidence["words"])
+                runs = mod.backing_intervals.get(op, ())
+                _table(fn, op, mod.storage.get(op), row, evidence["words"], runs)
             decisions[kind].append(row)
     portable_arrays.refine(mod, decisions["tables"], operations)
     return decisions
