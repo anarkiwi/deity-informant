@@ -265,6 +265,9 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
   of every table its accesses touch, with the variables between them at their original
   offsets, and each name is an alias of its place there. An access past a table's end is a
   run-time condition: it reaches whatever follows, and nothing is copied or mirrored for it.
+  The [layout check](layout-check.md) enforces this on compiled C: it reads the program's
+  memory back through the address of each C object, compares it with the original machine and
+  fails an object that is moved, copied, mirrored, split or packed.
 - A table declaration describes the logical object. The [extent replay tests](../tests/test_extents.py)
   check observable writes past a short declaration against the original machine.
 - The optimizer can promote scratch bytes to SSA when all paths write them

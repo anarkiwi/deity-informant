@@ -36,7 +36,7 @@ def runs(at):
         for k, (low, high) in enumerate(zip([0, *cuts], [*cuts, len(step)])):
             begin = low + (k > 0)
             n = high - begin + 1
-            if n > 1 and step[low] < 1:
+            if n > 1 > step[low]:
                 out.extend((first + i, int(part[i]), 1, 1) for i in range(begin, begin + n))
             elif n > 0:
                 out.append((first + begin, int(part[begin]), n, int(step[low]) if n > 1 else 1))
