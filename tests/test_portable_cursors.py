@@ -6,7 +6,7 @@ import pytest
 from llvm_irbridge import PRINT
 from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from test_portable_origins import _origins
-from deity_informant.cgen import mlir, portable_cursors, portable_origins
+from deity_informant.cgen import portable_cursors, portable_origins
 
 READ = """
   memref.global "private" @a : memref<256xi8>

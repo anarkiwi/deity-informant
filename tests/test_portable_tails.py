@@ -7,7 +7,7 @@ import pytest
 from llvm_irbridge import PRINT
 
 from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
-from deity_informant.cgen import cost, marks, mlir, portable_cost, portable_units
+from deity_informant.cgen import cost, marks, portable_cost, portable_units
 
 SOURCE = """module {
     func.func private @io_write(i16,i8)
