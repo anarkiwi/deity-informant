@@ -279,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "di-lift"
-version = "0.118.0"
+version = "0.119.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "di-py"
-version = "0.118.0"
+version = "0.119.0"
 dependencies = [
  "deity-informant-6502",
  "di-lift",
