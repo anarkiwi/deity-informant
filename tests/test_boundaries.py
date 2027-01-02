@@ -6,6 +6,7 @@ from collections import Counter
 from importlib.util import find_spec
 from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -158,7 +159,7 @@ def _sites(text):
             yield ast.unparse(node)
 
 
-def test_name_inventory():
+def _check_inventory(actual):
     inventory = (ROOT / "tests/name_sites.txt").read_text().splitlines()
     expected = Counter()
     for line in inventory:
@@ -167,13 +168,18 @@ def test_name_inventory():
             assert reason
         else:
             expected[path, line] += 1
+    assert actual == expected
+
+
+def test_name_inventory():
     actual = Counter(
         (name, site) for name, p in _package().items() for site in _sites(p.read_text())
     )
-    assert actual == expected
-    added = Counter(
-        ("deity_informant/cgen/layout.py", site) for site in _sites('name.startswith("new_")')
-    )
-    assert (actual + added) - expected == {
-        ("deity_informant/cgen/layout.py", "name.startswith('new_')"): 1
-    }
+    _check_inventory(actual)
+    for source in ('name.startswith("new_")', "import re", "from re import search"):
+        added = Counter(("extra.py", site) for site in _sites(source))
+        with pytest.raises(AssertionError):
+            _check_inventory(actual + added)
+    actual.pop(next(iter(actual)))
+    with pytest.raises(AssertionError):
+        _check_inventory(actual)
