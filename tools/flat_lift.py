@@ -20,14 +20,16 @@ class State(NamedTuple):
 
 
 class Call(NamedTuple):
-    """One reference call: its bounds, ordered device accesses and the state it leaves, and
-    whether the emulator saw it reach code that no earlier call did."""
+    """One reference call: its bounds, ordered device accesses and the state it leaves,
+    whether the emulator saw it reach code that no earlier call did, and the state it starts
+    from where the host replaced the one the call before left."""
 
     entry: int
     stop: int
     ports: tuple
     after: State
     fresh: bool = False
+    before: State | None = None
 
 
 def _same(state):
@@ -47,7 +49,8 @@ def replay(run, state, calls, *, enter=_same, defined=None, **options):
     for n, call in enumerate(calls):
         inputs = bytes(value for kind, _, value in call.ports if kind == "in")
         try:
-            got = run(*enter(state), call.entry, call.stop, limit=LIMIT, inputs=inputs, **options)
+            begin = enter(call.before or state)
+            got = run(*begin, call.entry, call.stop, limit=LIMIT, inputs=inputs, **options)
         except Unlifted:
             return n
         registers, expected = (_masked(state.registers, defined) for state in (got, call.after))

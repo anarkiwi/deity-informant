@@ -1,7 +1,7 @@
 """Generated C of a deity-informant wheel, kept as a reference and diffed against one.
 
 Covers every ``cgen.translate`` the named test files make: ``.c``, ``.h`` and ``info``
-without timings.
+without timings, and the C of every flat program they compile.
 """
 
 import argparse
@@ -171,30 +171,41 @@ def pytest_configure(config):
     """Plugin (``-p cgenref`` with ``$CGENREF_DUMP`` set): each ``cgen.translate`` result
     written under ``$CGENREF_DUMP``, named by the digest of its arguments, or with
     ``$CGENREF_BY_TEST`` by its test and place among the test's calls (a change of how a
-    test calls it then still meets the reference)."""
+    test calls it then still meets the reference). The C of a flat program is always named
+    by its test and place."""
     out = os.environ.get(DUMP)
     if not out:
         return
-    from deity_informant import cgen  # pylint: disable=import-outside-toplevel
+    from deity_informant import cgen, portable_replay  # pylint: disable=import-outside-toplevel
 
-    inner = cgen.translate
+    inner, emit = cgen.translate, portable_replay.emit
 
     made = {}
+
+    def place(kind):
+        test = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" ", 1)[0]
+        made[kind, test] = made.get((kind, test), 0) + 1
+        return f"{kind}{test}#{made[kind, test]}".encode()
 
     def translate(*a, **kw):
         result = inner(*a, **kw)
         h = hashlib.sha256()
         if os.environ.get(BY_TEST):
-            test = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" ", 1)[0]
-            made[test] = made.get(test, 0) + 1
-            h.update(f"{test}#{made[test]}".encode())
+            h.update(place(""))
         else:
             digest(h, (a, kw))
         write(pathlib.Path(out), h.hexdigest()[:24], *result)
         return result
 
-    cgen.translate = translate
+    def flat(*a, **kw):
+        result = emit(*a, **kw)
+        name = hashlib.sha256(place("flat ")).hexdigest()[:24]
+        write(pathlib.Path(out), name, result.source, result.header, {})
+        return result
+
+    cgen.translate, portable_replay.emit = translate, flat
     config.add_cleanup(lambda: setattr(cgen, "translate", inner))
+    config.add_cleanup(lambda: setattr(portable_replay, "emit", emit))
 
 
 if __name__ == "__main__":

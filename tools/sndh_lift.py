@@ -4,7 +4,7 @@ import argparse
 from contextlib import contextmanager
 from pathlib import Path
 
-from deity_informant_68000 import FETCH_BYTES, M68000, Registers
+from deity_informant_68000 import M68000, Registers
 from deity_informant_emitc import emit
 import flat_lift
 from flat_lift import Call, State
@@ -181,13 +181,7 @@ def reference(state, count):
 
 def program(state):
     """An empty program for ``state`` whose accesses past the RAM go to the host."""
-    return Program(
-        M68000,
-        register_bytes=len(state.registers),
-        fetch_bytes=FETCH_BYTES,
-        address_bits=24,
-        memory_bytes=len(state.memory),
-    )
+    return Program(M68000, memory_bytes=len(state.memory))
 
 
 def lift(song, tune, count, *, progress=True):

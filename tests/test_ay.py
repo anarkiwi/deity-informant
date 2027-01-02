@@ -88,7 +88,7 @@ def test_patched_operand(code, at, width):
         memory[song.init + at : song.init + at + width] = value.to_bytes(width, "little")
         return bytes(memory), state.registers, song.init, lifter.STOP
 
-    program = Program(lifter.Z80, register_bytes=len(state.registers), fetch_bytes=4)
+    program = Program(lifter.Z80)
     with compiled_after(program, patched(0x10 if width == 1 else 0x9110)) as runner:
         with pytest.raises(Unlifted):
             runner.run(*patched(0x77 if width == 1 else 0x8004), limit=9)
@@ -151,6 +151,6 @@ def test_refusals():
     (song,) = ay.parse(container(b"\x3c\xc9"))
     call = next(lifter.reference(song, 0))
     wrong = call._replace(after=lifter.start(song))
-    program = Program(lifter.Z80, register_bytes=len(call.after.registers), fetch_bytes=4)
+    program = Program(lifter.Z80)
     with pytest.raises(AssertionError, match="differs"):
         flat_lift().replay(program.run, wrong.after, [wrong], enter=lifter.enter, discover=True)

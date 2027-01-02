@@ -68,7 +68,7 @@ def lift(song, count, *, progress=True):
     calls = list(
         tqdm(reference(song, count), "Emulate", count + 1, unit="call", disable=not progress)
     )
-    program = Program(Z80, register_bytes=REGISTERS.size, fetch_bytes=4)
+    program = Program(Z80)
     return flat_lift.lift(program, start(song), calls, enter=enter, progress=progress), calls
 
 

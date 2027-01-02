@@ -37,12 +37,7 @@ done:  NOP
 
 
 def _program():
-    return wholeprog.PortableProgram(
-        Nmos,
-        register_bytes=len(call_layout.INITIAL),
-        fetch_bytes=call_layout.MAX_INSTRUCTION,
-        scalar_temporaries=True,
-    )
+    return wholeprog.PortableProgram(Nmos)
 
 
 def test_provider_slots_call_and_snapshot():
@@ -101,8 +96,17 @@ def test_layout_and_bounds():
     memory, labels = _routine()
     entry = labels["entry"]
     program = _program()
+    assert (program.register_bytes, program.fetch_bytes, program.stride) == (
+        len(call_layout.INITIAL),
+        call_layout.MAX_INSTRUCTION,
+        8,
+    )
+    with pytest.raises(TypeError, match="Provider"):
+        Program(type("Duck", (), {"effects": Nmos.effects, "register_bytes": 8}))
     with pytest.raises(ValueError, match="layout"):
-        Program(Nmos, register_bytes=0, fetch_bytes=1)
+        Program(Nmos, memory_bytes=1)
+    with pytest.raises(ValueError, match="address width"):
+        Program(_tiny((), address_bits=32))
     with pytest.raises(ValueError, match="image"):
         program.discover(b"", [0])
     with pytest.raises(ValueError, match="outside"):
@@ -121,21 +125,30 @@ def test_layout_and_bounds():
         program.discover(bytes([2]) * 65536, [0])
 
 
-def _tiny(ops):
-    class Tiny:
+def _tiny(ops, **facts):
+    class Tiny(ir.Provider):
+        name = "tiny"
+        register_bytes = 2
+        fetch_bytes = 1
+        address_bits = facts.get("address_bits", 8)
+
         @staticmethod
         def effects(site, data):
             at = ir.Value("c", site.pc.offset, 1, ())
             fetch = ir.Access(0, 0, "fetch", "opcode", 1, at)
             return ir.Instruction(site, (ir.Span(site.pc, 1),), ops, (fetch,))
 
-    return Program(Tiny, register_bytes=2, fetch_bytes=1, address_bits=8)
+    return Tiny
+
+
+def _program_of(ops):
+    return Program(_tiny(ops))
 
 
 def test_widened_arithmetic_and_wrapping_pc():
     byte = ir.Value("r", 0, 1, ())
     word = ir.Value("r", 0, 2, ())
-    program = _tiny(
+    program = _program_of(
         (
             ir.Op(ir.Opcode.INT_MULT, (byte, byte), word),
             ir.Op(ir.Opcode.BRANCH, (), aux=0),
@@ -162,7 +175,7 @@ def test_widened_arithmetic_and_wrapping_pc():
     ],
 )
 def test_reject_invalid_effects(opcode, space, offset, width, error):
-    program = _tiny((ir.Op(opcode, (ir.Value(space, offset, width, ()),)),))
+    program = _program_of((ir.Op(opcode, (ir.Value(space, offset, width, ()),)),))
     with pytest.raises(ValueError, match=error):
         program.discover(bytes(256), [0])
 
@@ -188,11 +201,7 @@ done:  NOP
     image = bytearray(memory)
     image[0xD0FE:0xD102] = bytes.fromhex("aa bb cc dd")
     program = wholeprog.PortableProgram(
-        Nmos,
-        register_bytes=len(call_layout.INITIAL),
-        fetch_bytes=call_layout.MAX_INSTRUCTION,
-        scalar_temporaries=True,
-        volatile=((0x3000, 0x3002), (0x3010, 0x3012), (0xD101, 0xE000)),
+        Nmos, volatile=((0x3000, 0x3002), (0x3010, 0x3012), (0xD101, 0xE000))
     )
     args = bytes(image), call_layout.INITIAL, labels["entry"], labels["done"]
     options = {"limit": 99, "inputs": b"\x11\x22"}
@@ -209,4 +218,4 @@ done:  NOP
     with compiled(program) as runner:
         assert runner.run(*args, **options) == result
     with pytest.raises(ValueError, match="volatile range"):
-        Program(Nmos, register_bytes=8, fetch_bytes=3, volatile=((5, 5),))
+        Program(Nmos, volatile=((5, 5),))

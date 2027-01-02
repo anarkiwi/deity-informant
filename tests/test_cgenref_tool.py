@@ -14,6 +14,7 @@ import cgenref  # noqa: E402 pylint: disable=wrong-import-position,import-error
 
 import wholeprog_progs as W  # noqa: E402 pylint: disable=wrong-import-position
 from deity_informant import cgen  # noqa: E402 pylint: disable=wrong-import-position
+from deity_informant import portable_replay  # noqa: E402 pylint: disable=wrong-import-position
 
 
 def _hex(obj):
@@ -130,3 +131,21 @@ def test_split_translations_are_written_as_one_text(tmp_path):
     """A translation as units ``{file: text}`` is written as one ``.c``, unit by unit."""
     cgenref.write(tmp_path, "n", {"b.c": "B\n", "a.c": "A\n"}, "h", {"times": {}})
     assert (tmp_path / "n.c").read_text() == "/* a.c */\nA\n/* b.c */\nB\n"
+
+
+def test_plugin_dumps_flat_programs_by_test_and_place(tmp_path, monkeypatch):
+    def fake(text):
+        return SimpleNamespace(source=f"c {text}", header=f"h {text}")
+
+    monkeypatch.setenv(cgenref.DUMP, str(tmp_path))
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/test_flat.py::test_one (call)")
+    monkeypatch.setattr(portable_replay, "emit", fake)
+    cleanups = []
+    cgenref.pytest_configure(SimpleNamespace(add_cleanup=cleanups.append))
+    assert [portable_replay.emit(text).source for text in ("a", "a", "b")] == ["c a", "c a", "c b"]
+    for f in cleanups:
+        f()
+    assert portable_replay.emit is fake
+    sources = sorted((tmp_path / p.name).read_text() for p in tmp_path.glob("*.c"))
+    assert sources == ["c a", "c a", "c b"]
+    assert sorted(p.read_text() for p in tmp_path.glob("*.h")) == ["h a", "h a", "h b"]

@@ -4,6 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+  - package-ecosystem: pip
+    directory: "/docker"
+    schedule:
+      interval: weekly
   - package-ecosystem: cargo
     directory: "/"
     schedule:
@@ -20,6 +24,10 @@ updates:
       - dependency-name: "ubuntu"
         # non-LTS releases (LTS = even year, .04)
         versions: [">= 24.05, < 26.04", "> 26.04, < 28.04"]
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
