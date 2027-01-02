@@ -250,16 +250,16 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "deity-informant-6502"
-version = "0.2.1"
-source = "git+https://github.com/anarkiwi/deity-informant-6502?tag=v0.2.1#a51ddd142d3f498295153a50feee752106ee6eb2"
+version = "0.2.6"
+source = "git+https://github.com/anarkiwi/deity-informant-6502?tag=v0.2.6#c3c9f3cd07d2f366104c6cf31d06a4f44334ecca"
 dependencies = [
  "deity-informant-ir",
 ]
 
 [[package]]
 name = "deity-informant-analysis"
-version = "0.2.1"
-source = "git+https://github.com/anarkiwi/deity-informant-analysis?tag=v0.2.1#fbcd0e18921f52d032dad4e5925e2c71bb603ce3"
+version = "0.2.4"
+source = "git+https://github.com/anarkiwi/deity-informant-analysis?tag=v0.2.4#896a9b655db4ef6f6795d86b36bc52cdb67feb40"
 dependencies = [
  "deity-informant-6502",
  "deity-informant-ir",
@@ -270,8 +270,8 @@ dependencies = [
 
 [[package]]
 name = "deity-informant-ir"
-version = "0.1.0"
-source = "git+https://github.com/anarkiwi/deity-informant-ir?tag=v0.1.0#5d397ad816ce7fef742d29cd3071a6a4be2be553"
+version = "0.1.5"
+source = "git+https://github.com/anarkiwi/deity-informant-ir?tag=v0.1.5#dbcead4c433830caa09897266ef7248f2874e713"
 dependencies = [
  "serde",
  "serde_json",

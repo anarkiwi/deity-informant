@@ -10,8 +10,8 @@ authors = ["Josh Bailey <josh@overlyspecific.com>"]
 repository = "https://github.com/anarkiwi/deity-informant"
 
 [workspace.dependencies]
-di-pcode = { package = "deity-informant-6502", git = "https://github.com/anarkiwi/deity-informant-6502", tag = "v0.2.1" }
-di-analysis = { package = "deity-informant-analysis", git = "https://github.com/anarkiwi/deity-informant-analysis", tag = "v0.2.1", features = ["nmos"] }
+di-pcode = { package = "deity-informant-6502", git = "https://github.com/anarkiwi/deity-informant-6502", tag = "v0.2.6" }
+di-analysis = { package = "deity-informant-analysis", git = "https://github.com/anarkiwi/deity-informant-analysis", tag = "v0.2.4", features = ["nmos"] }
 
 [profile.release]
 lto = "fat"

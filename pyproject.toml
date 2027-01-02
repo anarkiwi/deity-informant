@@ -24,7 +24,7 @@ dependencies = [
     "jennings>=0.59.0",
     "deity-informant-ir>=0.1.4,<0.2",
     "deity-informant-6502>=0.2.3,<0.3",
-    "deity-informant-analysis[nmos]>=0.2.1,<0.3",
+    "deity-informant-analysis[nmos]>=0.2.4,<0.3",
     "deity-informant-evidence[cpu]>=0.1.0,<0.2",
     "deity-informant-memory>=0.1.0,<0.2",
     "msgspec>=0.19",
@@ -44,7 +44,7 @@ dependencies = [
 disasm = ["dejennings>=0.15.0"]
 ghidra = ["pypcode"]
 quality = ["pyelftools"]
-dev = ["deity-informant-zil>=0.7,<0.8", "pystoneburner>=0.5,<0.6", "stoneburner-mlir>=0.3.2,<0.4", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pysayme>=0.25", "pyfixturecache>=0.1,<0.2", "import-linter", "deptry", "pyyaml"]
+dev = ["deity-informant-zil>=0.7,<0.8", "pystoneburner>=0.5,<0.6", "stoneburner-mlir>=0.3.2,<0.4", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pysayme>=0.25", "pyfixturecache>=0.1,<0.2", "import-linter", "deptry", "pyyaml", "packaging"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/deity-informant"
