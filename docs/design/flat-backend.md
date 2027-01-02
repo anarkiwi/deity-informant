@@ -82,9 +82,5 @@ small enough to read in one sitting.
   those of an interpreter with pre-decoded instructions.
 - The static graph leaves indirect destinations, returns and multi-variant
   sites unresolved (`portable.py:140`, `graph`).
-- `wholeprog.py:21` re-exports `portable.Program` as `PortableProgram`, so the
-  flat backend is reachable from the module whose docstring is "Whole-program
-  lifting to optimized, executable P-Code (native …)". Only two tests use that
-  alias.
 - The name. See [the terms](README.md#terms-used-here) and
   [review.md](review.md#f2-two-pipelines-one-name).

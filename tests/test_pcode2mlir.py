@@ -1,7 +1,7 @@
-"""tools/pcode2c.py, pcode2mlir.py, structure.py and cplay.py: lifted programs printed as C and
-as structured C, compiled and played against the reference interpreter."""
+"""Replay lifted C99 with structured control flow or explicit labels and slice both."""
 
 import ctypes
+import pickle
 import shutil
 import subprocess
 
@@ -10,14 +10,12 @@ import pytest
 import cmetrics
 import cplay
 import cslice as slicer
-import pcode2c
 import pcode2mlir
-import structure
 import wholeprog_progs as W
 from _common import locked
 from deity_informant_evidence import trace
 from deity_informant import NATIVE, wholeprog
-from deity_informant.words import words
+from deity_informant.cgen import mlir as cgen_mlir
 
 pytestmark = pytest.mark.skipif(
     not NATIVE or not shutil.which("gcc"), reason="needs the native extension and gcc"
@@ -76,7 +74,7 @@ def fixture_mlir(tmp_path_factory):
     """The toolchain of the MLIR tools: ``PATH`` or else the ``di-mlir`` image,
     built here when Docker lacks it; skips without either."""
     with locked(tmp_path_factory):
-        tools = structure.runner(build=True)
+        tools = cgen_mlir.runner(build=True)
     if tools is None:
         pytest.skip("needs mlir-opt or Docker")
     return tools
@@ -104,36 +102,39 @@ def play(tmp_path, text, img, pc, inputs):
 
 
 @pytest.mark.parametrize("name", sorted(PROGRAMS))
-def test_c_matches_reference(name, tmp_path):
+@pytest.mark.parametrize("structured", [False, True])
+def test_c_matches_reference(name, structured, mlir, tmp_path):
     img, pc, inputs, funcs = lifted(name)
-    play(tmp_path, pcode2c.emit(funcs, pc), img, pc, inputs)
+    text = pcode2mlir.as_c(pcode2mlir.emit(funcs, pc), mlir, structured)
+    assert not cmetrics.unlabeled(text)
+    if name in LOOPS:
+        metrics = cmetrics.metrics(text)
+        assert bool(metrics["loops"]) == structured
+        assert bool(metrics["goto"]) != structured
+    play(tmp_path, text, img, pc, inputs)
 
 
-def test_callee_stack_slots_do_not_clobber_the_caller(tmp_path):
+def test_callee_stack_slots_do_not_clobber_the_caller(mlir, tmp_path):
     img, pc, inputs, funcs = lift_source(NESTED_SLOTS, [0, 1, 7, 0x80])
-    play(tmp_path, pcode2c.emit(funcs, pc), img, pc, inputs)
+    play(
+        tmp_path,
+        pcode2mlir.as_c(pcode2mlir.emit(funcs, pc), mlir, structured=False),
+        img,
+        pc,
+        inputs,
+    )
 
 
-def test_replay_detects_a_mutation(tmp_path):
+def test_replay_detects_a_mutation(mlir, tmp_path):
     """A constant changed in the first ``io_write`` of the C fails its replay."""
     img, pc, inputs, funcs = lifted("jumptab")
-    text = pcode2c.emit(funcs, pc)
-    before, call, after = text.partition("\n  io_write(")
+    text = pcode2mlir.as_c(pcode2mlir.emit(funcs, pc), mlir, structured=False)
+    before, call, after = text.partition("\n    io_write(")
     address, comma, value = after.partition(", ")
     wrong = f"{before}{call}{address}{comma}1 ^ {value}"
     assert wrong != text
     with pytest.raises(AssertionError):
         play(tmp_path, wrong, img, pc, inputs)
-
-
-@pytest.mark.parametrize("name", sorted(PROGRAMS))
-def test_structured_c_matches_reference(name, mlir, tmp_path):
-    img, pc, inputs, funcs = lifted(name)
-    text = structure.structure(pcode2mlir.emit(funcs, pc), mlir)
-    assert "goto" not in text and "cf." not in text
-    if name in LOOPS:
-        assert {"while", "for"} & set(words(text))
-    play(tmp_path, text, img, pc, inputs)
 
 
 def vn(kind, off, size):
@@ -210,21 +211,17 @@ UNARY = {
 
 
 def check_ops(tmp_path, mlir, fn, cases):
-    """Both printers' ``play`` on ``fn`` for each ``(memory patch, wanted result at $20)``."""
-    texts = {
-        "c": pcode2c.emit([fn], 0x1000),
-        "mlir": structure.structure(pcode2mlir.emit([fn], 0x1000), mlir),
-    }
-    libs = {kind: compiled(tmp_path, kind, text) for kind, text in texts.items()}
-    for patch, skip, want in cases:
-        for kind, (lib, m) in libs.items():
-            if kind in skip:
-                continue
+    """Execute each operand combination with both control-flow settings."""
+    module = pcode2mlir.emit([fn], 0x1000)
+    for structured in (True, False):
+        text = pcode2mlir.as_c(module, mlir, structured)
+        lib, m = compiled(tmp_path, str(structured), text)
+        for patch, want in cases:
             m[:] = bytes(65536)
             for at, data in patch.items():
                 m[at : at + len(data)] = data
             lib.play()
-            assert bytes(m[0x20 : 0x20 + len(want)]) == want, (kind, patch)
+            assert bytes(m[0x20 : 0x20 + len(want)]) == want, (structured, patch)
 
 
 @pytest.mark.parametrize("name", sorted(UNARY))
@@ -234,7 +231,6 @@ def test_unary_op_semantics(name, mlir, tmp_path):
     cases = [
         (
             {0x10: a.to_bytes(size, "little")},
-            (),
             (meaning(a) & (1 << 8 * out) - 1).to_bytes(out, "little"),
         )
         for a in VALUES[size]
@@ -250,11 +246,8 @@ def test_op_semantics(name, mlir, tmp_path):
     for a in VALUES[sizes[0]]:
         for b in VALUES[sizes[1]]:
             patch = {0x10: a.to_bytes(sizes[0], "little"), 0x14: b.to_bytes(sizes[1], "little")}
-            skip = (
-                ("c",) if name.startswith(("INT_LEFT", "INT_RIGHT")) and b >= 8 * sizes[0] else ()
-            )
             want = (meaning(a, b, sizes[0]) & (1 << 8 * out) - 1).to_bytes(out, "little")
-            cases.append((patch, skip, want))
+            cases.append((patch, want))
     check_ops(tmp_path, mlir, fn, cases)
 
 
@@ -270,10 +263,14 @@ def fixture_framac(tmp_path_factory):
 @pytest.mark.parametrize("structured", [False, True])
 def test_slice_matches_reference_and_shrinks(structured, mlir, framac, tmp_path):
     img, pc, inputs, funcs = lifted("countdown")
-    text = pcode2c.emit(funcs, pc)
-    if structured:
-        text = structure.structure(pcode2mlir.emit(funcs, pc), mlir)
-    sliced = slicer.slice_c(text)
+    src, out = tmp_path / "lift.pkl", tmp_path / "program.c"
+    src.write_bytes(pickle.dumps(funcs))
+    fmt = "c" if structured else "labels"
+    pcode2mlir.main([str(src), "--entry", hex(pc), "--format", fmt, "-o", str(out)])
+    text = out.read_text(encoding="utf-8")
+    result = tmp_path / "slice.c"
+    slicer.main([str(out), "-o", str(result)])
+    sliced = result.read_text(encoding="utf-8")
     assert "_slice_" not in sliced and "sid_bus" not in sliced
     before, after = cmetrics.metrics(text), cmetrics.metrics(sliced)
     assert after["statements"] < before["statements"]

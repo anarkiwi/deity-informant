@@ -687,7 +687,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
         elif o.name == "memref.load" and w == 8:
             a = self.address(o)
             pts = self.points(a)
-            r = self.mod.fx(self.name).sets.get(self.const_of(a)) or (
+            r = self.mod.sets.get(self.const_of(a)) or (
                 self.mod.mem.hull(*self.iv(a)) if pts is None else self.mod.mem.hull_at(pts)
             )
             r = meet(r, self.mod.loaded_iv(self, o) or r)
@@ -1011,7 +1011,7 @@ class Func(mlir.Values):  # pylint: disable=too-many-instance-attributes,too-man
             return self.kvals
         if (got := self.mod.records.spaced(self, v)) is not None and got.values is not None:
             return got.values
-        mod, regs = self.mod, self.mod.fx(self.name).regs
+        mod, regs = self.mod, self.mod.regs
         for d in self.loads_in(a):
             b = self.address(d)
             c, rest = self.split(b)

@@ -1,4 +1,4 @@
-"""The native lifter's rows of a machine's read model (``docs/wholeprog.md``, *Devices*)."""
+"""The native lifter's rows of a machine's read model (``docs/wholeprog.md``, *Python*)."""
 
 import numpy as np
 from retrochipmap.reads import State, submasks

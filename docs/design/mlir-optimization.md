@@ -40,21 +40,20 @@ later.
 
 ## The schedules
 
-Passes run at four levels. Each schedule is defined where it is used; there is
-no one list.
+Passes run at four levels. The production MLIR and LLVM pipelines are defined in `cgen/schedules.py`.
 
 | # | Where defined | Schedule | Runs |
 |---|---|---|---|
 | 1 | `crates/di-lift/src/opt/` | constants, numbering, liveness, cleanup, checkpoints | Inside the native lift, on P-Code |
-| 2 | `cgen/mlir.py:26`–`:32` `OPTIMIZE` | `canonicalize, mem2reg, inline, symbol-dce, canonicalize, cse, sccp, canonicalize, cse` | Once, then again for each round in which a `no_inline` callee is left with one call site (`mlir.py:63`) |
-| 3 | `cgen/llvmopt.py:47` `LOWER` | `convert-arith-to-llvm, convert-cf-to-llvm, convert-func-to-llvm, convert-ub-to-llvm, reconcile-unrealized-casts, ensure-debug-info-scope-on-llvm-func`, then `mlir-translate --mlir-to-llvmir` | Every `combined` call |
-| 4 | `cgen/llvmopt.py:39` `MEMORY` | `sccp, correlated-propagation, early-cse<memssa>, gvn (scalar only), dse` | `Module.combine` |
-| 5 | `cgen/llvmopt.py:63` `OVERWRITTEN` | `early-cse<memssa>, dse` | `Module.simplify` |
-| 6 | `cgen/llvmopt.py:25` `PASSES` | `instcombine, early-cse, correlated-propagation, sink, constraint-elimination, instcombine` | `Module.simplify`, on functions declared pure |
-| 7 | `cgen/llvmopt.py:31` `HEADS` | `break-crit-edges, fix-irreducible` | `Module.simplify` |
-| 8 | `cgen/llvmopt.py:64`–`:65` `RAISE`, `TIDY` | `mlir-translate --import-llvm`; `canonicalize, cse` | Every `combined` call |
-| 9 | `cgen/unused.py:19` `PASSES` | `remove-dead-values, symbol-dce` | `Module.drop_unused`, to a fixpoint |
-| 10 | `cgen/portable.py:869` | `canonicalize, cse, symbol-dce` | `materialize`, per start state |
+| 2 | `cgen/schedules.py` `OPTIMIZE` | `canonicalize, mem2reg, inline, symbol-dce, canonicalize, cse, sccp, canonicalize, cse` | Once, then again for each round in which a `no_inline` callee is left with one call site (`mlir.py:63`) |
+| 3 | `cgen/schedules.py` `LOWER` | `convert-arith-to-llvm, convert-cf-to-llvm, convert-func-to-llvm, convert-ub-to-llvm, reconcile-unrealized-casts, ensure-debug-info-scope-on-llvm-func`, then `mlir-translate --mlir-to-llvmir` | Every `combined` call |
+| 4 | `cgen/schedules.py` `MEMORY` | `sccp, correlated-propagation, early-cse<memssa>, gvn (scalar only), dse` | `Module.combine` |
+| 5 | `cgen/schedules.py` `OVERWRITTEN` | `early-cse<memssa>, dse` | `Module.simplify` |
+| 6 | `cgen/schedules.py` `PASSES` | `instcombine, early-cse, correlated-propagation, sink, constraint-elimination, instcombine` | `Module.simplify`, on functions declared pure |
+| 7 | `cgen/schedules.py` `HEADS` | `break-crit-edges, fix-irreducible` | `Module.simplify` |
+| 8 | `cgen/schedules.py` `RAISE`, `TIDY` | `mlir-translate --import-llvm`; `canonicalize, cse` | Every `combined` call |
+| 9 | `cgen/schedules.py` `UNUSED` | `remove-dead-values, symbol-dce` | `Module.drop_unused`, to a fixpoint |
+| 10 | `cgen/schedules.py` `MATERIALIZE` | `canonicalize, cse, symbol-dce` | `materialize`, per start state |
 | 11 | `deity-informant-emitc` | verification by `mlir-opt`; then its own tails, outline, induction, lifetime and record rewrites | `emit` |
 
 `tools/lab/` records the compiler calls of a lift and compares alternative
@@ -186,3 +185,12 @@ the others.
 - `cgen/structure.deep` runs rendering on a thread with a 256 MiB stack and a
   recursion limit of 100,000 (`cgen/structure.py:12`), because SSA traversal in
   `func.py` recurses once per value.
+
+## Offline optimizer checks
+
+Use `cgen.mlirprofile.capture(text).plain()` to store generic MLIR with
+structural operation identities, source locations and dialect counts.
+`mlirprofile.verify(record)` reparses the module and detects changes to the
+saved evidence. This lets an offline reader verify a saved optimizer result
+without rerunning the lift. `test_optimizer` and `test_tampered_operation`
+exercise this API.

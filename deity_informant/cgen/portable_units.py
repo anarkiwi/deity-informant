@@ -5,6 +5,9 @@ from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 
+from deity_informant_emitc import locations as locs
+from deity_informant_emitc import Options, emit
+
 from . import (
     mlir,
     portable_devices,
@@ -149,7 +152,9 @@ def _bus_aliases(ops):
         if fn.name == "func.func":
             for block in fn.regions[0]:
                 for op in block.ops:
-                    if op.name != "func.call" or not op.where.startswith(('"bus:', '"bus"')):
+                    if op.name != "func.call" or not (
+                        locs.has(op.where, "bus") or op.where == locs.encode("bus")
+                    ):
                         continue
                     host = op.prop("callee")
                     if host in ("@io_read", "@io_write"):
@@ -179,7 +184,6 @@ def compile_units(
     tables=None,
 ):
     """Compile one common code body and one header per state. The state unit owns data."""
-    from deity_informant_emitc import Options, emit  # pylint: disable=import-outside-toplevel
 
     relocatable = getattr(sites.mod, "proof", None) is None
 

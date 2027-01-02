@@ -17,6 +17,7 @@ from deity_informant_6502.call_layout import ENTRY_FLAGS, ENTRY_SP, INITIAL, REG
 from deity_informant_6502.isa import REGISTER_NAMES
 from deity_informant_analysis import masks
 
+from deity_informant_emitc import locations as locs
 from .._native import NREG  # pylint: disable=import-error
 from ..integer_ops import BIN, CMP, SHIFT, ty
 
@@ -72,7 +73,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
     def put(self, text):
         """Append an operation line, located at the instruction it is emitted for and the
         lift node holding it (function and plan node)."""
-        loc = f' loc("{self.pc:#06x}"("{self.fi}:{self.node}"))' if self.pc else ""
+        loc = f" loc({locs.address(self.pc, locs.encode(self.fi,self.node),4)})" if self.pc else ""
         self.lines.append(f"    {text}{loc}")
 
     def op(self, text):
@@ -442,7 +443,7 @@ class Body:  # pylint: disable=too-many-instance-attributes
         if loc and text.startswith(prefix):
             kind = text[len(prefix) :].partition(" ")[0]
             if kind != "arith.constant":
-                self.lines[-1] = f'{text} loc("register:{slot}:{kind}"({origin})'
+                self.lines[-1] = f'{text} loc({locs.encode("register",slot,kind)}({origin})'
 
     def emit(self):
         """The MLIR text of the function."""

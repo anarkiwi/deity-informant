@@ -9,10 +9,9 @@ when there is one.
 
 import argparse
 import sys
-from collections import Counter
 from pathlib import Path
 
-import ctree
+from deity_informant import ctree
 from deity_informant import batch
 
 COLUMNS = ("lines", "statements", "if", "goto", "switch", "loops", "int32_t variables")
@@ -21,17 +20,17 @@ COLUMNS = ("lines", "statements", "if", "goto", "switch", "loops", "int32_t vari
 def metrics(text):
     """The metrics of C ``text`` by column."""
 
-    nodes = [*ctree.walk(ctree.parse(text))]
-    kinds = Counter(n.type for n in nodes)
+    root = ctree.parse(text)
+    counts = ctree.control(root)
     return {
         "lines": len(text.splitlines()),
         "statements": sum(line.rstrip().endswith(";") for line in text.splitlines()),
-        "if": kinds["if_statement"],
-        "goto": kinds["goto_statement"],
-        "switch": kinds["switch_statement"],
-        "loops": sum(kinds[f"{loop}_statement"] for loop in ("for", "do", "while")),
+        "if": counts["ifs"],
+        "goto": counts["gotos"],
+        "switch": counts["switches"],
+        "loops": counts["loops"],
         "int32_t variables": sum(
-            n.type == "declaration" and ctree.text(n, "type") == "int32_t" for n in nodes
+            n.type == "declaration" and ctree.text(n, "type") == "int32_t" for n in ctree.walk(root)
         ),
     }
 

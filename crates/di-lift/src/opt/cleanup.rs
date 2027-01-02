@@ -10,8 +10,10 @@ use rustc_hash::FxHashMap;
 /// straight-line chains; each round removes an op or a block or retargets an edge past a
 /// forwarding block, and none adds ops, so the rounds end.
 pub fn cleanup(f: &mut Function) {
+    let mut remaining = f.blocks.iter().map(|b| b.ops.len() + 1).sum::<usize>();
     loop {
         let mut changed = false;
+        let mut site = f.pc;
         for bi in 0..f.blocks.len() {
             let ops = &mut f.blocks[bi].ops;
             let n = ops.len();
@@ -54,7 +56,10 @@ pub fn cleanup(f: &mut Function) {
             for op in &mut b.ops {
                 if matches!(op.opc, Opc::Branch | Opc::CBranch) {
                     let t = resolve(op.aux);
-                    changed |= t != op.aux;
+                    if t != op.aux {
+                        changed = true;
+                        site = op.pc;
+                    }
                     op.aux = t;
                 }
             }
@@ -105,6 +110,11 @@ pub fn cleanup(f: &mut Function) {
         if !changed {
             break;
         }
+        assert!(
+            remaining > 0,
+            "control flow cleanup did not settle at {site:#06x}"
+        );
+        remaining -= 1;
     }
 }
 

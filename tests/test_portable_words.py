@@ -7,7 +7,8 @@ import pytest
 from test_cgen import fixture_tools  # noqa: F401  pylint: disable=unused-import
 from deity_informant_emitc import emit
 from llvm_irbridge import PRINT
-from deity_informant.cgen import inventory, mlir, portable_units, portable_views
+from deity_informant_emitc import locations
+from deity_informant.cgen import mlir, portable_units, portable_views
 
 
 def _module(tools, source, helper=portable_views._join("pack")):
@@ -75,7 +76,7 @@ def test_loop_word_and_exit(tools, tmp_path):
     assert [t for _, t in end.args] == ["i16"]
     assert not any(op.name in ("func.call", "arith.trunci", "arith.shrui") for op in body.ops)
     assert sum(op.name == "arith.trunci" for op in end.ops) == 2
-    assert '"words:81"' in inventory._locations({None: result.source_map})
+    assert '"words:81"' in locations.view_tags({None: result.source_map})
     assert any(
         '"joined"' in loc and '"advanced"' in loc
         for locs in result.source_map.values()

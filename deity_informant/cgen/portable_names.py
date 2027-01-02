@@ -2,6 +2,7 @@
 
 from deity_informant_6502.isa import REGISTER_NAMES
 
+from deity_informant_emitc import locations as locs
 from . import emit
 
 _REGISTER = {
@@ -21,38 +22,30 @@ def _register(slot):
     return _REGISTER.get(slot)
 
 
-def _destination(origin):
-    """``(register, operation, pc)`` of a ``"register:N:op"("0xPC"`` name, None without one."""
-    _, _, rest = origin.partition('"register:')
-    name, mark, rest = rest.partition('"("0x')
-    slot, _, kind = name.partition(":")
-    return (int(slot), kind, rest.partition('"')[0]) if mark and slot.isdecimal() else None
-
-
 def _destinations(fn, flow):
     """Match the original producer, excluding callers, address calculations and fused sites."""
     for block in fn.regions[0]:
         for op in block.ops:
-            if op.where == '"field_index"':
+            if op.where == locs.encode("field_index"):
                 if flow is not None:
                     flow.origins.add("field_index")
                 yield "field_index", "field_index"
                 continue
-            if not op.where.startswith('"site:') or tuple(op.types[1]) != ("i8",):
+            if not locs.has(op.where, "site") or tuple(op.types[1]) != ("i8",):
                 continue
-            origin = op.where.partition(" at ")[0]
-            if "fused[" in origin or not (target := _destination(origin)):
+            origin = locs.origin_of(op.where)
+            if "fused[" in origin or not (target := locs.destination(origin)):
                 continue
             slot, kind, pc = target
             if kind != op.name and not (
                 kind == "memref.load"
                 and op.name == "func.call"
-                and '"tables:' in origin
+                and locs.numbered(origin, "tables") is not None
                 and op.prop("callee").startswith("@read_")
             ):
                 continue
             if label := REGISTER_NAMES.get(slot):
-                yield op.where.split('"', 2)[1], f"reg_{label.lower()}_{pc}"
+                yield locs.name_of(op.where), f"reg_{label.lower()}_{pc}"
 
 
 def hints(ops, entries, semantics, *, mod=None):

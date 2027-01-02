@@ -11,6 +11,9 @@ import numpy as np
 from deity_informant_6502 import isa
 from deity_informant_6502.call_layout import ENCODING, MAX_INSTRUCTION, STACK
 from deity_informant_analysis import masks
+from deity_informant_analysis.graph import Graph
+from deity_informant_analysis.lattice import Bits
+from deity_informant_analysis.solve import solve
 from deity_informant_evidence import banked, runfacts
 
 _PHP, _PLP = ENCODING["PHP", "impl"], ENCODING["PLP", "impl"]
@@ -195,19 +198,29 @@ def follow(images, facts, start, port, proof, fixed=True):
     after = defaultdict(list)
     for a, b in facts.edges:
         after[a].append(b)
-    held, stops = {pc: set(values) for pc, values in start.items()}, set()
-    todo = list(held)
-    while todo:
-        pc = todo.pop()
-        left = set().union(*map(out[pc], held[pc])) if pc in out else held[pc]
-        for q in after[pc]:
-            if left <= held.setdefault(q, set()):
-                continue
-            if q not in start or not fixed:
-                held[q] |= left
-                todo.append(q)
-            elif pc not in start:
+    nodes = set(start).union(after, *(after.values()))
+    graph = Graph(sorted(nodes), after, start)
+    stops = set()
+
+    def bits(values):
+        return sum(1 << int(v) for v in set(values))
+
+    initial = {pc: bits(values) for pc, values in start.items()}
+
+    def transfer(pc, state):
+        if pc in out:
+            state = bits(v for value in Bits.members(state) for v in out[pc](value))
+        return [(None, state)]
+
+    def refine(pc, _tag, target, state, _before):
+        if fixed and target in initial:
+            if pc not in initial and state & ~initial[target]:
                 stops.add(pc)
+            return None
+        return state
+
+    result = solve(graph, Bits, transfer, initial, refine=refine)
+    held = {pc: set(Bits.members(state)) for pc, state in result.IN.items()}
     return held, frozenset(stops)
 
 

@@ -214,7 +214,7 @@ From `python tools/importgraph.py deity_informant --external`:
 
 | Imported package | Import statements | Importing DI modules | Where |
 |---|---|---|---|
-| `deity_informant_6502` | 130 | 33 | `cgen/` (10 modules), `smc/` (13), `memory_adapter/`, `sleigh/`, `cli`, `wholeprog`, `underlay`, `records`, `call_layout`, `hello_world` |
+| `deity_informant_6502` | 130 | 33 | `cgen/` (10 modules), `smc/` (13), `memory_adapter/`, `sleigh/`, `cli`, `wholeprog`, `underlay`, `records`, `hello_world` |
 | `deity_informant_analysis` | 33 | 19 | `cgen/` (13 modules), `memory_adapter/`, `smc/`, `sleigh/smc.py`, `underlay` |
 | `llvm_irbridge` | 20 | 8 | `cgen/` only, enforced by `tests/test_boundaries.py` |
 | `deity_informant_evidence` | 15 | 9 | `cgen/__init__`, `cgen/__main__`, `cgen/program`, `memory_adapter/extents`, `smc/`, `underlay`, `wholeprog` |

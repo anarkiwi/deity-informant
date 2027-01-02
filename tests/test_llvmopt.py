@@ -10,7 +10,8 @@ from deity_informant_emitc.ir import Block
 
 from llvm_irbridge import LLVM, Pipeline, record, replay
 
-from deity_informant.cgen import func, llvmopt, mlir
+from deity_informant_emitc import locations
+from deity_informant.cgen import func, llvmopt, mlir, schedules
 
 ORIG = """"builtin.module"() ({
   "memref.global"() <{sym_name = "M", sym_visibility = "private", type = memref<65536xi8>}> : () -> () loc("<stdin>":2:3)
@@ -65,12 +66,12 @@ def test_fused_location_chain_is_its_first_part():
     inlined = 'callsite("0x19a1"("15:54") at "0x142b"("5:30"))'
     other = 'callsite("0x199e"("15:51") at "0x142b"("5:30"))'
     chain = ((0x19A1, "15:54"), (0x142B, "5:30"))
-    assert mlir._chain(f"fused[{inlined}, {other}]") == chain
-    assert mlir._chain(f"fused[{inlined}]") == chain
-    assert mlir._chain('fused["0x1000"("1:1"), "0x1002"("1:2")]') == ((0x1000, "1:1"),)
-    assert mlir._chain("fused[]") == ()
-    assert mlir._chain(f'"tables:19"({inlined})') == chain
-    assert mlir._chain(f'"words:55"(fused[{inlined}, {other}])') == chain
+    assert locations.chain(f"fused[{inlined}, {other}]") == chain
+    assert locations.chain(f"fused[{inlined}]") == chain
+    assert locations.chain('fused["0x1000"("1:1"), "0x1002"("1:2")]') == ((0x1000, "1:1"),)
+    assert locations.chain("fused[]") == ()
+    assert locations.chain(f'"tables:19"({inlined})') == chain
+    assert locations.chain(f'"words:55"(fused[{inlined}, {other}])') == chain
 
 
 def test_lowering_makes_memory_calls_and_numbers_locations(lowered):
@@ -84,14 +85,14 @@ def test_lowering_makes_memory_calls_and_numbers_locations(lowered):
     call = next(o for o in body if o.prop("callee") == "@g")
     assert store.args == [call.res[0], *index.res] and store.types == (["i8", "index"], [])
     assert {"__ld.M", "__st.M"} <= fns.keys() and not call.attrs and call.prop("site") is None
-    numbers = [llvmopt.number(o) for f in ("trap", "g", "f") for o in [*ops(fns[f]), fns[f]]]
-    assert [*numbers, llvmopt.number(top)] == list(range(1, len(table.ops) + 1))
+    numbers = [locations.number(o) for f in ("trap", "g", "f") for o in [*ops(fns[f]), fns[f]]]
+    assert [*numbers, locations.number(top)] == list(range(1, len(table.ops) + 1))
     was = table.ops[number(table, call_where := 'callsite("0x1006"("1:4") at "0x2000"("2:1"))') - 1]
-    assert llvmopt.number(call) == number(table, call_where)
+    assert locations.number(call) == number(table, call_where)
     assert was.props == "callee = @g, no_inline, site = 5 : i32" and was.attrs == "site = 5 : i32"
     assert table.ops[number(table, '"0x1002"("1:2")') - 1].name == "memref.load"
     assert table.gets["f"] == {"M": '"<stdin>":9:9'}
-    assert table.operands[llvmopt.number(added)] == (llvmopt.number(load), 0)
+    assert table.operands[locations.number(added)] == (locations.number(load), 0)
     branch = number(table, '"0x100c"("1:7")')
     assert table.branches == {
         branch: (number(table, '"0x100e"("1:8")'), number(table, '"0x1010"("1:9")'))
@@ -685,7 +686,7 @@ define i8 @f(i64 %i) {
   ret i8 %z
 }
 """
-    out = llvmopt.native(text, tools, llvmopt.MEMORY, ())
+    out = llvmopt.native(text, tools, schedules.MEMORY, ())
     assert "call i8 @__ld.M(" in out.split("call i8 @io_read(")[1]
 
 
@@ -701,7 +702,7 @@ def test_a_load_of_no_address_is_poison(tools, lowered):
 """
     hidden = llvmopt.native(text, tools, LLVM.function("verify"))
     assert "load i8" not in hidden and "!range" not in hidden
-    raised = mlir.parse(tools.stream([llvmopt.RAISE], hidden))
+    raised = mlir.parse(tools.stream([schedules.RAISE], hidden))
     names = {o.name for o in llvmopt.recover(raised, lowered[1]).walk()}
     assert "ub.poison" in names and not any(name.startswith("llvm.") for name in names)
 
@@ -756,8 +757,8 @@ def test_record_lowering_and_memory_passes(tools, tmp_path):
     commands = [json.loads((path / "command.json").read_text())["argv"] for path in calls]
     names = [Path(argv[0]).name.removesuffix(f"-{tools.major}") for argv in commands]
     assert names == ["mlir-opt", "mlir-translate", "di-state", "mlir-translate", "mlir-opt"]
-    assert Pipeline.of(commands[0]) == llvmopt.LOWER[0][1]
-    assert Pipeline.of(commands[4]) == llvmopt.TIDY
+    assert Pipeline.of(commands[0]) == schedules.LOWER[0][1]
+    assert Pipeline.of(commands[4]) == schedules.TIDY
     report = (calls[2] / "stderr").read_text()
     assert "IR Dump After" in report and "Pass execution timing report" in report
     for stage in calls:
@@ -779,5 +780,5 @@ join:
   ret i8 %x
 }
 """
-    out = llvmopt.native(ir, tools, llvmopt.MEMORY)
+    out = llvmopt.native(ir, tools, schedules.MEMORY)
     assert "load i8, ptr %p" in out and "phi i8" not in out

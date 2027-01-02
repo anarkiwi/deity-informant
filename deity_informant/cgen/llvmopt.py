@@ -12,57 +12,12 @@ import json
 from collections import deque
 from dataclasses import dataclass, field, replace
 
-from llvm_irbridge import GVN, LLVM, MLIR, PRINT, Pass
+from deity_informant_emitc import locations as locs
 from llvm_irbridge.ir import Block, type_list
 
 from . import mlir
+from .schedules import HEADS, LOWER, MEMORY, OVERWRITTEN, PASSES, RAISE, TIDY
 
-#: LLVM's passes: InstCombine (its fixpoint unverified, as in the standard pipelines), then the
-#: facts of dominating conditions and value ranges (EarlyCSE, CVP, constraint elimination
-#: after sinking each value to its one use) and InstCombine over what they leave. None of them
-#: duplicates, merges or reorders the lift's blocks.
-COMBINE = Pass("instcombine", verify_fixpoint=False)
-PASSES = LLVM.module(
-    COMBINE, "early-cse", "correlated-propagation", "sink", "constraint-elimination", COMBINE
-)
-#: One head for each cycle entered at two blocks, its critical edges split first: FixIrreducible
-#: fails on a switch into such a cycle, and leaves the phis of a head one block enters twice an
-#: entry short.
-HEADS = LLVM.module("break-crit-edges", "fix-irreducible")
-
-
-#: LLVM's memory passes: the no-wrap flags that tell two offsets of an index apart (SCCP's from
-#: each value's range, CVP's from the branches it is under), loads of what a dominating access
-#: loaded or stored, what an equality decides, and stores nothing reads. They drop accesses and
-#: keep every other one as it is, so each still has the location of its instruction, and make no
-#: value a join must carry. Only EarlyCSE can forward a load.
-MEMORY = LLVM.module(
-    "sccp",
-    "correlated-propagation",
-    Pass("early-cse", memssa=True),
-    GVN.scalar_only(),
-    "dse",
-)
-#: To LLVM IR; :data:`MEMORY`; :data:`PASSES` and back.
-LOWER = (
-    (
-        "mlir-opt",
-        MLIR.module(
-            "convert-arith-to-llvm",
-            "convert-cf-to-llvm",
-            "convert-func-to-llvm",
-            "convert-ub-to-llvm",
-            "reconcile-unrealized-casts",
-            "ensure-debug-info-scope-on-llvm-func",
-        ),
-        "--mlir-print-debuginfo",
-    ),
-    ("mlir-translate", "--mlir-to-llvmir"),
-)
-#: What of :data:`MEMORY` words take, their loads each read once already.
-OVERWRITTEN = LLVM.module(Pass("early-cse", memssa=True), "dse")
-RAISE = ("mlir-translate", "--import-llvm", *PRINT)
-TIDY = MLIR.module("canonicalize", "cse")
 #: The flags by tool that make a recording (:func:`llvm_irbridge.record`) hold the timing and
 #: IR of each pass ``di-state`` runs.
 TRACE = {"di-state": ("-time-passes", "-print-after-all")}
@@ -160,7 +115,7 @@ class _Lower:
                 n = self.table.number(op)
                 self.table.operands[n] = tuple(made.get(a, 0) for a in op.args)
                 made.update(dict.fromkeys(op.res, n))
-                call = replace(op, props=mlir.inherent(op), attrs="", where=f'"o":{n}:1')
+                call = replace(op, props=mlir.inherent(op), attrs="", where=locs.position(n))
                 call.parent = low
                 if op.name == "memref.load":
                     self.access(call, gets, next(ranges, None), next(tags, ""))
@@ -175,7 +130,7 @@ class _Lower:
                     branches[terms[block.name]] = block.ops[-1].succs
         for n, succs in branches.items():
             self.table.branches[n] = tuple(terms.get(s) for s in succs)
-        return replace(fn, regions=[blocks], where=f'"o":{self.table.number(fn)}:1')
+        return replace(fn, regions=[blocks], where=locs.position(self.table.number(fn)))
 
     def access(self, op, gets, r, tag):
         """Make memory access ``op`` a call of its global's ``@__ld`` or ``@__st``."""
@@ -225,7 +180,7 @@ def lower(top, ranges=None, device=None):
     ]
     accesses += [op for _, op in sorted(lowering.declared.items())]
     block = Block(ops=accesses + funcs)
-    return replace(top, regions=[[block]], where=f'"o":{table.number(top)}:1'), table
+    return replace(top, regions=[[block]], where=locs.position(table.number(top))), table
 
 
 def _element(t):
@@ -249,16 +204,6 @@ def _struct(t):
     return [_ty(x) for x in type_list(t[len("!llvm.struct<") : -1])]
 
 
-def number(o):
-    """The location number of LLVM operation ``o``, 0 where unknown or merged: one
-    LLVM made without a location takes its position in the IR text, a column past the first."""
-    for place in o.where.split('"o":')[1:]:
-        line, _, column = place.partition(":")
-        if column[:1] == "1" and not column[1:2].isdigit():
-            return int(line)
-    return 0
-
-
 class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
     """The recovery of one ``llvm.func``."""
 
@@ -267,7 +212,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         super().__init__(fn.regions[0])
         self.types = {v: _ty(t) for v, t in self.types.items()}
         self.fields_of, self.prelude, self.ops, self.fresh = {}, {}, [], 0
-        self.terms = {b.name: number(b.ops[-1]) for b in fn.regions[0] if b.ops}
+        self.terms = {b.name: locs.number(b.ops[-1]) for b in fn.regions[0] if b.ops}
 
     def new(self):
         """A fresh value name."""
@@ -321,7 +266,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
     def swapped(self, o):
         """Whether ``llvm.cond_br`` ``o`` has its original successors swapped (as
         ``instcombine`` does for a negated or non-canonical condition)."""
-        orig = self.table.branches.get(number(o))
+        orig = self.table.branches.get(locs.number(o))
         return (
             bool(orig)
             and None not in orig
@@ -330,8 +275,8 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
 
     def reordered(self, o):
         """Whether the operands of commutative ``o`` are its location's operation's, swapped."""
-        orig = self.table.operands.get(number(o))
-        mine = tuple(number(self.defs[a]) if a in self.defs else 0 for a in o.args)
+        orig = self.table.operands.get(locs.number(o))
+        mine = tuple(locs.number(self.defs[a]) if a in self.defs else 0 for a in o.args)
         return 0 not in mine and mine[0] != mine[1] and orig == mine[::-1]
 
     def origin(self, o):
@@ -340,7 +285,7 @@ class _Func(mlir.Values):  # pylint: disable=too-many-instance-attributes
         seen, todo = {id(o)}, deque([o])
         while todo:
             x = todo.popleft()
-            if (n := number(x)) and self.table.where(n) != "unknown":
+            if (n := locs.number(x)) and self.table.where(n) != "unknown":
                 return n
             if not x.args and x.name != "llvm.call":
                 continue

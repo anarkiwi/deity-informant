@@ -1,7 +1,7 @@
 # Command line and tools
 
-DI has one console script, a few module entry points, and 35 scripts under
-`tools/` plus four in `tools/lab/`. The scripts are not installed; `[tool.importlinter]` forbids the
+DI has one console script, module entry points and development scripts in
+`tools/` and `tools/lab/`. The scripts stay in the checkout. `[tool.importlinter]` forbids the
 package from importing them ([testing.md](../testing.md#boundaries-and-dependencies)).
 
 ## Installed entry points
@@ -35,31 +35,26 @@ sidlifter imports `addr_range` from it.
 | `ay_lift.py`, `vectrex_lift.py`, `sndh_lift.py`, `zcode_lift.py` | Flat backend | Z80 AY music, 6809 Vectrex cartridges, 68000 SNDH music, Z-machine stories |
 | `portable_corpus.py` | Flat backend | Reference, checked IR replay and compiled C across the Z80 corpus |
 
-### Printers that predate the C generator
+### Serialized lifts
 
 | Tool | Does |
 |---|---|
-| `pcode2c.py` | A pickled `Program.functions` as C with gotos |
-| `pcode2mlir.py` | The same as MLIR, through `cgen.emit` |
-| `structure.py` | `mlir-opt --lift-cf-to-scf` and upstream EmitC: structured C |
+| `pcode2mlir.py` | A pickled `Program.functions` as MLIR or as C99 through `deity-informant-emitc` |
 | `cplay.py`, `cslice.py` | Replay and Frama-C slice of that C |
 
-[structured.md](../structured.md) documents these. They are a third path from
-lifted P-Code to C, independent of both `deity-informant-emitc` and the
-standalone lowering, kept for the Frama-C slice test in CI.
+See [structured.md](../structured.md) for the host interface and replay checks.
 
 ### Measurement of generated C
 
 | Tool | Does |
 |---|---|
-| `ctree.py` | tree-sitter parse of C for the tools below |
 | `cmetrics.py` | Lines, statements, branches, gotos, loops |
 | `cclones.py` | Repeated code up to names and constants |
 | `csize.py` | Code size attribution of a 6502-compiled translation |
 | `folds.py` | Fold attribution from `info.json` ([folds.md](../folds.md)) |
 
-`smc/structure.py` in the package and `tools/ctree.py`/`cmetrics.py` both
-parse generated C with tree-sitter and count control flow; they share no code.
+The tools and SMC scorecard share the tree-sitter C parser and control-flow
+counts in `deity_informant/ctree.py`.
 
 ### Regression and identity
 
@@ -75,7 +70,7 @@ parse generated C with tree-sitter and count control flow; they share no code.
 
 | Tool | Does | In CI |
 |---|---|---|
-| `doclinks.py` | Resolve every internal link of `docs/*.md` and `README.md` | Through `tests/test_doclinks.py` |
+| `doclinks.py` | Resolve every internal link of `docs/**/*.md` and `README.md` | Through `tests/test_doclinks.py` |
 | `bare_imports.py`, `check_install.py` | Import every module in a bare install; smoke-test a wheel or sdist | Yes |
 | `manifests.py` | Family packages unpinned, one version, Dependabot entries | Yes |
 | `testimages.py` | Provision Docker images before tests | Local |
@@ -88,13 +83,8 @@ parse generated C with tree-sitter and count control flow; they share no code.
 the compiler calls of a lift and compares MLIR schedules offline with
 stoneburner ([mlir-experiments.md](../mlir-experiments.md)).
 
-## Known limits
+## Running the tools
 
-- CI runs `black --check` on `tools/` and `pylint` on `deity_informant/` only
-  (`.github/workflows/ci.yml:91`, `:93`). Tools are not linted, and are outside
-  the coverage source.
-- `doclinks.py` globs one directory level, so documents in a subdirectory of
-  `docs/` are not checked.
-- Six tools import another tool as a module (`ctree`, `pcode2c`, `flat_lift`,
-  `cgenref`, `cmetrics`, `analysis_cases`), so they run only with `tools/` on
-  the path.
+Run scripts with `python tools/<script>.py` so Python can find sibling
+modules such as `flat_lift` and `pcode2mlir`. CI checks the package and
+tools with Black and pylint.

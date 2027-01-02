@@ -5,8 +5,8 @@
 For C replay tests, install the [C toolchain](cgen.md) and make `irbridge-read` available on `PATH` to the standalone compiler.
 
 ```bash
-pip install -e ".[dev,disasm,quality]"
-black --check deity_informant/ tests/ tools/ && pylint deity_informant/
+pip install -e ".[dev,disasm,quality]" -r docker/provider-requirements.txt
+black --check deity_informant/ tests/ tools/ && pylint deity_informant/ tools/*.py tools/lab/
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 deity-informant emit-sleigh
 maturin develop --profile dev-release   # the coverage gate measures the native build
@@ -60,6 +60,7 @@ CI runs these in the image of `docker/native.Dockerfile`; each fails on a violat
 
 | Check | Command | Fails when |
 |---|---|---|
+| Distribution table | `tests/test_distributions.py` | [distribution boundaries](architecture.md#distribution-boundaries) omit a provider or disagree with a direct family dependency or its extras |
 | Imports | `lint-imports` (`[tool.importlinter]`) | the installed package imports `tools`, `tests`, the modules of `tools/lab` or the stoneburner search engine |
 | Private modules | `tests/test_boundaries.py` | the package imports a module or name of a sibling package that starts with an underscore |
 | Dependencies | `deptry deity_informant` (`[tool.deptry]`) | an import has no declared dependency, comes from a development dependency or from one only installed by another package, or a dependency is unused |
@@ -112,6 +113,8 @@ sudo -n env "PATH=$PATH" py-spy dump --pid N    # N: the pytest (or xdist worker
 The full suite (`pytest tests/ -n auto --dist=worksteal`) is for before a push.
 
 ## Generated-output identity
+
+Pull request CI runs `tools/check-generated.sh` with `cgenref` to compare generated C and headers for the same translation calls using the candidate native extension on both sides.
 
 `tools/cgenref.py` checks a change preserves the generated C: for a wheel it records every
 `cgen.translate` the cgen tests make (named by a digest of its arguments; `--tests` names the

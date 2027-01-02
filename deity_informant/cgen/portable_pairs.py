@@ -1,10 +1,11 @@
 """Correlate SSA byte sources across control flow, including loop-carried words."""
 
+from deity_informant_emitc import locations as locs
 from . import arithmetic
 
 
 def _address(fn, op):
-    if op.name == "func.call" and op.where.startswith('"tables:'):
+    if op.name == "func.call" and locs.has(op.where, "tables"):
         return op.prop("callee"), tuple(op.args)
     if op.name != "memref.load":
         return None
@@ -56,7 +57,7 @@ def _ranked_selector(fn, terms):
         return None
     for base, index in (addition.args, addition.args[::-1]):
         word = fn.defining(base, "func.call")
-        if word and word.where.startswith('"words:') and fn.defining(index, "arith.extui"):
+        if word and locs.has(word.where, "words") and fn.defining(index, "arith.extui"):
             return index, fn.types[terms[0]], bits
     return None
 

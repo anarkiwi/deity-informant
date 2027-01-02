@@ -137,6 +137,7 @@ impl Live<'_> {
     /// Live-in per block, to a least fixpoint: the transfer is monotone over finite sets.
     pub(super) fn solve(&self, call: &mut dyn FnMut(u32, u32)) -> Vec<FixedBitSet> {
         let n = self.f.blocks.len();
+        let mut remaining = n * (self.nregs + self.f.ntemps as usize + 1);
         let mut live_in = vec![FixedBitSet::new(); n];
         loop {
             let mut changed = false;
@@ -144,6 +145,12 @@ impl Live<'_> {
                 let mut live = self.live_out(b, &live_in);
                 self.transfer(b, &mut live, &live_in, &mut |_, _| {});
                 if live != live_in[b] {
+                    assert!(
+                        remaining > 0,
+                        "liveness did not settle at {:#06x}",
+                        self.f.blocks[b].pc
+                    );
+                    remaining -= 1;
                     live_in[b] = live;
                     changed = true;
                 }
@@ -209,6 +216,7 @@ pub(super) fn live<'a>(f: &'a Function, cx: &'a Ctx<'a>, fi: usize) -> Live<'a> 
 /// moved one leaves or enters; whether any moved.
 pub(super) fn sink(f: &mut Function, cx: &Ctx, fi: usize) -> bool {
     let root = roots(f);
+    let mut remaining = f.blocks.len() * f.nregs();
     let mut moved = false;
     loop {
         let (live_in, cps) = {
@@ -273,6 +281,12 @@ pub(super) fn sink(f: &mut Function, cx: &Ctx, fi: usize) -> bool {
         moved = true;
         for (b, i, to) in moves {
             let op = f.blocks[b].ops.remove(i);
+            assert!(
+                remaining > 0,
+                "copy sinking did not settle at {:#06x}",
+                op.pc
+            );
+            remaining -= 1;
             for t in to {
                 f.blocks[t as usize].ops.insert(0, op);
             }
@@ -331,6 +345,7 @@ pub fn summarize(fs: &[Function], cx: &Ctx) -> Vec<Summary> {
                 .fold(0, |m, o| m | reg_bit(o.out))
         })
         .collect();
+    let mut remaining = 2 * n * NREG;
     let mut mustdef = vec![ALL_REGS; n];
     loop {
         let mut changed = false;
@@ -339,7 +354,15 @@ pub fn summarize(fs: &[Function], cx: &Ctx) -> Vec<Summary> {
                 .iter()
                 .fold(maydef[i], |m, &c| m | maydef[c as usize]);
             let d = must_def(&fs[i], &mustdef, &reg_bit);
-            changed |= m != maydef[i] || d != mustdef[i];
+            if m != maydef[i] || d != mustdef[i] {
+                assert!(
+                    remaining > 0,
+                    "register definitions did not settle at {:#06x}",
+                    fs[i].pc
+                );
+                remaining -= 1;
+                changed = true;
+            }
             maydef[i] = m;
             mustdef[i] = d;
         }
@@ -347,6 +370,7 @@ pub fn summarize(fs: &[Function], cx: &Ctx) -> Vec<Summary> {
             break;
         }
     }
+    let mut remaining = 2 * n * NREG;
     let mut sums: Vec<Summary> = (0..n)
         .map(|i| Summary {
             uses: 0,
@@ -368,9 +392,15 @@ pub fn summarize(fs: &[Function], cx: &Ctx) -> Vec<Summary> {
                 next[i].uses = (0..NREG).fold(0, |m, r| m | (li[0].contains(r) as u32) << r);
             }
         }
-        if next == sums {
+        let Some(changed) = next.iter().zip(&sums).position(|(a, b)| a != b) else {
             return sums;
-        }
+        };
+        assert!(
+            remaining > 0,
+            "call liveness did not settle at {:#06x}",
+            fs[changed].pc
+        );
+        remaining -= 1;
         sums = next;
     }
 }
@@ -379,6 +409,7 @@ pub fn summarize(fs: &[Function], cx: &Ctx) -> Vec<Summary> {
 /// by a decreasing fixpoint of intersections.
 fn must_def(f: &Function, mustdef: &[u32], bit: &dyn Fn(Vn) -> u32) -> u32 {
     let n = f.blocks.len();
+    let mut remaining = n * NREG;
     let mut inn = vec![ALL_REGS; n];
     inn[0] = 0;
     let mut ret = ALL_REGS;
@@ -386,7 +417,15 @@ fn must_def(f: &Function, mustdef: &[u32], bit: &dyn Fn(Vn) -> u32) -> u32 {
         let mut changed = false;
         let mut meet = |inn: &mut Vec<u32>, t: u32, v: u32| {
             let m = inn[t as usize] & v;
-            changed |= m != inn[t as usize];
+            if m != inn[t as usize] {
+                assert!(
+                    remaining > 0,
+                    "must definitions did not settle at {:#06x}",
+                    f.blocks[t as usize].pc
+                );
+                remaining -= 1;
+                changed = true;
+            }
             inn[t as usize] = m;
         };
         for b in 0..n {

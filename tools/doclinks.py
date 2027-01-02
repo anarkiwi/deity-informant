@@ -2,7 +2,7 @@
 """Every internal link in the documents, resolved: the file, and the anchor.
 
 A link a reader cannot follow is a link the tree does not have.  This walks
-``docs/*.md`` and ``README.md``, takes every ``[text](target)`` naming a file of
+``docs/**/*.md`` and ``README.md``, takes every ``[text](target)`` naming a file of
 the tree or an anchor, and checks that the file exists and that a ``#anchor``
 names a heading of it --
 GitHub's own slug: lower case, punctuation dropped, spaces to hyphens,
@@ -80,9 +80,22 @@ def check(documents):
     return bad
 
 
+def references(sources):
+    """Resolve section references in package docstrings and comments."""
+    for src in sources:
+        for number, line in enumerate(src.read_text().splitlines(), 1):
+            for reference in line.split("docs/")[1:]:
+                name, sep, title = reference.replace("``", "").partition(".md, *")
+                section, end, _ = title.partition("*")
+                if sep and end:
+                    path = ROOT / "docs" / (name + ".md")
+                    if not path.is_file() or slug(section) not in anchors(path):
+                        yield f"{src}:{number} -> {path}#{slug(section)}"
+
+
 def files():
-    """The documents this repository publishes: ``docs/*.md`` and the README."""
-    return sorted((ROOT / "docs").glob("*.md")) + [ROOT / "README.md"]
+    """The documents this repository publishes: ``docs/**/*.md`` and the README."""
+    return sorted((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md"]
 
 
 def main(argv=None):
@@ -90,6 +103,7 @@ def main(argv=None):
     ap.parse_args(argv)
     got = files()
     bad = check(got)
+    bad.extend(references((ROOT / "deity_informant").rglob("*.py")))
     for line in bad:
         print(line)
     print("%d documents, %d broken links" % (len(got), len(bad)))

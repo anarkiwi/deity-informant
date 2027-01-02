@@ -10,6 +10,8 @@ from pathlib import Path
 from deity_informant_evidence import facts as certified
 from deity_informant_analysis import masks
 
+from deity_informant_emitc import emit as compile_mlir
+
 from .. import wholeprog
 from . import infojson, structure
 
@@ -45,6 +47,7 @@ class Translation:
     live: Iterable[tuple[int, int]] = ()
     under: object = None
     iterator: bool = False
+    report_only: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -142,6 +145,7 @@ def _lift(image, entries, volatile, sensitive_reads, facts, inputs):
         inputs.synthetic,
         inputs.under,
         iterator=inputs.iterator,
+        report_only=inputs.report_only,
     )
     p.sensitive, p.loaded, p.live = tuple(sensitive_reads), inputs.loaded, tuple(live)
     return p, stats, jf
@@ -162,8 +166,7 @@ def translate_portable(
     Each result owns its initialized storage and complete implementation. Entry functions
     take accumulator and status bytes. A replayed prologue takes no arguments.
     """
-    from deity_informant_emitc import emit  # pylint: disable=import-outside-toplevel
 
     p, _, _ = _lift(image, entries, volatile, sensitive_reads, facts, translation or Translation())
     modules = structure.deep(portable_modules, p, layout=layout)
-    return {m["state"]: emit(m["module"]) for m in modules}
+    return {m["state"]: compile_mlir(m["module"]) for m in modules}

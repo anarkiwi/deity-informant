@@ -2,6 +2,7 @@
 provider produced. ``lint-imports`` and ``deptry`` check what it may import at all."""
 
 import ast
+from collections import Counter
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -90,3 +91,89 @@ def test_no_provider_mlir_is_read():
         for root in spec.submodule_search_locations:
             for path in Path(root).rglob("*.py"):
                 assert not set(_imports(path)) & forbidden, (name, path.name)
+
+
+def _private_access(text):
+    nodes = list(ast.walk(ast.parse(text)))
+    modules = set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith("deity_informant."):
+                    modules.add(alias.asname or alias.name.split(".")[0])
+        if isinstance(node, ast.ImportFrom) and (
+            node.level or (node.module or "").split(".")[0] == "deity_informant"
+        ):
+            for alias in node.names:
+                if alias.name.startswith("_") and alias.name != "_native":
+                    yield alias.name
+                modules.add(alias.asname or alias.name)
+    for node in nodes:
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr.startswith("_")
+            and not node.attr.endswith("__")
+        ):
+            root = node.value
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if isinstance(root, ast.Name) and root.id in modules:
+                yield ast.unparse(node)
+
+
+def test_public_module_access():
+    assert list(_private_access("from . import foo as f\nf._hidden()")) == ["f._hidden"]
+    assert list(_private_access("from .foo import _hidden")) == ["_hidden"]
+    for path in _package().values():
+        assert not list(_private_access(path.read_text())), path
+
+
+METHODS = {
+    "startswith",
+    "endswith",
+    "removeprefix",
+    "removesuffix",
+    "partition",
+    "rpartition",
+    "split",
+    "rsplit",
+}
+
+
+def _sites(text):
+    for node in ast.walk(ast.parse(text)):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in METHODS
+        ):
+            yield (
+                ast.unparse(node)
+                if not isinstance(node.func.value, ast.Constant)
+                else f"literal.{node.func.attr}()"
+            )
+        elif isinstance(node, ast.ImportFrom) and node.module == "re":
+            yield ast.unparse(node)
+        elif isinstance(node, ast.Import) and any(a.name == "re" for a in node.names):
+            yield ast.unparse(node)
+
+
+def test_name_inventory():
+    inventory = (ROOT / "tests/name_sites.txt").read_text().splitlines()
+    expected = Counter()
+    for line in inventory:
+        if line.startswith("# "):
+            path, reason = line[2:].split(" — ")
+            assert reason
+        else:
+            expected[path, line] += 1
+    actual = Counter(
+        (name, site) for name, p in _package().items() for site in _sites(p.read_text())
+    )
+    assert actual == expected
+    added = Counter(
+        ("deity_informant/cgen/layout.py", site) for site in _sites('name.startswith("new_")')
+    )
+    assert (actual + added) - expected == {
+        ("deity_informant/cgen/layout.py", "name.startswith('new_')"): 1
+    }

@@ -1,5 +1,5 @@
 """The C host harness: compile a translation with ``harness.c`` and replay calls of its
-entries against the reference interpreter (``docs/cgen.md``, *Validation*).
+entries against the reference interpreter (``docs/cgen.md``, *Calling the code*).
 
 :func:`build` makes a shared library of the ``.c``, :func:`replay` checks each call's volatile
 writes (and reads of sensitive addresses) against :func:`deity_informant.wholeprog.reference_call`,

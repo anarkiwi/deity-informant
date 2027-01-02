@@ -12,7 +12,7 @@ from collections import defaultdict
 from functools import partial
 from pathlib import Path
 
-import ctree
+from deity_informant import ctree
 from deity_informant import batch
 from deity_informant.words import words
 

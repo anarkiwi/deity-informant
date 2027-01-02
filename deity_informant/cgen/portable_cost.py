@@ -1,20 +1,21 @@
 """Record surviving MLIR operations and map C code lines to their execution sites."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from deity_informant_emitc import locations as locs
+from .. import ctree
 
 from . import cost, mlir, traps
-from .marks import numbered
 
 
 def structure(files, classes):
     """Count definitions and transfers in standalone C and copies folded into indexed code."""
-    lines = [line for text in files.values() for line in text.splitlines()]
+    counts = Counter()
+    for text in files.values():
+        counts.update(ctree.control(ctree.parse(text)))
     return {
-        "functions": sum(
-            line.endswith(") {") and (line[0].isalnum() or line[0] == "_") for line in lines
-        ),
+        "functions": counts["functions"],
         "folded": sum(len(row["copies"]) - 1 for row in classes if row["folded"]),
-        "gotos": sum(line.lstrip(" ").startswith("goto ") for line in lines),
+        "gotos": counts["gotos"],
     }
 
 
@@ -54,7 +55,7 @@ class Sites:
                 elif key and not op.pc and key[1:] in self.mod.lifted:
                     special = ("tag", "frame")
                 if special or op.pc:
-                    tag = f'"site:{len(self.sites)}"'
+                    tag = locs.encode("site", len(self.sites))
                     self.sites.append((name, op, op.where, special))
                     op.where = tag + (f"({op.where})" if op.where and op.where != "unknown" else "")
 
@@ -66,10 +67,10 @@ class Sites:
         for line, locations in mapping.items():
             plain = []
             for where in locations:
-                if not where.startswith('"site:'):
+                if not locs.has(where, "site"):
                     plain.append(where)
                     continue
-                name, op, origin, special = self.sites[numbered(where, "site")]
+                name, op, origin, special = self.sites[locs.numbered(where, "site")]
                 plain.append(origin)
                 if special and special[0] == "trap":
                     self.used.add(special[1])

@@ -229,7 +229,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         copy that takes an address has none."""
         if not calls and o.name == "func.call":
             return []
-        sets, out = self.fx(f.name).addr_sets, []
+        sets, out = self.addr_sets, []
         for q, iv in self.copy_ivs(f, o):
             k = q, is_write(o)
             runs = sets.get(k) or self.fixed_run(k)
@@ -378,7 +378,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         (:func:`indexed_base`) reaches its view, no block."""
         if o.name not in ("memref.load", "memref.store") or indexed_base(f, o) is not None:
             return None
-        data, runs, fixed = self.fx(f.name).data, [], []
+        data, runs, fixed = self.data, [], []
         for q, iv in self.copy_ivs(f, o):
             k = q, is_write(o)
             own = met(data.get(k, ()), iv)
@@ -390,11 +390,6 @@ class Module:  # pylint: disable=too-many-instance-attributes
         runs = regions.union(runs)
         inside = all(at and any(lo <= at[0][0] < hi for lo, hi in runs) for at in fixed)
         return runs if runs and inside else None
-
-    def fx(self, _name):
-        """The facts of the lift function ``name`` comes from: ``sets``, ``regs``, ``reach``,
-        ``proven``, ``bounded`` and ``addr_sets``."""
-        return self
 
     def unread_stores(self):
         """Drop the stores no load reads back: every byte they may write (the
@@ -434,7 +429,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             for b in f.blocks:
                 b.ops = [o for o in b.ops if id(o) not in gone]
             f.reindex()
-        return bool(gone)
+        return [o for _, o, _ in stores if id(o) in gone]
 
     def simplify(self):
         """Expose paired bytes to LLVM and restore ordinary arithmetic afterwards."""
@@ -460,6 +455,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
             if not f.private:
                 f.yields()
         made, again = self.io_reads(), True
+        remaining = sum(1 + len(o.res) for f in self.funcs for o in f.walk())
         while again:
             top, kept = unused.drop(self.funcs, self.top, self.tools, discarded)
             self.load(top)
@@ -468,8 +464,14 @@ class Module:  # pylint: disable=too-many-instance-attributes
                 if f.private:
                     f.takes, f.gives = takes, gives
             self.calls()
-            again = unused.uncall(self.funcs, discarded)
-            again |= self.forward()
+            changes = []
+            again = unused.uncall(self.funcs, discarded, changes)
+            again |= unused.forward(self.funcs, changes)
+            if again:
+                remaining -= 1
+                if remaining < 0:
+                    site = changes[-1].pc or changes[-1].where
+                    raise RuntimeError(f"unused value elimination did not settle at {site}")
         self.dropped_reads |= (made - self.io_reads()).keys()
 
     def io_reads(self):
@@ -514,7 +516,12 @@ class Module:  # pylint: disable=too-many-instance-attributes
             f.kfold()
         self.drop_unused()
         self.unwritten()
-        while self.unread_stores():
+        remaining = self.stores()
+        while removed := self.unread_stores():
+            remaining -= len(removed)
+            if remaining < 0:
+                site = removed[-1].pc
+                raise RuntimeError(f"store pruning did not settle at {site}")
             self.drop_unused()
             self.unwritten()
 
@@ -530,7 +537,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         every instruction start of ``pcs`` on every run of function ``name``'s lift
         (:attr:`regs`), or None."""
         r = self.regfile[j] if j < len(self.regfile) else None
-        regs = self.fx(name).regs
+        regs = self.regs
         sets = [regs.get(pc) for pc in pcs] if r in (0, 1, 2) else [None]
         if not sets or None in sets or not all(x[r] for x in sets):
             return None
@@ -593,7 +600,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """The run ``(lo, hi)`` (inclusive) of data bytes store ``o`` of function ``f`` writes
         when the lift bounds it to the array holding its base (every copy's), else None."""
         pcs = self.copies_of(f.name, o.pc)
-        runs = [self.fx(f.name).bounded.get(q) for q in pcs]
+        runs = [self.bounded.get(q) for q in pcs]
         if o.name != "memref.store" or not runs or None in runs:
             return None
         return min(r[0] for r in runs), max(r[1] for r in runs) - 1
@@ -602,7 +609,7 @@ class Module:  # pylint: disable=too-many-instance-attributes
         """The lift's address hull of pointer load ``o`` of function ``f`` and its base's,
         over every copy's instruction (from ``hulls`` of its lift, :attr:`reach` or :attr:`proven`),
         or None (as where a copy's lies apart from the address there, :meth:`copy_ivs`)."""
-        reach = getattr(self.fx(f.name), hulls)
+        reach = getattr(self, hulls)
         at = [(reach.get(q), iv) for q, iv in self.copy_ivs(f, o) if q]
         if not at or any(h is None or h[0] > hi or lo > h[1] for h, (lo, hi) in at):
             return None

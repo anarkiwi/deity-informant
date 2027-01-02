@@ -2,10 +2,10 @@
 
 from dataclasses import replace
 
+from deity_informant_emitc import locations as locs
 from llvm_irbridge.ir import Block
 
 from . import mlir, portable_fields, portable_selectors, portable_shifts, portable_words
-from .marks import numbered
 
 
 def offsets(mod, images, targets):
@@ -55,7 +55,7 @@ def _index(f, value):
 
 def _selector(f, value, tables, reg, names):
     load = f.defining(value, "memref.load")
-    if not load or (table := numbered(load.where, "tables")) is None:
+    if not load or (table := locs.numbered(load.where, "tables")) is None:
         return None
     row = tables.get(table) if tables else None
     source = f.defining(load.args[0], "memref.get_global")
@@ -399,7 +399,7 @@ def recover(ops, semantics, tables, names):
             functions[name] = mlir.Values(fn.regions[0])
             if fn.prop("sym_visibility") == "private":
                 private.add(name)
-                if portable_words._join(fn):
+                if portable_words.join(fn):
                     join = name
     operands = {name: _operands(f, names) for name, f in functions.items()}
     direct = portable_selectors.recover(functions, private, operands, semantics, names)
@@ -417,7 +417,7 @@ def recover(ops, semantics, tables, names):
     for f in propagate:
         f.index()
         calls = [op for op in f.walk() if op.prop("callee") == "@" + join]
-        portable_words._rewrite(f, calls)
+        portable_words.rewrite(f, calls)
     if propagate:
         semantics.parameters.update(portable_shifts.fold(ops))
     for symbol in declarations.values():
@@ -430,7 +430,7 @@ def recover(ops, semantics, tables, names):
             for column in zip(*(b.ops for b in copies), strict=True):
                 labels = tuple(dict.fromkeys(op.where for op in column))
                 if len(labels) > 1:
-                    tag = f'"transfer:{len(origins)}"'
+                    tag = locs.encode("transfer", len(origins))
                     origins[tag] = labels
                     column[0].where = tag
         signature = ", ".join(t for _, t in body.args)

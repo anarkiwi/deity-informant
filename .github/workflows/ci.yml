@@ -84,13 +84,21 @@ jobs:
           pip install -e ".[dev,disasm,quality]" -r docker/provider-requirements.txt
           mkdir -p "$RUNNER_TEMP/bin"
           sh "$(python -c 'from llvm_irbridge.reader import BUILD; print(BUILD)')" "$RUNNER_TEMP/bin/irbridge-read"
+          sh deity_informant/_llvm/build-di-state.sh "$RUNNER_TEMP/bin/di-state"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           unzip -j wheels/*.whl 'deity_informant/_native*' -d deity_informant
           python -c "import deity_informant as d; assert d.NATIVE"
+      - name: Compare generated C and headers with the pull request base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --depth=1 origin "$BASE_SHA"
+          bash tools/check-generated.sh "$BASE_SHA"
       - name: Format
         run: black --check deity_informant/ tests/ tools/
       - name: Lint
-        run: pylint deity_informant/
+        run: pylint deity_informant/ tools/*.py tools/lab/
       - name: Build 6510 SLEIGH module (pypcode-bundled compiler)
         run: deity-informant emit-sleigh
       - name: Check Frama-C slicing with host Docker

@@ -1,16 +1,22 @@
-"""Print a whole-program lift (``wholeprog.Program.functions``) as MLIR.
+"""Print a whole-program lift (``wholeprog.Program.functions``) as MLIR or C99.
 
-``python tools/pcode2mlir.py FUNCS.pkl --entry PC [-o OUT.mlir]``: a ``func.func`` per function
-over ``cf``/``arith``; memory is the external ``memref.global @M``, registers are one-cell
+``python tools/pcode2mlir.py FUNCS.pkl --entry PC [--format mlir|c|labels]``
+prints a ``func.func`` per function over ``cf``/``arith``.
+Memory is the external ``memref.global @M``, registers are one-cell
 globals and volatile accesses, ``deopt`` and ``codechk`` are calls to external functions.
 """
 
+import argparse
+import pickle
 import sys
 from collections import defaultdict
+from pathlib import Path
 from types import SimpleNamespace
 
-from pcode2c import REG, entry_option, lift_of, slot_name, text_cli
+import deity_informant_emitc as emitc
+from deity_informant_6502.isa import REGISTER_NAMES
 
+from deity_informant.cgen import mlir
 from deity_informant.cgen.emit import Body, ty
 
 EXTERNS = (
@@ -23,7 +29,7 @@ EXTERNS = (
 
 def reg_name(v, pc):
     """The global symbol of register varnode ``v`` in the function at ``pc``."""
-    return slot_name(v, pc)
+    return REGISTER_NAMES.get(v[1], f"s{v[1]}_{pc:04X}")
 
 
 class Fn(Body):
@@ -87,6 +93,10 @@ class Fn(Body):
         at, t = self.slot(v)
         self.put(f"memref.store {val}, {at} : {t}")
 
+    def device(self, addr, value=None, *, bus=False):
+        """Replay routes both dummy and data accesses through the same host functions."""
+        return super().device(addr, value)
+
     def ret(self):
         """Return."""
         self.put("func.return")
@@ -143,7 +153,7 @@ def emit(funcs, entry):
     """The whole program as MLIR text."""
     labels = ["play" if f["entry"] and f["pc"] == entry else f"f_{f['pc']:04X}" for f in funcs]
     fns = [Fn(f, label, labels) for f, label in zip(funcs, labels)]
-    regs = defaultdict(set, {n: {1} for n in REG.values()})
+    regs = defaultdict(set, {n: {1} for n in REGISTER_NAMES.values()})
     for f in fns:
         for name, size in f.reg_sizes.items():
             regs[name].add(size)
@@ -158,13 +168,49 @@ def emit(funcs, entry):
     return "\n".join(out + ["}"])
 
 
-def main(argv=None):
-    """Command line: print the MLIR of a pickled lift."""
-    return text_cli(__doc__, "funcs", _render, argv, entry_option)
+def as_c(module, tools, structured=True):
+    """Promote the lift's temporary cells and emit C99 with the package backend."""
+    optimized = mlir.optimize(module, tools)
+    return emitc.emit(
+        mlir.generic(optimized), options=emitc.Options(structured=structured, outline=False)
+    ).source
+
+
+def text_cli(doc, arg, render, argv=None, options=None):
+    """The command line ``ARG [-o OUT]`` of a printer, and what ``options(parser)`` adds:
+    writes ``render(args)`` to ``OUT`` or stdout."""
+    ap = argparse.ArgumentParser(description=doc.splitlines()[0])
+    ap.add_argument(arg)
+    ap.add_argument("-o", "--out")
+    if options:
+        options(ap)
+    args = ap.parse_args(argv)
+    text = render(args)
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+def _options(parser):
+    parser.add_argument("--entry", type=lambda s: int(s, 0), required=True)
+    parser.add_argument("--format", choices=("mlir", "c", "labels"), default="mlir")
 
 
 def _render(args):
-    return emit(lift_of(args), args.entry) + "\n"
+    module = emit(pickle.loads(Path(args.funcs).read_bytes()), args.entry)
+    if args.format == "mlir":
+        return module + "\n"
+    tools = mlir.runner(build=True)
+    if tools is None:
+        sys.exit("needs MLIR tools or Docker")
+    return as_c(module, tools, structured=args.format == "c")
+
+
+def main(argv=None):
+    """Print the MLIR or C99 of a pickled lift."""
+    return text_cli(__doc__, "funcs", _render, argv, _options)
 
 
 if __name__ == "__main__":

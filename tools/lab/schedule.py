@@ -9,7 +9,7 @@ from pathlib import Path
 from llvm_irbridge import MLIR
 from stoneburner_mlir import Corpus
 
-from deity_informant.cgen import mlir
+from deity_informant.cgen import schedules
 
 from . import experiment
 
@@ -74,9 +74,9 @@ def corpus(rows, budget, holdout=()):
 
 def _groups(problem):
     """The optimization steps, which only the main stage is made of."""
-    if problem.reference != mlir.OPTIMIZE.steps:
+    if problem.reference != schedules.OPTIMIZE.steps:
         raise ValueError("group search requires the main optimization stage")
-    return mlir.STEPS
+    return schedules.STEPS
 
 
 def search(rows, budget, holdout=(), *, reduce=False, group_depth=None, explain=False):

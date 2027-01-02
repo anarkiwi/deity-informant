@@ -6,11 +6,11 @@ from itertools import count
 
 import networkx as nx
 
+from deity_informant_emitc import locations as locs
 from . import arithmetic, mlir, portable_masked
-from .marks import numbered
 
 
-def _join(fn):
+def join(fn):
     """Verify the pure byte composition emitted by portable_views."""
     blocks = fn.regions[0]
     if (
@@ -174,10 +174,10 @@ def _branch(term, changes):
     term.types = (["i16" if i in changes else term.types[0][i] for i in keep], [])
 
 
-def _fuse(op, origins):
+def fuse(op, origins):
     locations = dict.fromkeys(v for v in (op.where, *origins) if v and v != "unknown")
     if len(locations) > 1:
-        op.where = "fused[" + ", ".join(locations) + "]"
+        op.where = locs.fused(locations)
     elif locations:
         op.where = next(iter(locations))
 
@@ -192,8 +192,8 @@ def _lower(block, lanes, fresh):
 
     def extract(kind, args, typ, where, props=""):
         result = fresh()
-        while (table := numbered(where, "tables")) is not None:
-            where = where.replace(f'"tables:{table}"', '"lane"')
+        while (table := locs.numbered(where, "tables")) is not None:
+            where = where.replace(locs.encode("tables", table), '"lane"')
         body.append(
             mlir.Op(
                 kind,
@@ -223,7 +223,7 @@ def _lower(block, lanes, fresh):
     block.ops = body
 
 
-def _rewrite(f, calls):
+def rewrite(f, calls):
     joins = defaultdict(dict)
     for op in calls:
         joins[tuple(op.args)][op.parent.name] = op.res[0]
@@ -268,7 +268,7 @@ def _rewrite(f, calls):
         if word := available.get(tuple(op.args)):
             aliases[op.res[0]] = word
             for user in dict.fromkeys(f.users.get(op.res[0], ())):
-                _fuse(user, [op.where])
+                fuse(user, [op.where])
             op.parent.ops.remove(op)
     for key, value in aliases.items():
         while value in aliases:
@@ -282,7 +282,7 @@ def _rewrite(f, calls):
         for i in changes:
             if op := f.defining(term.args[i], "arith.trunci"):
                 discard.add(op)
-                _fuse(term, [op.where])
+                fuse(term, [op.where])
     discard.update(
         shift for inst in tuple(discard) if (shift := f.defining(inst.args[0], "arith.shrui"))
     )
@@ -305,7 +305,7 @@ def _rewrite(f, calls):
 def carry(ops):
     """Preserve word SSA and return proven joins before linkage splits their callers."""
     funcs = [fn for fn in ops if fn.name == "func.func" and fn.regions[0] and fn.regions[0][0].ops]
-    helpers = {"@" + fn.prop("sym_name") for fn in funcs if _join(fn)}
+    helpers = {"@" + fn.prop("sym_name") for fn in funcs if join(fn)}
     if not helpers:
         return set()
     unused = helpers.copy()
@@ -318,7 +318,7 @@ def carry(ops):
             if op.name == "func.call" and op.prop("callee") in helpers
         ]
         if calls:
-            _rewrite(mlir.Values(blocks), calls)
+            rewrite(mlir.Values(blocks), calls)
             unused.difference_update(
                 op.prop("callee") for block in blocks for op in block.ops if op.name == "func.call"
             )

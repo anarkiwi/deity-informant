@@ -349,7 +349,7 @@ def render(
             portable_devices.offsets(
                 mod,
                 (_held(p, row[1]) for row in prepared.states.values()),
-                portable_inventory._targets,
+                portable_inventory.access_targets,
             )
             if mod.proof and p.names
             else {}
@@ -387,6 +387,8 @@ def render(
     }
     info["regions"] = [(a, b - a + 1) for a, b in mod.allocations.values()]
     info["unbounded"] = p.unbounded()
+    if p.widening:
+        info["bound_reasons"] = list(p.widening)
     info["jumps"] = p.jumps or {}
     if lines:
         headers = {label: '#line 1 "runtime"\n' + text for label, text in headers.items()}
