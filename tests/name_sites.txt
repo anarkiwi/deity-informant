@@ -1,0 +1,172 @@
+# deity_informant/cgen/__main__.py — CLI address ranges and entry labels
+e.split(':')
+text.split('-')
+# deity_informant/cgen/arithmetic.py — Arithmetic opcodes and address decomposition
+f.split(f.address(a))
+f.split(f.address(access))
+f.split(f.address(b))
+f.split(f.address(x))
+f.split(f.address(y))
+o.name.startswith('arith.')
+o.name.startswith('cf.')
+o.name.startswith(('arith.', 'memref.'))
+o.name.startswith(('arith.', 'memref.load', 'cf.'))
+op.name.startswith(('arith.', 'memref.', 'cf.'))
+op.name.startswith(('arith.', 'memref.load'))
+op.res[0].startswith('%w')
+self.split(high)
+self.split(high)
+# deity_informant/cgen/carries.py — Carry opcode suffixes
+d.name.removeprefix('arith.')
+# deity_informant/cgen/cost.py — Cost classification by operation
+user.name.startswith('arith.')
+# deity_informant/cgen/emit.py — MLIR instruction and register emission
+self.lines[-1].rpartition(' loc(')
+text.startswith(prefix)
+text[len(prefix):].partition(' ')
+# deity_informant/cgen/func.py — SSA use and address decomposition
+d.name.startswith('arith.')
+d.name.startswith(('arith.', 'ub.'))
+f.split(a)
+item.partition(' -> ')
+item.startswith(key)
+self.split(a)
+self.split(b)
+self.split(self.address(o))
+# deity_informant/cgen/harness.py — Replay call arguments
+(rest or '0').partition('*')
+item.partition(':')
+text.split(',')
+# deity_informant/cgen/inventory.py — Table pair address decomposition
+fn.split(hi)
+fn.split(lo)
+# deity_informant/cgen/layout.py — External array layout syntax
+self.name.endswith(('_lo', '_hi'))
+self.name.removesuffix(half)
+# deity_informant/cgen/llvmopt.py — LLVM type and intrinsic syntax
+callee.partition('.')
+g.partition('.')
+kind.startswith('intr.')
+name.endswith('.with.overflow')
+o.name.removeprefix('llvm.')
+o.prop('value').rsplit(':', 1)
+own.startswith(f'{props},')
+t.removesuffix('>')
+t.removesuffix('>').rpartition('x')
+t.startswith('!llvm.struct<')
+# deity_informant/cgen/mlir.py — Function types and operation properties
+fn.prop('function_type').split('->', 1)
+op.props.removesuffix(', ' + op.attrs)
+# deity_informant/cgen/mlirprofile.py — Offline profile dialects and symbols
+bounds[0][1:].partition('_')
+line.startswith('})')
+line.startswith(('//', '#', '^', '}, {'))
+name.startswith(('di.', 'cgen.'))
+o.name.partition('.')
+op.name.startswith(('di.', 'cgen.'))
+rest.removesuffix('.s')
+rest.removesuffix('.s').split('.')
+symbol.partition('.')
+# deity_informant/cgen/optimizer.py — Interval cache field list
+literal.split()
+# deity_informant/cgen/portable.py — Portable signatures and address decomposition
+f.split(address)
+line.removesuffix(stripped)
+op.name.startswith('arith.')
+op.props.removesuffix(op.attrs)
+signature.split(' -> ')
+stripped.startswith('"memref.global"(')
+# deity_informant/cgen/portable_cost.py — Generated helper names and line accounting
+key.rstrip('_').endswith('_codechk')
+key.rstrip('_').endswith(('_io_read', '_io_write'))
+text.endswith(') {\n')
+text.startswith('#')
+# deity_informant/cgen/portable_cursors.py — Cursor updates and SSA identifiers
+update.name.startswith('arith.')
+value.endswith('> : tensor<1xi8>')
+value.startswith('dense<')
+# deity_informant/cgen/portable_devices.py — Device operation kinds
+op.name.startswith('arith.')
+op.name.startswith('arith.')
+op.name.startswith('arith.')
+# deity_informant/cgen/portable_inventory.py — Register family grouping
+reg.name.partition('_')
+# deity_informant/cgen/portable_names.py — Table reader symbol recognition
+op.prop('callee').startswith('@read_')
+# deity_informant/cgen/portable_origins.py — MLIR provenance operations
+op.name.startswith('arith.')
+# deity_informant/cgen/portable_records.py — Record field stems and address decomposition
+fn.split(op.args[0])
+s.split('_')
+# deity_informant/cgen/portable_roles.py — Storage role operations
+op.name.startswith('arith.')
+op.name.startswith('arith.')
+op.name.startswith('arith.')
+# deity_informant/cgen/portable_storage.py — Storage address decomposition
+f.split(src)
+# deity_informant/cgen/portable_words.py — Word operation recognition
+op.name.startswith('arith.')
+# deity_informant/cgen/unused.py — Unused argument attribute grammar
+attrs.split(f'{AT} = ')
+item.partition(' = ')
+x.partition(' : ')
+# deity_informant/ctree.py — C octal literals
+digits.startswith(b'0')
+# deity_informant/memory_adapter/display.py — Memory role labels
+role.endswith('pointer')
+# deity_informant/profiling.py — Profiler counters and labels
+attr.split('.')
+k.startswith(('native', 'cost'))
+label.partition('.')
+name.startswith('_')
+# deity_informant/sleigh/smc.py — SLEIGH constructor grammar
+block.split('{', 1)
+body.rsplit('}', 1)
+body.split()
+head.split(' is ', 1)
+line.startswith(':')
+pattern.partition(';')
+sig.split(None, 1)
+# deity_informant/smc/asm.py — Assembler operands
+after.startswith('(')
+# deity_informant/smc/gadgets.py — Gadget channel suffixes
+channel.endswith('_rmw')
+# deity_informant/smc/outcomes.py — Scenario channel and SID identifiers
+channel.endswith('_rmw')
+sid.split('.')
+# deity_informant/smc/quality.py — Operation quality categories
+row['operation'].rsplit('_', 1)
+# deity_informant/smc/scorecard.py — Scorecard column list
+literal.split()
+# deity_informant/smc/selection.py — Scenario signature grammar
+line.startswith('STA $D4')
+sig.replace('+', '/').split('/')
+# deity_informant/smc/structure.py — C syntax and generated identifier categories
+_field(node, 'value').text.lstrip(b' (\t').startswith((b'0x', b'0X'))
+_single(name)[6:].endswith((b'_hi_lo', b'_lo_hi'))
+bare.startswith(b'mlir_')
+callee.startswith(b'word_join_')
+decl.text.startswith(b'mlir_load_')
+key.startswith('max_')
+kind.endswith('_expression')
+kind.endswith('_statement')
+literal.split()
+name.removeprefix(b'mlir_load_')
+name.removeprefix(b'reg_')
+name.removeprefix(b'reg_').rpartition(b'_')
+name.rpartition(b'_')
+name.rpartition(b'_')
+name.startswith(b'io_data_')
+name.startswith(b'reg_')
+name.startswith(b'write_')
+node.type.endswith('_statement')
+s.startswith('global_')
+term.type.endswith('_expression')
+value.text.lstrip(b' (\t').startswith(b'mlir_state.')
+# deity_informant/sndh.py — SNDH metadata prefixes
+value.removeprefix('~')
+# deity_informant/cgen/layout_harness.py — Quoted header in generated C
+line.split('"')
+line.startswith('#include "')
+# deity_informant/cgen/places.py — MLIR global declarations for layout verification
+line.startswith('"memref.global"(')

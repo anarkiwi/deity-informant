@@ -14,22 +14,15 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from llvm_irbridge import MLIR, Toolchain, ir, reader
+from deity_informant_emitc import locations as locs
+from llvm_irbridge import Toolchain, ir, reader
+from .schedules import OPTIMIZE
 
 IMAGE = "di-mlir:llvm22-reader"
 RUN = ("docker", "run", "--rm", "-i", IMAGE)
 TOOLS = ("mlir-opt", "mlir-translate", "di-state")
 DOCKERFILE = (Path(__file__).resolve().parents[1] / "_llvm" / "mlir.Dockerfile").resolve()
 generic = ir.generic
-#: The passes of each step of the optimization: promote cells, inline the callees not marked
-#: ``no_inline``, fold.
-STEPS = {
-    "promote": ("canonicalize", "mem2reg"),
-    "inline": ("inline", "symbol-dce"),
-    "simplify": ("canonicalize", "cse"),
-    "propagate": ("sccp", "canonicalize", "cse"),
-}
-OPTIMIZE = MLIR.module(*(step for steps in STEPS.values() for step in steps))
 
 
 def have_docker_image():
@@ -64,6 +57,7 @@ def optimize(text, tools, keep=frozenset()):
     """The module of MLIR ``text`` after :data:`OPTIMIZE`, rerun while a callee
     marked ``no_inline`` is left with a single call site, which is then inlined, but those
     named in ``keep``."""
+    released = set()
     while True:
         top = tools.read(text, OPTIMIZE, op_type=Op.read)
         ops = list(top.walk())
@@ -81,6 +75,10 @@ def optimize(text, tools, keep=frozenset()):
         if not single:
             return top
         for o in single:
+            callee = o.prop("callee")
+            if callee in released:
+                raise RuntimeError(f"inlining did not settle at {o.pc or o.where} calling {callee}")
+            released.add(callee)
             o.props = ", ".join(x for x in ir.type_list(o.props) if x != "no_inline")
         text = generic(top)
 
@@ -110,8 +108,8 @@ class Op(ir.Op):
         """The operation the reader gives, its instruction locations decoded."""
         op = cls(*fields, **named)
         if op.where:
-            op.pc = _instruction(op.where)
-            op.loc = _chain(op.where)
+            op.pc = locs.instruction(op.where)
+            op.loc = locs.chain(op.where)
         # Block arguments are renamed and reordered by later rewrites.
         for region in op.regions:
             for block in region:
@@ -129,45 +127,6 @@ class Values(ir.Values):
     def width(self, v):
         """The bit width of value ``v``."""
         return WIDTH[self.types[v]]
-
-
-def _sites(loc):
-    """``(pc, node)`` of each instruction address location ``loc`` names, in order, ``node``
-    None for one that names no lift node."""
-    _, *rest = loc.split('"0x')
-    for part in rest:
-        pc, _, child = part.partition('"')
-        name, end, _ = child.removeprefix('("').partition('")')
-        yield int(pc, 16), name if end and child.startswith('("') else None
-
-
-def _instruction(loc):
-    """The instruction address of ``loc`` itself, not of a call it was inlined through."""
-    return next((pc for pc, _ in _sites(loc.partition(" at ")[0])), None)
-
-
-def _chain(loc):
-    """``((pc, node), ...)`` of location text ``loc``: a name location's instruction and lift
-    node, then for a call site location the caller's, a fused location by its first part."""
-    if loc.startswith("callsite("):
-        depth = 0
-        for i, ch in enumerate(loc):
-            depth += (ch in "([") - (ch in ")]")
-            if depth == 1 and loc.startswith(" at ", i):
-                return _chain(loc[9:i]) + _chain(loc[i + 4 : -1])
-        return ()
-    if loc.startswith("fused"):
-        depth, start = 0, loc.find("[") + 1
-        for i in range(start, len(loc)):
-            depth += (loc[i] in "([") - (loc[i] in ")]")
-            if depth < 0 or not depth and loc[i] == ",":
-                return _chain(loc[start:i])
-        return ()
-    if loc.startswith('"') and not loc.startswith('"0x') and loc.endswith(")"):
-        end = ir.quoted(loc)
-        if loc[end] == "(":
-            return _chain(loc[end + 1 : -1])
-    return next((((pc, node),) for pc, node in _sites(loc) if node is not None), ())
 
 
 @functools.cache

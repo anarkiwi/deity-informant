@@ -23,6 +23,7 @@ def _identity(op, a, b):
 
 def _saturate(classes, equations):
     """Close Boolean identities and congruences. Each change merges two classes."""
+    remaining = len(classes.parents) + 3 * len(equations) + 1
     changed = True
     while changed:
         changed = False
@@ -34,6 +35,9 @@ def _saturate(classes, equations):
             if equal is None:
                 equal = terms.setdefault((op, frozenset((a, b))), result)
             if classes[result] != classes[equal]:
+                remaining -= 1
+                if remaining < 0:
+                    raise RuntimeError(f"bit equality did not settle at {op} {result}")
                 classes.union(result, equal)
                 changed = True
 

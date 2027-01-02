@@ -4,13 +4,12 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 
 import networkx as nx
-import tree_sitter_c
-from tree_sitter import Language, Parser, Query, QueryCursor
+from tree_sitter import Query, QueryCursor
 
-_C = Language(tree_sitter_c.language())
-_HEADER_MACROS = Query(
-    _C, '([(type_identifier) (identifier)] @macro (#any-of? @macro "CGEN_STORAGE" "CGEN_IO_INIT"))'
-)
+from .. import ctree
+from ..ctree import integer as _integer, unwrap as _unwrap
+
+_C = ctree.C
 _IF = Query(_C, "(if_statement) @branch")
 _LOOPS = {"while_statement", "for_statement", "do_statement"}
 _CONTROL = _LOOPS | {"if_statement", "switch_statement"}
@@ -105,20 +104,6 @@ def _field(node, name):
     return node.child_by_field_name(name)
 
 
-def _unwrap(node):
-    while node and node.type == "parenthesized_expression":
-        node = node.named_children[0]
-    return node
-
-
-def _integer(node):
-    node = _unwrap(node)
-    if node and node.type == "number_literal":
-        digits = node.text.rstrip(b"uUlL")
-        return int(digits, 8 if digits.startswith(b"0") and digits.isdigit() else 0)
-    return None
-
-
 def _operator(node):
     op = _field(node, "operator")
     return op.text if op else None
@@ -145,15 +130,7 @@ def _guard(node):
 
 
 def _parse(source):
-    parser = Parser(_C)
-    text = source.encode()
-    root = parser.parse(text).root_node
-    if root.has_error and b"CGEN_STORAGE" in text:
-        # Header-defined declaration and initializer lists occupy no source statements.
-        buffer = bytearray(text)
-        for macro in QueryCursor(_HEADER_MACROS).captures(root).get("macro", ()):
-            buffer[macro.start_byte : macro.end_byte] = b" " * len(macro.text)
-        root = parser.parse(bytes(buffer)).root_node
+    root = ctree.parse(source)
     if root.has_error:
         raise ValueError("invalid generated C syntax")
     return root
@@ -244,7 +221,6 @@ def _flow(body, labels, counts, uses):
     uses.rejoins(graph, back, dominates)
     counts["natural_loop_headers"] += len({v for _, v in back})
     for src, dst in jumps.items():
-        counts["gotos"] += 1
         counts["forward_gotos" if src.start_byte < dst.start_byte else "backward_gotos"] += 1
         counts["return_gotos"] += dst.named_children[-1].type == "return_statement"
         if src in graph:
@@ -588,16 +564,14 @@ def _control(node, counts):
     kind = node.type
     cond = _unwrap(_field(node, "condition"))
     if kind == "if_statement":
-        counts["ifs"] += 1
         counts["cyclomatic"] += 1
         if _operator(cond) == b"&":
             counts["mask_branches"] += 1
     elif kind == "switch_statement":
-        counts["switches"] += 1
+        return
     elif kind == "do_statement" and _integer(cond) == 0:
         counts["forward_blocks"] += 1
     else:
-        counts["loops"] += 1
         counts["counted_for"] += bool(
             kind == "for_statement"
             and cond
@@ -835,7 +809,8 @@ def analyze(source: str, *, storage=None, fetches=None) -> dict[str, int]:
     packers = {name: parts for name, fn in functions.items() if (parts := _packer(fn))}
     calls = defaultdict(Counter)
     for caller, fn in functions.items():
-        counts = Counter(functions=1, function_bytes=fn.end_byte - fn.start_byte)
+        counts = ctree.control(fn)
+        counts["function_bytes"] = fn.end_byte - fn.start_byte
         _function(fn, counts, seen, addresses, _Uses(counts, returns, packers, caller, calls))
         for name in ("parameters", "statements", "locals", "cyclomatic"):
             counts["max_" + name] = counts[name]

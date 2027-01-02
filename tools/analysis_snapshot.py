@@ -110,11 +110,11 @@ def capture(name):
 
     record("input", scope)
     with planner.capture() as batches:
-        token = wholeprog._observer.set(record)
+        token = wholeprog.analysis_observer.set(record)
         try:
             code, _, info = cgen.translate(*args, **kwargs)
         finally:
-            wholeprog._observer.reset(token)
+            wholeprog.analysis_observer.reset(token)
     if len(batches) != 1:
         raise ValueError("expected one module set")
     modules = batches[0]

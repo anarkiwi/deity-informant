@@ -140,13 +140,12 @@ def test_lane_identity_and_reachability(middle, splits, rejoins):
     assert not counts["c_loop_word_rejoins"]
 
 
-def test_legacy_source_with_header_macros():
+def test_source_with_register_macro():
     source = """
         #include "lift.h"
         #define REGISTER(k) (0xB000 + 3 * (k))
-        CGEN_STORAGE
         uint8_t counter = INITIAL;
-        void init(void) { CGEN_IO_INIT }
+        void init(void) { counter = 0; }
         void play(void) { io_write(REGISTER(counter), 1); }
     """
     counts = analyze(source)

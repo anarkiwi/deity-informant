@@ -9,14 +9,13 @@ from __future__ import annotations
 
 from itertools import count
 
-from llvm_irbridge import MLIR
 from llvm_irbridge.ir import type_list
 
 from . import mlir
+from .schedules import UNUSED
 from .provenance import Provenance
 
 AT, STAND, DECIDED = "cgen.at", "cgen.stand", "cgen.decided"
-PASSES = MLIR.module("remove-dead-values", "symbol-dce")
 TAGS = ("arg_attrs", "res_attrs")
 #: The branches by how many operands they take before those of their successors.
 BRANCHES = {"cf.br": 0, "cf.cond_br": 1, "cf.switch": 1}
@@ -55,7 +54,7 @@ def drop(funcs, top, tools, discarded):
                     ops += _copies(f, o, BRANCHES[o.name], fresh)
                 ops.append(o)
             block.ops = ops
-    top = tools.read(mlir.generic(top), PASSES, unregistered=True, op_type=mlir.Op.read)
+    top = tools.read(mlir.generic(top), UNUSED, unregistered=True, op_type=mlir.Op.read)
     out = {}
     for op in top.regions[0][0].ops:
         if op.name == "func.func" and op.regions[0] and op.regions[0][0].ops:
@@ -67,7 +66,7 @@ def drop(funcs, top, tools, discarded):
     return top, out
 
 
-def uncall(funcs, discarded):
+def uncall(funcs, discarded, changes=None):
     """Drop the calls of functions without effect none of whose results is used; whether there
     were any. A loop is an effect, as it may not end."""
     idle, before = set(), None
@@ -79,7 +78,12 @@ def uncall(funcs, discarded):
         used = {a for o in f.walk() for a in o.args}
         for block in f.blocks:
             ops = [o for o in block.ops if _callee(o) not in idle or used.intersection(o.res)]
-            any_gone |= len(ops) < len(block.ops)
+            if len(ops) < len(block.ops):
+                any_gone = True
+                if changes is not None:
+                    changes.append(
+                        next(o for i, o in enumerate(block.ops) if i == len(ops) or o is not ops[i])
+                    )
             block.ops = ops
     return any_gone
 
@@ -216,7 +220,7 @@ def _forwarded(f, graph):
         seen.setdefault(column, i)
 
 
-def forward(funcs):
+def forward(funcs, changes=None):
     """Bypass proven call results. Dead-value elimination owns signature changes."""
     private = [f for f in funcs if f.private]
     graph = Provenance(private)
@@ -229,6 +233,8 @@ def forward(funcs):
                 v = o.res[i]
                 if not f.users.get(v):
                     continue
+                if changes is not None:
+                    changes.append(o)
                 if kind == "flag":
                     sub[v] = _recompute(f, o, source, constants, after.setdefault(o, {}))
                 elif kind == "constant":

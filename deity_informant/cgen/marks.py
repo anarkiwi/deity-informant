@@ -4,15 +4,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-#: ``#line`` files: an instruction's and the artifacts' (docs/cgen.md, *Translation cost*).
+#: ``#line`` files: an instruction's and the artifacts' (docs/folds.md, *Source locations*).
 FILES = ("6502", "check", "trap", "access", "copy", "frame", "runtime")
-
-
-def numbered(where, kind):
-    """The number ``N`` of the first name ``kind:N`` in location ``where``, None without one."""
-    _, _, rest = where.partition(f'"{kind}:')
-    digits, end, _ = rest.partition('"')
-    return int(digits) if end and digits.isdecimal() else None
 
 
 class Marks:

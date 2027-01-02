@@ -14,7 +14,7 @@ import numpy as np
 from deity_informant_analysis.flow.graph import instruction_bytes
 from elftools.elf.elffile import ELFFile
 
-import ctree
+from deity_informant import ctree
 
 ORIGINS = ("trap", "dispatch", "cell", "arith16", "other")
 RUNTIME = {"rd", "wr", "oob_rd", "oob_wr", "codechk"}

@@ -168,7 +168,7 @@ def _lower(f, loop, helpers):
                 condition.parent.ops.remove(condition)
             origins.extend([condition.where, branch.where])
             mode = ""
-    name = helpers._name(
+    name = helpers.helper_name(
         f"shift_{direction}_{mode}{mlir.WIDTH[typ]}",
         _helper,
         shift.name,
@@ -183,7 +183,7 @@ def _lower(f, loop, helpers):
         args=[shift.args[0], step.args[0]],
         types=([typ, "i8"], [typ]),
     )
-    portable_words._fuse(call, origins)
+    portable_words.fuse(call, origins)
     block.ops = [call, _branch(term, done)]
 
 

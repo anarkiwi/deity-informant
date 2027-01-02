@@ -6,9 +6,10 @@ from dataclasses import dataclass, replace
 from itertools import count, groupby
 
 from deity_informant_analysis import masks
-from llvm_irbridge import MLIR, PRINT
+from deity_informant_emitc import locations as locs
 from llvm_irbridge.ir import type_list
 
+from .schedules import MATERIALIZE
 from ..underlay import Unmapped
 from .func import held_runs, is_write
 from . import emit, mlir, portable_storage, portable_tables, portable_views, regions
@@ -193,7 +194,7 @@ def _clean(op):
         return op
     if op.name == "func.call" and op.prop("site") and not op.pc:
         site = op.int_prop("site")
-        op = replace(op, where=f'"0x{site:x}"({op.where or "unknown"})')
+        op = replace(op, where=locs.address(site, op.where or "unknown"))
     return replace(op, props=op.props.removesuffix(op.attrs).rstrip(", "), attrs="")
 
 
@@ -629,7 +630,7 @@ def _function(f, storage, tables, dispatch, views, selectors):
                 )
             )
             src = dst
-        code[-1].where = '"field_index"'
+        code[-1].where = locs.encode("field_index")
         ranks[pair] = src
 
     def lower(op):
@@ -866,7 +867,7 @@ def materialize(mod, states, prologue, *, stable=False, layout=None, preserve_lo
             and mod.operand_cells[obj.low]
             and obj.low in (mod.proof.fetches or {})
         )
-    stage = ("mlir-opt", MLIR.module("canonicalize", "cse", "symbol-dce"), *PRINT)
+    stage = MATERIALIZE
     modules = []
     for state, (label, image, rows) in enumerate(states):
         lines = ["module {"]

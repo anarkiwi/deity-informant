@@ -305,6 +305,7 @@ fn lift_using(
             .collect();
         analysis::Hold::new(&opts.free, &stored)
     });
+    let mut remaining = opts.free.len();
     loop {
         let o = hold
             .as_ref()
@@ -313,6 +314,13 @@ fn lift_using(
         if let Some(p) = lift_holding(&cx, facts, hold.as_mut(), capture.as_deref_mut()) {
             return p;
         }
+        remaining = remaining.checked_sub(1).unwrap_or_else(|| {
+            let a = hold
+                .as_ref()
+                .and_then(|h| h.held.ones().next())
+                .unwrap_or(0);
+            panic!("held byte refinement did not settle at {a:#06x}")
+        });
     }
 }
 

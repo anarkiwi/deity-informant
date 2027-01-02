@@ -101,7 +101,7 @@ def check(work, c, header, info, image, pcs, calls, volatile, *, label=None, ini
     (work / _included(c)).write_text(header, encoding="utf-8")
 
     def drive(lib, trace):
-        logs = harness._bind(lib, image, ())
+        logs = harness.bind(lib, image, ())
         fns = {name: ctypes.cast(getattr(lib, name), ctypes.c_void_p) for name in pcs}
         vm = Traced(image)
         for name, a in calls:
@@ -111,7 +111,7 @@ def check(work, c, header, info, image, pcs, calls, volatile, *, label=None, ini
         yield layout_check.Boundary({KEY: np.frombuffer(vm.mem, np.uint8)}, "start")
         for n, (name, a) in enumerate(calls):
             trace.call()
-            k, _ = harness._made(lib, fns, logs, (name, a), {init}, info["status"])
+            k, _ = harness.invoke(lib, fns, logs, (name, a), {init}, info["status"])
             if k >= 0:
                 raise layout_check.LayoutError(f"call {n} of {name} traps with {k}")
             if name != init:

@@ -79,10 +79,8 @@ The [lift scorecard](lift-quality.md) uses `smc.structure.analyze(source)` on
 the generated C translation unit. All counter names below have the prefix
 `c_`. Counts are static. They do not measure execution frequency or certify
 replay. The parser uses tree-sitter C without expanding included headers.
-Install `deity-informant[quality]` for it.
-For legacy input, the standalone `CGEN_STORAGE` and `CGEN_IO_INIT` header
-placeholders occupy their original byte positions and contribute no body
-statements. Other parse errors fail measurement.
+The parser ships with DI. Parse errors fail measurement. Install
+`deity-informant[quality]` for ELF-based measurements.
 
 ## Device calls and storage
 

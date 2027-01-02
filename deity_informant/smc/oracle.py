@@ -46,11 +46,6 @@ class Run:
     first: dict = field(default_factory=dict)
     count: int = None
 
-    @property
-    def n_unclassified(self):
-        """How many unclassified events: ``count`` where only a sample is kept."""
-        return len(self.unclassified) if self.count is None else self.count
-
 
 def _call(mpu, mem, shadow, cls, writes, pc, a, max_cycles):
     pushes, entry_sp = frame(mpu.sp, DUMMY_RETURN)

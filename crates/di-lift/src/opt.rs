@@ -76,8 +76,16 @@ pub fn optimize(f: &mut Function, cx: &Ctx, fi: usize) {
         combine_adds(f);
         dce(f, cx, fi);
     };
+    let ops: usize = f.blocks.iter().map(|b| b.ops.len()).sum();
+    let mut remaining = ops + f.blocks.len() * f.nregs() + 1;
     let mut last = usize::MAX;
     loop {
+        assert!(
+            remaining > 0,
+            "optimization did not settle at {:#06x}",
+            f.pc
+        );
+        remaining -= 1;
         round(f);
         let n: usize = f.blocks.iter().map(|b| b.ops.len()).sum();
         debug_assert!(n <= last);

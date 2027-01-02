@@ -124,10 +124,8 @@ program. A metric that can be moved by a rename measures the rename.
 
 ### Counters over C text elsewhere
 
-`portable_cost.structure` (`cgen/portable_cost.py:9`–`:18`) counts functions
-as lines ending `) {` that start with an identifier character, and gotos as
-lines starting `goto `. It does not parse. `tools/cmetrics.py` and
-`tools/ctree.py` do parse, with tree-sitter.
+`portable_cost.structure`, the scorecard and `tools/cmetrics.py` count control
+flow through `deity_informant.ctree.control`, using tree-sitter C nodes.
 
 ## Inputs and outputs
 

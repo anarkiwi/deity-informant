@@ -155,7 +155,5 @@ the tagged commits were not present in the local clones.
   through `underlay`.
 - `Program` has no constructor that establishes its invariants; a `Program`
   mid-construction and a complete one have the same type.
-- `program.py` reaches into `wholeprog` privates (`_observer`,
-  `_native_or_raise`, `:182`, `:337`).
 - The [limitations](../wholeprog.md#limitations) section of the reference lists
   what the native lift itself refuses.

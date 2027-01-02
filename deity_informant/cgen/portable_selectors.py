@@ -4,6 +4,7 @@ from collections import defaultdict
 from itertools import count
 
 import networkx as nx
+from deity_informant_emitc import locations
 
 from . import mlir
 
@@ -80,7 +81,8 @@ def _adapt(functions, params, semantics, incoming):
         labels = list(semantics.parameters[fn])
         labels[i] = selector
         semantics.parameters[fn] = tuple(labels)
-        tag = f"offset:{fn}:{i}"
+        where = locations.encode("offset", fn, i)
+        tag = locations.name_of(where)
         semantics.values[tag] = f"{selector}_offset"
         if semantics.flow is not None:
             semantics.flow.weak.discard(key)
@@ -94,7 +96,7 @@ def _adapt(functions, params, semantics, incoming):
                 "",
                 [],
                 (["i8", "i8"], ["i8"]),
-                where=f'"{tag}"',
+                where=where,
             )
         )
         direct[fn][offset] = index

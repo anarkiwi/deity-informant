@@ -66,7 +66,7 @@ def test_failure_resets_observer(tmp_path, monkeypatch):
     path = tmp_path / "out"
     with pytest.raises(RuntimeError, match="lift failed"):
         snapshot.main(["capture", str(path), "--workers", "1"])
-    assert wholeprog._observer.get() is None and not path.exists()
+    assert wholeprog.analysis_observer.get() is None and not path.exists()
 
 
 def reject(reference, candidate, rows, pattern):

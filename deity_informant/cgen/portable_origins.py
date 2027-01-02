@@ -1,7 +1,7 @@
 """Follow byte producers through SSA edges, calls and returns in executable modules."""
 
+from deity_informant_emitc import locations as locs
 from . import composition, mlir, portable_pairs, provenance
-from .marks import numbered
 
 _VIEWS = ("words", "tables")
 _OPS = {
@@ -61,9 +61,9 @@ class Origins(provenance.Provenance):
                 self.private.add(name)
             self.index(name, op.regions[0])
             for inst in self.funcs[name].walk():
-                kind = inst.where[1:].partition(":")[0]
+                kind = location.kind if (location := locs.decode(inst.where)) else ""
                 if inst.name in ("func.call", "memref.load", "memref.store") and kind in _VIEWS:
-                    self.views.append((kind, numbered(inst.where, kind), name, inst))
+                    self.views.append((kind, locs.numbered(inst.where, kind), name, inst))
 
         self.tables = {
             op: self._table(name, op) for kind, _, name, op in self.views if kind == "tables"

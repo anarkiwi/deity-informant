@@ -18,13 +18,11 @@ from tqdm import tqdm
 
 from . import _native
 from .devices import lower
-from .portable import Program as PortableProgram
 
-_observer = ContextVar("analysis_observer", default=None)
+analysis_observer = ContextVar("analysis_observer", default=None)
 
 __all__ = [
     "REGS",
-    "PortableProgram",
     "Host",
     "Runs",
     "Options",
@@ -37,7 +35,7 @@ __all__ = [
 ]
 
 
-def _native_or_raise():
+def native_or_raise():
     if _native is None:  # pragma: no cover - sdist install
         raise ImportError("whole-program lifting needs the native extension")
     return _native
@@ -154,7 +152,7 @@ class Options:
 
 
 def grouped(groups, options):
-    """Bind flat keyword arguments for existing callers, rejecting ambiguous overrides."""
+    """Support callers using individual lift options. Reject overrides of typed groups."""
     for cls, value in groups:
         keys = {f.name for f in fields(cls)} & options.keys()
         if value is not None:
@@ -185,7 +183,7 @@ def lift(
     ``cycles=True`` counts cycles and stamps volatile accesses with them; ``bank`` is a bank
     map (e.g. ``smc.machines.banked_map()``) memory is seen through; ``backend`` (default
     :data:`BACKEND`) is the engine ``Program.call`` runs it on; ``entry_sp`` declares the SP
-    every entry is called at (``docs/wholeprog.md``, *Stack extent*), ``loaded`` the
+    every entry is called at (``docs/wholeprog.md``, *Python*), ``loaded`` the
     ``(lo, hi)`` the program was loaded to (*Table extents*), ``fold=True`` lifts copies of
     one routine as one function of the copy's index (*Instances*) and ``sensitive`` lists the
     volatile addresses whose reads have effects (a throw-away read reaching none is not made).
@@ -243,9 +241,9 @@ def lift(
         host.lower(ranges),
         options,
     )
-    lift_program = _native_or_raise().lift_program
+    lift_program = native_or_raise().lift_program
     reuse = {} if _session is None else {"session": _session}
-    if (observe := _observer.get()) is None:
+    if (observe := analysis_observer.get()) is None:
         prog = lift_program(*params, **reuse)
     else:
         names = ("image", "entries", "volatile", "facts", "runs", "host", "options")
@@ -259,7 +257,7 @@ def lift(
 
 def lift_many(jobs, progress=True, optimize=True, cycles=False):
     """Lift ``[(image, entries, volatile, facts)]`` in parallel with a progress bar."""
-    n = _native_or_raise()
+    n = native_or_raise()
     progs = n.lift_many(
         [
             (bytes(img), [entry_spec(e) for e in ents], _ranges(vol), _facts(f))
@@ -292,13 +290,13 @@ def _reference(name, *args, **kw):
     """The native reference interpreter's ``name`` of ``args``, ``volatile`` normalised."""
     if "volatile" in kw:
         kw["volatile"] = _ranges(kw["volatile"])
-    return getattr(_native_or_raise(), name)(*args, **kw)
+    return getattr(native_or_raise(), name)(*args, **kw)
 
 
 def phase_times():
     """``{phase: seconds}`` of the native lift's phases since the last call, summed over their
     runs (a phase run on several threads sums each thread's time)."""
-    return {name: secs for name, secs, _ in _native_or_raise().phase_times()}
+    return {name: secs for name, secs, _ in native_or_raise().phase_times()}
 
 
 def check(img, prog, calls, volatile, progress=True):

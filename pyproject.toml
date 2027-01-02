@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "deity-informant"
 version = "0.119.2"
-description = "NMOS 6510 toolkit on the CPU provider's P-Code: whole-program lifting to native code and C, and a 6510 Ghidra/pypcode SLEIGH module with self-modifying-code constructors."
+description = "Machine-code analysis, replay and C99 generation for NMOS 6502 and 6510, Z80, 6809, 68000 and the Z-machine."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
@@ -24,7 +24,7 @@ dependencies = [
     "jennings>=0.59.0",
     "deity-informant-ir>=0.1.4,<0.2",
     "deity-informant-6502>=0.2.3,<0.3",
-    "deity-informant-analysis[nmos]>=0.2.1,<0.3",
+    "deity-informant-analysis[nmos]>=0.2.4,<0.3",
     "deity-informant-evidence[cpu]>=0.1.0,<0.2",
     "deity-informant-memory>=0.1.0,<0.2",
     "msgspec>=0.19",
@@ -32,17 +32,19 @@ dependencies = [
     "retrochipformat>=0.4.1,<0.5",
     "retrochipmap>=0.2.0,<0.4",
     "networkx",
+    "tree-sitter>=0.25,<0.28",
+    "tree-sitter-c>=0.24,<0.25",
     "tqdm",
     "gateburner>=0.11.1,<0.12",
     "llvm-irbridge>=0.3.1,<0.4",
-    "deity-informant-emitc>=0.3,<0.4",
+    "deity-informant-emitc>=0.3.2,<0.4",
 ]
 
 [project.optional-dependencies]
 disasm = ["dejennings>=0.15.0"]
 ghidra = ["pypcode"]
-quality = ["tree-sitter>=0.25,<0.28", "tree-sitter-c>=0.24,<0.25", "pyelftools"]
-dev = ["pystoneburner>=0.5,<0.6", "stoneburner-mlir>=0.3.2,<0.4", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pysayme>=0.25", "pyfixturecache>=0.1,<0.2", "import-linter", "deptry", "pyyaml"]
+quality = ["pyelftools"]
+dev = ["deity-informant-zil>=0.7,<0.8", "pystoneburner>=0.5,<0.6", "stoneburner-mlir>=0.3.2,<0.4", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pysayme>=0.25", "pyfixturecache>=0.1,<0.2", "import-linter", "deptry", "pyyaml", "packaging"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/deity-informant"
@@ -82,6 +84,7 @@ source = ["deity_informant"]
 
 [tool.coverage.paths]
 package = ["deity_informant", "*/site-packages/deity_informant"]
+tools = ["tools", "/src/tools"]
 
 [tool.black]
 line-length = 100
@@ -176,5 +179,4 @@ quality = [
     "deity_informant.smc.metrics",
     "deity_informant.smc.quality",
     "deity_informant.smc.scorecard",
-    "deity_informant.smc.structure",
 ]

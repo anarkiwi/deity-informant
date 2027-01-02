@@ -12,7 +12,7 @@ from .portable_mlir import address_type
 from . import shared
 
 _ADDRESSES = {"i16": ct.c_uint16, "i32": ct.c_uint32}
-_BRIDGE = """
+BRIDGE = """
 static uint8_t (*read_cb)(ADDRESS);
 static void (*write_cb)(ADDRESS, uint8_t);
 void bind_ports(uint8_t (*rd)(ADDRESS), void (*wr)(ADDRESS, uint8_t)) {
@@ -24,7 +24,7 @@ void port_write(ADDRESS port, uint8_t value) { write_cb(port, value); }
 """
 
 
-class _Native:
+class Native:
     def __init__(self, program, lib):
         self.lib = lib
         self.memory = (ct.c_uint8 * program.size).in_dll(lib, "ram")
@@ -80,10 +80,10 @@ def compiled(program):
     with TemporaryDirectory() as directory:
         source = Path(directory) / "program.c"
         library = source.with_suffix(".so")
-        bridge = _BRIDGE.replace("ADDRESS", f"uint{address_type(program)[1:]}_t")
+        bridge = BRIDGE.replace("ADDRESS", f"uint{address_type(program)[1:]}_t")
         source.write_text(emit(program.mlir()).source + bridge)
         with shared.library(source, library) as lib:
-            runner = _Native(program, lib)
+            runner = Native(program, lib)
             try:
                 yield runner
             finally:

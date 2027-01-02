@@ -1,6 +1,6 @@
-# DI library migration plan
+# DI library migration record
 
-DI 0.102 uses the [standalone providers](stack.md). The plan below records
+DI uses the [standalone providers](stack.md). This document describes
 the extraction boundaries and validation sequence. Track downstream cutovers
 separately using the [retirement checklist](architecture-retirement.md).
 
@@ -18,23 +18,27 @@ The [analysis study](architecture-analysis.md) compares algorithms and implement
 
 ## Distribution boundaries
 
-Each repository has the distribution name shown, with underscores for Python imports, and its own releases, CI and Dependabot. Dependencies point from a row to the rows it names.
+Each repository has the distribution name shown, with underscores for Python imports, and its own releases, CI and Dependabot. The second column lists direct Python runtime dependencies within this table.
+`extra:package` marks a dependency enabled by that extra. Brackets select extras
+on the dependency. Development requirements and self-references are omitted.
+Analysis also links the Rust IR crate.
 
 | Repository | Depends on | Owns | Must not |
 | --- | --- | --- | --- |
 | `deity-informant-ir` | | Typed operations, graph and access identities, snapshots and their codecs, the `Provider` and `Builder` bases, the instruction invariants, the reference interpreter and the provider conformance suite, structured programs and physical layouts as records | Hold CPU semantics or analysis algorithms |
-| `deity-informant-6502`, `-z80`, `-6809`, `-68000` | IR | One CPU's instructions as effects, its register file and reference fixtures | Emit MLIR or C, lift whole programs, import DI |
-| `deity-informant-zcode` | IR, dezorkify for layouts and its reference | Z-machine instructions as effects, their host, and story layouts | Emit MLIR or C, run LLVM tools, lift whole programs, import DI |
-| `dezorkify` | | The Z-machine story format, its decoder and disassembler, and the reference virtual machine | Depend on the family |
-| `deity-informant-zil` | IR, zcode layouts, dezorkify, llvm-irbridge | ZIL source from layouts and structured programs, and its compiler | Decode instructions, lift |
-| `deity-informant-analysis` | IR | Value domains, solver, static discovery, transfer resolution, induction, range and frontier queries | Know a CPU or a machine |
-| `deity-informant-evidence` | IR | Observation, provenance, certification, taint, synthesis and evidence algebra | Draw static conclusions |
-| `deity-informant-memory` | IR | Object recovery, layout, alias and record decisions, overrun and contradiction reports | Decode instructions |
+| `deity-informant-6502`, `deity-informant-z80`, `deity-informant-6809`, `deity-informant-68000` | `deity-informant-ir` | One CPU's instructions as effects, its register file and reference fixtures | Emit MLIR or C, lift whole programs, import DI |
+| `deity-informant-zcode` | `deity-informant-ir` `retrochipmap` `layout:dezorkify` `reference:dezorkify` | Z-machine instructions as effects, their host, and story layouts | Emit MLIR or C, run LLVM tools, lift whole programs, import DI |
+| `retrochipmap` | | Machine address maps and story file layouts | Depend on DI |
+| `dezorkify` | `retrochipmap` | The Z-machine story format, its decoder and disassembler, and the reference virtual machine | Depend on DI |
+| `deity-informant-zil` | `deity-informant-ir` `deity-informant-zcode[layout]` `dezorkify` `llvm-irbridge` `retrochipmap` | ZIL source from layouts and structured programs, and its compiler | Decode instructions, lift |
+| `deity-informant-analysis` | `nmos:deity-informant-6502` | Value domains, solver, static discovery, transfer resolution, induction, range and frontier queries | Require a CPU in the generic solver |
+| `deity-informant-evidence` | `deity-informant-ir` `cpu:deity-informant-6502` `cpu:deity-informant-analysis[nmos]` | Observation, provenance, certification, taint, synthesis and evidence algebra | Draw static conclusions |
+| `deity-informant-memory` | `deity-informant-ir` | Object recovery, layout, alias and record decisions, overrun and contradiction reports | Decode instructions |
 | `llvm-irbridge` | | Reading and rewriting MLIR, and every LLVM and MLIR tool call through `Toolchain` and `Pipeline` | Know DI's records |
-| `deity-informant-emitc` | llvm-irbridge | C99 from integer and control-flow MLIR | Read instruction effects |
-| `deity-informant` | All of the above but zcode, zil and dezorkify | Discovery, whole-program lifting, guard placement, lowering to MLIR, orchestration and replay | Read MLIR that a provider produced, import a provider that no dependency or extra names, call LLVM tools other than through llvm-irbridge |
+| `deity-informant-emitc` | `llvm-irbridge` | C99 from integer and control-flow MLIR | Read instruction effects |
+| `deity-informant` | `deity-informant-ir` `deity-informant-6502` `deity-informant-analysis[nmos]` `deity-informant-evidence[cpu]` `deity-informant-memory` `deity-informant-emitc` `llvm-irbridge` `retrochipmap` | Discovery, whole-program lifting, guard placement, lowering to MLIR, orchestration and replay | Read MLIR that a provider produced, import a provider that no dependency or extra names, call LLVM tools other than through llvm-irbridge |
 
-The Z-machine joins the lift only as instruction effects: `tools/zcode_lift.py` takes `deity_informant_zcode.ZMachine` through the [flat backend](instruction-programs.md#lift-a-z-machine-story). [tests/test_boundaries.py](../tests/test_boundaries.py) enforces the last row, and that the pass-schedule experiments and stoneburner stay in `tools/lab`.
+The Z-machine joins the lift only as instruction effects: `tools/zcode_lift.py` takes `deity_informant_zcode.ZMachine` through the [flat backend](instruction-programs.md#lift-a-z-machine-story). [tests/test_distributions.py](../tests/test_distributions.py) checks each dependency row against Python metadata. [tests/test_boundaries.py](../tests/test_boundaries.py) checks provider imports and MLIR ownership.
 
 Use Rust libraries linked into one DI native extension for the hot path. A standalone Python wheel may build its own native binding. Exchange versioned data between separately built Python extensions. Never cast an opaque Python object to a Rust type from another wheel. Within the linked Rust application pass borrowed slices and immutable arenas. Keep serialization for checkpoints and process boundaries. Pin identical IR source and revision across the Rust dependency tree. Check for duplicate IR versions with Cargo's dependency tree.
 

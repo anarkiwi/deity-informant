@@ -5,8 +5,11 @@ members of a Cargo workspace with its root."""
 from pathlib import Path
 import sys
 import tomllib
+from urllib.parse import parse_qs, urlsplit
 
 import yaml
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 FAMILY = (
     "deity-informant",
@@ -67,14 +70,38 @@ def version(data):
     return {found} if isinstance(found, str) else set()
 
 
+def family_errors(packages, dependencies):
+    """Check the resolved Rust tree against the direct Python requirements."""
+    requirements = {canonicalize_name(req.name): req for req in map(Requirement, dependencies)}
+    seen = set()
+    for package in packages:
+        name = canonicalize_name(package["name"])
+        if not name.startswith(FAMILY):
+            continue
+        if name in seen:
+            yield f"Cargo.lock: duplicate family crate {name}"
+        seen.add(name)
+        if name not in requirements:
+            continue
+        tags = parse_qs(urlsplit(package.get("source", "")).query).get("tag")
+        if tags != ["v" + package["version"]]:
+            yield f"Cargo.lock: {name} must use tag v{package['version']}"
+        if package["version"] not in requirements[name].specifier:
+            yield f"Cargo.lock: {name} {package['version']} outside {requirements[name]}"
+
+
 def main():
+    """Check tracked manifests and the locked Rust dependency graph."""
     updates = yaml.safe_load(Path(".github/dependabot.yml").read_bytes())["updates"]
     updated = {
         (update["package-ecosystem"], f"/{directory.strip('/')}")
         for update in updates
         for directory in update.get("directories", [update.get("directory", "/")])
     }
-    errors, versions = [], set()
+    packages = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))["package"]
+    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]
+    errors = list(family_errors(packages, project["dependencies"]))
+    versions = set()
     for path in sorted(map(Path, sys.stdin.read().splitlines())):
         if not (found := ecosystem(path)):
             continue

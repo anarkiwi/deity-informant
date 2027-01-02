@@ -32,8 +32,3 @@ def propagate(facts, parents):
                 facts[parent] |= facts[node]
                 pending.add(parent)
     return facts
-
-
-def propagate_writes(writes, callers):
-    """Close direct may-write sets over a reverse call graph, including cycles."""
-    return propagate(writes, callers)

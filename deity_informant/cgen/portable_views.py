@@ -1,5 +1,6 @@
 """Preserve byte compositions and indexed storage in executable MLIR."""
 
+from deity_informant_emitc import locations as locs
 from . import arithmetic, mlir
 
 
@@ -33,7 +34,7 @@ def _indexed(name, obj, write):
 
 def located(kind, op):
     """Tag a surviving executable view with its source location."""
-    where = f'"{kind}:{op.view_id}"'
+    where = locs.encode(kind, op.view_id)
     if op.where and op.where != "unknown":
         where += f"({op.where})"
     return where
@@ -47,7 +48,7 @@ class Views:
         self.functions = {}
         self.parameters = {}
 
-    def _name(self, base, build, *args, parameters):
+    def helper_name(self, base, build, *args, parameters):
         if base not in self.functions:
             name = base
             while name in self.reserved:
@@ -68,7 +69,7 @@ class Views:
             pair = arithmetic.joined_bytes(f, op.res[0])
             if not pair or any(f.types[v] != "i8" for v in pair):
                 return None
-            name = self._name("word_join", _join, parameters=("low", "high"))
+            name = self.helper_name("word_join", _join, parameters=("low", "high"))
             args = list(reversed(pair))
         elif obj and op.name in ("memref.load", "memref.store"):
             address = f.address(op)
@@ -96,7 +97,9 @@ class Views:
             write = op.name == "memref.store"
             action = "store" if write else "read"
             params = ("base", "position", "value") if write else ("base", "position")
-            name = self._name(f"{action}_{obj.name}_at", _indexed, obj, write, parameters=params)
+            name = self.helper_name(
+                f"{action}_{obj.name}_at", _indexed, obj, write, parameters=params
+            )
         else:
             return None
         types = (

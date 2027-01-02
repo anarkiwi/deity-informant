@@ -4,11 +4,11 @@ from hashlib import sha256
 import shutil
 
 import deity_informant_ir as ir
+from deity_informant_6502 import call_layout
 from deity_informant_6502.provider import Nmos
 from jennings.devices.mpu6502 import NativeMPU
 import pytest
 
-from deity_informant import call_layout, wholeprog
 from deity_informant.portable import Program
 from deity_informant.portable_replay import compiled
 from deity_informant.smc.asm import assemble
@@ -37,7 +37,7 @@ done:  NOP
 
 
 def _program():
-    return wholeprog.PortableProgram(Nmos)
+    return Program(Nmos)
 
 
 def test_provider_slots_call_and_snapshot():
@@ -200,9 +200,7 @@ done:  NOP
     )
     image = bytearray(memory)
     image[0xD0FE:0xD102] = bytes.fromhex("aa bb cc dd")
-    program = wholeprog.PortableProgram(
-        Nmos, volatile=((0x3000, 0x3002), (0x3010, 0x3012), (0xD101, 0xE000))
-    )
+    program = Program(Nmos, volatile=((0x3000, 0x3002), (0x3010, 0x3012), (0xD101, 0xE000)))
     args = bytes(image), call_layout.INITIAL, labels["entry"], labels["done"]
     options = {"limit": 99, "inputs": b"\x11\x22"}
     result = program.run(*args, discover=True, **options)

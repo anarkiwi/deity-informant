@@ -3,6 +3,7 @@
 from collections import defaultdict
 from functools import lru_cache
 
+from deity_informant_emitc import locations as locs
 from . import mlir
 
 
@@ -241,7 +242,7 @@ def _separate(low, high):
 
 def _carry(fn, word, nxt):
     join = fn.defining(word, "func.call")
-    if not join or not join.where.startswith('"words:'):
+    if not join or not locs.has(join.where, "words"):
         return False
     low, high = (_source(fn, x) for x in join.args)
     return (
@@ -261,7 +262,7 @@ def _carry(fn, word, nxt):
 def _guarded(fn, word, update, block):
     """A low-byte write plus a carry trap cannot silently wrap the address."""
     join = fn.defining(word, "func.call")
-    if not join or not join.where.startswith('"words:'):
+    if not join or not locs.has(join.where, "words"):
         return None
     low, high = join.args
     if not _increment(fn, low, update) or not _separate(_source(fn, low), _source(fn, high)):
@@ -323,7 +324,7 @@ def _address(fn, op):
         if expr.name == "arith.addi":
             for base, pos in (expr.args, reversed(expr.args)):
                 join = fn.defining(base, "func.call")
-                if join and join.where.startswith('"words:') and fn.types[_byte(fn, pos)] == "i8":
+                if join and locs.has(join.where, "words") and fn.types[_byte(fn, pos)] == "i8":
                     return expr.args
         if fn.const_of(expr.args[1]) is not None:
             index = expr.args[0]
@@ -346,7 +347,7 @@ def report(mod, origins, locations, *, modules=()):
             or len(op.args) != 2
         ):
             continue
-        if f'"tables:{identity}"' not in locations:
+        if locs.encode("tables", identity) not in locations:
             continue
         access = origins.tables[op]
         if access.get("kind") == "folded":

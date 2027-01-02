@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from deity_informant_emitc import locations as locs
 from deity_informant_emitc import emit
 
 from . import portable_origins
@@ -40,12 +41,12 @@ def view_coverage(modules):
             raise ValueError("MLIR digest mismatch")
         origins = portable_origins.Origins(text).report()
         unit = emit(text)
-        locations = {loc.partition("(")[0] for sites in unit.source_map.values() for loc in sites}
+        locations = {locs.tag(loc) for sites in unit.source_map.values() for loc in sites}
         result = {"state": row["state"]}
         for kind, sites in origins.items():
             result[kind] = {
                 "considered": len(sites),
-                "missing": [i for i in sites if f'"{kind}:{i}"' not in locations],
+                "missing": [i for i in sites if locs.encode(kind, i) not in locations],
             }
         result["unknown_words"] = [
             i for i, v in origins["words"].items() if v["composition"] == "unknown"

@@ -4,7 +4,10 @@ A link a reader cannot follow is a link the tree does not have, and a document
 trim is exactly when one breaks.  Hermetic: it reads the tree's own markdown.
 """
 
+from pathlib import Path
+
 import doclinks
+import deity_informant
 
 
 def test_every_internal_link_resolves():
@@ -25,3 +28,10 @@ def test_a_target_that_is_pseudocode_is_not_a_link():
     assert doclinks.names_file("docs/overview.md")
     assert doclinks.names_file("x.json")
     assert not doclinks.names_file("A=newparam[X]")
+
+
+def test_references(tmp_path):
+    assert not list(doclinks.references(Path(deity_informant.__file__).parent.rglob("*.py")))
+    src = tmp_path / "source.py"
+    src.write_text('"""See ``docs/cgen.md``, *Missing section*."""')
+    assert "missing-section" in next(doclinks.references([src]))

@@ -11,8 +11,8 @@ import sys
 import tarfile
 from pathlib import Path
 
-import ctree
-from pcode2c import text_cli
+from pcode2mlir import text_cli
+from deity_informant import ctree
 from deity_informant.words import words
 
 IMAGE = "framac/frama-c:29.0"
@@ -49,20 +49,15 @@ def stub(src):
     )
 
 
-def tidy(raw, src):
-    """The slice ``raw`` without the stub bodies and renames; globals the harness reads kept."""
-    lines, names = [], set()
+def tidy(raw):
+    """The slice ``raw`` without the stub bodies and renames."""
+    lines = []
     for line in raw.splitlines():
         if line.endswith(" volatile sid_bus;"):
             break
         parts = [w.partition("_slice_")[0] for w in words(line)]
         line = "".join(parts)
-        if not line.startswith(" ") and "(" not in line.partition(";")[0]:
-            names.update(parts)
         lines.append(f"extern {line}" if line.endswith(" M[65536];") else line)
-    declarations = _declarations(src)
-    arr = "[1]" if any(ctree.text(n, "declarator") == "A[1]" for n in declarations) else ""
-    lines += [f"{_memory(declarations)} {r}{arr};" for r in ("A", "SP") if r not in names]
     return "\n".join(lines) + "\n"
 
 
@@ -84,7 +79,7 @@ def slice_c(src):
     )
     if done.returncode:
         raise RuntimeError(f"frama-c: {done.stderr.decode()[-2000:]}")
-    return tidy(done.stdout.decode(), src)
+    return tidy(done.stdout.decode())
 
 
 def main(argv=None):

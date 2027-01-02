@@ -267,8 +267,7 @@ both accumulator and status. Inspect `.source_map` and `.diagnostics` directly.
 The standalone compiler is required. The compact option controls
 declarations independently of function outlining. Remove placement, custom storage
 layouts, structure policies and printer-specific options from callers.
-Generated names, formatting, control flow and byte-for-byte equality across
-relocations are outside the API. Replace region macros and promoted record
+Generated names are consumed by callers, tests and the scorecard. Treat renames as API changes. Formatting, control flow and byte identity across relocations may vary. Replace region macros and promoted record
 fields with the memory mapping above. Schema 3 replay checks both
 machine access and emitted storage signatures. Preserve earlier results
 for comparison when regenerating reports.
@@ -360,3 +359,12 @@ for a local that holds the value written to A at $1234. Storage,
 record and operand roles take precedence. A name refers to the source
 operation, not to a register assignment in the compiled C. Fused or
 ambiguous origins and unproven merges can leave ordinal names.
+
+## Certified access bounds
+
+When a translation supplies `proof`, the lift checks executed instruction variants
+against their read and write facts. Missing addresses or indirect read slots and
+unsupported range endpoints raise `ValueError` with the instruction PC.
+`Translation(report_only=True)` keeps these diagnostics in `info["unbounded"]`.
+`info["bound_reasons"]` records sparse hulls, byte-index ranges backed by a
+certified base and addresses contributed by synthetic paths.

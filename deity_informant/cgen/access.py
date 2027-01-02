@@ -2,7 +2,10 @@
 
 from collections import defaultdict
 
-from deity_informant_6502.isa import addressing, length, mnemonic, pointer_pair
+from deity_informant_6502.call_layout import BYTE_MAX
+from deity_informant_6502.isa import addressing, bus_roles, length, mnemonic, pointer_pair
+
+from .regions import union
 
 
 class AccessFacts:
@@ -111,3 +114,69 @@ class AccessFacts:
                 if self.slot(q, i) not in ("pointer-low", "pointer-high"):
                     data.update(slots.get((q, False, i), ()))
         return targets - (set(common) - data)
+
+
+def missing_accesses(image, proof, forms):
+    """Required reads and writes absent from a certified instruction's bus facts."""
+    witnessed = {(pc, store) for pc, store, _ in proof.slots or ()}
+    for state in proof.states:
+        witnessed.update(state)
+    for pc in sorted(proof.executed):
+        codes = (proof.fetches or {}).get(pc) or forms.get(pc) or (image[pc],)
+        for store, direction in ((False, "read"), (True, "write")):
+            required = [code for code in codes if _requires_data(code, direction)]
+            # Fetch sets include the initial byte even if overwritten before execution.
+            if not required or len(required) < len(codes) and (pc, store) not in witnessed:
+                continue
+            points = proof.accesses.get((pc, store))
+            if not points:
+                modes = sorted({addressing(code).mode for code in required})
+                yield pc, f"missing certified {direction} addresses ({', '.join(modes)})"
+            elif not store and proof.slots is not None:
+                yield from _missing_slots(proof, pc, required, points)
+
+
+def _requires_data(code, direction):
+    form = addressing(code)
+    return "data" in form.slots and not form.jump_pointer and "data" in bus_roles(code, direction)
+
+
+def _missing_slots(proof, pc, codes, points):
+    if not all(addressing(code).indirect for code in codes):
+        return
+    for i, role in enumerate(addressing(codes[0]).slots):
+        if role == "data" and any("data" in bus_roles(code, "write") for code in codes):
+            continue
+        at = proof.slots.get((pc, False, i))
+        if not at or not at <= points:
+            yield pc, f"missing certified {role} read slot {i}"
+
+
+def check_bounds(access, proof, projected, certified=None):
+    """Explain padding between certified points and reject unsupported endpoints."""
+    for (pc, store), runs in projected.items():
+        targets = access.data(proof, pc, store)
+        if not targets:
+            continue
+        if certified is not None and certified is not proof:
+            extra = targets - access.data(certified, pc, store)
+            if extra and any(lo <= a < end for lo, end in runs for a in extra):
+                direction = "write" if store else "read"
+                yield pc, True, f"synthetic paths extend certified {direction} addresses"
+        bases = {
+            base
+            for i in range(access.last_slots(proof).get((pc, store), -1) + 1)
+            for base, _ in (proof.bases or {}).get((pc, store, i), ())
+        }
+        spans = union((base, base + BYTE_MAX + 1) for base in bases)
+        for lo, end in runs:
+            if lo not in targets or end - 1 not in targets:
+                if all(form.index is not None for form in access.layouts(pc)) and any(
+                    low <= lo and end <= high for low, high in spans
+                ):
+                    yield pc, True, f"byte indices at certified bases cover [{lo:#x}, {end:#x})"
+                    continue
+                direction = "write" if store else "read"
+                yield pc, False, f"uncertified {direction} bound [{lo:#x}, {end:#x})"
+            elif end - lo > len(targets) or any(a not in targets for a in range(lo, end)):
+                yield pc, True, f"contiguous hull of sparse certified addresses [{lo:#x}, {end:#x})"

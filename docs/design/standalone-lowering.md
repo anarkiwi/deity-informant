@@ -187,9 +187,5 @@ enumerates these and the code that reads names back.
 - `materialize` is one 190-line function that both decides storage and prints
   MLIR.
 - Location strings carry view identity into emitc: `"tables:N"`, `"words:N"`,
-  `"site:…"`, `"lane"`, `"field_index"`, `"register:N:kind"`. They are written
-  by `portable_views.located`, `portable_words`, `portable_cost` and
-  `emit.py`, and parsed by `portable_pairs.py:7`, `:59`, `portable_names.py:36`–
-  `:55`, `portable_cost.py:69` and emitc `semantics._tag`.
-- `rendering.py:351` calls `portable_inventory._targets`, a private function,
-  from another module.
+  `"site:…"`, `"lane"`, `"field_index"`, `"register:N:kind"`. The shared codec
+  lives in `deity_informant_emitc.locations`.

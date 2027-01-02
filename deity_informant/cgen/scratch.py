@@ -84,11 +84,17 @@ def stored_on_entry(funcs, entries):
     summary = dict.fromkeys(range(len(funcs)), (frozenset(), None))
     work = deque(reversed(range(len(funcs))))
     pending = set(work)
+    remaining = [len(loaded) + 1] * len(funcs)
     while work:
         i = work.popleft()
         pending.remove(i)
         new = _first_accesses(funcs[i], summary, graphs[i])
         if new != summary[i]:
+            if summary[i][1] is None and new[1] is not None:
+                remaining[i] += len(new[1])
+            remaining[i] -= 1
+            if remaining[i] < 0:
+                raise RuntimeError(f"scratch summary did not settle at {funcs[i]['pc']:#06x}")
             summary[i] = new
             for caller in sorted(users[i] - pending):
                 work.append(caller)

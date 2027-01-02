@@ -10,7 +10,7 @@ from llvm_irbridge import Pipeline, substitute
 from stoneburner import provenance
 from stoneburner_mlir import Rejected, Study
 
-from deity_informant.cgen import mlir
+from deity_informant.cgen import schedules
 from deity_informant.smc.exercise import exercise
 from deity_informant.smc.playroutine import Case
 
@@ -67,11 +67,11 @@ def _arms(report, production, replay, sequences, omit_groups):
     for index, proposal in enumerate(report.get("proposals", ())):
         arms[f"proposal-{index}"] = tuple(proposal)
     if omit_groups:
-        if production != mlir.OPTIMIZE.steps:
+        if production != schedules.OPTIMIZE.steps:
             raise ValueError("group omissions require the main optimization stage")
-        for omitted in mlir.STEPS:
+        for omitted in schedules.STEPS:
             arms[f"without-{omitted}"] = tuple(
-                step for name, steps in mlir.STEPS.items() if name != omitted for step in steps
+                step for name, steps in schedules.STEPS.items() if name != omitted for step in steps
             )
     elif "candidate" not in arms and not sequences and "proposals" not in report:
         for index in range(len(production)):
@@ -104,7 +104,7 @@ def compare(rows, report, root, *, replay=None, sequences=(), omit_groups=False)
     inputs = {name: schedule.snapshot(row, "input") for name, row in units.items()}
     baselines = {name: schedule.snapshot(row, "baseline")[1] for name, row in units.items()}
     sources = {
-        Path(mod) for mod in (__file__, experiment.__file__, mlir.__file__, schedule.__file__)
+        Path(mod) for mod in (__file__, experiment.__file__, schedules.__file__, schedule.__file__)
     }
     if replay:
         sources.add(Path(inspect.getfile(replay)))

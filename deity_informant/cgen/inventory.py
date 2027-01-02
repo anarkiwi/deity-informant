@@ -4,8 +4,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 import numpy as np
-from llvm_irbridge.ir import type_list
 
+from deity_informant_emitc import locations as locs
 from . import arithmetic, portable_arrays, portable_cursors, portable_inventory, portable_origins
 from .func import is_write
 
@@ -82,7 +82,7 @@ def _logical_pair(fn, op, tables, locations):
             not read
             or read.view_id not in tables
             or tables[read.view_id].get("kind") == "folded"
-            or f'"tables:{read.view_id}"' not in locations
+            or locs.encode("tables", read.view_id) not in locations
         ):
             return []
         address = fn.address(read)
@@ -122,7 +122,7 @@ def _semantic(mod, origins, locations):
     for kind, rows in evidence.items():
         for identity, row in rows.items():
             fn, op = operations[identity]
-            covered = f'"{kind}:{identity}"' in locations
+            covered = locs.encode(kind, identity) in locations
             row.update(
                 function=fn.name,
                 view_id=identity,
@@ -150,19 +150,6 @@ def _semantic(mod, origins, locations):
     return decisions
 
 
-def _locations(source_maps):
-    """Collect view tags from distinct emitted locations, including fused origins."""
-    pending = {loc for unit in source_maps.values() for group in unit.values() for loc in group}
-    tags = set()
-    while pending:
-        loc = pending.pop()
-        if loc.startswith("fused[") and loc.endswith("]"):
-            pending.update(type_list(loc[6:-1]))
-        else:
-            tags.add(loc.partition("(")[0])
-    return tags
-
-
 def report(mod, program, info, modules, sites):
     """Join physical storage and MLIR decisions to the emitted C locations."""
     result = portable_inventory.report(mod, program, info, sites=sites)
@@ -170,7 +157,7 @@ def report(mod, program, info, modules, sites):
         result["address_projection"] = _projection(
             mod.access, program.proof, program.addr_sets or {}
         )
-    locations = _locations(info["source_maps"])
+    locations = locs.view_tags(info["source_maps"])
     origins = portable_origins.Origins(modules[0]["module"])
     decisions = _semantic(mod, origins, locations)
     decisions.update(portable_cursors.report(mod, origins, locations, modules=modules))

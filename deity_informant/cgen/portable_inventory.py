@@ -6,6 +6,8 @@ from deity_informant_6502.call_layout import PUSHES, STACK, STACK_OPS
 from deity_informant_6502.isa import addressing
 from deity_informant_analysis import masks
 
+from deity_informant_emitc import Flow, Semantics
+
 from . import (
     portable_operands,
     portable_preserved,
@@ -54,7 +56,7 @@ def _register(program, addresses, interval):
     return "raw", None
 
 
-def _targets(f, op):
+def access_targets(f, op):
     """Exact machine targets intersected with the address range of each copy."""
     mod = f.mod
     if (k := f.const_of(f.address(op))) is not None:
@@ -121,7 +123,7 @@ def _collect(mod, program, sites):
             emitted = kept.get((f.name, op.pc))
             if sites and op.pc and not emitted and (op.pc, call) not in shared:
                 continue
-            targets = _targets(f, op)
+            targets = access_targets(f, op)
             if obj is not None:
                 objects = (obj, *mod.scalar_accesses.get(op, ()))
                 for member in objects:
@@ -565,7 +567,6 @@ def _views(mod, accesses, layout, labels, anchors):
 
 def semantics(mod, program, layout=None):
     """Pass names for canonical addresses and logical views without moving storage."""
-    from deity_informant_emitc import Flow, Semantics  # pylint: disable=import-outside-toplevel
 
     addresses, outputs, views, records = {}, {}, {}, {}
     if program.names:
@@ -579,7 +580,7 @@ def semantics(mod, program, layout=None):
         owners, accesses, _ = _collect(mod, program, None)
         if layout is not None:
             layout.taken.update(addresses.values())
-        sources = portable_records.destinations(mod, program, _targets)
+        sources = portable_records.destinations(mod, program, access_targets)
         labels, records = portable_records.recover(mod, accesses, sources, layout)
         preserved = portable_preserved.roles(mod, owners)
         candidates, roles = {}, {}
@@ -604,7 +605,7 @@ def semantics(mod, program, layout=None):
                 roles[key] = preserved[addr]
         if layout:
             roles.update({(name, 0): name for name in layout.storage.values()})
-        roles.update(portable_operands.recover(mod, program, roles, candidates, _targets))
+        roles.update(portable_operands.recover(mod, program, roles, candidates, access_targets))
         for key, points in candidates.items():
             if key in roles:
                 views[key] = f"{roles[key]}_{min(points):04x}"

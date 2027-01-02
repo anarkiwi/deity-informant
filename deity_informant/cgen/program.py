@@ -24,7 +24,7 @@ from deity_informant_memory.extents import Layout
 
 from .. import underlay, wholeprog
 from ..memory_adapter import extents as table_extents
-from . import emit, portable_inventory
+from . import access, emit, portable_inventory
 from . import traps as trapinfo
 from .regions import code_bytes
 
@@ -133,14 +133,22 @@ class Program:  # pylint: disable=too-many-instance-attributes
     below: object = None
     banks: tuple = ()
 
+    missing: tuple = ()
+    widening: tuple = ()
+
     def unbounded(self):
         """``[(pc, "no set")]`` of the pointer accesses (``reach``) no address set bounds."""
         sets = {pc for pc, _ in self.addr_sets or {}} | {pc for pc, _ in self.data or {}}
-        return [
+        return list(self.missing) + [
             (pc, "no set")
             for pc, hull in sorted((self.reach or {}).items())
             if pc not in sets and hull[0] != hull[1]
         ]
+
+
+def _reject(problems):
+    if problems:
+        raise ValueError("; ".join(f"instruction {pc:#06x}: {reason}" for pc, reason in problems))
 
 
 def _ranked(progs):
@@ -179,7 +187,7 @@ def layout_facts(src):
 
 def _lift_session():
     """Keep equal solver requests across the field refinement of one program."""
-    return wholeprog._native_or_raise().LiftSession()
+    return wholeprog.native_or_raise().LiftSession()
 
 
 def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
@@ -198,6 +206,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
     under=None,
     *,
     iterator=False,
+    report_only=False,
 ):
     """Lift ``entries`` into a :class:`Program` and report its statistics.
 
@@ -334,7 +343,7 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
             )
         return got, code
 
-    observe = wholeprog._observer.get()
+    observe = wholeprog.analysis_observer.get()
     session = (
         _lift_session() if given is not None and tables != NO_TABLES and synthetic is None else None
     )
@@ -399,6 +408,14 @@ def lift(  # pylint: disable=too-many-arguments,too-many-positional-arguments,to
         p.below = underlay.below(images, paths, under, volatile, given)
         p.unrun = unrun_code(p)
         p.data = _without(p.data, p.unrun)
+        missing = tuple(access.missing_accesses(image, given, p.opcodes))
+        checks = list(
+            access.check_bounds(access.AccessFacts(image, p.opcodes), paths, p.addr_sets, given)
+        )
+        p.widening = tuple((pc, reason) for pc, valid, reason in checks if valid)
+        p.missing = missing + tuple((pc, reason) for pc, valid, reason in checks if not valid)
+        if not report_only:
+            _reject(p.unbounded())
     p.stores = {"entries": trapinfo.stores(prog)}
 
     p.names = None if devices is None else devices.names

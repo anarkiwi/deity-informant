@@ -1,8 +1,8 @@
 """Share equivalent terminal indexed writes from overlapping machine procedures."""
 
-from collections import defaultdict
 from dataclasses import replace
 
+from deity_informant_emitc import locations, tails
 from llvm_irbridge.ir import Block
 
 from . import mlir
@@ -35,7 +35,7 @@ def _combine(block, ops):
     first = ops[0]
     origins = list(dict.fromkeys(op.where for op in ops if op.where))
     if len(origins) > 1:
-        return replace(first, parent=block, where="fused[" + ", ".join(origins) + "]")
+        return replace(first, parent=block, where=locations.fused(origins))
     return replace(first, parent=block)
 
 
@@ -100,7 +100,6 @@ def share(ops, sites):
     and side effects in their original blocks. Return the new frame operations.
     """
     frames = set()
-    funcs = defaultdict(list)
     bodies = {}
     reserved = {f.prop("sym_name") for f in ops}
     for fn in ops:
@@ -111,14 +110,7 @@ def share(ops, sites):
             continue
         blocks = fn.regions[0]
         bodies[name] = blocks
-        values = mlir.Values(blocks)
-        for b in blocks:
-            if row := _terminal(b, values):
-                key, tail, move = row
-                funcs[key].append((name, b, tail, move))
-    for (pc, *_), rows in funcs.items():
-        if len({name for name, *_ in rows}) < 2:
-            continue
+    for (pc, *_), rows in tails.shared_terminals(bodies, _terminal, mlir.Values):
         helper = f"tail_{pc:04x}"
         while helper in reserved:
             helper += "_"

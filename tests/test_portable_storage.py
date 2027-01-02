@@ -641,9 +641,9 @@ def test_operand_instances_require_exact_address_sets():
     mod.storage = {op: Storage("field", 9, 107, True, storage.Lane(0, 4, tuple(points)))}
     mod.instruction_cells = cells
     fn.mod = mod
-    assert portable_inventory._targets(fn, op) == tuple(points)
+    assert portable_inventory.access_targets(fn, op) == tuple(points)
     fn.kvec = lambda _: points[:-1]
-    assert portable_inventory._targets(fn, op) == tuple(points[:-1])
+    assert portable_inventory.access_targets(fn, op) == tuple(points[:-1])
     assert not storage.certified_points(mod, runs, {})
     fn.kvec = lambda _: points
     cells[13] = False

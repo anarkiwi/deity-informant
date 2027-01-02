@@ -120,7 +120,7 @@ class Records:
             return addrs, (w, got.first + k, got.step, 1)
         if o.name == "func.call" or o.pc in self.mod.copy_pcs.get(f.name, {}):
             return None
-        runs = self.mod.fx(f.name).addr_sets.get((o.pc, o.name == "memref.store"))
+        runs = self.mod.addr_sets.get((o.pc, o.name == "memref.store"))
         addrs = sorted({a for lo, hi in runs or () for a in range(lo, hi)})
         steps = set(np.diff(addrs).tolist())
         if len(steps) != 1 or not 0 <= addrs[0] - c <= addrs[-1] - c <= 0xFF or addrs[-1] > top:

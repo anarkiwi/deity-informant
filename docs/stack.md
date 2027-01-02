@@ -189,40 +189,40 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
 ### Facts
 
 - Certified run facts are the lift's proof. Nothing they give is re-derived statically.
-  Observed facts never prove anything.
+  Observed facts never prove anything.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 - The proof is the union of certified facts over the song set. One `.c` serves the set.
-  The initialized data and optional prologue belong to each state’s header.
-- A fact outside a static bound is a lift error, never a residue to accept.
+  The initialized data and optional prologue belong to each state’s header.  (`test_split_units_replay_each_state`)
+- A fact outside a static bound is a lift error, never a residue to accept.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 - Static analysis narrows or checks a decision. It widens one only where the code genuinely
   bounds it (a mask, a compare, a loop bound). A range that is only the domain of a value
-  loaded from song data bounds nothing.
+  loaded from song data bounds nothing.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 - A lift or certification that doesn't finish in seconds has a wrong fact to find. Caps,
-  budgets and timeouts are never raised.
+  budgets and timeouts are never raised.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 
 ### Song set and song data (deity-informant-evidence computes, the consumer chooses)
 
 - The song set holds real states only: the program's songs and the variants the consumer
   declares. Code that the set leaves unrun is reached by synthetic facts. No layer patches
-  song data to reach code.
+  song data to reach code.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 - Song data is constant within a state. Across the set it is the song set's: extents, data
-  sizes and headers come from the set's own states, never from synthetic ones.
-- For code, song data is variable: synthetic facts vary it.
+  sizes and headers come from the set's own states, never from synthetic ones.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
+- For code, song data is variable: synthetic facts vary it.  (`test_synthetic_facts_fold_voices_and_the_diff_names_each_voices_run`)
 - A byte is variable if play stores it, if it is song data, or if it is an init-only byte
   whose tested bits differ between states. A byte is fixed if it is unchanging code, or an
-  init-only byte that holds the same tested bits in every state.
+  init-only byte that holds the same tested bits in every state.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 
 ### Orbits and certification (deity-informant-evidence)
 
 - Close orbits and key situations on the bits control needs, not on whole bytes, and on
   delineated state: index cells of delineated tables, the overrun entries that certified
-  accesses reach, and bytes live at the call boundary.
+  accesses reach, and bytes live at the call boundary.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 - When the full state repeats within a call budget, certify directly from that orbit. Compose
-  segments only for orbits too long to run.
+  segments only for orbits too long to run.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 - Bytes play never stores are constants of a state. An indexed read of constant data depends
   only on its index bits. An overrun read depends only on the bytes its certified accesses
-  reach.
+  reach.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 - A composed certificate is verified independently of the composition: every tabulated
-  transition is rerun natively, plus a bounded prefix replay.
+  transition is rerun natively, plus a bounded prefix replay.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 
 ### Synthetic facts (deity-informant-evidence)
 
@@ -230,11 +230,11 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
   for some song of the set, song data at the bytes the song set reads, and registers over the
   values their callers give them. It varies only the bits the frontier branch needs.
   Unchanging code stays as the program has it, and a pointer or index varies only over the
-  addresses the song set reads.
+  addresses the song set reads.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 - Synthetic facts shape code (paths, copies, folding), never table extents, song data or header
-  sizes.
+  sizes.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 - Every frontier side ends in one of four ways: closed by a synthetic run; proven unreachable;
-  needing a byte or address no state of the set reads; or open, with what was tried.
+  needing a byte or address no state of the set reads; or open, with what was tried.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 
 ### Unreachable code (deity-informant-analysis proves, deity-informant folds)
 
@@ -242,45 +242,45 @@ layer keeps a copy of another's capability or re-exports its API, and shims are 
   holds: a flag fixed by instructions, a repeated test of a byte nothing stores in between, or
   a guard on every path. A side that depends on any data value, whether song data, stored
   bytes or patched code, is never unreachable: synthetic facts close it, or it stays a deopt
-  reported open.
+  reported open.  (`test_synthetic_unreachable_side`)
 
 ### Memory (deity-informant-memory)
 
-- Tables are declared at their true extents, in the original memory order.
+- Tables are declared at their true extents, in the original memory order.  (`test_detected_table_replay`)
 - An access past a table's end never changes the table's extent. The layout records the
-  access and the bytes it reaches, which belong to the objects that follow.
+  access and the bytes it reaches, which belong to the objects that follow.  (`test_short_declaration_preserves_certified_store`)
 - External memory assertions (table layouts and any other declared fact about memory) are
   always accepted as input. Where an assertion and the facts disagree, the model reports a
-  contradiction and never silently picks one.
-- DI supplies the memory library with footprint and song data from the evidence provider.
+  contradiction and never silently picks one.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
+- DI supplies the memory library with footprint and song data from the evidence provider.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 
 ### Lifting (deity-informant)
 
 - The native lift is given the certified executed set and edges, synthetic ones included.
   Code no fact reaches is a de-optimisation exit, not analysed code. Discovery without facts
-  is a check, never a source of code.
+  is a check, never a source of code.  (`test_code_no_run_reaches_is_a_deopt`)
 - The lift uses the certified opcode variants and the addresses reached through
-  patched operands.
+  patched operands.  (`test_overlaid_code_is_lifted_as_the_states_hold_it`)
 - Tables and variables stay where the program has them. A flat allocation covers the whole
   of every table its accesses touch, with the variables between them at their original
   offsets, and each name is an alias of its place there. An access past a table's end is a
-  run-time condition: it reaches whatever follows, and nothing is copied or mirrored for it.
+  run-time condition: it reaches whatever follows, and nothing is copied or mirrored for it.  (`test_a_shorter_declared_table_reads_on_into_its_overrun_entries`)
   The [layout check](layout-check.md) enforces this on compiled C: it reads the program's
   memory back through the address of each C object, compares it with the original machine and
-  fails an object that is moved, copied, mirrored, split or packed.
+  fails an object that is moved, copied, mirrored, split or packed.  (`test_translation_keeps_the_layout`)
 - A table declaration describes the logical object. The [extent replay tests](../tests/test_extents.py)
-  check observable writes past a short declaration against the original machine.
+  check observable writes past a short declaration against the original machine.  (`test_short_declaration_preserves_certified_store`)
 - The optimizer can promote scratch bytes to SSA when all paths write them
-  before use. Dynamic accesses keep their possible targets in memory.
+  before use. Dynamic accesses keep their possible targets in memory.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 - The [SMC scenarios](smc-scenarios.md) also check native lifts without certified
-  facts, including programs that use banked memory.
+  facts, including programs that use banked memory.  (`test_banked_programs_lift_or_classify_to_gap`)
 
 ### C generation and validation
 
 - deity-informant resolves device behavior, memory aliases and checks before C
   generation. The standalone compiler accepts ordinary MLIR operations and
-  preserves source locations for the caller.
-- The consumer chooses the replay oracle, supported workloads and cost budgets.
+  preserves source locations for the caller.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
+- The consumer chooses the replay oracle, supported workloads and cost budgets.  ([unenforced](https://github.com/anarkiwi/deity-informant/issues/843))
 
 ## Where things live
 
