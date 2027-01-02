@@ -168,6 +168,9 @@ DEP002 = ["dejennings"]
 
 [tool.boundaries.extras]
 quality = [
+    "deity_informant.cgen.layout_harness",
+    "deity_informant.layout_check",
+    "deity_informant.portable_layout",
     "deity_informant.smc.corpus",
     "deity_informant.smc.exercise",
     "deity_informant.smc.metrics",
