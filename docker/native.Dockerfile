@@ -20,7 +20,11 @@ print('\n'.join(p['dependencies'] + p['optional-dependencies']['dev'] + p['optio
 FROM compiler AS corpus
 COPY --from=pydeps /opt/deps/ /usr/local/
 RUN apt-get update && apt-get install -y --no-install-recommends pasmo sdcc ca-certificates \
-    && python -m deity_informant_z80.corpus /corpus
+    && version="$(python -c "from importlib.metadata import version; print(version('deity-informant-z80'))")" \
+    && python -c "import sys, urllib.request; urllib.request.urlretrieve(*sys.argv[1:])" \
+        "https://github.com/anarkiwi/deity-informant-z80/archive/refs/tags/v$version.tar.gz" /z80.tar.gz \
+    && mkdir /z80 && tar -xzf /z80.tar.gz -C /z80 --strip-components=1 \
+    && python /z80/tools/corpus.py /corpus
 
 FROM compiler AS toolchain
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH

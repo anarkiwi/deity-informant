@@ -26,7 +26,7 @@ from deity_informant_ir import encode
 from deity_informant_emitc import emit
 
 case = next(corpus.synthetic())
-program = Program(Z80, register_bytes=corpus.REGISTERS.size, fetch_bytes=4)
+program = Program(Z80)
 program.discover(case.memory, [case.entry], stops=[case.stop])
 args = case.memory, case.registers, case.entry, case.stop
 options = dict(limit=case.limit, inputs=case.inputs)
@@ -50,12 +50,13 @@ python tools/portable_corpus.py --seed 9 --depth 3 --case generated-9-3-loop
 ```
 
 For the [full corpus](https://github.com/anarkiwi/deity-informant-z80/blob/main/docs/corpus.md),
-install GCC, libc headers, Pasmo and SDCC. The preparation command downloads
+install GCC, libc headers, Pasmo and SDCC, and check deity-informant-z80 out at the installed
+version. Its preparation command downloads
 checksum-pinned ZX0 and z88dk sources. Subsequent runs use only the cache.
 
 ```sh
 export Z80_CORPUS="$PWD/build/corpus"
-python -m deity_informant_z80.corpus "$Z80_CORPUS"
+python ../deity-informant-z80/tools/corpus.py "$Z80_CORPUS"
 python tools/portable_corpus.py --cache "$Z80_CORPUS" --report build/coverage.json
 python tools/portable_corpus.py --cache "$Z80_CORPUS" --case libc-strlen-256
 ```
@@ -154,18 +155,41 @@ open. The lift refuses a tune that takes an exception, such as an operating syst
 an MFP timer's interrupt, uses memory that is neither RAM nor a device, or does not return. Timer
 effects and samples are outside this path, as is the STE's DMA sound, which plays from RAM.
 
+## Lift a Z-machine story
+
+[deity-informant-zcode](https://github.com/anarkiwi/deity-informant-zcode) gives the
+instructions of Z-machine versions 3, 4, 5, 7 and 8 and a host for them. An instruction that
+waits for input, a saved state or a restart ends a run at address 0. `tools/zcode_lift.py`
+plays a story with a script of lines under that host, checks every turn against the
+[dezorkify](https://github.com/anarkiwi/dezorkify) machine, and lifts the runs between the
+stops to one C program as the other tools do. It needs `deity-informant-zcode[reference]`.
+
+```sh
+python tools/zcode_lift.py story.z5 --script commands.txt -o build/story.c
+```
+
+The host of the C supplies `port_read` and `port_write` as
+[the provider's ports](https://github.com/anarkiwi/deity-informant-zcode/blob/main/docs/provider.md#ir-conventions)
+define them, and the memory and registers of each run. The `.ram` file beside the C is the
+image of the first.
+
 ## Provider contract
 
+* `Program` takes a [`deity_informant_ir.Provider`](https://github.com/anarkiwi/deity-informant-ir/blob/main/docs/contract.md#providers)
+  class or instance and reads `register_bytes`, `fetch_bytes`, `address_bits` and
+  `scalar_temporaries` from it. Anything else raises `TypeError`.
 * There are 8, 16 or 24 address bits. The image is the RAM, which has `memory_bytes` from address
   zero, by default the whole address space. Data accesses past it are port accesses. Execution
   past it fails.
-  Supply a fetch window large enough to include the longest instruction
-  in the image, including repeated prefixes. Fetch wraps at the end of the address space.
+  The first fetch window has `fetch_bytes`. It doubles, up to the RAM, while the provider raises
+  `Truncated`. Fetch wraps at the end of the address space.
+* The fetched bytes of an instruction guard it. Inline data that its spans also cover is read
+  through LOAD and not compared, and the end of the spans is a continuation for discovery.
+  Such an instruction ends in a computed transfer.
 * An address of 24 bits is in a 32-bit value, whose upper byte is ignored.
 * Registers and temporaries are little-endian byte ranges. Partial writes
-  preserve neighboring bytes. Select `scalar_temporaries=True` for
-  providers whose temporary identifiers are independent slots, including
-  [Nmos](https://github.com/anarkiwi/deity-informant-6502).
+  preserve neighboring bytes. Temporaries of a provider with `scalar_temporaries`, such as
+  [Nmos](https://github.com/anarkiwi/deity-informant-6502), are independent slots.
   Each instruction starts with undefined temporaries.
 * RAM and ports have byte transfers. Port accesses carry the `port` role. Data accesses in the
   half-open `volatile` ranges given to `Program` are port accesses at their memory address.
@@ -176,6 +200,14 @@ effects and samples are outside this path, as is the STE's DMA sound, which play
   lets conditional calls and returns skip the complete stack operation.
   The provider emits every stack access and computes the return address.
   Repeated block instructions take one step per iteration.
+* A SKIP whose condition holds passes over its count of following operations. A temporary they
+  first assign is undefined after them. One assigned before keeps that value where they are
+  skipped. An unconditional transfer can end skipped operations.
+* A REPEAT whose condition holds ends the step at the instruction's own address without
+  completing it. `limit` and the fuel of `di_run` bound steps. The step count of a result counts
+  completed instructions.
+* CALLIND transfers to a computed address and, like CALL, makes the end of the instruction a
+  continuation.
 * The static graph follows call targets and continuations. Indirect
   destinations, returns and sites with multiple byte variants remain
   unresolved. A caller can supply further entry PCs or run with
@@ -197,7 +229,8 @@ the value of an operand field become one, which reads the field from RAM, so the
 values of a patched operand that no run has shown. The provider's `origins` identify the field. The module defines public
 byte arrays `ram` and `regs` and calls `port_read` and `port_write`.
 `di_step(pc)` returns the next PC, or for unknown code 65536, with 24 address bits `1 << 24`.
-`di_run(entry, stop, fuel)` returns the step count, UINT32_MAX on
+For a step that a REPEAT ends it returns the PC plus twice that value.
+`di_run(entry, stop, fuel)` returns the count of completed instructions, UINT32_MAX on
 exhaustion, or UINT32_MAX minus one for unknown code. Reserve both status
 values when choosing the bound. A compiled runner owns one set of arrays
 and can be reused sequentially inside its context manager.

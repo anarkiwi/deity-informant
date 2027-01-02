@@ -27,12 +27,7 @@ def _run(console, source, inputs):
     memory, labels = assemble(source, 0xF000)
     for addr, value in inputs.items():
         memory[addr] = value
-    program = Program(
-        Nmos,
-        register_bytes=len(call_layout.INITIAL),
-        fetch_bytes=call_layout.MAX_INSTRUCTION,
-        scalar_temporaries=True,
-    )
+    program = Program(Nmos)
     events = []
     state = memory, call_layout.INITIAL, labels["entry"], labels["done"]
     result = program.run(

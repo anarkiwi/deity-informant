@@ -18,7 +18,7 @@ suite = import_module("portable_corpus")
 
 
 def _new():
-    return Program(suite.Z80, register_bytes=corpus.REGISTERS.size, fetch_bytes=4)
+    return Program(suite.Z80)
 
 
 def test_synthetic():

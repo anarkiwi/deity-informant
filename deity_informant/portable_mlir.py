@@ -62,6 +62,13 @@ class _Body:
         self.bytes = {}
         self.block = None
         self.fields = {}
+        self.open = True
+        self.repeats = any(
+            op.opcode == "REPEAT"
+            for variants in program.blocks.values()
+            for block in variants
+            for op in block.instruction.operations
+        )
 
     def value(self, text):
         name = f"%v{len(self.lines)}"
@@ -198,31 +205,72 @@ class _Body:
     def direct(self, pc):
         target = self.literal(pc, 32)
         self.lines.append(f"func.return {target} : i32")
+        self.open = False
+
+    def exit(self, test, target):
+        """Leave the step for ``target`` where ``test`` holds."""
+        label = len(self.lines)
+        self.lines.extend([f"cf.cond_br {test}, ^taken{label}, ^next{label}", f"^taken{label}:"])
+        self.direct(target)
+        self.lines.append(f"^next{label}:")
+        self.open = True
+
+    def join(self, line, test, before):
+        """Close a skip that left at ``line`` with the cached bytes ``before``. A byte that the
+        skipped operations changed arrives as a block argument, and one they first read or
+        assigned is read again."""
+        label = f"^join{line}"
+        if not self.open:
+            self.bytes = before
+            self.lines[line] = f"cf.cond_br {test}, {label}, ^into{line}"
+            self.lines.append(f"{label}:")
+        else:
+            changed = [k for k, name in before.items() if self.bytes.get(k, name) != name]
+            kept = {k: name for k, name in before.items() if k in self.bytes}
+            types = ", ".join(["i8"] * len(changed))
+            skipped = ", ".join(before[k] for k in changed)
+            arrived = ", ".join(self.bytes[k] for k in changed)
+            names = [f"%j{line}_{n}" for n in range(len(changed))]
+            params = ", ".join(f"{name}: i8" for name in names)
+            passing = f"({skipped} : {types})" if changed else ""
+            self.lines[line] = f"cf.cond_br {test}, {label}{passing}, ^into{line}"
+            self.lines.append(f"cf.br {label}" + (f"({arrived} : {types})" if changed else ""))
+            self.lines.append(f"{label}({params}):" if changed else f"{label}:")
+            self.bytes = kept | dict(zip(changed, names))
+        self.open = True
 
     def body(self, block, operands):
         self.block = block
-        self.bytes.clear()
+        self.bytes = {}
+        self.open = True
         pc = block.instruction.site.pc.offset
         self.fields = {v: self.field(pc, v, *where) for v, where in operands.items()}
+        joins = {}
         for i, op in enumerate(block.instruction.operations):
+            for skip in joins.pop(i, ()):
+                self.join(*skip)
             args = [self.read(v) for v in op.inputs]
             kind = op.opcode
             if kind in ("BRANCH", "CALL"):
                 self.direct(op.aux)
-                return
-            if kind in ("RETURN", "BRANCHIND"):
+                continue
+            if kind in ("RETURN", "BRANCHIND", "CALLIND"):
                 target = self.cast(args[0], 8 * op.inputs[0].width, 32)
                 target = self.wrap(target, op.inputs[0])
                 self.lines.append(f"func.return {target} : i32")
-                return
+                self.open = False
+                continue
             if kind == "CBRANCH":
+                self.exit(self.condition(args[0], op.inputs[0]), op.aux)
+                continue
+            if kind == "REPEAT":
+                self.exit(self.condition(args[0], op.inputs[0]), pc + 2 * unknown(self.program))
+                continue
+            if kind == "SKIP":
                 test = self.condition(args[0], op.inputs[0])
-                label = len(self.lines)
-                self.lines.extend(
-                    [f"cf.cond_br {test}, ^taken{label}, ^next{label}", f"^taken{label}:"]
-                )
-                self.direct(op.aux)
-                self.lines.append(f"^next{label}:")
+                line = len(self.lines)
+                self.lines.extend(["", f"^into{line}:"])
+                joins.setdefault(i + 1 + op.aux, []).append((line, test, dict(self.bytes)))
                 continue
             if kind in ("LOAD", "STORE"):
                 predicated = kind == "LOAD" and len(args) == 2
@@ -239,7 +287,8 @@ class _Body:
                 value = self.integer(op, args)
             if op.output is not None:
                 self.write(op.output, value)
-        self.direct(block.fall)
+        if self.open:
+            self.direct(block.fall)
 
     def guarded(self, pc, variants):
         merged = _merge(variants, self.modulus)
@@ -260,6 +309,12 @@ class _Body:
             miss = f"v{pc}_{n+1}" if n + 1 < len(merged) else "unknown"
             self.lines.extend([f"cf.cond_br {matches}, ^body{label}, ^{miss}", f"^body{label}:"])
             self.body(block, operands)
+
+
+def unknown(program):
+    """What a step returns for a PC without a lifted instruction. Twice this is added to the
+    PC of an instruction that a REPEAT suspends."""
+    return max(program.modulus, 1 << 16)
 
 
 def address_type(program):
@@ -327,9 +382,21 @@ def emit(program):
     for pc in sorted(program.blocks):
         b.guarded(pc, program.blocks[pc])
     code = "\n    ".join(b.lines)
-    address, unknown = b.address, max(program.modulus, 1 << 16)
-    narrow = "" if address == "i32" else f"%next = arith.trunci %target : i32 to {address}"
-    following = "%next" if narrow else "%target"
+    address, miss = b.address, unknown(program)
+    wide = address == "i32"
+    narrow = "" if wide else f"%next = arith.trunci %target : i32 to {address}"
+    following = "%target" if wide else "%next"
+    count, counted, carried, again, start = "%count = arith.subi %fuel, %left : i32", "", "", "", ""
+    if b.repeats:
+        following = "%plain" if wide else "%next"
+        narrow = f"""%repeat = arith.constant {2 * miss} : i32
+    %suspended = arith.cmpi uge, %target, %repeat : i32
+    %back = arith.select %suspended, %repeat, %zero : i32
+    %plain = arith.subi %target, %back : i32
+    %finished = arith.select %suspended, %zero, %one : i32
+    %total = arith.addi %count, %finished : i32
+    {narrow.replace("%target", "%plain")}"""
+        count, counted, carried, again, start = "", ", %count: i32", ", i32", ", %total", ", %zero"
     return f"""module {{
   memref.global @ram : {b.memory} = dense<0>
   memref.global @regs : {b.regs} = dense<0>
@@ -341,20 +408,20 @@ def emit(program):
     %regs = memref.get_global @regs : {b.regs}
     cf.switch %pc : {address}, [{', '.join(cases)}]
     ^unknown:
-    %miss = arith.constant {unknown} : i32
+    %miss = arith.constant {miss} : i32
     func.return %miss : i32
     {code}
   }}
   func.func @di_run(%entry: {address}, %stop: {address}, %fuel: i32) -> i32 {{
     %zero = arith.constant 0 : i32
     %one = arith.constant 1 : i32
-    %limit = arith.constant {unknown} : i32
-    cf.br ^loop(%entry, %fuel : {address}, i32)
-  ^loop(%pc: {address}, %left: i32):
+    %limit = arith.constant {miss} : i32
+    cf.br ^loop(%entry, %fuel{start} : {address}, i32{carried})
+  ^loop(%pc: {address}, %left: i32{counted}):
     %done = arith.cmpi eq, %pc, %stop : {address}
     cf.cond_br %done, ^success, ^check
   ^success:
-    %count = arith.subi %fuel, %left : i32
+    {count}
     func.return %count : i32
   ^check:
     %empty = arith.cmpi eq, %left, %zero : i32
@@ -367,7 +434,7 @@ def emit(program):
     %unknown = arith.cmpi eq, %target, %limit : i32
     {narrow}
     %less = arith.subi %left, %one : i32
-    cf.cond_br %unknown, ^deopt, ^loop({following}, %less : {address}, i32)
+    cf.cond_br %unknown, ^deopt, ^loop({following}, %less{again} : {address}, i32{carried})
   ^deopt:
     %unlifted = arith.constant -2 : i32
     func.return %unlifted : i32

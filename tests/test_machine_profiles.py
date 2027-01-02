@@ -50,7 +50,7 @@ def test_spectrum_keyboard_border(keyboard, colour):
         limit=6,
     )
     expected = reference.run(case)
-    program = Program(z80.Z80, register_bytes=len(case.registers), fetch_bytes=4)
+    program = Program(z80.Z80)
     program.discover(case.memory, [entry], stops=[stop])
     args = (case.memory, case.registers, entry, stop)
     events = []

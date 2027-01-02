@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deity-informant"
-version = "0.117.0"
+version = "0.118.0"
 description = "NMOS 6510 toolkit on the CPU provider's P-Code: whole-program lifting to native code and C, and a 6510 Ghidra/pypcode SLEIGH module with self-modifying-code constructors."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,8 +22,8 @@ classifiers = [
 ]
 dependencies = [
     "jennings>=0.59.0",
-    "deity-informant-ir>=0.1.0,<0.2",
-    "deity-informant-6502>=0.2.1,<0.3",
+    "deity-informant-ir>=0.1.4,<0.2",
+    "deity-informant-6502>=0.2.3,<0.3",
     "deity-informant-analysis[nmos]>=0.2.1,<0.3",
     "deity-informant-evidence[cpu]>=0.1.0,<0.2",
     "deity-informant-memory>=0.1.0,<0.2",
@@ -39,10 +39,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-zcode = ["deity-informant-zcode>=0.1,<0.2"]
 disasm = ["dejennings>=0.15.0"]
 ghidra = ["pypcode"]
-dev = ["tree-sitter>=0.25,<0.28", "tree-sitter-c>=0.24,<0.25", "pystoneburner==0.5.0", "stoneburner-mlir==0.3.2", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.25", "pyfixturecache>=0.1,<0.2"]
+dev = ["tree-sitter>=0.25,<0.28", "tree-sitter-c>=0.24,<0.25", "pystoneburner>=0.5,<0.6", "stoneburner-mlir>=0.3.2,<0.4", "pytest", "pytest-xdist", "pytest-cov", "pytest-timeout", "build", "black", "pylint", "py65", "pypcode", "maturin", "pebble", "pyelftools", "pysayme>=0.25", "pyfixturecache>=0.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/anarkiwi/deity-informant"

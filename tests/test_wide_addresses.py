@@ -17,9 +17,7 @@ CODE = "41f9 ffff8800 30bc 0700 3210 33fc 1234 00002000 5279 0000100e 51c8 ffee 
 
 def _program(**options):
     cpu = import_module("deity_informant_68000")
-    layout = {"register_bytes": len(cpu.Registers().pack()), "fetch_bytes": cpu.FETCH_BYTES}
-    options = {"address_bits": 24, "memory_bytes": RAM, **options}
-    return Program(cpu.M68000, **layout, **options)
+    return Program(cpu.M68000, **{"memory_bytes": RAM, **options})
 
 
 def _state(code, **registers):
@@ -76,5 +74,3 @@ def test_execution_outside_the_ram():
 def test_invalid_ram():
     with pytest.raises(ValueError, match="layout"):
         _program(memory_bytes=(1 << 24) + 1)
-    with pytest.raises(ValueError, match="address width"):
-        _program(address_bits=20)

@@ -53,7 +53,7 @@ def _coverage(static, program, counts, group):
 
 
 def _exercise(group, native):
-    program = Program(Z80, register_bytes=corpus.REGISTERS.size, fetch_bytes=4)
+    program = Program(Z80)
     static = program.discover(
         group[0].memory, [c.entry for c in group], stops=[c.stop for c in group]
     )

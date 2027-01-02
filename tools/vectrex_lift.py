@@ -7,7 +7,7 @@ from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from deity_informant_6809 import FETCH_BYTES, M6809, Registers
+from deity_informant_6809 import M6809, Registers
 from deity_informant_emitc import emit
 import flat_lift
 from flat_lift import LIMIT, Call, State
@@ -102,8 +102,7 @@ def psg(ports):
 def program():
     """An empty program whose VIA accesses go to the host."""
     volatile = retrochipmap.machine("vectrex").spaces["memory"].volatile
-    size = len(Registers().pack())
-    return Program(M6809, register_bytes=size, fetch_bytes=FETCH_BYTES, volatile=volatile)
+    return Program(M6809, volatile=volatile)
 
 
 def lift(lib, memory, frames, *, progress=True):
