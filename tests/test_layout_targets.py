@@ -27,14 +27,15 @@ KEPT = [
     "test_certified_scope.FRAMED",
     "test_portable_operands.PACKED",
 ]
-BETWEEN = "open: neighbouring variables and tables are separate C objects"
+PR = "PR #812 keeps this layout: "
+BETWEEN = PR + "neighbouring variables and tables are separate C objects"
 #: Sources whose C breaks the rule, why, and per start state the addresses that break each rule.
 OPEN = {
     "test_certified.WRAP": (BETWEEN, [{"split": [0x101A]}] * 2),
     "test_extents.PARALLEL": (BETWEEN, [{"split": [0x1020]}] * 2),
     "test_portable_storage.WINDOW": (BETWEEN, [{"split": [0x1025, 0x1026]}, {"split": [0x1025]}]),
     "test_portable_storage.LANES": (
-        "open: interleaved records are packed into one array per field",
+        PR + "interleaved records are packed into one array per field",
         [
             {
                 "packed": [0x102E, 0x102F, 0x1035, 0x1036],
@@ -44,7 +45,7 @@ OPEN = {
         * 2,
     ),
     "test_extents.RECORD": (
-        "open: interleaved records are packed into one array per field",
+        PR + "interleaved records are packed into one array per field",
         [
             {
                 "packed": [0x102C, 0x102D, 0x102F, 0x1030],
@@ -54,11 +55,11 @@ OPEN = {
         * 2,
     ),
     "test_certified.RECORDS": (
-        "open: record fields are packed and reordered in one array",
+        PR + "record fields are packed and reordered in one array",
         [{"moved": [0x102C, 0x1033, 0x103A], "packed": [0x102C, 0x102D, 0x1033, 0x1034]}] * 2,
     ),
     "test_certified.THROUGH": (
-        "open: two arrays hold the same zero-page bytes",
+        PR + "two arrays hold the same zero-page bytes",
         [
             {
                 "copied": [0xAA, 0xAB],
