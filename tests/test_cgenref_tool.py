@@ -13,10 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import cgenref  # noqa: E402 pylint: disable=wrong-import-position,import-error
 
 import wholeprog_progs as W  # noqa: E402 pylint: disable=wrong-import-position
-from deity_informant import (
-    cgen,
-    portable_replay,
-)  # noqa: E402 pylint: disable=wrong-import-position
+from deity_informant import cgen  # noqa: E402 pylint: disable=wrong-import-position
+from deity_informant import portable_replay  # noqa: E402 pylint: disable=wrong-import-position
 
 
 def _hex(obj):
